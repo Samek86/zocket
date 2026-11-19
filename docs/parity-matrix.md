@@ -52,7 +52,7 @@ zocket status is `todo` until a later gate lands the feature. Threads and discus
 
 ## Gate order
 
-1. Native GUI spike: GPUI vs Slint vs Iced on Windows (RAM, cold start, Japanese IME, 300-message list scroll), pick one, then login/session against the dev server. Password login, resume, and logout. The Rust workspace (protocol trait, `reqwest`, DDP over `tokio-tungstenite`, SQLite) lands here because login needs it.
+1. Slint is the UI (latest 1.x, at least 1.19): most stable Japanese IME of Slint/GPUI/Iced, lowest RAM, stable 1.x API, built-in tray, virtualized ListView, royalty-free license with the AboutSlint widget on the About screen. Gate 1 is the Slint spike (room list, 300-message virtualized list, composer, Windows and Linux measurements), then login/session against the dev server. Password login, resume, and logout. The Rust workspace (protocol trait, `reqwest`, DDP over `tokio-tungstenite`, SQLite) lands with login because login needs it.
 2. Room list: channels, private groups, DMs, create/join/leave/hide, favorites.
 3. History and realtime, including the typing indicator.
 4. Send, edit, delete. Include a Japanese-text round trip.
