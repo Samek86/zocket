@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor">
+  <!-- Zet: constructed block Z. 40px bars, ~45° diagonal, optical 40px margins. -->
+  <path d="M40 28h176v40l-120 120h120v40H40v-40l120-120H40V28z"/>
+</svg>
