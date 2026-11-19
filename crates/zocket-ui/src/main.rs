@@ -3,6 +3,7 @@
 mod compose;
 mod copy;
 mod i18n;
+mod icons;
 mod memory;
 mod scroll;
 
@@ -48,6 +49,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let pass = value("--pass").unwrap_or_default();
     let open_name = value("--open").unwrap_or_default();
     let flex = value("--flex").unwrap_or_default();
+    if let Some(dir) = value("--render-icons") {
+        return render_icons(&dir);
+    }
     let check = flag("--check");
     let bench = flag("--bench");
 
@@ -108,6 +112,26 @@ fn main() -> Result<(), slint::PlatformError> {
     std::mem::forget(timer);
 
     ui.run()
+}
+
+fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
+    let rendered = icons::render_all(Some(std::path::Path::new(dir)), 64)
+        .map_err(slint::PlatformError::Other)?;
+    let blank: Vec<&str> = rendered
+        .iter()
+        .filter(|icon| icon.visible && icon.inked == 0)
+        .map(|icon| icon.name)
+        .collect();
+    for icon in &rendered {
+        println!("{} {}", icon.name, icon.inked);
+    }
+    if blank.is_empty() {
+        println!("ICONS ok {} written to {dir}", rendered.len());
+        Ok(())
+    } else {
+        eprintln!("ICONS fail: blank {blank:?}");
+        std::process::exit(1);
+    }
 }
 
 fn wire(ui: &App, state: &Rc<RefCell<State>>) {
