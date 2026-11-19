@@ -10,6 +10,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use crate::ddp::{
     is_ping, message_from_value, parse_frame, parse_publication, LiveEvent, PubEvent,
 };
+use crate::directory::{self, BrowsePage, BrowseQuery};
 use crate::{Auth, ChatMessage, Error, Member, Room, Session};
 
 enum Command {
@@ -259,6 +260,80 @@ impl Rc0743Session {
             .collect();
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
         Ok(messages)
+    }
+
+    /// DDP `browseChannels`, the call `directory.js` makes.
+    pub fn browse_channels(&self, query: &BrowseQuery) -> Result<BrowsePage, Error> {
+        let body = self.call("browseChannels", directory::browse_channels_params(query))?;
+        Ok(directory::parse_browse_page(&body))
+    }
+
+    /// REST `GET /api/v1/directory`. The route calls `browseChannels` with the same
+    /// text, type, sort, offset and limit.
+    pub fn directory(&self, query: &BrowseQuery) -> Result<BrowsePage, Error> {
+        let body = self.get_json(&directory::directory_path(query))?;
+        Ok(directory::parse_browse_page(&body))
+    }
+
+    /// DDP `roomNameExists`. The argument is the room name, despite the server
+    /// parameter being called `rid`.
+    pub fn room_name_exists(&self, name: &str) -> Result<bool, Error> {
+        let body = self.call("roomNameExists", json!([name]))?;
+        Ok(body.as_bool().unwrap_or(false))
+    }
+
+    /// DDP `createChannel` or `createPrivateGroup`.
+    /// Returns the room object (`rid`, `name`) from `createRoom`.
+    pub fn create_room(
+        &self,
+        private: bool,
+        name: &str,
+        members: &[String],
+        read_only: bool,
+        broadcast: bool,
+        encrypted: bool,
+    ) -> Result<Value, Error> {
+        let method = if private {
+            "createPrivateGroup"
+        } else {
+            "createChannel"
+        };
+        self.call(
+            method,
+            directory::create_room_params(name, members, read_only, broadcast, encrypted),
+        )
+    }
+
+    /// Publication `userAutocomplete`. `createChannel.js` subscribes with
+    /// `{ term, exceptions }` and reads `username` / `name`.
+    pub fn user_autocomplete(
+        &self,
+        term: &str,
+        exceptions: &[String],
+    ) -> Result<Vec<Value>, Error> {
+        self.subscribe(
+            "userAutocomplete",
+            json!([{ "term": term, "exceptions": exceptions }]),
+        )
+    }
+
+    /// DDP `createDirectMessage`. Directory opens a user with this, then the DM.
+    pub fn create_direct_message(&self, username: &str) -> Result<String, Error> {
+        let body = self.call("createDirectMessage", json!([username]))?;
+        body.get("rid")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| Error::Message("createDirectMessage returned no rid".into()))
+    }
+
+    /// DDP `getRoomByTypeAndName`. Directory opens a channel by its name.
+    pub fn room_by_type_and_name(&self, kind: &str, name: &str) -> Result<Value, Error> {
+        self.call("getRoomByTypeAndName", json!([kind, name]))
+    }
+
+    /// DDP `joinRoom`. Used when a directory channel is not in the subscription list.
+    pub fn join_room(&self, room_id: &str) -> Result<Value, Error> {
+        self.call("joinRoom", json!([room_id]))
     }
 
     fn fire(&self, method: &str, params: Value) {
@@ -861,6 +936,22 @@ mod tests {
             .call("getUserRoles", serde_json::json!([]))
             .expect("ddp method");
         assert!(settings.is_array());
+        let listed = crate::BrowseQuery {
+            text: String::new(),
+            kind: "channels".into(),
+            sort_by: "usersCount".into(),
+            sort_direction: "desc".into(),
+            page: 0,
+            limit: 50,
+        };
+        let browsed = session.browse_channels(&listed).expect("browseChannels");
+        assert!(
+            browsed.results.iter().any(|room| room["name"] == "general"),
+            "browseChannels did not list general"
+        );
+        let via_rest = session.directory(&listed).expect("directory");
+        assert!(via_rest.total >= 1, "directory returned nothing");
+        assert!(session.room_name_exists("general").expect("roomNameExists"));
         session.watch(&general.id);
         session.mark_read(&general.id);
         std::thread::sleep(std::time::Duration::from_millis(400));
