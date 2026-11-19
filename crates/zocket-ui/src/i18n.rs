@@ -1,28 +1,76 @@
-//! Strings the window shows. Japanese comes from Rocket.Chat 0.74.3
-//! `packages/rocketchat-i18n/i18n/ja.i18n.json` and from
-//! Rocket.Chat.Electron 2.17.11 `src/i18n/lang/ja.i18n.json`.
-//! The menu bar itself keeps those labels in `ui/app.slint`.
+//! UI strings. Web-client strings are the 0.74.3 `packages/rocketchat-i18n`
+//! values, copied into `i18n/{en,ja}.json` by `tools/extract_i18n.py`.
+//! Desktop strings (menus, notices) follow Rocket.Chat.Electron 2.17.11
+//! `src/i18n/lang/ja.i18n.json` and are written where they are used.
 
-pub fn use_japanese() -> bool {
-    if std::env::var("ZOCKET_LANG")
-        .map(|value| value.eq_ignore_ascii_case("ja"))
-        .unwrap_or(false)
-    {
-        return true;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use chrono::{DateTime, Datelike, Local, Timelike};
+
+static EN: &str = include_str!("../i18n/en.json");
+static JA: &str = include_str!("../i18n/ja.json");
+
+fn table(lang: &str) -> &'static HashMap<String, String> {
+    static TABLES: OnceLock<(HashMap<String, String>, HashMap<String, String>)> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        (
+            serde_json::from_str(EN).unwrap_or_default(),
+            serde_json::from_str(JA).unwrap_or_default(),
+        )
+    });
+    if lang == "ja" {
+        &tables.1
+    } else {
+        &tables.0
+    }
+}
+
+/// `TAPi18n.__(key)`: the language value, then English, then the key itself.
+pub fn t(lang: &str, key: &str) -> String {
+    table(lang)
+        .get(key)
+        .or_else(|| table("en").get(key))
+        .cloned()
+        .unwrap_or_else(|| key.to_string())
+}
+
+/// `TAPi18n.__(key, { var: value })` with `__var__` placeholders, or `%s` in order.
+pub fn tf(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
+    let mut text = t(lang, key);
+    for (name, value) in args {
+        text = text.replace(&format!("__{name}__"), value);
+    }
+    for (_, value) in args {
+        if let Some(at) = text.find("%s") {
+            text.replace_range(at..at + 2, value);
+        }
+    }
+    text
+}
+
+pub fn has(key: &str) -> bool {
+    table("en").contains_key(key)
+}
+
+pub fn os_language() -> &'static str {
+    if let Ok(value) = std::env::var("ZOCKET_LANG") {
+        return if value.to_lowercase().starts_with("ja") { "ja" } else { "en" };
     }
     let lang = std::env::var("LC_ALL")
         .or_else(|_| std::env::var("LANG"))
         .unwrap_or_default();
-    if lang.to_lowercase().starts_with("ja") {
-        return true;
+    if lang.to_lowercase().starts_with("ja") || os_japanese() {
+        "ja"
+    } else {
+        "en"
     }
-    os_japanese()
 }
 
 fn os_japanese() -> bool {
     #[cfg(windows)]
     {
-        return unsafe { GetUserDefaultUILanguage() } & 0x3ff == 0x11;
+        unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x11 }
     }
     #[cfg(not(windows))]
     {
@@ -35,94 +83,87 @@ extern "system" {
     fn GetUserDefaultUILanguage() -> u16;
 }
 
-pub fn section(english: &str, ja: bool) -> &'static str {
-    if !ja {
-        return match english {
-            "Private Groups" => "Private Groups",
-            "Direct Messages" => "Direct Messages",
-            "Favorites" => "Favorites",
-            "Unread" => "Unread",
-            _ => "Channels",
-        };
-    }
-    match english {
-        "Private Groups" => "プライベートグループ",
-        "Direct Messages" => "ダイレクトメッセージ",
-        "Favorites" => "お気に入り",
-        "Unread" => "未読",
-        _ => "チャンネル",
-    }
+pub fn local(ts: &str) -> Option<DateTime<Local>> {
+    DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|time| time.with_timezone(&Local))
 }
 
-pub struct Chrome {
-    pub placeholder: &'static str,
-    pub login: &'static str,
-    pub register: &'static str,
-    pub forgot: &'static str,
-    pub user_field: &'static str,
-    pub password_field: &'static str,
-    pub server_field: &'static str,
-}
-
-pub fn chrome(ja: bool) -> Chrome {
-    if ja {
-        Chrome {
-            placeholder: "メッセージ",
-            login: "ログイン",
-            register: "新しいアカウントを登録",
-            forgot: "パスワードをお忘れですか?",
-            user_field: "メールまたはユーザー名",
-            password_field: "パスワード",
-            server_field: "サーバーのURLを入力してください",
-        }
+/// moment `LT`: `A h時m分` in ja (午前6時10分), `h:mm A` in en.
+pub fn time(lang: &str, ts: &str) -> String {
+    let Some(time) = local(ts) else {
+        return String::new();
+    };
+    let (pm, hour) = time.hour12();
+    if lang == "ja" {
+        format!("{}{}時{}分", if pm { "午後" } else { "午前" }, hour, time.minute())
     } else {
-        Chrome {
-            placeholder: "Message",
-            login: "Login",
-            register: "Register a new account",
-            forgot: "Forgot your password?",
-            user_field: "Email or username",
-            password_field: "Password",
-            server_field: "Enter your server URL",
-        }
+        format!("{}:{:02} {}", hour, time.minute(), if pm { "PM" } else { "AM" })
     }
 }
 
-pub fn notice(id: &str, ja: bool) -> &'static str {
-    match (id, ja) {
-        ("devtools", true) => "このネイティブクライアントにウェブ開発ツールはありません",
-        ("devtools", false) => "This native client has no web developer tools",
-        ("audio", true) => "音声メッセージはまだ接続していません",
-        ("audio", false) => "Audio messages are not wired yet",
-        ("certificates", true) => "保存した証明書はありません",
-        ("certificates", false) => "No saved certificates",
-        ("about", true) => "zocket — Rocket.Chat 0.74.3 クライアント。Slint を使用。",
-        ("about", false) => "zocket — a Rocket.Chat 0.74.3 client, built with Slint.",
-        (_, true) => "この項目はまだ接続していません",
-        _ => "This item is not wired yet",
+/// moment `LL`: `YYYY年M月D日` in ja, `MMMM D, YYYY` in en.
+pub fn day(lang: &str, ts: &str) -> String {
+    let Some(time) = local(ts) else {
+        return String::new();
+    };
+    if lang == "ja" {
+        format!("{}年{}月{}日", time.year(), time.month(), time.day())
+    } else {
+        const MONTHS: [&str; 12] = [
+            "January", "February", "March", "April", "May", "June", "July", "August",
+            "September", "October", "November", "December",
+        ];
+        format!("{} {}, {}", MONTHS[time.month0() as usize], time.day(), time.year())
+    }
+}
+
+/// Notices for desktop menu items that have nothing to drive in a native client.
+pub fn notice(id: &str, lang: &str) -> String {
+    let ja = lang == "ja";
+    match id {
+        "devtools" if ja => "このネイティブクライアントにウェブ開発ツールはありません".into(),
+        "devtools" => "This native client has no web developer tools".into(),
+        "certificates" if ja => "保存した証明書はありません".into(),
+        "certificates" => "No saved certificates".into(),
+        "about" if ja => format!("zocket {} — Rocket.Chat 0.74.3 用ネイティブクライアント (Slint)", env!("CARGO_PKG_VERSION")),
+        "about" => format!("zocket {} — native client for Rocket.Chat 0.74.3 (Slint)", env!("CARGO_PKG_VERSION")),
+        other => t(lang, other),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{chrome, section};
+    use super::{t, tf, time};
 
     #[test]
-    fn japanese_sidebar_matches_0743() {
-        assert_eq!(section("Channels", true), "チャンネル");
-        assert_eq!(section("Private Groups", true), "プライベートグループ");
-        assert_eq!(section("Direct Messages", true), "ダイレクトメッセージ");
-        assert_eq!(section("Favorites", true), "お気に入り");
-        assert_eq!(section("Unread", true), "未読");
+    fn japanese_strings_match_0743() {
+        assert_eq!(t("ja", "Channels"), "チャンネル");
+        assert_eq!(t("ja", "Private_Groups"), "プライベートグループ");
+        assert_eq!(t("ja", "Direct_Messages"), "ダイレクトメッセージ");
+        assert_eq!(t("ja", "Unread"), "未読");
+        assert_eq!(t("ja", "Message"), "メッセージ");
+        assert_eq!(t("ja", "My_Account"), "マイアカウント");
+        assert_eq!(t("en", "My_Account"), "My Account");
     }
 
     #[test]
-    fn japanese_composer_and_login_match_0743() {
-        let text = chrome(true);
-        assert_eq!(text.placeholder, "メッセージ");
-        assert_eq!(text.login, "ログイン");
-        assert_eq!(text.register, "新しいアカウントを登録");
-        assert_eq!(text.forgot, "パスワードをお忘れですか?");
-        assert_eq!(text.password_field, "パスワード");
+    fn placeholders_follow_tapi18n() {
+        assert_eq!(
+            tf("ja", "User_added_by", &[("user_by", "admin"), ("user_added", "sato")]),
+            "<em>admin</em> がユーザー <em>sato</em> を追加しました。"
+        );
+        assert_eq!(
+            tf("ja", "S_new_messages_since_s", &[("count", "3"), ("since", "午前6時10分")]),
+            "3 件の新しいメッセージが 午前6時10分 以降に投稿されています"
+        );
+    }
+
+    #[test]
+    fn moment_lt_in_japanese() {
+        std::env::set_var("TZ", "UTC");
+        let text = time("ja", "2026-11-19T06:10:00.000Z");
+        assert!(text.starts_with("午"), "{text}");
+        assert!(text.ends_with("10分"), "{text}");
     }
 }
