@@ -1,0 +1,232 @@
+//! My Account > Preferences, in the order of 0.74.3
+//! `packages/rocketchat-ui-account/client/accountPreferences.html`.
+
+use serde_json::{Map, Value};
+
+use crate::i18n::t;
+use crate::{PrefOption, PrefRow};
+
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("ja", "日本語")];
+
+enum Kind {
+    Section,
+    Radio(&'static [(&'static str, &'static str)]),
+    Select(&'static [(&'static str, &'static str)]),
+    Number,
+    Textarea,
+    DontAsk,
+    Button(&'static str),
+}
+
+const TRUE_FALSE: &[(&str, &str)] = &[("true", "True"), ("false", "False")];
+const ON_OFF: &[(&str, &str)] = &[("true", "On"), ("false", "Off")];
+const NOTIFY: &[(&str, &str)] = &[
+    ("default", "Default"),
+    ("all", "All_messages"),
+    ("mentions", "Mentions"),
+    ("nothing", "Nothing"),
+];
+const EMAIL: &[(&str, &str)] = &[
+    ("default", "Default"),
+    ("nothing", "Email_Notification_Mode_Disabled"),
+    ("mentions", "Email_Notification_Mode_All"),
+];
+const CLOCK: &[(&str, &str)] = &[("0", "Default"), ("1", "12_Hour"), ("2", "24_Hour")];
+const VIEW: &[(&str, &str)] = &[("0", "Normal"), ("1", "Cozy"), ("2", "Compact")];
+const ENTER: &[(&str, &str)] = &[
+    ("normal", "Enter_Normal"),
+    ("alternative", "Enter_Alternative"),
+    ("desktop", "Only_On_Desktop"),
+];
+const ROOM_SOUND: &[(&str, &str)] = &[("none", "None"), ("door", "Door")];
+const MESSAGE_SOUND: &[(&str, &str)] = &[("none", "None"), ("chime", "Chime")];
+
+/// (preference key, i18n label, kind, description key)
+const FORM: &[(&str, &str, Kind, &str)] = &[
+    ("", "Localization", Kind::Section, ""),
+    ("language", "Language", Kind::Select(&[]), ""),
+    ("", "Global", Kind::Section, ""),
+    ("dontAskAgainList", "Dont_ask_me_again_list", Kind::DontAsk, ""),
+    ("", "User_Presence", Kind::Section, ""),
+    ("enableAutoAway", "Enable_Auto_Away", Kind::Radio(TRUE_FALSE), ""),
+    ("idleTimeLimit", "Idle_Time_Limit", Kind::Number, "Idle_Time_Limit_Description"),
+    ("", "Notifications", Kind::Section, ""),
+    ("desktopNotificationsTest", "Desktop_Notifications", Kind::Button("Test_Desktop_Notifications"), "Desktop_Notifications_Enabled"),
+    ("desktopNotificationDuration", "Notification_Duration", Kind::Number, ""),
+    ("desktopNotifications", "Notification_Desktop_Default_For", Kind::Select(NOTIFY), ""),
+    ("mobileNotifications", "Notification_Mobile_Default_For", Kind::Select(NOTIFY), ""),
+    ("emailNotificationMode", "Email_Notification_Mode", Kind::Select(EMAIL), "You_need_to_verifiy_your_email_address_to_get_notications"),
+    ("", "Messages", Kind::Section, ""),
+    ("unreadAlert", "Unread_Tray_Icon_Alert", Kind::Radio(ON_OFF), ""),
+    ("clockMode", "Message_TimeFormat", Kind::Select(CLOCK), ""),
+    ("useEmojis", "Use_Emojis", Kind::Radio(TRUE_FALSE), ""),
+    ("convertAsciiEmoji", "Convert_Ascii_Emojis", Kind::Radio(TRUE_FALSE), ""),
+    ("autoImageLoad", "Auto_Load_Images", Kind::Radio(TRUE_FALSE), ""),
+    ("saveMobileBandwidth", "Save_Mobile_Bandwidth", Kind::Radio(TRUE_FALSE), ""),
+    ("collapseMediaByDefault", "Collapse_Embedded_Media_By_Default", Kind::Radio(TRUE_FALSE), ""),
+    ("hideUsernames", "Hide_usernames", Kind::Radio(TRUE_FALSE), ""),
+    ("hideRoles", "Hide_roles", Kind::Radio(TRUE_FALSE), ""),
+    ("hideFlexTab", "Hide_flextab", Kind::Radio(TRUE_FALSE), ""),
+    ("hideAvatars", "Hide_Avatars", Kind::Radio(TRUE_FALSE), ""),
+    ("messageViewMode", "View_mode", Kind::Select(VIEW), "Message_view_mode_info"),
+    ("sendOnEnter", "Enter_Behaviour", Kind::Select(ENTER), "Enter_Behaviour_Description"),
+    ("", "Sidebar", Kind::Section, ""),
+    ("roomCounterSidebar", "Show_room_counter_on_sidebar", Kind::Radio(TRUE_FALSE), ""),
+    ("", "Highlights", Kind::Section, ""),
+    ("highlights", "Highlights_List", Kind::Textarea, "Highlights_How_To"),
+    ("", "Sound", Kind::Section, ""),
+    ("newRoomNotification", "New_Room_Notification", Kind::Select(ROOM_SOUND), ""),
+    ("newMessageNotification", "New_Message_Notification", Kind::Select(MESSAGE_SOUND), ""),
+    ("muteFocusedConversations", "Mute_Focused_Conversations", Kind::Radio(TRUE_FALSE), ""),
+    ("notificationsSoundVolume", "Notifications_Sound_Volume", Kind::Number, ""),
+    ("", "My Data", Kind::Section, ""),
+    ("downloadMyData", "", Kind::Button("Download_My_Data"), ""),
+    ("exportMyData", "", Kind::Button("Export_My_Data"), ""),
+];
+
+pub fn value(prefs: &Map<String, Value>, key: &str) -> String {
+    match prefs.get(key) {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn label_for(lang: &str, options: &[(&str, &str)], current: &str) -> String {
+    options
+        .iter()
+        .find(|(value, _)| *value == current)
+        .map(|(_, key)| t(lang, key))
+        .unwrap_or_else(|| options.first().map(|(_, key)| t(lang, key)).unwrap_or_default())
+}
+
+pub fn options(key: &str, lang: &str) -> Vec<(String, String)> {
+    if key == "language" {
+        return LANGUAGES
+            .iter()
+            .map(|(code, name)| (code.to_string(), name.to_string()))
+            .collect();
+    }
+    FORM.iter()
+        .find(|row| row.0 == key)
+        .map(|row| match &row.2 {
+            Kind::Select(list) | Kind::Radio(list) => list
+                .iter()
+                .map(|(value, label)| (value.to_string(), t(lang, label)))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .unwrap_or_default()
+}
+
+pub fn rows(prefs: &Map<String, Value>, lang: &str) -> Vec<PrefRow> {
+    let mut out = Vec::new();
+    let mut first = true;
+    for (key, label, kind, description) in FORM {
+        let current = value(prefs, key);
+        let mut row = PrefRow {
+            kind: "".into(),
+            key: (*key).into(),
+            label: if label.is_empty() { "".into() } else { t(lang, label).into() },
+            value: current.clone().into(),
+            placeholder: "".into(),
+            description: if description.is_empty() { "".into() } else { t(lang, description).into() },
+            options: Default::default(),
+        };
+        match kind {
+            Kind::Section => {
+                row.kind = "section".into();
+                row.key = if first { "first".into() } else { "".into() };
+                first = false;
+            }
+            Kind::Radio(list) => {
+                row.kind = "radio".into();
+                let opts: Vec<PrefOption> = list
+                    .iter()
+                    .map(|(value, label)| PrefOption {
+                        value: (*value).into(),
+                        label: t(lang, label).into(),
+                    })
+                    .collect();
+                row.options = std::rc::Rc::new(slint::VecModel::from(opts)).into();
+            }
+            Kind::Select(list) => {
+                row.kind = "select".into();
+                row.placeholder = if *key == "language" {
+                    LANGUAGES
+                        .iter()
+                        .find(|(code, _)| *code == current)
+                        .map(|(_, name)| name.to_string())
+                        .unwrap_or_else(|| t(lang, "Default"))
+                        .into()
+                } else {
+                    label_for(lang, list, &current).into()
+                };
+            }
+            Kind::Number => row.kind = "number".into(),
+            Kind::Textarea => row.kind = "textarea".into(),
+            Kind::DontAsk => row.kind = "dont-ask".into(),
+            Kind::Button(text) => {
+                row.kind = "button".into();
+                row.placeholder = t(lang, text).into();
+                row.description = "".into();
+            }
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// The value `saveUserPreferences` expects for a key edited as text.
+pub fn typed(key: &str, raw: &str) -> Value {
+    match key {
+        "idleTimeLimit" | "desktopNotificationDuration" | "notificationsSoundVolume" | "clockMode"
+        | "messageViewMode" => raw.trim().parse::<i64>().map(Value::from).unwrap_or(Value::Null),
+        "highlights" => Value::Array(
+            raw.split(['\n', ','])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| Value::String(s.into()))
+                .collect(),
+        ),
+        _ if raw == "true" || raw == "false" => Value::Bool(raw == "true"),
+        _ => Value::String(raw.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rows, typed};
+    use serde_json::json;
+
+    #[test]
+    fn form_follows_the_0743_template() {
+        let prefs = json!({"language": "ja", "enableAutoAway": true, "idleTimeLimit": 300});
+        let rows = rows(prefs.as_object().unwrap(), "ja");
+        let sections: Vec<String> = rows
+            .iter()
+            .filter(|row| row.kind == "section")
+            .map(|row| row.label.to_string())
+            .collect();
+        assert_eq!(sections[0], "ローカライズ");
+        assert_eq!(sections.len(), 9);
+        let language = rows.iter().find(|row| row.key == "language").unwrap();
+        assert_eq!(language.placeholder, "日本語");
+        let idle = rows.iter().find(|row| row.key == "idleTimeLimit").unwrap();
+        assert_eq!(idle.value, "300");
+    }
+
+    #[test]
+    fn edited_values_keep_their_types() {
+        assert_eq!(typed("idleTimeLimit", "120"), json!(120));
+        assert_eq!(typed("enableAutoAway", "false"), json!(false));
+        assert_eq!(typed("highlights", "a, b\nc"), json!(["a", "b", "c"]));
+        assert_eq!(typed("sendOnEnter", "desktop"), json!("desktop"));
+    }
+}
