@@ -64,6 +64,12 @@ component RcIcon inherits Rectangle {
     if name == "send": Image { source: @image-url("../icons/rc/send.svg"); width: 100%; height: 100%; colorize: tint; }
     if name == "plus": Image { source: @image-url("../icons/rc/plus.svg"); width: 100%; height: 100%; colorize: tint; }
     if name == "cross": Image { source: @image-url("../icons/rc/cross.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "bold": Image { source: @image-url("../icons/rc/bold.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "italic": Image { source: @image-url("../icons/rc/italic.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "strike": Image { source: @image-url("../icons/rc/strike.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "code": Image { source: @image-url("../icons/rc/code.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "quote": Image { source: @image-url("../icons/rc/quote.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "mic": Image { source: @image-url("../icons/rc/mic.svg"); width: 100%; height: 100%; colorize: tint; }
 }
 
 component Field inherits Rectangle {
@@ -107,7 +113,7 @@ export component App inherits Window {
     min-height: 560px;
     background: #ffffff;
     default-font-family: "Noto Sans JP";
-    default-font-size: 14px;
+    default-font-size: root.font-step == 0 ? 12px : (root.font-step == 2 ? 16px : 14px);
 
     in-out property <bool> logged-in: false;
     in-out property <string> server-url: "http://127.0.0.1:3000";
@@ -151,6 +157,96 @@ export component App inherits Window {
     callback toggle-favorite();
     callback run-flex-search(string);
     callback link-button(string);
+    callback menu-reload();
+    callback menu-copy(string, int, int);
+    callback menu-paste() -> string;
+    callback menu-note(string);
+
+    in-out property <bool> show-menu-bar: true;
+    in-out property <bool> show-servers: true;
+    in-out property <bool> show-tray: true;
+    in-out property <bool> show-on-unread: false;
+    in property <bool> ja: false;
+    in property <string> server-menu-title: "Rocket.Chat";
+    in property <string> placeholder-label: "Message";
+    in property <string> login-label: "Login";
+    in property <string> register-label: "Register a new account";
+    in property <string> forgot-label: "Forgot your password?";
+    in property <string> user-field-label: "Email or username";
+    in property <string> password-field-label: "Password";
+    in property <string> server-field-label: "Server URL";
+    in property <string> notice;
+    in-out property <int> font-step: 1;
+
+    public function focus-composer() {
+        composer.focus();
+    }
+
+    init => {
+        composer.focus();
+    }
+
+    // Menu titles from Rocket.Chat.Electron 2.17.11 src/i18n (ja.i18n.json / en.i18n.json).
+    // '&' mnemonics are written as (X), which is how the Japanese Windows menu draws them.
+    MenuBar {
+        visible: root.show-menu-bar;
+        Menu {
+            title: root.ja ? "ファイル(F)" : "File";
+            MenuItem { title: root.ja ? "新しいサーバーを追加(N)" : "Add new server"; shortcut: @keys(Control + N); activated => { root.add-server(); } }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "zocket を終了(Q)" : "Quit zocket"; shortcut: @keys(Control + Q); activated => { root.close(); } }
+        }
+        Menu {
+            title: root.ja ? "編集(E)" : "Edit";
+            MenuItem { title: root.ja ? "元に戻す(U)" : "Undo"; shortcut: @keys(Control + Z); activated => { composer.text = composer.text; } }
+            MenuItem { title: root.ja ? "やり直し(R)" : "Redo"; shortcut: @keys(Control + Y); }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "切り取り(T)" : "Cut"; shortcut: @keys(Control + X); activated => { root.menu-copy(composer.text, composer.anchor-position-byte-offset, composer.cursor-position-byte-offset); composer.text = ""; } }
+            MenuItem { title: root.ja ? "コピー(C)" : "Copy"; shortcut: @keys(Control + C); activated => { root.menu-copy(composer.text, composer.anchor-position-byte-offset, composer.cursor-position-byte-offset); } }
+            MenuItem { title: root.ja ? "貼り付け(P)" : "Paste"; shortcut: @keys(Control + V); activated => { composer.text = composer.text + root.menu-paste(); } }
+            MenuItem { title: root.ja ? "全て選択(A)" : "Select all"; shortcut: @keys(Control + A); activated => { composer.focus(); } }
+        }
+        Menu {
+            title: root.ja ? "表示(V)" : "View";
+            MenuItem { title: root.ja ? "再読み込み(R)" : "Reload"; shortcut: @keys(Control + R); activated => { root.menu-reload(); } }
+            MenuItem { title: root.ja ? "キャッシュを無視して再読み込み" : "Reload ignoring cache"; activated => { root.menu-reload(); } }
+            MenuItem { title: root.ja ? "信頼する証明書をクリア" : "Clear trusted certificates"; activated => { root.menu-note("certificates"); } }
+            MenuItem { title: root.ja ? "開発ツールを開く(D)" : "Open DevTools"; shortcut: @keys(Control + Shift + I); activated => { root.menu-note("devtools"); } }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "戻る(B)" : "Back"; activated => { root.menu-note("back"); } }
+            MenuItem { title: root.ja ? "進む(F)" : "Forward"; activated => { root.menu-note("forward"); } }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "トレイアイコン" : "Tray icon"; checkable: true; checked <=> root.show-tray; }
+            MenuItem { title: root.ja ? "メニューバー" : "Menu bar"; checkable: true; checked <=> root.show-menu-bar; }
+            MenuItem { title: root.ja ? "サーバー一覧" : "Server list"; checkable: true; checked <=> root.show-servers; }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "ズームをリセット" : "Reset zoom"; shortcut: @keys(Control + "0"); activated => { root.font-step = 1; } }
+            MenuItem { title: root.ja ? "拡大" : "Zoom in"; shortcut: @keys(Control + Plus); activated => { if root.font-step < 2 { root.font-step += 1; } } }
+            MenuItem { title: root.ja ? "縮小" : "Zoom out"; shortcut: @keys(Control + "-"); activated => { if root.font-step > 0 { root.font-step -= 1; } } }
+        }
+        Menu {
+            title: root.ja ? "ウィンドウ(W)" : "Window";
+            MenuItem { title: root.server-menu-title; checkable: true; checked: true; shortcut: @keys(Control + "1"); activated => { root.menu-reload(); } }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "再読み込み(R)" : "Reload"; shortcut: @keys(Control + Shift + R); activated => { root.menu-reload(); } }
+            MenuItem { title: root.ja ? "開発ツールの切り替え(D)" : "Toggle DevTools"; activated => { root.menu-note("devtools"); } }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "未読メッセージを表示" : "Show on unread messages"; checkable: true; checked <=> root.show-on-unread; }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "最小化" : "Minimize"; shortcut: @keys(Control + M); activated => { root.minimized = true; } }
+            MenuItem { title: root.ja ? "閉じる" : "Close"; shortcut: @keys(Control + W); activated => { root.close(); } }
+        }
+        Menu {
+            title: root.ja ? "ヘルプ(H)" : "Help";
+            MenuItem { title: root.ja ? "ドキュメント" : "Documentation"; activated => { root.menu-note("docs"); } }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "問題を報告する" : "Report issue"; activated => { root.menu-note("issue"); } }
+            MenuItem { title: root.ja ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-note("reset"); } }
+            MenuSeparator {}
+            MenuItem { title: root.ja ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-note("learn"); } }
+            MenuItem { title: root.ja ? "zocket について" : "About zocket"; activated => { root.menu-note("about"); } }
+        }
+    }
 
     public function scroll-to-end() {
         message-list.content-y = min(0px, message-list.visible-height - message-list.content-height);
@@ -169,6 +265,7 @@ export component App inherits Window {
     out property <string> composer-text: composer.text;
 
     callback enter-action(bool, bool) -> int;
+    callback composer-key(bool, bool, bool) -> int;
 
     if !root.logged-in: Rectangle {
         x: 0;
@@ -199,9 +296,9 @@ export component App inherits Window {
                 VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
-                    Field { placeholder: "Server URL"; value <=> root.server-url; }
-                    Field { placeholder: "Email or username"; value <=> root.username-field; }
-                    Field { placeholder: "Password"; secret: true; value <=> root.password-field; }
+                    Field { placeholder: root.server-field-label; value <=> root.server-url; }
+                    Field { placeholder: root.user-field-label; value <=> root.username-field; }
+                    Field { placeholder: root.password-field-label; secret: true; value <=> root.password-field; }
                     HorizontalLayout {
                         alignment: center;
                         Rectangle {
@@ -210,19 +307,19 @@ export component App inherits Window {
                             background: #1d74f5;
                             border-radius: 2px;
                             TouchArea { clicked => { root.submit-login(); } }
-                            Text { text: "Login"; color: #ffffff; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                            Text { text: root.login-label; color: #ffffff; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
                         }
                     }
                     if root.login-error != "": Text { text: root.login-error; color: #f5455c; font-size: 14px; wrap: word-wrap; }
                     Rectangle {
                         height: 24px;
                         TouchArea { clicked => { root.link-button("register"); } }
-                        Text { text: "Register a new account"; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                        Text { text: root.register-label; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
                     }
                     Rectangle {
                         height: 24px;
                         TouchArea { clicked => { root.link-button("forgot"); } }
-                        Text { text: "Forgot your password?"; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                        Text { text: root.forgot-label; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
                     }
                     Text {
                         text: "Powered by Open Source Chat Platform Rocket.Chat";
@@ -247,6 +344,7 @@ export component App inherits Window {
 
         Rectangle {
             width: 68px;
+            visible: root.show-servers;
             vertical-stretch: 1;
             background: #1f2329;
             VerticalLayout {
@@ -404,7 +502,7 @@ export component App inherits Window {
         }
 
         VerticalLayout {
-            width: root.width - 68px - 280px - (root.flex-open ? 400px : 0px);
+            width: root.width - (root.show-servers ? 68px : 0px) - 280px - (root.flex-open ? 400px : 0px);
             Rectangle {
                 height: 60px;
                 background: #ffffff;
@@ -541,49 +639,82 @@ export component App inherits Window {
                         border-width: 2px;
                         border-color: composer.has-focus ? #1d74f5 : #cbced1;
                         border-radius: 2px;
-                        min-height: 44px;
-                        HorizontalLayout {
-                            padding-top: 8px;
-                            padding-bottom: 8px;
-                            alignment: start;
-                            cross-axis-alignment: center;
-                            TouchArea {
-                                width: 50px;
-                                height: 24px;
-                                clicked => { composer.text = composer.text + "👍"; }
-                                RcIcon { name: "emoji"; glyph: 20px; tint: #2f343d; x: 15px; y: 2px; }
-                            }
-                            composer := TextInput {
-                                horizontal-stretch: 1;
-                                min-width: 0;
-                                font-size: 14px;
-                                color: #414852;
-                                single-line: false;
-                                wrap: word-wrap;
-                                key-pressed(event) => {
-                                    if event.text != "\n" { return accept; }
-                                    if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 1 { return accept; }
-                                    if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 2 {
-                                        root.submit-message(self.text);
-                                        self.text = "";
-                                        return accept;
-                                    }
-                                    reject
+                        height: 44px;
+                        width: 100%;
+                        TouchArea {
+                            x: 4px;
+                            y: 10px;
+                            width: 36px;
+                            height: 24px;
+                            clicked => { composer.text = composer.text + "👍"; composer.focus(); }
+                            RcIcon { name: "emoji"; glyph: 20px; tint: #2f343d; x: 8px; y: 2px; }
+                        }
+                        if composer.text == "": Text {
+                            x: 48px;
+                            y: 12px;
+                            text: root.placeholder-label;
+                            color: #cbced1;
+                            font-size: 14px;
+                        }
+                        composer := TextInput {
+                            x: 48px;
+                            y: 10px;
+                            width: parent.width - 48px - 88px;
+                            height: 24px;
+                            font-size: 14px;
+                            color: #414852;
+                            single-line: false;
+                            wrap: word-wrap;
+                            key-pressed(event) => {
+                                // `accept` consumes the key. Letters and IME preedit must
+                                // be rejected so the field inserts them. Only a plain Enter sends.
+                                if root.composer-key(event.text == "\n", event.modifiers.shift, self.preedit-text != "") == 0 {
+                                    return reject;
                                 }
-                            }
-                            if composer.text == "": TouchArea {
-                                width: 50px;
-                                height: 24px;
-                                clicked => { root.plus-open = !root.plus-open; }
-                                RcIcon { name: "plus"; glyph: 18px; tint: #2f343d; x: 16px; y: 3px; }
-                            }
-                            if composer.text != "" && composer.preedit-text == "": TouchArea {
-                                width: 50px;
-                                height: 24px;
-                                clicked => { root.submit-message(composer.text); composer.text = ""; }
-                                RcIcon { name: "send"; glyph: 18px; tint: #1d74f5; x: 16px; y: 3px; }
+                                root.submit-message(self.text);
+                                self.text = "";
+                                accept
                             }
                         }
+                        if composer.text == "": TouchArea {
+                            x: parent.width - 80px;
+                            y: 10px;
+                            width: 36px;
+                            height: 24px;
+                            clicked => { root.menu-note("audio"); }
+                            RcIcon { name: "mic"; glyph: 18px; tint: #2f343d; x: 9px; y: 3px; }
+                        }
+                        if composer.text == "": TouchArea {
+                            x: parent.width - 42px;
+                            y: 10px;
+                            width: 36px;
+                            height: 24px;
+                            clicked => { root.plus-open = !root.plus-open; }
+                            RcIcon { name: "plus"; glyph: 18px; tint: #2f343d; x: 9px; y: 3px; }
+                        }
+                        if composer.text != "" && composer.preedit-text == "": TouchArea {
+                            x: parent.width - 48px;
+                            y: 10px;
+                            width: 40px;
+                            height: 24px;
+                            clicked => { root.submit-message(composer.text); composer.text = ""; }
+                            RcIcon { name: "send"; glyph: 18px; tint: #1d74f5; x: 11px; y: 3px; }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 24px;
+                        alignment: center;
+                        spacing: 12px;
+                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "**"; composer.focus(); } RcIcon { name: "bold"; glyph: 16px; tint: #9ea2a8; } }
+                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "*"; composer.focus(); } RcIcon { name: "italic"; glyph: 16px; tint: #9ea2a8; } }
+                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "~~"; composer.focus(); } RcIcon { name: "strike"; glyph: 16px; tint: #9ea2a8; } }
+                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "`"; composer.focus(); } RcIcon { name: "code"; glyph: 16px; tint: #9ea2a8; } }
+                    }
+                    if root.notice != "": Text {
+                        text: root.notice;
+                        font-size: 12px;
+                        color: #9ea2a8;
+                        horizontal-alignment: center;
                     }
                 }
             }
