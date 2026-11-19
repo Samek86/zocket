@@ -22,11 +22,11 @@ fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
     if target.contains("windows") {
         let mut res = winres::WindowsResource::new();
-        res.set_windres_path("x86_64-w64-mingw32-windres");
-        res.set_ar_path("x86_64-w64-mingw32-ar");
+        if target.contains("gnu") { res.set_windres_path("x86_64-w64-mingw32-windres");
+        res.set_ar_path("x86_64-w64-mingw32-ar"); }
         res.set_icon("icons/zocket.ico");
         res.compile().expect("embed Windows icon");
         // The MinGW linker drops libresource.a because nothing references it.
-        println!("cargo:rustc-link-arg={}/resource.o", out.display());
+        if target.contains("gnu") { println!("cargo:rustc-link-arg={}/resource.o", out.display()); }
     }
 }
