@@ -1,0 +1,251 @@
+import { AboutSlint, Button, ListView } from "std-widgets.slint";
+import "../fonts/NotoSansJP-VF.ttf";
+
+export struct Room {
+    name: string,
+    kind: string,
+    unread: int,
+    mentions: int,
+}
+
+export struct ChatLine {
+    sender: string,
+    body: string,
+    time: string,
+    show-header: bool,
+}
+
+export component App inherits Window {
+    title: "zocket";
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    background: #1a1d21;
+    default-font-family: "Noto Sans JP";
+    default-font-size: 15px;
+    default-font-weight: 400;
+
+    in-out property <[Room]> rooms;
+    in-out property <[ChatLine]> lines;
+    in-out property <bool> about-open: false;
+    callback submit(string);
+    // shift, composing. Returns 0 confirm-composition, 1 insert-newline, 2 send.
+    callback enter-action(bool, bool) -> int;
+
+    public function scroll-to-end() {
+        message-list.content-y = min(0px, message-list.visible-height - message-list.content-height);
+    }
+
+    // Exposed so the bench can see that the virtualized list actually laid out and moved.
+    out property <length> message-content-height: message-list.content-height;
+    out property <length> message-content-y: message-list.content-y;
+
+    init => {
+        composer.focus();
+    }
+
+    HorizontalLayout {
+        Rectangle {
+            width: 280px;
+            background: #14161a;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text {
+                    text: "Rooms";
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: #8b93a1;
+                }
+                room-list := ListView {
+                    vertical-stretch: 1;
+                    for room in root.rooms: Rectangle {
+                        height: 36px;
+                        width: parent.width;
+                        border-radius: 6px;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            alignment: center;
+                            Text {
+                                text: room.kind == "dm" ? room.name : room.name;
+                                color: #e7e9ee;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            if room.mentions > 0: Rectangle {
+                                background: #d97706;
+                                border-radius: 8px;
+                                height: 18px;
+                                min-width: 18px;
+                                Text {
+                                    text: "@" + room.mentions;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: #1a1d21;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if room.unread > 0: Rectangle {
+                                background: #c23b3b;
+                                border-radius: 9px;
+                                height: 18px;
+                                min-width: 18px;
+                                Text {
+                                    text: room.unread;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: white;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+                Button {
+                    text: "About";
+                    clicked => {
+                        root.about-open = !root.about-open;
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            Rectangle {
+                vertical-stretch: 1;
+                background: #22262c;
+                message-list := ListView {
+                    width: 100%;
+                    height: 100%;
+                    for line in root.lines: VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: line.show-header ? 10px : 1px;
+                        padding-bottom: 2px;
+                        spacing: 2px;
+                        if line.show-header: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text {
+                                text: line.sender;
+                                font-weight: 700;
+                                color: #f2f4f8;
+                            }
+                            Text {
+                                text: line.time;
+                                font-size: 12px;
+                                color: #8b93a1;
+                            }
+                        }
+                        TextInput {
+                            text: line.body;
+                            read-only: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-family: "Noto Sans JP";
+                            font-weight: 400;
+                            color: #e7e9ee;
+                            selection-background-color: #3d6a8a;
+                            selection-foreground-color: #ffffff;
+                            width: parent.width;
+                            height: max(self.preferred-height, 20px);
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 116px;
+                background: #1a1d21;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    Text {
+                        text: "Enter で送信 · Shift+Enter で改行 · 変換中の Enter は確定のみ";
+                        font-size: 12px;
+                        color: #8b93a1;
+                    }
+                    Rectangle {
+                        background: #2a2f36;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #3a4150;
+                        vertical-stretch: 1;
+                        composer := TextInput {
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-family: "Noto Sans JP";
+                            font-weight: 400;
+                            color: #f2f4f8;
+                            selection-background-color: #3d6a8a;
+                            selection-foreground-color: #ffffff;
+                            x: 8px;
+                            y: 6px;
+                            width: parent.width - 16px;
+                            height: parent.height - 12px;
+                            key-pressed(event) => {
+                                if event.text != Key.Return {
+                                    return reject;
+                                }
+                                // preedit-text is set while an IME composition is open.
+                                // Enter then only confirms; it must not also send.
+                                if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 1 {
+                                    return reject;
+                                }
+                                if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 2 {
+                                    root.submit(self.text);
+                                    self.text = "";
+                                }
+                                accept
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.about-open: Rectangle {
+        background: #000000aa;
+        TouchArea {
+            clicked => {
+                root.about-open = false;
+            }
+        }
+        Rectangle {
+            width: 440px;
+            height: 260px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #2a2f36;
+            border-radius: 10px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                alignment: start;
+                Text {
+                    text: "About zocket";
+                    font-size: 18px;
+                    font-weight: 700;
+                    color: #f2f4f8;
+                }
+                Text {
+                    text: "Internal desktop client. Slint's royalty-free license asks for this credit.";
+                    wrap: word-wrap;
+                    color: #c5cad3;
+                }
+                AboutSlint {}
+                Button {
+                    text: "Close";
+                    clicked => {
+                        root.about-open = false;
+                    }
+                }
+            }
+        }
+    }
+}
