@@ -44,6 +44,14 @@ pub struct State {
     pub user_roles: HashMap<String, Vec<String>>,
     pub flex: String,
     pub flex_query: String,
+    /// Members list filter. False is the 0.74.3 default: online users only.
+    pub flex_show_all: bool,
+    /// True once the open tab's publication or method has answered.
+    pub flex_loaded: bool,
+    pub flex_messages: Vec<ChatMessage>,
+    pub flex_members: Vec<Value>,
+    pub flex_member_total: i64,
+    pub flex_files: Vec<Value>,
     pub popover: String,
     pub filter: String,
     pub avatars: HashMap<String, Option<slint::Image>>,
@@ -87,6 +95,12 @@ impl State {
             user_roles: HashMap::new(),
             flex: String::new(),
             flex_query: String::new(),
+            flex_show_all: false,
+            flex_loaded: false,
+            flex_messages: Vec::new(),
+            flex_members: Vec::new(),
+            flex_member_total: 0,
+            flex_files: Vec::new(),
             popover: String::new(),
             filter: String::new(),
             avatars: HashMap::new(),
@@ -577,8 +591,13 @@ fn wire(ui: &App, state: &Shared) {
         let Some((kind, id)) = state.borrow_mut().confirm.take() else {
             return;
         };
-        if ok && kind == "delete" {
+        if !ok {
+            return;
+        }
+        if kind == "delete" {
             message_call(state, "delete", id);
+        } else if let Some(action) = kind.strip_prefix("room-") {
+            room_action(&ui, state, action);
         }
     });
     on!(ui, state, on_cancel_edit, |ui, state| {
@@ -591,8 +610,32 @@ fn wire(ui: &App, state: &Shared) {
         ui.set_flex_open(false);
     });
     on!(ui, state, on_flex_search_edited, |ui, state, text| {
-        state.borrow_mut().flex_query = text.to_string();
+        let id = {
+            let mut st = state.borrow_mut();
+            st.flex_query = text.to_string();
+            st.flex.clone()
+        };
+        // The members list filters the rows it already loaded.
+        if id == "members-list" {
+            view::flex(&ui, state);
+            return;
+        }
+        // Files and search hit the server again, the way the 0.74.3 tabs do.
+        if id == "uploaded-files-list" || id == "rocket-search" {
+            view::flex(&ui, state);
+            reload_flex(&ui, state);
+        }
+    });
+    on!(ui, state, on_flex_filter, |ui, state| {
+        {
+            let mut st = state.borrow_mut();
+            st.flex_show_all = !st.flex_show_all;
+        }
         view::flex(&ui, state);
+        reload_flex(&ui, state);
+    });
+    on!(ui, state, on_flex_action, |ui, state, id| {
+        flex_action(&ui, state, id.to_string());
     });
     on!(ui, state, on_jump_unread, |ui, state| {
         let _ = state;
@@ -753,6 +796,53 @@ fn load(server: &str, user: &str, pass: &str) -> Result<Loaded, String> {
         settings,
         presence,
     })
+}
+
+/// `users.getPresence` for members the list is showing and we have not
+/// looked up yet. The 0.74.3 list reads the same status from `activeUsers`.
+fn fetch_member_presence(state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let names: Vec<String> = {
+        let st = state.borrow();
+        st.flex_members
+            .iter()
+            .filter_map(|user| user.get("username").and_then(|v| v.as_str()))
+            .filter(|name| !st.presence.contains_key(*name))
+            .take(50)
+            .map(str::to_string)
+            .collect()
+    };
+    if names.is_empty() {
+        return;
+    }
+    background(
+        move || {
+            let mut found = Vec::new();
+            for name in names {
+                let path = format!("/api/v1/users.getPresence?username={}", url_encode(&name));
+                if let Ok(body) = session.get_json(&path) {
+                    if let Some(status) = body.get("presence").and_then(|v| v.as_str()) {
+                        found.push((name, status.to_string()));
+                    }
+                }
+            }
+            found
+        },
+        |ui, state, found| {
+            if found.is_empty() || state.borrow().flex != "members-list" {
+                return;
+            }
+            {
+                let mut st = state.borrow_mut();
+                for (name, status) in found {
+                    st.presence.insert(name, status);
+                }
+            }
+            view::flex(ui, state);
+        },
+    );
 }
 
 fn presence_for(session: &Rc0743Session, rooms: &[Room]) -> HashMap<String, String> {
@@ -1088,6 +1178,12 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
         } else {
             st.flex = id;
             st.flex_query.clear();
+            st.flex_show_all = false;
+            st.flex_loaded = false;
+            st.flex_messages.clear();
+            st.flex_members.clear();
+            st.flex_member_total = 0;
+            st.flex_files.clear();
         }
     }
     if state.borrow().flex.is_empty() {
@@ -1095,21 +1191,103 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
         return;
     }
     view::flex(ui, state);
+    reload_flex(ui, state);
+}
+
+fn reload_flex(_ui: &App, state: &Shared) {
     let Some(session) = session(state) else {
         return;
     };
     let Some(room) = state.borrow().room().cloned() else {
         return;
     };
-    let flex = state.borrow().flex.clone();
+    let st = state.borrow();
+    let flex = st.flex.clone();
+    let query = st.flex_query.clone();
+    let show_all = st.flex_show_all;
+    drop(st);
     background(
-        move || view::load_flex(&session, &room, &flex),
-        |ui, state, (flex, rows)| {
+        move || view::load_flex(&session, &room, &flex, &query, show_all),
+        |ui, state, (flex, payload)| {
             if state.borrow().flex == flex {
-                view::set_flex_rows(ui, state, rows);
+                state.borrow_mut().flex_loaded = true;
+                view::apply_flex(ui, state, &flex, payload);
+                if flex == "members-list" {
+                    fetch_member_presence(state);
+                }
             }
         },
     );
+}
+
+/// Confirmed room-info actions. `ChannelActions.js` calls `hideRoom`,
+/// `leaveRoom` and `eraseRoom`, then leaves the room.
+fn room_action(_ui: &App, state: &Shared, action: &str) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room_id) = state.borrow().room().map(|room| room.id.clone()) else {
+        return;
+    };
+    let method = match action {
+        "hide" => "hideRoom",
+        "leave" => "leaveRoom",
+        "delete" => "eraseRoom",
+        _ => return,
+    };
+    let method = method.to_string();
+    let rid = room_id.clone();
+    background(
+        move || {
+            session
+                .call(&method, json!([rid]))
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+        on_room_action,
+    );
+}
+
+fn on_room_action(ui: &App, state: &Shared, result: Result<(), String>) {
+    if let Err(err) = result {
+        notice(ui, err);
+        return;
+    }
+    let room_id = state.borrow().selected.clone();
+    state.borrow_mut().flex.clear();
+    ui.set_flex_open(false);
+    state.borrow_mut().selected.clear();
+    state.borrow_mut().messages.clear();
+    ui.set_room_open(false);
+    let _ = room_id;
+    reload(ui, state);
+}
+
+/// Room info buttons. Hide, leave and delete confirm first, as the 0.74.3
+/// flex tab does, then call `hideRoom`, `leaveRoom` or `eraseRoom`.
+fn flex_action(ui: &App, state: &Shared, id: String) {
+    match id.as_str() {
+        "invite" => {
+            open_flex(ui, state, "addUsers".into());
+        }
+        "edit" => notice(ui, i18n::t(&state.borrow().lang, "Edit")),
+        "hide" | "leave" | "delete" => {
+            let lang = state.borrow().lang.clone();
+            let (title, text, confirm) = match id.as_str() {
+                "hide" => ("Are_you_sure", "Are_you_sure", "Yes_hide_it"),
+                "leave" => ("Are_you_sure", "Are_you_sure", "Yes_leave_it"),
+                _ => ("Are_you_sure", "Delete_Room_Warning", "Yes_delete_it"),
+            };
+            state.borrow_mut().confirm = Some((format!("room-{id}"), String::new()));
+            ui.set_modal_title(i18n::t(&lang, title).into());
+            ui.set_modal_text(i18n::t(&lang, text).into());
+            ui.set_modal_confirm(i18n::t(&lang, confirm).into());
+            ui.set_modal_cancel(i18n::t(&lang, "Cancel").into());
+            ui.set_modal_danger(id != "hide");
+            ui.set_modal_open(true);
+        }
+        _ => {}
+    }
 }
 
 fn save_pref(state: &Shared, key: &str, value: Value) {
