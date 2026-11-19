@@ -287,6 +287,17 @@ def sample_png(width: int = 320, height: int = 200) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
 
 
+PROBES = ("zocket-check-", "zocket-live-", "zocket edit check", "zocket delete probe")
+
+
+def remove_probes(admin, room_id: str) -> None:
+    """Deletes messages the zocket checks post, so screenshots stay comparable."""
+    body = request("GET", f"/api/v1/channels.history?roomId={room_id}&count=200", auth=admin)
+    for message in body.get("messages") or []:
+        if (message.get("msg") or "").startswith(PROBES):
+            request("POST", "/api/v1/chat.delete", {"roomId": room_id, "msgId": message["_id"]}, admin)
+
+
 def office(admin) -> None:
     for key, value in SETTINGS.items():
         request("POST", f"/api/v1/settings/{key}", {"value": value}, admin)
@@ -333,6 +344,9 @@ def office(admin) -> None:
     if archive.get("_id"):
         post_once(admin, "channels", archive["_id"], "2025 年度のプロジェクトは終了しました。")
         request("POST", "/api/v1/channels.archive", {"roomId": archive["_id"]}, admin)
+
+    for room in (zocket, {"_id": "GENERAL"}):
+        remove_probes(admin, room["_id"])
 
     team = ensure_room(admin, "p", "開発チーム", ["yamada", "sato", "suzuki"])
 

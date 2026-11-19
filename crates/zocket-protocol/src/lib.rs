@@ -7,7 +7,7 @@ mod ddp;
 mod group;
 
 pub use client::Rc0743Session;
-pub use ddp::{parse_frame, ts_string, LiveEvent};
+pub use ddp::{message_from_value, parse_frame, ts_string, LiveEvent};
 pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
 
 use std::fmt;

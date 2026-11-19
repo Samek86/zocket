@@ -85,7 +85,7 @@ component PopRow inherits Rectangle {
         x: root.item.kind == "status" ? 4px : 0px;
         y: (root.height - self.height) / 2;
         name: root.item.kind == "status" ? "circle" : root.item.icon;
-        tint: root.item.kind == "status" ? root.item.tint : Theme.dark;
+        tint: root.item.tint;
         width: root.item.kind == "status" ? 13px : 20px;
         height: root.item.kind == "status" ? 10px : 18px;
     }
@@ -98,7 +98,7 @@ component PopRow inherits Rectangle {
         text: root.item.label;
         font-size: root.item.kind == "title" ? 12px : 14px;
         font-weight: root.item.kind == "title" ? 600 : (root.item.bold ? 900 : 400);
-        color: Theme.dark;
+        color: root.item.kind == "item" ? root.item.tint : Theme.dark;
         vertical-alignment: center;
     }
     if root.clickable: TouchArea {
@@ -123,7 +123,7 @@ export component Popover inherits Rectangle {
     }
     card := Rectangle {
         x: root.align-right ? root.anchor-x - self.width : root.anchor-x;
-        y: root.anchor-y;
+        y: min(root.anchor-y, root.height - self.height - 10px);
         width: max(130px, column.min-width) + 32px;
         height: column.preferred-height + 32px;
         background: #ffffff;
@@ -322,5 +322,76 @@ export component RcSelect inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open(); }
+    }
+}
+
+// `.rc-modal` (modal.css): 440px card, title row with close, icon, text,
+// and a gray footer with cancel and confirm.
+export component Modal inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> icon: "modal-warning";
+    in property <string> confirm;
+    in property <string> cancel;
+    in property <bool> danger;
+    callback result(bool);
+    background: #0000007f;
+    TouchArea { clicked => { root.result(false); } }
+    Rectangle {
+        x: (root.width - 440px) / 2;
+        y: (root.height - self.height) / 2;
+        width: 440px;
+        height: body.preferred-height;
+        background: #ffffff;
+        border-radius: 2px;
+        TouchArea {}
+        body := VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                height: 52px;
+                Text { text: root.title; font-size: 14px; font-weight: 700; color: Theme.dark; vertical-alignment: center; horizontal-stretch: 1; }
+                TouchArea {
+                    width: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.result(false); }
+                    Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                padding-top: 16px;
+                Icon { width: 96px; height: 96px; name: root.icon; tint: Theme.alert; }
+            }
+            Text {
+                text: root.text;
+                font-size: 14px;
+                color: Theme.dark;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                min-height: 60px;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                height: 60px;
+                background: Theme.gray-lightest;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+                    alignment: space-between;
+                    TouchArea {
+                        width: cancel.preferred-width + 24px;
+                        mouse-cursor: pointer;
+                        clicked => { root.result(false); }
+                        cancel := Text { text: root.cancel; font-size: 14px; color: Theme.dark; vertical-alignment: center; horizontal-alignment: center; }
+                    }
+                    RcButton {
+                        width: max(64px, self.min-width);
+                        text: root.confirm;
+                        kind: root.danger ? "danger" : "primary";
+                        clicked => { root.result(true); }
+                    }
+                }
+            }
+        }
     }
 }
