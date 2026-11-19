@@ -44,7 +44,12 @@ pub fn servers(ui: &App, state: &Shared) {
     let unread: i32 = st
         .rooms
         .iter()
-        .map(|room| room.sub.get("userMentions").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
+        .map(|room| {
+            room.sub
+                .get("userMentions")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0) as i32
+        })
         .sum();
     ui.set_servers(model(vec![ServerEntry {
         title: host.clone().into(),

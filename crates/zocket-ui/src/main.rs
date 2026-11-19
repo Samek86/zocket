@@ -256,7 +256,18 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         },
     );
-    ui.run()
+    let result = ui.run();
+    timer.stop();
+    // Images and the session must go while the window still exists; on Windows a
+    // thread-local holding them aborts the process when it is torn down at exit.
+    CONTEXT.with(|context| context.borrow_mut().take());
+    if let Some(session) = state.borrow_mut().session.take() {
+        session.shutdown();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    state.borrow_mut().avatars.clear();
+    state.borrow_mut().images.clear();
+    result
 }
 
 /// The family the official desktop app resolves for Japanese text on this OS:
