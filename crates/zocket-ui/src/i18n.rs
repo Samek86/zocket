@@ -49,10 +49,13 @@ pub fn tf(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
     text
 }
 
-
 pub fn os_language() -> &'static str {
     if let Ok(value) = std::env::var("ZOCKET_LANG") {
-        return if value.to_lowercase().starts_with("ja") { "ja" } else { "en" };
+        return if value.to_lowercase().starts_with("ja") {
+            "ja"
+        } else {
+            "en"
+        };
     }
     let lang = std::env::var("LC_ALL")
         .or_else(|_| std::env::var("LANG"))
@@ -93,9 +96,19 @@ pub fn time(lang: &str, ts: &str) -> String {
     };
     let (pm, hour) = time.hour12();
     if lang == "ja" {
-        format!("{}{}時{}分", if pm { "午後" } else { "午前" }, hour, time.minute())
+        format!(
+            "{}{}時{}分",
+            if pm { "午後" } else { "午前" },
+            hour,
+            time.minute()
+        )
     } else {
-        format!("{}:{:02} {}", hour, time.minute(), if pm { "PM" } else { "AM" })
+        format!(
+            "{}:{:02} {}",
+            hour,
+            time.minute(),
+            if pm { "PM" } else { "AM" }
+        )
     }
 }
 
@@ -108,10 +121,25 @@ pub fn day(lang: &str, ts: &str) -> String {
         format!("{}年{}月{}日", time.year(), time.month(), time.day())
     } else {
         const MONTHS: [&str; 12] = [
-            "January", "February", "March", "April", "May", "June", "July", "August",
-            "September", "October", "November", "December",
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
         ];
-        format!("{} {}, {}", MONTHS[time.month0() as usize], time.day(), time.year())
+        format!(
+            "{} {}, {}",
+            MONTHS[time.month0() as usize],
+            time.day(),
+            time.year()
+        )
     }
 }
 
@@ -123,8 +151,14 @@ pub fn notice(id: &str, lang: &str) -> String {
         "devtools" => "This native client has no web developer tools".into(),
         "certificates" if ja => "保存した証明書はありません".into(),
         "certificates" => "No saved certificates".into(),
-        "about" if ja => format!("zocket {} — Rocket.Chat 0.74.3 用ネイティブクライアント (Slint)", env!("CARGO_PKG_VERSION")),
-        "about" => format!("zocket {} — native client for Rocket.Chat 0.74.3 (Slint)", env!("CARGO_PKG_VERSION")),
+        "about" if ja => format!(
+            "zocket {} — Rocket.Chat 0.74.3 用ネイティブクライアント (Slint)",
+            env!("CARGO_PKG_VERSION")
+        ),
+        "about" => format!(
+            "zocket {} — native client for Rocket.Chat 0.74.3 (Slint)",
+            env!("CARGO_PKG_VERSION")
+        ),
         other => t(lang, other),
     }
 }
@@ -147,11 +181,19 @@ mod tests {
     #[test]
     fn placeholders_follow_tapi18n() {
         assert_eq!(
-            tf("ja", "User_added_by", &[("user_by", "admin"), ("user_added", "sato")]),
+            tf(
+                "ja",
+                "User_added_by",
+                &[("user_by", "admin"), ("user_added", "sato")]
+            ),
             "<em>admin</em> がユーザー <em>sato</em> を追加しました。"
         );
         assert_eq!(
-            tf("ja", "S_new_messages_since_s", &[("count", "3"), ("since", "午前6時10分")]),
+            tf(
+                "ja",
+                "S_new_messages_since_s",
+                &[("count", "3"), ("since", "午前6時10分")]
+            ),
             "3 件の新しいメッセージが 午前6時10分 以降に投稿されています"
         );
     }

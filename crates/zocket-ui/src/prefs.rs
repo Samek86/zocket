@@ -46,39 +46,149 @@ const FORM: &[(&str, &str, Kind, &str)] = &[
     ("", "Localization", Kind::Section, ""),
     ("language", "Language", Kind::Select(&[]), ""),
     ("", "Global", Kind::Section, ""),
-    ("dontAskAgainList", "Dont_ask_me_again_list", Kind::DontAsk, ""),
+    (
+        "dontAskAgainList",
+        "Dont_ask_me_again_list",
+        Kind::DontAsk,
+        "",
+    ),
     ("", "User_Presence", Kind::Section, ""),
-    ("enableAutoAway", "Enable_Auto_Away", Kind::Radio(TRUE_FALSE), ""),
-    ("idleTimeLimit", "Idle_Time_Limit", Kind::Number, "Idle_Time_Limit_Description"),
+    (
+        "enableAutoAway",
+        "Enable_Auto_Away",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
+    (
+        "idleTimeLimit",
+        "Idle_Time_Limit",
+        Kind::Number,
+        "Idle_Time_Limit_Description",
+    ),
     ("", "Notifications", Kind::Section, ""),
-    ("desktopNotificationsTest", "Desktop_Notifications", Kind::Button("Test_Desktop_Notifications"), "Desktop_Notifications_Enabled"),
-    ("desktopNotificationDuration", "Notification_Duration", Kind::Number, ""),
-    ("desktopNotifications", "Notification_Desktop_Default_For", Kind::Select(NOTIFY), ""),
-    ("mobileNotifications", "Notification_Mobile_Default_For", Kind::Select(NOTIFY), ""),
-    ("emailNotificationMode", "Email_Notification_Mode", Kind::Select(EMAIL), "You_need_to_verifiy_your_email_address_to_get_notications"),
+    (
+        "desktopNotificationsTest",
+        "Desktop_Notifications",
+        Kind::Button("Test_Desktop_Notifications"),
+        "Desktop_Notifications_Enabled",
+    ),
+    (
+        "desktopNotificationDuration",
+        "Notification_Duration",
+        Kind::Number,
+        "",
+    ),
+    (
+        "desktopNotifications",
+        "Notification_Desktop_Default_For",
+        Kind::Select(NOTIFY),
+        "",
+    ),
+    (
+        "mobileNotifications",
+        "Notification_Mobile_Default_For",
+        Kind::Select(NOTIFY),
+        "",
+    ),
+    (
+        "emailNotificationMode",
+        "Email_Notification_Mode",
+        Kind::Select(EMAIL),
+        "You_need_to_verifiy_your_email_address_to_get_notications",
+    ),
     ("", "Messages", Kind::Section, ""),
-    ("unreadAlert", "Unread_Tray_Icon_Alert", Kind::Radio(ON_OFF), ""),
+    (
+        "unreadAlert",
+        "Unread_Tray_Icon_Alert",
+        Kind::Radio(ON_OFF),
+        "",
+    ),
     ("clockMode", "Message_TimeFormat", Kind::Select(CLOCK), ""),
     ("useEmojis", "Use_Emojis", Kind::Radio(TRUE_FALSE), ""),
-    ("convertAsciiEmoji", "Convert_Ascii_Emojis", Kind::Radio(TRUE_FALSE), ""),
-    ("autoImageLoad", "Auto_Load_Images", Kind::Radio(TRUE_FALSE), ""),
-    ("saveMobileBandwidth", "Save_Mobile_Bandwidth", Kind::Radio(TRUE_FALSE), ""),
-    ("collapseMediaByDefault", "Collapse_Embedded_Media_By_Default", Kind::Radio(TRUE_FALSE), ""),
-    ("hideUsernames", "Hide_usernames", Kind::Radio(TRUE_FALSE), ""),
+    (
+        "convertAsciiEmoji",
+        "Convert_Ascii_Emojis",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
+    (
+        "autoImageLoad",
+        "Auto_Load_Images",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
+    (
+        "saveMobileBandwidth",
+        "Save_Mobile_Bandwidth",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
+    (
+        "collapseMediaByDefault",
+        "Collapse_Embedded_Media_By_Default",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
+    (
+        "hideUsernames",
+        "Hide_usernames",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
     ("hideRoles", "Hide_roles", Kind::Radio(TRUE_FALSE), ""),
     ("hideFlexTab", "Hide_flextab", Kind::Radio(TRUE_FALSE), ""),
     ("hideAvatars", "Hide_Avatars", Kind::Radio(TRUE_FALSE), ""),
-    ("messageViewMode", "View_mode", Kind::Select(VIEW), "Message_view_mode_info"),
-    ("sendOnEnter", "Enter_Behaviour", Kind::Select(ENTER), "Enter_Behaviour_Description"),
+    (
+        "messageViewMode",
+        "View_mode",
+        Kind::Select(VIEW),
+        "Message_view_mode_info",
+    ),
+    (
+        "sendOnEnter",
+        "Enter_Behaviour",
+        Kind::Select(ENTER),
+        "Enter_Behaviour_Description",
+    ),
     ("", "Sidebar", Kind::Section, ""),
-    ("roomCounterSidebar", "Show_room_counter_on_sidebar", Kind::Radio(TRUE_FALSE), ""),
+    (
+        "roomCounterSidebar",
+        "Show_room_counter_on_sidebar",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
     ("", "Highlights", Kind::Section, ""),
-    ("highlights", "Highlights_List", Kind::Textarea, "Highlights_How_To"),
+    (
+        "highlights",
+        "Highlights_List",
+        Kind::Textarea,
+        "Highlights_How_To",
+    ),
     ("", "Sound", Kind::Section, ""),
-    ("newRoomNotification", "New_Room_Notification", Kind::Select(ROOM_SOUND), ""),
-    ("newMessageNotification", "New_Message_Notification", Kind::Select(MESSAGE_SOUND), ""),
-    ("muteFocusedConversations", "Mute_Focused_Conversations", Kind::Radio(TRUE_FALSE), ""),
-    ("notificationsSoundVolume", "Notifications_Sound_Volume", Kind::Number, ""),
+    (
+        "newRoomNotification",
+        "New_Room_Notification",
+        Kind::Select(ROOM_SOUND),
+        "",
+    ),
+    (
+        "newMessageNotification",
+        "New_Message_Notification",
+        Kind::Select(MESSAGE_SOUND),
+        "",
+    ),
+    (
+        "muteFocusedConversations",
+        "Mute_Focused_Conversations",
+        Kind::Radio(TRUE_FALSE),
+        "",
+    ),
+    (
+        "notificationsSoundVolume",
+        "Notifications_Sound_Volume",
+        Kind::Number,
+        "",
+    ),
     ("", "My Data", Kind::Section, ""),
     ("downloadMyData", "", Kind::Button("Download_My_Data"), ""),
     ("exportMyData", "", Kind::Button("Export_My_Data"), ""),
@@ -103,7 +213,12 @@ fn label_for(lang: &str, options: &[(&str, &str)], current: &str) -> String {
         .iter()
         .find(|(value, _)| *value == current)
         .map(|(_, key)| t(lang, key))
-        .unwrap_or_else(|| options.first().map(|(_, key)| t(lang, key)).unwrap_or_default())
+        .unwrap_or_else(|| {
+            options
+                .first()
+                .map(|(_, key)| t(lang, key))
+                .unwrap_or_default()
+        })
 }
 
 pub fn options(key: &str, lang: &str) -> Vec<(String, String)> {
@@ -133,10 +248,18 @@ pub fn rows(prefs: &Map<String, Value>, lang: &str) -> Vec<PrefRow> {
         let mut row = PrefRow {
             kind: "".into(),
             key: (*key).into(),
-            label: if label.is_empty() { "".into() } else { t(lang, label).into() },
+            label: if label.is_empty() {
+                "".into()
+            } else {
+                t(lang, label).into()
+            },
             value: current.clone().into(),
             placeholder: "".into(),
-            description: if description.is_empty() { "".into() } else { t(lang, description).into() },
+            description: if description.is_empty() {
+                "".into()
+            } else {
+                t(lang, description).into()
+            },
             options: Default::default(),
         };
         match kind {
@@ -186,8 +309,15 @@ pub fn rows(prefs: &Map<String, Value>, lang: &str) -> Vec<PrefRow> {
 /// The value `saveUserPreferences` expects for a key edited as text.
 pub fn typed(key: &str, raw: &str) -> Value {
     match key {
-        "idleTimeLimit" | "desktopNotificationDuration" | "notificationsSoundVolume" | "clockMode"
-        | "messageViewMode" => raw.trim().parse::<i64>().map(Value::from).unwrap_or(Value::Null),
+        "idleTimeLimit"
+        | "desktopNotificationDuration"
+        | "notificationsSoundVolume"
+        | "clockMode"
+        | "messageViewMode" => raw
+            .trim()
+            .parse::<i64>()
+            .map(Value::from)
+            .unwrap_or(Value::Null),
         "highlights" => Value::Array(
             raw.split(['\n', ','])
                 .map(str::trim)

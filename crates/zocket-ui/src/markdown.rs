@@ -14,8 +14,25 @@ fn escape(text: &str) -> String {
     for c in text.chars() {
         if matches!(
             c,
-            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '.' | '!'
-                | '<' | '>' | '|' | '~' | '&'
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '-'
+                | '.'
+                | '!'
+                | '<'
+                | '>'
+                | '|'
+                | '~'
+                | '&'
         ) {
             out.push('\\');
         }
@@ -108,7 +125,11 @@ fn inline(line: &str, mentions: &Mentions) -> String {
                     .get(i + 2 + end)
                     .map(|n| !n.is_alphanumeric())
                     .unwrap_or(true);
-                if !inner.trim().is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') && after_ok {
+                if !inner.trim().is_empty()
+                    && !inner.starts_with(' ')
+                    && !inner.ends_with(' ')
+                    && after_ok
+                {
                     flush(&mut plain, &mut out);
                     let marker = match c {
                         '*' => "**",
@@ -171,7 +192,10 @@ fn inline(line: &str, mentions: &Mentions) -> String {
                 } else {
                     MENTION
                 };
-                out.push_str(&format!("<font color=\"{color}\">**{}**</font>", escape(&shown)));
+                out.push_str(&format!(
+                    "<font color=\"{color}\">**{}**</font>",
+                    escape(&shown)
+                ));
                 i += 1 + name.chars().count();
                 continue;
             }
@@ -179,7 +203,11 @@ fn inline(line: &str, mentions: &Mentions) -> String {
         if c == ':' {
             if let Some(end) = chars[i + 1..].iter().position(|x| *x == ':') {
                 let name: String = chars[i + 1..i + 1 + end].iter().collect();
-                if !name.is_empty() && name.chars().all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '+')) {
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '+'))
+                {
                     if let Some(glyph) = emoji(&name) {
                         plain.push_str(glyph);
                         i += end + 2;
@@ -270,6 +298,9 @@ mod tests {
 
     #[test]
     fn system_templates() {
-        assert_eq!(system("<em>admin</em> がユーザー"), "***admin** がユーザー*");
+        assert_eq!(
+            system("<em>admin</em> がユーザー"),
+            "***admin** がユーザー*"
+        );
     }
 }

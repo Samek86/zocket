@@ -355,7 +355,11 @@ fn wire(ui: &App, state: &Shared) {
         }
     });
     on!(ui, state, on_switch_language, |ui, state| {
-        let next = if state.borrow().lang == "ja" { "en" } else { "ja" };
+        let next = if state.borrow().lang == "ja" {
+            "en"
+        } else {
+            "ja"
+        };
         state.borrow_mut().lang = next.into();
         ui.global::<T>().set_lang(next.into());
     });
@@ -403,7 +407,12 @@ fn wire(ui: &App, state: &Shared) {
         if let Some(session) = session(state) {
             session.toggle_favorite(&id, next);
         }
-        if let Some(room) = state.borrow_mut().rooms.iter_mut().find(|room| room.id == id) {
+        if let Some(room) = state
+            .borrow_mut()
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == id)
+        {
             room.favorite = next;
         }
         view::sidebar(&ui, state);
@@ -425,14 +434,28 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_emoji, |ui, state| {
         let height = ui.window().size().height as f32 / ui.window().scale_factor();
-        view::open_popover(&ui, state, "emoji", 304.0, (height - 98.0 - 300.0).max(0.0), false);
+        view::open_popover(
+            &ui,
+            state,
+            "emoji",
+            304.0,
+            (height - 98.0 - 300.0).max(0.0),
+            false,
+        );
     });
     on!(ui, state, on_audio, |ui, state| {
         notice(&ui, i18n::t(&state.borrow().lang, "Audio_message"));
     });
     on!(ui, state, on_composer_actions, |ui, state, x, y| {
         let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
-        view::open_popover(&ui, state, "composer", x - strip, (y - 160.0).max(0.0), true);
+        view::open_popover(
+            &ui,
+            state,
+            "composer",
+            x - strip,
+            (y - 160.0).max(0.0),
+            true,
+        );
     });
     on!(ui, state, on_format, |ui, state, id| {
         let _ = state;
@@ -456,7 +479,11 @@ fn wire(ui: &App, state: &Shared) {
             .iter()
             .filter(|m| m.id != "__start")
             .map(|m| {
-                let sender = if m.sequential { String::new() } else { m.name.to_string() };
+                let sender = if m.sequential {
+                    String::new()
+                } else {
+                    m.name.to_string()
+                };
                 (sender, m.time.to_string(), m.plain.to_string())
             })
             .collect();
@@ -716,7 +743,8 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
         st.presence = loaded.presence;
         st.loaded = true;
     }
-    ui.global::<T>().set_lang(state.borrow().lang.clone().into());
+    ui.global::<T>()
+        .set_lang(state.borrow().lang.clone().into());
     ui.set_ask_server(false);
     ui.set_screen("main".into());
     ui.set_password_field("".into());
@@ -762,9 +790,7 @@ fn register(ui: &App, state: &Shared) {
         |ui, state, result| match result {
             Ok(_) => {
                 ui.set_login_mode("login".into());
-                ui.set_login_notice(
-                    i18n::t(&state.borrow().lang, "Registration_Succeeded").into(),
-                );
+                ui.set_login_notice(i18n::t(&state.borrow().lang, "Registration_Succeeded").into());
             }
             Err(err) => ui.set_login_error(err.into()),
         },
@@ -881,8 +907,12 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     } else {
         view::flex(ui, state);
     }
-    let Some(session) = session(state) else { return };
-    let Some(room) = state.borrow().room().cloned() else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room) = state.borrow().room().cloned() else {
+        return;
+    };
     session.watch(&id);
     let known: HashSet<String> = state.borrow().user_roles.keys().cloned().collect();
     background(
@@ -918,7 +948,9 @@ fn send_message(ui: &App, state: &Shared, text: String) {
     if text.trim().is_empty() {
         return;
     }
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     let room_id = state.borrow().selected.clone();
     background(
         move || session.send(&room_id, &text).map_err(|e| e.to_string()),
@@ -958,11 +990,15 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
         return;
     }
     view::flex(ui, state);
-    let Some(session) = session(state) else { return };
-    let Some(room) = state.borrow().room().cloned() else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room) = state.borrow().room().cloned() else {
+        return;
+    };
     let flex = state.borrow().flex.clone();
     background(
-        move || view::load_flex(&*session, &room, &flex),
+        move || view::load_flex(&session, &room, &flex),
         |ui, state, (flex, rows)| {
             if state.borrow().flex == flex {
                 view::set_flex_rows(ui, state, rows);
@@ -972,7 +1008,10 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
 }
 
 fn save_pref(state: &Shared, key: &str, value: Value) {
-    state.borrow_mut().prefs.insert(key.to_string(), value.clone());
+    state
+        .borrow_mut()
+        .prefs
+        .insert(key.to_string(), value.clone());
     if let Some(session) = session(state) {
         let uid = session.auth().user_id.clone();
         let key = key.to_string();
@@ -1039,11 +1078,19 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_flex_open(false);
         }
         "view-extended" | "view-medium" | "view-condensed" => {
-            save_pref(state, "sidebarViewMode", json!(id.trim_start_matches("view-")));
+            save_pref(
+                state,
+                "sidebarViewMode",
+                json!(id.trim_start_matches("view-")),
+            );
         }
         "hide-avatars" => toggle("sidebarHideAvatar", false),
         "sort-alphabetical" | "sort-activity" => {
-            save_pref(state, "sidebarSortby", json!(id.trim_start_matches("sort-")));
+            save_pref(
+                state,
+                "sidebarSortby",
+                json!(id.trim_start_matches("sort-")),
+            );
         }
         "group-type" => toggle("sidebarGroupByType", true),
         "group-favorites" => toggle("sidebarShowFavorites", true),
@@ -1058,7 +1105,9 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
 }
 
 fn upload_file(state: &Shared) {
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     let room_id = state.borrow().selected.clone();
     background(
         move || {
@@ -1094,7 +1143,9 @@ fn mime_for(name: &str) -> &'static str {
 
 fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     let _ = ui;
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     let link = state
         .borrow()
         .messages
@@ -1110,7 +1161,11 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     background(
         move || {
             let (_, bytes) = session.get_bytes(&link).map_err(|e| e.to_string())?;
-            let name = link.rsplit('/').next().unwrap_or("download").replace("%20", " ");
+            let name = link
+                .rsplit('/')
+                .next()
+                .unwrap_or("download")
+                .replace("%20", " ");
             let path = std::env::temp_dir().join(name);
             std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
             opener::open(&path).map_err(|e| e.to_string())
@@ -1140,9 +1195,15 @@ fn open_account(ui: &App, state: &Shared, page: String) {
             ui.set_two_factor(enabled);
         }
         "tokens" => {
-            let Some(session) = session(state) else { return };
+            let Some(session) = session(state) else {
+                return;
+            };
             background(
-                move || session.get_json("/api/v1/users.getPersonalAccessTokens").ok(),
+                move || {
+                    session
+                        .get_json("/api/v1/users.getPersonalAccessTokens")
+                        .ok()
+                },
                 |ui, state, body| {
                     state.borrow_mut().tokens = body
                         .and_then(|b| b.get("tokens").and_then(|v| v.as_array()).cloned())
@@ -1156,7 +1217,9 @@ fn open_account(ui: &App, state: &Shared, page: String) {
 }
 
 fn save_preferences(ui: &App, state: &Shared) {
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     let edits = std::mem::take(&mut state.borrow_mut().pref_edits);
     if edits.is_empty() {
         return;
@@ -1193,7 +1256,9 @@ fn save_preferences(ui: &App, state: &Shared) {
 }
 
 fn save_profile(ui: &App, state: &Shared) {
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     let me = state.borrow().me.clone();
     let field = |pointer: &str| {
         me.pointer(pointer)
@@ -1237,7 +1302,10 @@ fn save_profile(ui: &App, state: &Shared) {
                 ui.set_profile_password("".into());
                 view::profile(ui, state);
                 view::me(ui, state);
-                notice(ui, i18n::t(&state.borrow().lang, "Profile_saved_successfully"));
+                notice(
+                    ui,
+                    i18n::t(&state.borrow().lang, "Profile_saved_successfully"),
+                );
             }
             Err(err) => notice(ui, err),
         },
@@ -1245,7 +1313,9 @@ fn save_profile(ui: &App, state: &Shared) {
 }
 
 fn profile_action(ui: &App, state: &Shared, action: String) {
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     let url = ui.get_profile_avatar_url().to_string();
     background(
         move || {
@@ -1342,7 +1412,9 @@ fn base64(bytes: &[u8]) -> String {
 
 fn token_action(ui: &App, state: &Shared, action: String, name: String) {
     let _ = ui;
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     background(
         move || {
             let path = match action.as_str() {
@@ -1355,7 +1427,9 @@ fn token_action(ui: &App, state: &Shared, action: String, name: String) {
                 .as_ref()
                 .ok()
                 .and_then(|b| b.get("token").and_then(|v| v.as_str()).map(str::to_string));
-            let list = session.get_json("/api/v1/users.getPersonalAccessTokens").ok();
+            let list = session
+                .get_json("/api/v1/users.getPersonalAccessTokens")
+                .ok();
             (result.map(|_| ()).map_err(|e| e.to_string()), token, list)
         },
         |ui, state, (result, token, list)| {
@@ -1380,7 +1454,9 @@ fn token_action(ui: &App, state: &Shared, action: String, name: String) {
 
 fn reload(ui: &App, state: &Shared) {
     let _ = ui;
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     background(
         move || session.rooms().ok(),
         |ui, state, rooms| {
@@ -1397,7 +1473,9 @@ fn reload(ui: &App, state: &Shared) {
 }
 
 fn poll(ui: &App, state: &Shared) {
-    let Some(session) = session(state) else { return };
+    let Some(session) = session(state) else {
+        return;
+    };
     let events = session.poll();
     if events.is_empty() {
         return;
@@ -1583,9 +1661,7 @@ mod screens {
             "sidebar-user-menu" => ui.invoke_avatar_clicked(),
             "sidebar-view-mode" => view::open_popover(ui, state, "view", tool_x(2.0), 56.0, false),
             "sidebar-sort" => view::open_popover(ui, state, "sort", tool_x(3.0), 56.0, false),
-            "sidebar-options" => {
-                view::open_popover(ui, state, "options", tool_x(5.0), 56.0, false)
-            }
+            "sidebar-options" => view::open_popover(ui, state, "options", tool_x(5.0), 56.0, false),
             "sidebar-search" => ui.set_searching(true),
             "header-kebab-channel" | "header-kebab-direct" => {
                 view::open_popover(ui, state, "more", content - 31.0, 53.0, true)
@@ -1614,8 +1690,11 @@ mod screens {
         buffer: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
     ) -> Result<(), String> {
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-        let mut encoder =
-            png::Encoder::new(std::io::BufWriter::new(file), buffer.width(), buffer.height());
+        let mut encoder = png::Encoder::new(
+            std::io::BufWriter::new(file),
+            buffer.width(),
+            buffer.height(),
+        );
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
@@ -1675,7 +1754,10 @@ fn arm_check(ui: &App, state: &Shared) {
             }
             if current == 72 {
                 if ui.get_header().name != "design" {
-                    fail(format!("did not switch to design ({})", ui.get_header().name));
+                    fail(format!(
+                        "did not switch to design ({})",
+                        ui.get_header().name
+                    ));
                 }
                 if ui.get_last_body().contains("zocket-check-") {
                     fail("design shows the general probe".into());
