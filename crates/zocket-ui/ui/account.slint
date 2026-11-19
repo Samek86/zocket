@@ -1,0 +1,590 @@
+// My Account in the 0.74.3 web client: the `accountFlex` nav that covers the
+// sidebar (sidebar-flex.css, flex-nav.css) and the Preferences, Profile,
+// Security and Personal Access Tokens pages (rocketchat-ui-account at 0.74.3).
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { Icon, Avatar, AvatarData, RcButton, RcInput, RcSwitch, RcRadio, RcSelect } from "widgets.slint";
+
+export component AccountNav inherits Rectangle {
+    in property <string> page;
+    callback go(string);
+    callback close();
+    width: Theme.sidebar-width;
+    background: Theme.gray-lightest;
+    Text {
+        x: 24px;
+        y: 24px;
+        width: 210px;
+        height: 21px;
+        text: T.tr("My_Account");
+        font-size: 16px;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        x: 234px;
+        y: 24px;
+        width: 23px;
+        height: 21px;
+        mouse-cursor: pointer;
+        clicked => { root.close(); }
+        Icon {
+            y: 1px;
+            width: 23px;
+            height: 18px;
+            name: "cross";
+            tint: Theme.text;
+        }
+    }
+    for item[index] in [
+        { id: "preferences", icon: "customize", key: "Preferences" },
+        { id: "profile", icon: "user", key: "Profile" },
+        { id: "security", icon: "lock", key: "Security" },
+        { id: "tokens", icon: "key", key: "Personal_Access_Tokens" },
+    ]: Rectangle {
+        y: 69px + 34px * index;
+        height: 34px;
+        background: root.page == item.id ? Theme.gray-light : (touch.has-hover ? #e8e9eb : transparent);
+        Icon {
+            x: 24px;
+            y: 9px;
+            width: 20px;
+            height: 16px;
+            name: item.icon;
+            tint: Theme.dark;
+        }
+        Text {
+            x: 48px;
+            height: 100%;
+            text: T.tr(item.key);
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.go(item.id); }
+        }
+    }
+}
+
+// `.preferences-page .rc-header`: 22px title, primary button on the right.
+component PageHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> button;
+    in property <bool> button-enabled: true;
+    callback pressed();
+    height: 78px;
+    Text {
+        x: 40px;
+        y: 32px;
+        height: 22px;
+        text: root.title;
+        font-size: 22px;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    if root.button != "": RcButton {
+        x: root.width - 32px - self.width;
+        y: 23px;
+        width: max(118px, self.min-width);
+        text: root.button;
+        enabled: root.button-enabled;
+        clicked => { root.pressed(); }
+    }
+}
+
+export struct PrefOption {
+    value: string,
+    label: string,
+}
+
+export struct PrefRow {
+    // "section", "select", "radio", "number", "textarea", "button", "dont-ask"
+    kind: string,
+    key: string,
+    label: string,
+    value: string,
+    placeholder: string,
+    description: string,
+    options: [PrefOption],
+}
+
+component PrefLine inherits Rectangle {
+    in property <PrefRow> data;
+    in property <length> control-x: 241px;
+    callback changed(string, string);
+    callback open-select(string, length, length);
+    callback pressed(string);
+    property <length> control-w: 482px;
+    height: root.data.kind == "section" ? (root.data.label == "" ? 22px : 72px) : body.preferred-height + 20px;
+    if root.data.kind == "section" && root.data.label != "": Rectangle {
+        y: 0;
+        height: 2px;
+        background: Theme.gray-light;
+        visible: root.data.key != "first";
+    }
+    if root.data.kind == "section" && root.data.label != "": Text {
+        x: 10px;
+        y: root.data.key == "first" ? 20px : 42px;
+        height: 20px;
+        text: root.data.label;
+        font-size: 20px;
+        font-weight: 500;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    if root.data.kind != "section": Text {
+        x: 0;
+        y: 10px;
+        width: root.control-x - 20px;
+        text: root.data.label;
+        font-size: 14px;
+        font-weight: 500;
+        color: Theme.text;
+        horizontal-alignment: right;
+        wrap: word-wrap;
+    }
+    body := VerticalLayout {
+        visible: root.data.kind != "section";
+        x: root.control-x;
+        width: root.width - root.control-x;
+        spacing: 4px;
+        alignment: start;
+        if root.data.kind == "select": RcSelect {
+            width: root.control-w;
+            label: root.data.placeholder;
+            open => { root.open-select(root.data.key, root.control-x, root.y + 40px); }
+        }
+        if root.data.kind == "dont-ask": HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            Rectangle {
+                width: root.control-w;
+                height: 40px;
+                border-width: 2px;
+                border-color: Theme.gray-light;
+                border-radius: 2px;
+            }
+            RcButton {
+                width: 72px;
+                kind: "danger";
+                text: T.tr("Remove");
+                clicked => { root.pressed(root.data.key); }
+            }
+        }
+        if root.data.kind == "radio": HorizontalLayout {
+            height: 40px;
+            spacing: 30px;
+            alignment: start;
+            padding-left: 4px;
+            for option in root.data.options: RcRadio {
+                y: 10px;
+                label: option.label;
+                selected: root.data.value == option.value;
+                clicked => { root.changed(root.data.key, option.value); }
+            }
+        }
+        if root.data.kind == "number": RcInput {
+            width: root.control-w;
+            text: root.data.value;
+            placeholder: root.data.placeholder;
+            edited(text) => { root.changed(root.data.key, text); }
+        }
+        if root.data.kind == "textarea": Rectangle {
+            width: root.control-w;
+            height: 156px;
+            border-width: 2px;
+            border-color: Theme.gray-light;
+            border-radius: 2px;
+            area := TextInput {
+                x: 16px;
+                y: 10px;
+                width: parent.width - 32px;
+                height: parent.height - 20px;
+                text: root.data.value;
+                single-line: false;
+                wrap: word-wrap;
+                font-size: 14px;
+                color: Theme.dark-medium;
+                edited => { root.changed(root.data.key, self.text); }
+            }
+        }
+        if root.data.kind == "button": RcButton {
+            width: self.min-width;
+            text: root.data.placeholder;
+            kind: root.data.value == "secondary" ? "secondary" : "primary";
+            clicked => { root.pressed(root.data.key); }
+        }
+        if root.data.description != "": Text {
+            width: root.control-w;
+            text: root.data.description;
+            font-size: 14px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component PreferencesPage inherits Rectangle {
+    in property <[PrefRow]> rows;
+    in property <bool> dirty;
+    callback save();
+    callback changed(string, string);
+    callback open-select(string, length, length);
+    callback pressed(string);
+    background: #ffffff;
+    PageHeader {
+        width: root.width;
+        title: T.tr("Preferences");
+        button: T.tr("Save_changes");
+        pressed => { root.save(); }
+    }
+    Flickable {
+        y: 78px;
+        height: root.height - 78px;
+        content-height: column.preferred-height + 40px;
+        column := VerticalLayout {
+            x: 64px;
+            y: 25px;
+            width: min(804px, root.width - 128px);
+            alignment: start;
+            for row in root.rows: PrefLine {
+                data: row;
+                changed(key, value) => { root.changed(key, value); }
+                open-select(key, x, y) => { root.open-select(key, x + 64px + root.x, y + 78px + 25px + root.y); }
+                pressed(key) => { root.pressed(key); }
+            }
+        }
+    }
+}
+
+export struct ProfileData {
+    name: string,
+    username: string,
+    email: string,
+    email-verified: bool,
+    avatar: AvatarData,
+    initial-avatar: AvatarData,
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> icon;
+    in property <string> placeholder;
+    in property <bool> secret;
+    in property <bool> invalid;
+    in-out property <string> text;
+    callback edited(string);
+    spacing: 8px;
+    alignment: start;
+    Text {
+        text: root.label;
+        font-size: 14px;
+        color: Theme.dark;
+        height: 16px;
+    }
+    RcInput {
+        text <=> root.text;
+        icon: root.icon;
+        placeholder: root.placeholder;
+        secret: root.secret;
+        border-color: root.invalid ? Theme.error : Theme.gray-light;
+        edited(value) => { root.edited(value); }
+    }
+}
+
+export component ProfilePage inherits Rectangle {
+    in property <ProfileData> data;
+    in-out property <string> name;
+    in-out property <string> username;
+    in-out property <string> email;
+    in-out property <string> password;
+    in-out property <string> avatar-url;
+    in property <bool> dirty;
+    callback save();
+    callback edited();
+    callback upload-avatar();
+    callback reset-avatar();
+    callback use-avatar-url(string);
+    callback resend-verification();
+    callback logout-others();
+    background: #ffffff;
+    PageHeader {
+        width: root.width;
+        title: T.tr("Profile");
+        button: T.tr("Save_changes");
+        button-enabled: root.dirty;
+        pressed => { root.save(); }
+    }
+    Flickable {
+        y: 78px;
+        height: root.height - 78px;
+        content-height: 720px;
+        // `.rc-form-group`: 648px column, 30px between the two field columns.
+        Rectangle {
+            x: (root.width - 648px) / 2;
+            width: 648px;
+            Text {
+                y: 25px;
+                height: 20px;
+                text: T.tr("Profile_details");
+                font-size: 16px;
+                color: Theme.dark;
+            }
+            Text {
+                y: 80px;
+                height: 16px;
+                text: T.tr("Profile_picture");
+                font-size: 14px;
+                color: Theme.dark;
+            }
+            Avatar {
+                y: 111px;
+                size: 150px;
+                data: root.data.avatar;
+            }
+            // select-avatar.css: 48px squares for the initials, upload and URL choices.
+            TouchArea {
+                x: 166px;
+                y: 111px;
+                width: 48px;
+                height: 48px;
+                mouse-cursor: pointer;
+                clicked => { root.reset-avatar(); }
+                Avatar {
+                    size: 48px;
+                    data: root.data.initial-avatar;
+                }
+            }
+            Rectangle {
+                x: 224px;
+                y: 111px;
+                width: 48px;
+                height: 48px;
+                border-radius: 2px;
+                background: Theme.gray-light;
+                Icon {
+                    x: 12px;
+                    y: 12px;
+                    width: 24px;
+                    height: 24px;
+                    name: "upload";
+                    tint: Theme.dark;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.upload-avatar(); }
+                }
+            }
+            Rectangle {
+                x: 282px;
+                y: 111px;
+                width: 48px;
+                height: 48px;
+                border-radius: 2px;
+                background: Theme.gray-lightest;
+                Icon {
+                    x: 12px;
+                    y: 12px;
+                    width: 24px;
+                    height: 24px;
+                    name: "permalink";
+                    tint: root.avatar-url == "" ? Theme.gray-medium : Theme.dark;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.use-avatar-url(root.avatar-url); }
+                }
+            }
+            Text {
+                x: 166px;
+                y: 168px;
+                height: 16px;
+                text: T.tr("Use_url_for_avatar");
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.dark;
+            }
+            RcInput {
+                x: 166px;
+                y: 191px;
+                width: 412px;
+                text <=> root.avatar-url;
+                placeholder: T.tr("Use_url_for_avatar");
+            }
+            Field {
+                y: 299px;
+                width: 309px;
+                label: T.tr("Name");
+                text <=> root.name;
+                edited => { root.edited(); }
+            }
+            Field {
+                x: 339px;
+                y: 299px;
+                width: 309px;
+                label: T.tr("Username");
+                icon: "at";
+                text <=> root.username;
+                edited => { root.edited(); }
+            }
+            Field {
+                y: 409px;
+                width: 309px;
+                label: T.tr("Email");
+                text <=> root.email;
+                invalid: !root.data.email-verified;
+                edited => { root.edited(); }
+            }
+            Field {
+                x: 339px;
+                y: 409px;
+                width: 309px;
+                label: T.tr("New_password");
+                placeholder: T.tr("Enter_to_confirm_password_change");
+                secret: true;
+                text <=> root.password;
+                edited => { root.edited(); }
+            }
+            if !root.data.email-verified: RcButton {
+                y: 466px;
+                width: self.min-width;
+                kind: "outline";
+                text: T.tr("Resend_verification_email");
+                clicked => { root.resend-verification(); }
+            }
+            RcButton {
+                y: root.data.email-verified ? 466px : 521px;
+                width: 309px;
+                kind: "outline";
+                text: T.tr("Logout_Others");
+                clicked => { root.logout-others(); }
+            }
+        }
+    }
+}
+
+export component SecurityPage inherits Rectangle {
+    in property <bool> two-factor;
+    callback enable-two-factor();
+    background: #ffffff;
+    PageHeader {
+        width: root.width;
+        title: T.tr("Security");
+    }
+    Rectangle {
+        x: 64px;
+        y: 103px;
+        width: min(804px, root.width - 128px);
+        height: 154px;
+        Text {
+            x: 10px;
+            y: 20px;
+            height: 20px;
+            text: T.tr("Two-factor_authentication");
+            font-size: 20px;
+            font-weight: 500;
+            color: Theme.text;
+        }
+        Text {
+            x: 10px;
+            y: 60px;
+            width: parent.width - 20px;
+            text: root.two-factor ? T.tr("Two-factor_authentication_is_currently_enabled") : T.tr("Two-factor_authentication_is_currently_disabled");
+            font-size: 14px;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        if !root.two-factor: RcButton {
+            x: 10px;
+            y: 92px;
+            width: self.min-width;
+            text: T.tr("Enable_two-factor_authentication");
+            clicked => { root.enable-two-factor(); }
+        }
+    }
+}
+
+export struct TokenRow {
+    name: string,
+    created: string,
+    last-token: string,
+}
+
+export component TokensPage inherits Rectangle {
+    in property <[TokenRow]> tokens;
+    in-out property <string> new-name;
+    callback add(string);
+    callback regenerate(string);
+    callback remove(string);
+    background: #ffffff;
+    PageHeader {
+        width: root.width;
+        title: T.tr("Personal_Access_Tokens");
+    }
+    property <length> left: 64px;
+    property <length> wide: min(804px, root.width - 128px);
+    HorizontalLayout {
+        x: root.left;
+        y: 103px;
+        width: root.wide;
+        height: 40px;
+        spacing: 8px;
+        RcInput {
+            horizontal-stretch: 1;
+            text <=> root.new-name;
+            placeholder: T.tr("API_Add_Personal_Access_Token");
+        }
+        RcButton {
+            width: self.min-width;
+            text: T.tr("Add");
+            enabled: root.new-name != "";
+            clicked => { root.add(root.new-name); }
+        }
+    }
+    // table.css: 14px header row, 1px separators.
+    Rectangle {
+        x: root.left;
+        y: 167px;
+        width: root.wide;
+        height: 40px;
+        Text { x: 0; height: 100%; text: T.tr("API_Personal_Access_Token_Name"); font-size: 14px; font-weight: 600; color: Theme.dark; vertical-alignment: center; }
+        Text { x: parent.width * 0.45; height: 100%; text: T.tr("Created_at"); font-size: 14px; font-weight: 600; color: Theme.dark; vertical-alignment: center; }
+        Text { x: parent.width * 0.7; height: 100%; text: T.tr("Last_token_part"); font-size: 14px; font-weight: 600; color: Theme.dark; vertical-alignment: center; }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.gray-light; }
+    }
+    if root.tokens.length == 0: Text {
+        x: root.left;
+        y: 215px;
+        width: root.wide;
+        text: T.tr("There_are_no_personal_access_tokens_created_yet");
+        font-size: 14px;
+        color: Theme.gray;
+    }
+    for token[index] in root.tokens: Rectangle {
+        x: root.left;
+        y: 207px + 48px * index;
+        width: root.wide;
+        height: 48px;
+        Text { x: 0; height: 100%; text: token.name; font-size: 14px; color: Theme.dark; vertical-alignment: center; }
+        Text { x: parent.width * 0.45; height: 100%; text: token.created; font-size: 14px; color: Theme.dark; vertical-alignment: center; }
+        Text { x: parent.width * 0.7; height: 100%; text: "..." + token.last-token; font-size: 14px; color: Theme.dark; vertical-alignment: center; }
+        TouchArea {
+            x: parent.width - 56px;
+            width: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.regenerate(token.name); }
+            Icon { width: 20px; height: 16px; name: "reload"; tint: Theme.dark; }
+        }
+        TouchArea {
+            x: parent.width - 24px;
+            width: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.remove(token.name); }
+            Icon { width: 20px; height: 16px; name: "trash"; tint: Theme.error; }
+        }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.gray-light; }
+    }
+}

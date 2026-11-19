@@ -1,77 +1,355 @@
-// Rocket.Chat 0.74.3 main screen, measured from packages/rocketchat_theme.
-// Native window frame: no custom title bar.
+// zocket: a native copy of the Rocket.Chat desktop app 2.17.11 showing server 0.74.3.
+// Native window frame and menu bar; the 68px server strip from Rocket.Chat.Electron;
+// the web client's screens drawn in Slint.
 
-import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
+import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput } from "widgets.slint";
+import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, Composer, Attachment, Reaction } from "room.slint";
+import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 
-export struct SideItem {
-    section: bool,
-    id: string,
-    label: string,
-    kind: string,
-    unread: int,
-    alert: bool,
-    selected: bool,
-    initials: string,
-}
-
-export struct Line {
-    sender: string,
-    body: string,
-    time: string,
-    initials: string,
-    show-header: bool,
-    system: bool,
-    date-label: string,
-    unread-bar: bool,
-}
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, Attachment, Reaction, PrefRow, PrefOption, ProfileData, TokenRow }
 
 export struct FlexRow {
     title: string,
     detail: string,
+    avatar: AvatarData,
+    has-avatar: bool,
 }
 
-export struct Action {
-    id: string,
+export struct ServerEntry {
     title: string,
-    icon: string,
+    initials: string,
+    favicon: image,
+    has-favicon: bool,
+    unread: int,
+    active: bool,
 }
 
-component RcIcon inherits Icon {
-    in property <length> glyph: 18px;
-    width: glyph;
-    height: glyph;
-}
-
-component Field inherits Rectangle {
-    in property <string> placeholder;
-    in property <bool> secret: false;
-    in-out property <string> value;
-    callback edited(string);
-    height: 40px;
-    border-width: 2px;
-    border-color: #e1e5e8;
-    border-radius: 2px;
-    background: #ffffff;
-    input := TextInput {
-        x: 10px;
-        y: 8px;
-        width: parent.width - 20px;
-        text: root.value;
-        input-type: root.secret ? InputType.password : InputType.text;
-        font-size: 14px;
-        color: #414852;
-        edited => {
-            root.value = self.text;
-            root.edited(self.text);
+// Rocket.Chat.Electron 2.17.11 src/stylesheets/pages/app/sidebar.less.
+component ServerStrip inherits Rectangle {
+    in property <[ServerEntry]> servers;
+    callback add-server();
+    callback select(int);
+    width: Theme.strip-width;
+    background: #2a2f37;
+    for server[index] in root.servers: Rectangle {
+        y: 14px + 58px * index;
+        height: 50px;
+        if server.active: Rectangle {
+            y: 10px;
+            width: 5px;
+            height: 30px;
+            border-top-right-radius: 3px;
+            border-bottom-right-radius: 3px;
+            background: #ffffff;
+        }
+        if server.has-favicon: Image {
+            x: 13px;
+            y: 4px;
+            width: 42px;
+            height: 42px;
+            source: server.favicon;
+            image-fit: contain;
+        }
+        if !server.has-favicon: Text {
+            x: 13px;
+            y: 4px;
+            width: 42px;
+            height: 42px;
+            text: server.initials;
+            color: #ffffff;
+            font-size: 24px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if server.unread > 0: Rectangle {
+            x: 45px;
+            y: 2px;
+            width: max(15px, count.preferred-width + 6px);
+            height: 15px;
+            border-radius: 8px;
+            background: #e43325;
+            count := Text {
+                width: 100%;
+                height: 100%;
+                text: server.unread;
+                color: #ffffff;
+                font-size: 10px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.select(index); }
         }
     }
-    if input.text == "": Text {
-        x: 10px;
-        y: 10px;
-        text: root.placeholder;
-        font-size: 14px;
-        color: #cbced1;
+    // `.sidebar__add-server`: 40px label, 10% black, 60% opacity, "+" at 2.5rem.
+    Rectangle {
+        x: 14px;
+        y: 14px + 58px * root.servers.length;
+        width: 40px;
+        height: 40px;
+        background: #0000001a;
+        opacity: add.has-hover ? 1 : 0.6;
+        Rectangle {
+            x: 11px;
+            y: 19px;
+            width: 18px;
+            height: 2px;
+            background: #ffffff;
+        }
+        Rectangle {
+            x: 19px;
+            y: 11px;
+            width: 2px;
+            height: 18px;
+            background: #ffffff;
+        }
+        add := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.add-server(); }
+        }
+    }
+}
+
+// packages/rocketchat-ui-login/client/login/form.html, `#login-card` 520px.
+component LoginScreen inherits Rectangle {
+    in property <image> logo;
+    in-out property <string> mode: "login";
+    in-out property <string> server;
+    in-out property <string> user;
+    in-out property <string> pass;
+    in-out property <string> name;
+    in-out property <string> email;
+    in-out property <string> confirm;
+    in property <string> error;
+    in property <string> notice;
+    in property <bool> busy;
+    in property <bool> ask-server;
+    callback submit();
+    callback switch-language();
+    background: Theme.dark;
+    property <int> fields: root.mode == "register" ? 4 : (root.mode == "forgot" ? 1 : 2);
+    property <length> card-h: 20px + (root.ask-server ? 56px : 0px) + 56px * root.fields + 12px + 40px + 12px + 19px + (root.mode == "login" ? 31px : 0px) + 20px + (root.error != "" || root.notice != "" ? 28px : 0px);
+    property <length> stack: 82px + 20px + root.card-h + 20px + 55px + 55px;
+    property <length> top: max(0px, (root.height - root.stack) / 2);
+    Image {
+        x: (root.width - 440px) / 2;
+        y: root.top;
+        width: 440px;
+        height: 80px;
+        source: root.logo;
+        image-fit: contain;
+    }
+    card := Rectangle {
+        x: (root.width - 520px) / 2;
+        y: root.top + 102px;
+        width: 520px;
+        height: root.card-h;
+        background: #ffffff;
+        border-radius: 2px;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #2f343d1f;
+        VerticalLayout {
+            padding: 20px;
+            spacing: 0;
+            alignment: start;
+            if root.ask-server: VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                RcInput { text <=> root.server; placeholder: "https://open.rocket.chat"; }
+            }
+            if root.mode == "register": VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                RcInput { text <=> root.name; placeholder: T.tr("Name"); }
+            }
+            if root.mode == "register": VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                RcInput { text <=> root.email; placeholder: T.tr("Email"); }
+            }
+            if root.mode == "login": VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                RcInput { text <=> root.user; placeholder: T.tr("Email_or_username"); }
+            }
+            if root.mode == "forgot": VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                RcInput { text <=> root.email; placeholder: T.tr("Email"); }
+            }
+            if root.mode != "forgot": VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                RcInput {
+                    text <=> root.pass;
+                    secret: true;
+                    placeholder: T.tr("Password");
+                    accepted => { root.submit(); }
+                }
+            }
+            if root.mode == "register": VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                RcInput { text <=> root.confirm; secret: true; placeholder: T.tr("Confirm_password"); }
+            }
+            if root.error != "" || root.notice != "": Text {
+                height: 28px;
+                text: root.error != "" ? root.error : root.notice;
+                color: root.error != "" ? Theme.error : Theme.dark;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                padding-top: 12px;
+                alignment: center;
+                RcButton {
+                    width: self.min-width + 16px;
+                    text: root.mode == "register" ? T.tr("Register_new_account") : (root.mode == "forgot" ? T.tr("Reset_password") : T.tr("Login"));
+                    enabled: !root.busy;
+                    clicked => { root.submit(); }
+                }
+            }
+            if root.mode == "login": HorizontalLayout {
+                padding-top: 12px;
+                alignment: center;
+                TouchArea {
+                    width: register.preferred-width;
+                    height: 19px;
+                    mouse-cursor: pointer;
+                    clicked => { root.mode = "register"; }
+                    register := Text { text: T.tr("Register"); font-size: 13.33px; color: Theme.text; vertical-alignment: center; }
+                }
+            }
+            if root.mode == "login": HorizontalLayout {
+                padding-top: 12px;
+                alignment: center;
+                TouchArea {
+                    width: forgot.preferred-width;
+                    height: 19px;
+                    mouse-cursor: pointer;
+                    clicked => { root.mode = "forgot"; }
+                    forgot := Text { text: T.tr("Forgot_password"); font-size: 13.33px; color: Theme.text; vertical-alignment: center; }
+                }
+            }
+            if root.mode != "login": HorizontalLayout {
+                padding-top: 12px;
+                alignment: center;
+                TouchArea {
+                    width: back.preferred-width;
+                    height: 19px;
+                    mouse-cursor: pointer;
+                    clicked => { root.mode = "login"; }
+                    back := Text { text: T.tr("Back_to_login"); font-size: 13.33px; color: Theme.text; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+    Text {
+        x: (root.width - 520px) / 2;
+        y: card.y + card.height + 28px;
+        width: 520px;
+        text: root.mode == "forgot" ? "" : "By proceeding you are agreeing to our Terms of Service and Privacy Policy.";
+        font-size: 11.67px;
+        color: #ffffff99;
+        horizontal-alignment: center;
+    }
+    Text {
+        x: (root.width - 520px) / 2;
+        y: card.y + card.height + 51px;
+        width: 520px;
+        text: "Powered by Open Source Chat Platform Rocket.Chat.";
+        font-size: 11.67px;
+        color: #ffffff99;
+        horizontal-alignment: center;
+    }
+    TouchArea {
+        x: (root.width - 92px) / 2;
+        y: card.y + card.height + 115px;
+        width: 92px;
+        height: 15px;
+        mouse-cursor: pointer;
+        clicked => { root.switch-language(); }
+        Text {
+            text: T.lang == "ja" ? "English Version" : "日本語版";
+            font-size: 13.33px;
+            color: #ffffff99;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component FlexPanel inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <string> note;
+    in property <bool> search;
+    in property <[FlexRow]> rows;
+    in-out property <string> query;
+    callback close();
+    callback search-edited(string);
+    width: Theme.flex-width;
+    background: #ffffff;
+    // contextual-bar.css: 64px header with icon, title and a close button.
+    Rectangle {
+        height: 64px;
+        Icon { x: 24px; y: 23px; width: 20px; height: 18px; name: root.icon; tint: Theme.dark; }
+        Text { x: 52px; y: 0; height: 64px; text: root.title; font-size: 16px; color: Theme.dark; vertical-alignment: center; }
+        TouchArea {
+            x: parent.width - 48px;
+            y: 20px;
+            width: 24px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.close(); }
+            Icon { width: 24px; height: 24px; name: "cross"; tint: Theme.dark; }
+        }
+        Rectangle { y: 63px; height: 1px; background: Theme.gray-light; }
+    }
+    VerticalLayout {
+        y: 64px;
+        height: root.height - 64px;
+        padding: 24px;
+        spacing: 16px;
+        alignment: start;
+        if root.search: RcInput {
+            text <=> root.query;
+            icon: "magnifier";
+            placeholder: T.tr("Search");
+            edited(text) => { root.search-edited(text); }
+        }
+        if root.note != "": Text {
+            text: root.note;
+            font-size: 14px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                spacing: 12px;
+                alignment: start;
+                for row in root.rows: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if row.has-avatar: Avatar { size: 32px; data: row.avatar; }
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text { text: row.title; font-size: 14px; font-weight: 600; color: Theme.dark; wrap: word-wrap; }
+                        if row.detail != "": Text { text: row.detail; font-size: 13px; color: Theme.gray; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -83,712 +361,458 @@ export component App inherits Window {
     min-width: 900px;
     min-height: 560px;
     background: #ffffff;
-    default-font-family: "Noto Sans JP";
-    default-font-size: root.font-step == 0 ? 12px : (root.font-step == 2 ? 16px : 14px);
+    default-font-family: Theme.font;
+    default-font-size: 14px;
 
-    in-out property <bool> logged-in: false;
-    in-out property <string> server-url: "http://127.0.0.1:3000";
-    in-out property <string> username-field;
-    in-out property <string> password-field;
-    in-out property <string> login-error;
-    in property <string> user-name;
-    in property <string> user-handle;
-    in property <string> room-name;
-    in property <string> room-topic;
-    in property <string> room-kind;
-    in property <bool> room-favorite;
-    in property <bool> flex-open;
-    in property <string> flex-title;
-    in property <string> flex-note;
-    in property <bool> flex-search;
-    in-out property <bool> more-open: false;
-    in-out property <bool> menu-open: false;
-    in-out property <bool> search-open: false;
-    in-out property <bool> plus-open: false;
-    in property <bool> view-medium: true;
-    in property <[SideItem]> side-items;
-    in property <[Line]> lines;
-    in property <[FlexRow]> flex-rows;
-    in property <[Action]> bar-actions;
-    in property <[Action]> more-actions;
-    in-out property <string> search-text;
-    in-out property <string> flex-query;
+    // "login", "main", "account"
+    in-out property <string> screen: "login";
+    in-out property <string> account-page: "preferences";
 
-    callback submit-login();
-    callback open-room(string);
-    callback submit-message(string);
-    callback open-flex(string);
-    callback close-flex();
-    callback sidebar-tool(string);
-    callback filter-changed(string);
-    callback logout();
-    callback add-server();
-    callback copy-message(string, string, string);
-    callback copy-all();
-    callback toggle-favorite();
-    callback run-flex-search(string);
-    callback link-button(string);
-    callback menu-reload();
-    callback menu-copy(string, int, int);
-    callback menu-paste() -> string;
-    callback menu-note(string);
-
+    in property <[ServerEntry]> servers;
+    in property <image> login-logo;
+    in property <image> sidebar-logo;
     in-out property <bool> show-menu-bar: true;
     in-out property <bool> show-servers: true;
     in-out property <bool> show-tray: true;
     in-out property <bool> show-on-unread: false;
-    in property <bool> ja: false;
     in property <string> server-menu-title: "Rocket.Chat";
-    in property <string> placeholder-label: "Message";
-    in property <string> login-label: "Login";
-    in property <string> register-label: "Register a new account";
-    in property <string> forgot-label: "Forgot your password?";
-    in property <string> user-field-label: "Email or username";
-    in property <string> password-field-label: "Password";
-    in property <string> server-field-label: "Server URL";
-    in property <string> notice;
-    in-out property <int> font-step: 1;
+    in property <string> app-notice;
+
+    in-out property <string> login-mode: "login";
+    in-out property <string> server-url;
+    in-out property <string> username-field;
+    in-out property <string> password-field;
+    in-out property <string> name-field;
+    in-out property <string> email-field;
+    in-out property <string> confirm-field;
+    in property <string> login-error;
+    in property <string> login-notice;
+    in property <bool> login-busy;
+    in property <bool> ask-server: true;
+
+    in property <[RoomRow]> rooms;
+    in property <[ToolButton]> tools;
+    in property <string> view-mode: "condensed";
+    in property <bool> hide-avatar;
+    in property <AvatarData> me;
+    in property <string> my-status: "online";
+    in-out property <bool> searching;
+    in-out property <string> search-text;
+
+    in property <bool> room-open;
+    in property <RoomHeaderData> header;
+    in property <[HeaderAction]> header-actions;
+    in property <bool> header-more;
+    in property <[Msg]> messages;
+    in property <bool> history-start: true;
+    in property <bool> read-only;
+    in property <string> read-only-label;
+    in property <string> typing;
+    in property <string> unread-bar;
+
+    in property <bool> flex-open;
+    in property <string> flex-id;
+    in property <string> flex-title;
+    in property <string> flex-icon;
+    in property <string> flex-note;
+    in property <bool> flex-search;
+    in property <[FlexRow]> flex-rows;
+    in-out property <string> flex-query;
+
+    in-out property <bool> popover-open;
+    in property <[PopItem]> popover-items;
+    in property <length> popover-x;
+    in property <length> popover-y;
+    in property <bool> popover-right;
+
+    in property <[PrefRow]> pref-rows;
+    in property <ProfileData> profile;
+    in-out property <string> profile-name;
+    in-out property <string> profile-username;
+    in-out property <string> profile-email;
+    in-out property <string> profile-password;
+    in-out property <string> profile-avatar-url;
+    in-out property <bool> profile-dirty;
+    in property <bool> two-factor;
+    in property <[TokenRow]> tokens;
+    in-out property <string> token-name;
+
+    callback submit-login();
+    callback switch-language();
+    callback add-server();
+    callback select-server(int);
+    callback open-room(string);
+    callback tool(string, length);
+    callback avatar-clicked();
+    callback search-edited(string);
+    callback search-closed();
+    callback favorite();
+    callback header-action(string, length);
+    callback popover-picked(string);
+    callback submit-message(string);
+    callback composer-key(bool, bool, bool) -> int;
+    callback emoji();
+    callback audio();
+    callback composer-actions(length, length);
+    callback format(string);
+    callback copy-message(Msg);
+    callback copy-all();
+    callback open-attachment(string, int);
+    callback react(string, string);
+    callback close-flex();
+    callback flex-search-edited(string);
+    callback jump-unread();
+    callback mark-read();
+    callback account-go(string);
+    callback account-close();
+    callback pref-changed(string, string);
+    callback pref-select(string, length, length);
+    callback pref-pressed(string);
+    callback save-preferences();
+    callback save-profile();
+    callback profile-action(string);
+    callback token-action(string, string);
+    callback menu-reload();
+    callback menu-note(string);
+    callback menu-copy();
+    callback menu-paste();
+
+    out property <string> composer-text: composer.text;
+    out property <string> last-body: root.messages.length > 0 ? root.messages[root.messages.length - 1].plain : "";
+    out property <length> message-content-height: list.content-height;
+    out property <length> message-content-y: list.content-y;
+    out property <length> message-visible-height: list.visible-height;
 
     public function focus-composer() {
-        composer.focus();
+        composer.focus-input();
+    }
+    public function clear-composer() {
+        composer.clear();
+    }
+    public function insert-composer(text: string) {
+        composer.insert(text);
+    }
+    public function scroll-to-end() {
+        list.scroll-to-end();
+    }
+    public function scroll-to-top() {
+        list.scroll-to-top();
+    }
+    public function is-at-bottom() -> bool {
+        return list.is-at-bottom();
     }
 
-    init => {
-        composer.focus();
-    }
-
-    // Menu titles from Rocket.Chat.Electron 2.17.11 src/i18n (ja.i18n.json / en.i18n.json).
-    // '&' mnemonics are written as (X), which is how the Japanese Windows menu draws them.
+    // Rocket.Chat.Electron 2.17.11 src/scripts/menus.js with src/i18n/lang/ja.i18n.json.
     MenuBar {
         visible: root.show-menu-bar;
         Menu {
-            title: root.ja ? "ファイル(F)" : "File";
-            MenuItem { title: root.ja ? "新しいサーバーを追加(N)" : "Add new server"; shortcut: @keys(Control + N); activated => { root.add-server(); } }
+            title: T.lang == "ja" ? "ファイル(F)" : "&File";
+            MenuItem { title: T.lang == "ja" ? "新しいサーバーを追加(N)" : "Add &new server"; shortcut: @keys(Control + N); activated => { root.add-server(); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "zocket を終了(Q)" : "Quit zocket"; shortcut: @keys(Control + Q); activated => { root.close(); } }
+            MenuItem { title: T.lang == "ja" ? "zocket を終了(Q)" : "&Quit zocket"; shortcut: @keys(Control + Q); activated => { root.close(); } }
         }
         Menu {
-            title: root.ja ? "編集(E)" : "Edit";
-            MenuItem { title: root.ja ? "元に戻す(U)" : "Undo"; shortcut: @keys(Control + Z); activated => { composer.text = composer.text; } }
-            MenuItem { title: root.ja ? "やり直し(R)" : "Redo"; shortcut: @keys(Control + Y); }
+            title: T.lang == "ja" ? "編集(E)" : "&Edit";
+            MenuItem { title: T.lang == "ja" ? "元に戻す(U)" : "&Undo"; shortcut: @keys(Control + Z); activated => { root.menu-note("undo"); } }
+            MenuItem { title: T.lang == "ja" ? "やり直し(R)" : "&Redo"; shortcut: @keys(Control + Y); activated => { root.menu-note("redo"); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "切り取り(T)" : "Cut"; shortcut: @keys(Control + X); activated => { root.menu-copy(composer.text, composer.anchor-position-byte-offset, composer.cursor-position-byte-offset); composer.text = ""; } }
-            MenuItem { title: root.ja ? "コピー(C)" : "Copy"; shortcut: @keys(Control + C); activated => { root.menu-copy(composer.text, composer.anchor-position-byte-offset, composer.cursor-position-byte-offset); } }
-            MenuItem { title: root.ja ? "貼り付け(P)" : "Paste"; shortcut: @keys(Control + V); activated => { composer.text = composer.text + root.menu-paste(); } }
-            MenuItem { title: root.ja ? "全て選択(A)" : "Select all"; shortcut: @keys(Control + A); activated => { composer.focus(); } }
+            MenuItem { title: T.lang == "ja" ? "切り取り(T)" : "Cu&t"; shortcut: @keys(Control + X); activated => { root.menu-note("cut"); } }
+            MenuItem { title: T.lang == "ja" ? "コピー(C)" : "&Copy"; shortcut: @keys(Control + C); activated => { root.menu-copy(); } }
+            MenuItem { title: T.lang == "ja" ? "貼り付け(P)" : "&Paste"; shortcut: @keys(Control + V); activated => { root.menu-paste(); } }
+            MenuItem { title: T.lang == "ja" ? "全て選択(A)" : "Select &all"; shortcut: @keys(Control + A); activated => { root.menu-note("select-all"); } }
         }
         Menu {
-            title: root.ja ? "表示(V)" : "View";
-            MenuItem { title: root.ja ? "再読み込み(R)" : "Reload"; shortcut: @keys(Control + R); activated => { root.menu-reload(); } }
-            MenuItem { title: root.ja ? "キャッシュを無視して再読み込み" : "Reload ignoring cache"; activated => { root.menu-reload(); } }
-            MenuItem { title: root.ja ? "信頼する証明書をクリア" : "Clear trusted certificates"; activated => { root.menu-note("certificates"); } }
-            MenuItem { title: root.ja ? "開発ツールを開く(D)" : "Open DevTools"; shortcut: @keys(Control + Shift + I); activated => { root.menu-note("devtools"); } }
+            title: T.lang == "ja" ? "表示(V)" : "&View";
+            MenuItem { title: T.lang == "ja" ? "再読み込み(R)" : "&Reload"; shortcut: @keys(Control + R); activated => { root.menu-reload(); } }
+            MenuItem { title: T.lang == "ja" ? "キャッシュを無視して再読み込み" : "Reload ignoring cache"; activated => { root.menu-reload(); } }
+            MenuItem { title: T.lang == "ja" ? "信頼する証明書をクリア" : "Clear trusted certificates"; activated => { root.menu-note("certificates"); } }
+            MenuItem { title: T.lang == "ja" ? "開発ツールを開く(D)" : "Open &DevTools"; shortcut: @keys(Control + Shift + I); activated => { root.menu-note("devtools"); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "戻る(B)" : "Back"; activated => { root.menu-note("back"); } }
-            MenuItem { title: root.ja ? "進む(F)" : "Forward"; activated => { root.menu-note("forward"); } }
+            MenuItem { title: T.lang == "ja" ? "戻る(B)" : "&Back"; activated => { root.menu-note("back"); } }
+            MenuItem { title: T.lang == "ja" ? "進む(F)" : "&Forward"; activated => { root.menu-note("forward"); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "トレイアイコン" : "Tray icon"; checkable: true; checked <=> root.show-tray; }
-            MenuItem { title: root.ja ? "メニューバー" : "Menu bar"; checkable: true; checked <=> root.show-menu-bar; }
-            MenuItem { title: root.ja ? "サーバー一覧" : "Server list"; checkable: true; checked <=> root.show-servers; }
+            MenuItem { title: T.lang == "ja" ? "トレイアイコン" : "Tray icon"; checkable: true; checked <=> root.show-tray; }
+            MenuItem { title: T.lang == "ja" ? "メニューバー" : "Menu bar"; checkable: true; checked <=> root.show-menu-bar; }
+            MenuItem { title: T.lang == "ja" ? "サーバー一覧" : "Server list"; checkable: true; checked <=> root.show-servers; }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "ズームをリセット" : "Reset zoom"; shortcut: @keys(Control + "0"); activated => { root.font-step = 1; } }
-            MenuItem { title: root.ja ? "拡大" : "Zoom in"; shortcut: @keys(Control + Plus); activated => { if root.font-step < 2 { root.font-step += 1; } } }
-            MenuItem { title: root.ja ? "縮小" : "Zoom out"; shortcut: @keys(Control + "-"); activated => { if root.font-step > 0 { root.font-step -= 1; } } }
+            MenuItem { title: T.lang == "ja" ? "ズームをリセット" : "Reset zoom"; shortcut: @keys(Control + "0"); activated => { root.menu-note("zoom-reset"); } }
+            MenuItem { title: T.lang == "ja" ? "拡大" : "Zoom in"; shortcut: @keys(Control + Plus); activated => { root.menu-note("zoom-in"); } }
+            MenuItem { title: T.lang == "ja" ? "縮小" : "Zoom out"; shortcut: @keys(Control + "-"); activated => { root.menu-note("zoom-out"); } }
         }
         Menu {
-            title: root.ja ? "ウィンドウ(W)" : "Window";
-            MenuItem { title: root.server-menu-title; checkable: true; checked: true; shortcut: @keys(Control + "1"); activated => { root.menu-reload(); } }
+            title: T.lang == "ja" ? "ウィンドウ(W)" : "&Window";
+            MenuItem { title: root.server-menu-title; checkable: true; checked: true; shortcut: @keys(Control + "1"); activated => { root.select-server(0); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "再読み込み(R)" : "Reload"; shortcut: @keys(Control + Shift + R); activated => { root.menu-reload(); } }
-            MenuItem { title: root.ja ? "開発ツールの切り替え(D)" : "Toggle DevTools"; activated => { root.menu-note("devtools"); } }
+            MenuItem { title: T.lang == "ja" ? "再読み込み(R)" : "&Reload"; shortcut: @keys(Control + Shift + R); activated => { root.menu-reload(); } }
+            MenuItem { title: T.lang == "ja" ? "開発ツールの切り替え(D)" : "Toggle &DevTools"; activated => { root.menu-note("devtools"); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "未読メッセージを表示" : "Show on unread messages"; checkable: true; checked <=> root.show-on-unread; }
+            MenuItem { title: T.lang == "ja" ? "未読メッセージを表示" : "Show on unread messages"; checkable: true; checked <=> root.show-on-unread; }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "最小化" : "Minimize"; shortcut: @keys(Control + M); activated => { root.minimized = true; } }
-            MenuItem { title: root.ja ? "閉じる" : "Close"; shortcut: @keys(Control + W); activated => { root.close(); } }
+            MenuItem { title: T.lang == "ja" ? "最小化" : "Minimize"; shortcut: @keys(Control + M); activated => { root.minimized = true; } }
+            MenuItem { title: T.lang == "ja" ? "閉じる" : "Close"; shortcut: @keys(Control + W); activated => { root.close(); } }
         }
         Menu {
-            title: root.ja ? "ヘルプ(H)" : "Help";
-            MenuItem { title: root.ja ? "ドキュメント" : "Documentation"; activated => { root.menu-note("docs"); } }
+            title: T.lang == "ja" ? "ヘルプ(H)" : "&Help";
+            MenuItem { title: T.lang == "ja" ? "ドキュメント" : "Documentation"; activated => { root.menu-note("docs"); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "問題を報告する" : "Report issue"; activated => { root.menu-note("issue"); } }
-            MenuItem { title: root.ja ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-note("reset"); } }
+            MenuItem { title: T.lang == "ja" ? "問題を報告する" : "Report issue"; activated => { root.menu-note("issue"); } }
+            MenuItem { title: T.lang == "ja" ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-note("reset"); } }
             MenuSeparator {}
-            MenuItem { title: root.ja ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-note("learn"); } }
-            MenuItem { title: root.ja ? "zocket について" : "About zocket"; activated => { root.menu-note("about"); } }
+            MenuItem { title: T.lang == "ja" ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-note("learn"); } }
+            MenuItem { title: T.lang == "ja" ? "zocket について" : "About zocket"; activated => { root.menu-note("about"); } }
         }
     }
 
-    public function scroll-to-end() {
-        message-list.content-y = min(0px, message-list.visible-height - message-list.content-height);
-    }
-    public function scroll-to-top() {
-        message-list.content-y = 0px;
-    }
-    public function is-at-bottom() -> bool {
-        if message-list.content-height <= message-list.visible-height + 1px { return true; }
-        return message-list.content-y <= message-list.visible-height - message-list.content-height + 24px;
-    }
-    out property <length> message-content-height: message-list.content-height;
-    out property <length> message-content-y: message-list.content-y;
-    out property <length> message-visible-height: message-list.visible-height;
-    out property <string> last-body: lines.length > 0 ? lines[lines.length - 1].body : "";
-    out property <string> composer-text: composer.text;
+    property <length> strip: root.show-servers ? Theme.strip-width : 0px;
+    property <length> content-w: root.width - root.strip;
 
-    callback enter-action(bool, bool) -> int;
-    callback composer-key(bool, bool, bool) -> int;
-
-    if !root.logged-in: Rectangle {
+    if root.show-servers: ServerStrip {
         x: 0;
         y: 0;
-        z: 10;
-        width: 100%;
-        height: 100%;
-        background: #2f343d;
-        VerticalLayout {
-            alignment: center;
-            spacing: 24px;
-            HorizontalLayout {
-                alignment: center;
-                Image {
-                    source: @image-url("../icons/rc-logo.svg");
-                    width: 280px;
-                    height: 51px;
-                }
-            }
-            HorizontalLayout {
-                alignment: center;
-            Rectangle {
-                width: 520px;
-                background: #ffffff;
-                border-radius: 2px;
-                drop-shadow-blur: 12px;
-                drop-shadow-color: #2f343d1f;
-                VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
-                    Field { placeholder: root.server-field-label; value <=> root.server-url; }
-                    Field { placeholder: root.user-field-label; value <=> root.username-field; }
-                    Field { placeholder: root.password-field-label; secret: true; value <=> root.password-field; }
-                    HorizontalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 96px;
-                            height: 36px;
-                            background: #1d74f5;
-                            border-radius: 2px;
-                            TouchArea { clicked => { root.submit-login(); } }
-                            Text { text: root.login-label; color: #ffffff; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                        }
-                    }
-                    if root.login-error != "": Text { text: root.login-error; color: #f5455c; font-size: 14px; wrap: word-wrap; }
-                    Rectangle {
-                        height: 24px;
-                        TouchArea { clicked => { root.link-button("register"); } }
-                        Text { text: root.register-label; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                    }
-                    Rectangle {
-                        height: 24px;
-                        TouchArea { clicked => { root.link-button("forgot"); } }
-                        Text { text: root.forgot-label; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                    }
-                    Text {
-                        text: "Powered by Open Source Chat Platform Rocket.Chat";
-                        color: #9ea2a8;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                    }
-                }
-            }
-            }
-        }
-    }
-
-    HorizontalLayout {
-        visible: root.logged-in;
-        x: 0;
-        y: 0;
-        width: root.width;
         height: root.height;
-        spacing: 0;
-        alignment: start;
+        servers: root.servers;
+        add-server => { root.add-server(); }
+        select(index) => { root.select-server(index); }
+    }
 
-        Rectangle {
-            width: 68px;
-            visible: root.show-servers;
-            vertical-stretch: 1;
-            background: #1f2329;
-            VerticalLayout {
-                padding-top: 12px;
-                spacing: 12px;
-                alignment: start;
-                Rectangle {
-                    width: 40px;
-                    height: 40px;
-                    x: 14px;
-                    background: #1d74f5;
-                    border-radius: 8px;
-                    Text { text: "Z"; color: #ffffff; font-weight: 700; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                    Rectangle { x: -10px; y: 8px; width: 4px; height: 24px; background: #ffffff; border-radius: 2px; }
-                }
-                Rectangle {
-                    width: 40px;
-                    height: 40px;
-                    x: 14px;
-                    border-radius: 20px;
-                    border-width: 2px;
-                    border-color: #6c727a;
-                    TouchArea { clicked => { root.add-server(); } }
-                    RcIcon { name: "plus"; glyph: 16px; tint: #9ea2a8; x: 12px; y: 12px; }
-                }
-            }
+    if root.screen == "login": LoginScreen {
+        x: root.strip;
+        y: 0;
+        width: root.content-w;
+        height: root.height;
+        logo: root.login-logo;
+        mode <=> root.login-mode;
+        server <=> root.server-url;
+        user <=> root.username-field;
+        pass <=> root.password-field;
+        name <=> root.name-field;
+        email <=> root.email-field;
+        confirm <=> root.confirm-field;
+        error: root.login-error;
+        notice: root.login-notice;
+        busy: root.login-busy;
+        ask-server: root.ask-server;
+        submit => { root.submit-login(); }
+        switch-language => { root.switch-language(); }
+    }
+
+    Rectangle {
+        visible: root.screen != "login";
+        x: root.strip;
+        y: 0;
+        width: root.content-w;
+        height: root.height;
+
+        Sidebar {
+            x: 0;
+            height: parent.height;
+            rows: root.rooms;
+            tools: root.tools;
+            view-mode: root.view-mode;
+            hide-avatar: root.hide-avatar;
+            me: root.me;
+            my-status: root.my-status;
+            footer-logo: root.sidebar-logo;
+            searching: root.searching;
+            search-text <=> root.search-text;
+            search-placeholder: T.tr("Search");
+            tool(id, x) => { root.tool(id, x); }
+            avatar-clicked => { root.avatar-clicked(); }
+            open(id) => { root.open-room(id); }
+            search-edited(text) => { root.search-edited(text); }
+            search-closed => { root.search-closed(); }
         }
 
-        Rectangle {
-            width: 280px;
-            vertical-stretch: 1;
-            background: #2f343d;
-            VerticalLayout {
-                width: 100%;
-                height: 100%;
-                spacing: 0;
-                HorizontalLayout {
-                    height: 56px;
-                    padding-left: 24px;
-                    padding-right: 16px;
-                    spacing: 8px;
-                    alignment: start;
-                    cross-axis-alignment: center;
-                    Rectangle {
-                        width: 23px;
-                        height: 23px;
-                        background: #1d74f5;
-                        border-radius: 2px;
-                        Text { text: root.user-name == "" ? "?" : root.user-name; font-size: 11px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                        Rectangle { x: 15px; y: 15px; width: 10px; height: 10px; border-radius: 5px; background: #2de0a5; border-width: 2px; border-color: #2f343d; }
-                    }
-                    if !root.search-open: HorizontalLayout {
-                        spacing: 2px;
-                        alignment: end;
-                        horizontal-stretch: 1;
-                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("search"); } RcIcon { name: "magnifier"; x: 5px; y: 5px; } }
-                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("directory"); } RcIcon { name: "globe"; x: 5px; y: 5px; } }
-                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("view"); } RcIcon { name: "list-alt"; x: 5px; y: 5px; } }
-                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("sort"); } RcIcon { name: "sort"; x: 5px; y: 5px; } }
-                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("create"); } RcIcon { name: "edit-rounded"; x: 5px; y: 5px; } }
-                        TouchArea { width: 28px; height: 28px; clicked => { root.menu-open = !root.menu-open; } RcIcon { name: "menu"; x: 5px; y: 5px; } }
-                    }
-                    if root.search-open: Rectangle {
-                        horizontal-stretch: 1;
-                        height: 32px;
-                        background: #1f2329;
-                        border-radius: 2px;
-                        border-width: 2px;
-                        border-color: #414852;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            spacing: 6px;
-                            cross-axis-alignment: center;
-                            RcIcon { name: "magnifier"; glyph: 14px; }
-                            search := TextInput {
-                                horizontal-stretch: 1;
-                                font-size: 14px;
-                                color: #ffffff;
-                                edited => { root.search-text = self.text; root.filter-changed(self.text); }
-                            }
-                            TouchArea { width: 16px; height: 16px; clicked => { root.search-open = false; root.search-text = ""; } RcIcon { name: "plus"; glyph: 14px; tint: #9ea2a8; } }
-                        }
-                    }
-                }
-                room-list := ListView {
-                    vertical-stretch: 1;
-                    min-height: 0;
-                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                    for item in root.side-items: Rectangle {
-                        width: room-list.visible-width;
-                        height: item.section ? 32px : (root.view-medium ? 34px : 24px);
-                        background: item.selected ? #414852 : (item.section ? transparent : (row-tap.has-hover ? #1f2329 : transparent));
-                        if item.section: Text {
-                            x: 24px;
-                            y: 8px;
-                            text: item.label;
-                            font-size: 12px;
-                            color: #9ea2a8;
-                        }
-                        if !item.section: HorizontalLayout {
-                            width: 100%;
-                            height: 100%;
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            spacing: 8px;
-                            alignment: start;
-                            cross-axis-alignment: center;
-                            if root.view-medium: Rectangle {
-                                width: 27px;
-                                height: 27px;
-                                background: #1d74f5;
-                                border-radius: 2px;
-                                Text { text: item.initials; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                            }
-                            if item.kind == "c": RcIcon { name: "hashtag"; glyph: 14px; tint: item.alert ? #ffffff : #9ea2a8; }
-                            if item.kind == "p": RcIcon { name: "lock"; glyph: 14px; tint: item.alert ? #ffffff : #9ea2a8; }
-                            if item.kind == "d": Rectangle {
-                                width: 6px;
-                                height: 6px;
-                                border-radius: 3px;
-                                background: #2de0a5;
-                            }
-                            Text {
-                                text: item.label;
-                                font-size: 14px;
-                                font-weight: item.alert ? 600 : 400;
-                                color: item.alert ? #ffffff : #9ea2a8;
-                                horizontal-stretch: 1;
-                                overflow: elide;
-                                vertical-alignment: center;
-                            }
-                            if item.unread > 0: Rectangle {
-                                height: 16px;
-                                background: #1d74f5;
-                                border-radius: 2px;
-                                Text {
-                                    text: item.unread;
-                                    color: #ffffff;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                        row-tap := TouchArea {
-                            width: 100%;
-                            height: 100%;
-                            clicked => { if !item.section { root.open-room(item.id); } }
-                        }
-                    }
-                }
-            }
+        if root.screen == "account": AccountNav {
+            x: 0;
+            height: parent.height;
+            page: root.account-page;
+            go(page) => { root.account-go(page); }
+            close => { root.account-close(); }
         }
 
-        VerticalLayout {
-            width: root.width - (root.show-servers ? 68px : 0px) - 280px - (root.flex-open ? 400px : 0px);
-            Rectangle {
-                height: 60px;
-                background: #ffffff;
-                drop-shadow-blur: 2px;
-                drop-shadow-color: #1f232914;
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 8px;
-                    spacing: 8px;
-                    cross-axis-alignment: center;
-                    TouchArea {
-                        width: 22px;
-                        height: 22px;
-                        clicked => { root.toggle-favorite(); }
-                        RcIcon { name: "star"; glyph: 18px; tint: root.room-favorite ? #f6c502 : #cbced1; }
-                    }
-                    if root.room-kind == "d": Rectangle {
-                        width: 32px;
-                        height: 32px;
-                        background: #1d74f5;
-                        border-radius: 2px;
-                        Text { text: root.room-name == "" ? "" : root.room-name; font-size: 12px; font-weight: 700; color: white; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        min-width: 0;
-                        spacing: 0;
-                        alignment: center;
-                        HorizontalLayout {
-                            spacing: 4px;
-                            cross-axis-alignment: center;
-                            if root.room-kind == "c": RcIcon { name: "hashtag"; glyph: 16px; tint: #2f343d; }
-                            if root.room-kind == "p": RcIcon { name: "lock"; glyph: 16px; tint: #2f343d; }
-                            Text { text: root.room-name; font-size: 16px; color: #2f343d; overflow: elide; }
-                        }
-                        if root.room-topic != "": Text { text: root.room-topic; font-size: 14px; color: #9ea2a8; overflow: elide; }
-                    }
-                    HorizontalLayout {
-                        spacing: 0;
-                        alignment: end;
-                        for action in root.bar-actions: TouchArea {
-                            width: 34px;
-                            height: 34px;
-                            clicked => { root.more-open = false; root.open-flex(action.id); }
-                            RcIcon { name: action.icon; glyph: 18px; x: 8px; y: 8px; tint: root.flex-title == action.title ? #1d74f5 : #9ea2a8; }
-                        }
-                        TouchArea {
-                            width: 34px;
-                            height: 34px;
-                            clicked => { root.more-open = !root.more-open; }
-                            RcIcon { name: "menu"; glyph: 18px; x: 8px; y: 8px; }
-                        }
-                    }
-                }
-            }
-            message-list := ListView {
-                vertical-stretch: 1;
-                min-height: 0;
-                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                for line in root.lines: Rectangle {
-                    width: message-list.visible-width;
-                    VerticalLayout {
-                        width: 100%;
-                        spacing: 0;
-                        if line.date-label != "": Text {
-                            text: line.date-label;
-                            font-size: 12px;
-                            font-weight: 600;
-                            color: #9ea2a8;
-                            horizontal-alignment: center;
-                            horizontal-stretch: 1;
-                            wrap: word-wrap;
-                            height: 36px;
-                        }
-                        if line.unread-bar: Rectangle {
-                            height: 16px;
-                            Rectangle { y: 8px; height: 1px; background: #f5455c; }
-                            Text { text: "unread"; color: #f5455c; font-size: 10px; x: parent.width - 48px; y: 2px; }
-                        }
-                        ContextMenuArea {
-                            Menu {
-                                MenuItem { title: "Copy message"; activated => { root.copy-message(line.sender, line.time, line.body); } }
-                                MenuItem { title: "Copy all text"; activated => { root.copy-all(); } }
-                            }
-                            HorizontalLayout {
-                                width: 100%;
-                                padding-left: 24px;
-                                padding-right: 50px;
-                                padding-top: line.show-header ? 8px : 0px;
-                                padding-bottom: 4px;
-                                spacing: 10px;
-                                alignment: start;
-                                if line.show-header && !line.system: Rectangle {
-                                    width: 36px;
-                                    height: 36px;
-                                    background: #1d74f5;
-                                    border-radius: 2px;
-                                    Text { text: line.initials; color: #ffffff; font-weight: 700; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
-                                }
-                                if !line.show-header || line.system: Rectangle { width: line.system ? 0px : 36px; height: 1px; }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    min-width: 0;
-                                    spacing: 0;
-                                    if line.show-header && !line.system: HorizontalLayout {
-                                        spacing: 6px;
-                                        alignment: start;
-                                        Text { text: line.sender; font-weight: 600; font-size: 14px; color: #2f343d; }
-                                        Text { text: line.time; font-size: 12px; color: #9ea2a8; }
-                                    }
-                                    TextInput {
-                                        text: line.body;
-                                        read-only: true;
-                                        single-line: false;
-                                        wrap: word-wrap;
-                                        width: 100%;
-                                        font-size: 14px;
-                                        color: line.system ? #6c727a : #2f343d;
-                                        font-italic: line.system;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Rectangle {
-                background: #ffffff;
-                VerticalLayout {
-                    padding: 24px;
-                    padding-top: 8px;
-                    spacing: 0;
-                    Rectangle {
-                        border-width: 2px;
-                        border-color: composer.has-focus ? #1d74f5 : #cbced1;
-                        border-radius: 2px;
-                        height: 44px;
-                        width: 100%;
-                        TouchArea {
-                            x: 4px;
-                            y: 10px;
-                            width: 36px;
-                            height: 24px;
-                            clicked => { composer.text = composer.text + "👍"; composer.focus(); }
-                            RcIcon { name: "emoji"; glyph: 20px; tint: #2f343d; x: 8px; y: 2px; }
-                        }
-                        if composer.text == "": Text {
-                            x: 48px;
-                            y: 12px;
-                            text: root.placeholder-label;
-                            color: #cbced1;
-                            font-size: 14px;
-                        }
-                        composer := TextInput {
-                            x: 48px;
-                            y: 10px;
-                            width: parent.width - 48px - 88px;
-                            height: 24px;
-                            font-size: 14px;
-                            color: #414852;
-                            single-line: false;
-                            wrap: word-wrap;
-                            key-pressed(event) => {
-                                // `accept` consumes the key. Letters and IME preedit must
-                                // be rejected so the field inserts them. Only a plain Enter sends.
-                                if root.composer-key(event.text == "\n", event.modifiers.shift, self.preedit-text != "") == 0 {
-                                    return reject;
-                                }
-                                root.submit-message(self.text);
-                                self.text = "";
-                                accept
-                            }
-                        }
-                        if composer.text == "": TouchArea {
-                            x: parent.width - 80px;
-                            y: 10px;
-                            width: 36px;
-                            height: 24px;
-                            clicked => { root.menu-note("audio"); }
-                            RcIcon { name: "mic"; glyph: 18px; tint: #2f343d; x: 9px; y: 3px; }
-                        }
-                        if composer.text == "": TouchArea {
-                            x: parent.width - 42px;
-                            y: 10px;
-                            width: 36px;
-                            height: 24px;
-                            clicked => { root.plus-open = !root.plus-open; }
-                            RcIcon { name: "plus"; glyph: 18px; tint: #2f343d; x: 9px; y: 3px; }
-                        }
-                        if composer.text != "" && composer.preedit-text == "": TouchArea {
-                            x: parent.width - 48px;
-                            y: 10px;
-                            width: 40px;
-                            height: 24px;
-                            clicked => { root.submit-message(composer.text); composer.text = ""; }
-                            RcIcon { name: "send"; glyph: 18px; tint: #1d74f5; x: 11px; y: 3px; }
-                        }
-                    }
-                    HorizontalLayout {
-                        height: 24px;
-                        alignment: center;
-                        spacing: 12px;
-                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "**"; composer.focus(); } RcIcon { name: "bold"; glyph: 16px; tint: #9ea2a8; } }
-                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "*"; composer.focus(); } RcIcon { name: "italic"; glyph: 16px; tint: #9ea2a8; } }
-                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "~~"; composer.focus(); } RcIcon { name: "strike"; glyph: 16px; tint: #9ea2a8; } }
-                        TouchArea { width: 16px; height: 16px; clicked => { composer.text = composer.text + "`"; composer.focus(); } RcIcon { name: "code"; glyph: 16px; tint: #9ea2a8; } }
-                    }
-                    if root.notice != "": Text {
-                        text: root.notice;
-                        font-size: 12px;
-                        color: #9ea2a8;
-                        horizontal-alignment: center;
-                    }
-                }
-            }
-        }
-
-        if root.flex-open: Rectangle {
-            width: 400px;
-            vertical-stretch: 1;
+        room := Rectangle {
+            visible: root.screen == "main" && root.room-open;
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width - (root.flex-open ? Theme.flex-width : 0px);
+            height: parent.height;
             background: #ffffff;
-            drop-shadow-blur: 3px;
-            drop-shadow-color: #1f232914;
-            VerticalLayout {
-                width: 100%;
-                height: 100%;
-                padding: 24px;
-                spacing: 16px;
-                HorizontalLayout {
-                    alignment: start;
-                    cross-axis-alignment: center;
-                    Text { text: root.flex-title; font-size: 16px; font-weight: 700; color: #2f343d; horizontal-stretch: 1; }
-                    TouchArea { width: 24px; height: 24px; clicked => { root.close-flex(); } RcIcon { name: "cross"; glyph: 16px; tint: #9ea2a8; } }
-                }
-                if root.flex-note != "": Text { text: root.flex-note; color: #6c727a; font-size: 14px; wrap: word-wrap; }
-                if root.flex-search: Rectangle {
-                    height: 36px;
-                    border-width: 2px;
-                    border-color: #e1e5e8;
-                    border-radius: 2px;
-                    flex-input := TextInput {
-                        x: 8px; y: 6px; width: parent.width - 16px;
-                        font-size: 14px;
-                        edited => { root.flex-query = self.text; root.run-flex-search(self.text); }
-                    }
-                    if flex-input.text == "": Text { x: 8px; y: 8px; text: "Search messages"; color: #cbced1; font-size: 14px; }
-                }
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        spacing: 12px;
-                        alignment: start;
-                        for row in root.flex-rows: VerticalLayout {
-                            spacing: 2px;
-                            alignment: start;
-                            Text { text: row.title; font-size: 14px; font-weight: 600; color: #2f343d; wrap: word-wrap; }
-                            if row.detail != "": Text { text: row.detail; font-size: 13px; color: #6c727a; wrap: word-wrap; }
-                        }
-                    }
+            property <length> banner: root.header.announcement != "" ? 40px : 0px;
+            list := MessageList {
+                y: 64px + room.banner;
+                height: room.height - 64px - room.banner - 98px;
+                messages: root.messages;
+                start-label: T.tr("Start_of_conversation");
+                copy-message(m) => { root.copy-message(m); }
+                copy-all => { root.copy-all(); }
+                open-attachment(id, index) => { root.open-attachment(id, index); }
+                react(id, emoji) => { root.react(id, emoji); }
+            }
+            if root.header.announcement != "": Rectangle {
+                y: 64px;
+                height: 40px;
+                background: Theme.announcement;
+                Text {
+                    x: 20px;
+                    width: parent.width - 40px;
+                    height: 100%;
+                    text: root.header.announcement;
+                    font-size: 16.8px;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
+            // `.unread-bar`: 28px, #eaeaea, 10px inset, under the header and banner.
+            if root.unread-bar != "": Rectangle {
+                x: 10px;
+                y: 69px + room.banner;
+                width: room.width - 20px;
+                height: 28px;
+                border-radius: 2px;
+                background: Theme.unread-bar;
+                drop-shadow-blur: 4px;
+                drop-shadow-color: #0000001a;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.unread-bar;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Theme.link;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    x: 10px;
+                    width: jump.preferred-width;
+                    mouse-cursor: pointer;
+                    clicked => { root.jump-unread(); }
+                    jump := Text { text: T.tr("Jump_to_first_unread"); font-size: 13.33px; color: Theme.link; vertical-alignment: center; }
+                }
+                TouchArea {
+                    x: parent.width - 10px - self.width;
+                    width: mark.preferred-width;
+                    mouse-cursor: pointer;
+                    clicked => { root.mark-read(); }
+                    mark := Text { text: T.tr("Mark_as_read"); font-size: 13.33px; color: Theme.link; vertical-alignment: center; }
+                }
+            }
+            RoomHeader {
+                y: 0;
+                width: room.width;
+                data: root.header;
+                actions: root.header-actions;
+                has-more: root.header-more;
+                active: root.flex-open ? root.flex-id : "";
+                favorite => { root.favorite(); }
+                action(id, x) => { root.header-action(id, x + room.x); }
+            }
+            composer := Composer {
+                y: room.height - 98px;
+                width: room.width;
+                placeholder: T.tr("Message");
+                read-only: root.read-only;
+                read-only-label: root.read-only-label;
+                typing: root.typing;
+                composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
+                submit(text) => { root.submit-message(text); }
+                emoji => { root.emoji(); }
+                audio => { root.audio(); }
+                actions(x, y) => { root.composer-actions(x + room.x, y + self.y); }
+                format(id) => { root.format(id); }
+            }
+        }
+
+        if root.screen == "main" && root.flex-open: FlexPanel {
+            x: parent.width - Theme.flex-width;
+            height: parent.height;
+            title: root.flex-title;
+            icon: root.flex-icon;
+            note: root.flex-note;
+            search: root.flex-search;
+            rows: root.flex-rows;
+            query <=> root.flex-query;
+            close => { root.close-flex(); }
+            search-edited(text) => { root.flex-search-edited(text); }
+        }
+
+        if root.screen == "account" && root.account-page == "preferences": PreferencesPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            rows: root.pref-rows;
+            save => { root.save-preferences(); }
+            changed(key, value) => { root.pref-changed(key, value); }
+            open-select(key, x, y) => { root.pref-select(key, x, y); }
+            pressed(key) => { root.pref-pressed(key); }
+        }
+        if root.screen == "account" && root.account-page == "profile": ProfilePage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            data: root.profile;
+            name <=> root.profile-name;
+            username <=> root.profile-username;
+            email <=> root.profile-email;
+            password <=> root.profile-password;
+            avatar-url <=> root.profile-avatar-url;
+            dirty: root.profile-dirty;
+            edited => { root.profile-dirty = true; }
+            save => { root.save-profile(); }
+            upload-avatar => { root.profile-action("upload-avatar"); }
+            reset-avatar => { root.profile-action("reset-avatar"); }
+            use-avatar-url(url) => { root.profile-action("avatar-url"); }
+            resend-verification => { root.profile-action("resend-verification"); }
+            logout-others => { root.profile-action("logout-others"); }
+        }
+        if root.screen == "account" && root.account-page == "security": SecurityPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            two-factor: root.two-factor;
+            enable-two-factor => { root.profile-action("enable-2fa"); }
+        }
+        if root.screen == "account" && root.account-page == "tokens": TokensPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            tokens: root.tokens;
+            new-name <=> root.token-name;
+            add(name) => { root.token-action("add", name); }
+            regenerate(name) => { root.token-action("regenerate", name); }
+            remove(name) => { root.token-action("remove", name); }
         }
     }
 
-    if root.menu-open: Rectangle {
-        x: 68px + 80px;
-        y: 48px;
-        width: 180px;
-        background: #ffffff;
-        border-radius: 2px;
-        drop-shadow-blur: 8px;
-        drop-shadow-color: #00000033;
-        VerticalLayout {
-            padding: 8px;
-            Text { text: root.user-handle; font-size: 12px; color: #9ea2a8; }
-            Rectangle {
-                height: 32px;
-                TouchArea { clicked => { root.menu-open = false; root.logout(); } }
-                Text { text: "Logout"; font-size: 14px; color: #2f343d; vertical-alignment: center; height: 100%; }
-            }
-        }
+    if root.popover-open: Popover {
+        x: root.strip;
+        width: root.content-w;
+        height: root.height;
+        items: root.popover-items;
+        anchor-x: root.popover-x;
+        anchor-y: root.popover-y;
+        align-right: root.popover-right;
+        picked(id) => { root.popover-picked(id); }
+        dismissed => { root.popover-open = false; }
     }
-    if root.more-open: Rectangle {
-        x: root.width - (root.flex-open ? 400px : 0px) - 220px;
-        y: 52px;
-        width: 200px;
-        background: #ffffff;
+
+    if root.app-notice != "": Rectangle {
+        x: root.strip + (root.content-w - self.width) / 2;
+        y: root.height - 140px;
+        width: notice.preferred-width + 32px;
+        height: 36px;
         border-radius: 2px;
-        drop-shadow-blur: 8px;
-        drop-shadow-color: #00000033;
-        VerticalLayout {
-            padding: 8px;
-            spacing: 4px;
-            for action in root.more-actions: HorizontalLayout {
-                height: 32px;
-                spacing: 8px;
-                padding-left: 4px;
-                cross-axis-alignment: center;
-                RcIcon { name: action.icon; glyph: 16px; tint: #2f343d; }
-                Text { text: action.title; font-size: 14px; color: #2f343d; }
-                TouchArea { clicked => { root.more-open = false; root.open-flex(action.id); } }
-            }
+        background: Theme.darkest;
+        notice := Text {
+            x: 16px;
+            height: 100%;
+            text: root.app-notice;
+            color: #ffffff;
+            font-size: 13px;
+            vertical-alignment: center;
         }
-    }
-    if root.plus-open: Rectangle {
-        x: root.width - (root.flex-open ? 400px : 0px) - 220px;
-        y: root.height - 120px;
-        width: 200px;
-        height: 40px;
-        background: #ffffff;
-        border-radius: 2px;
-        drop-shadow-blur: 8px;
-        drop-shadow-color: #00000033;
-        TouchArea { clicked => { root.plus-open = false; root.link-button("upload"); } }
-        Text { text: "Upload file"; font-size: 14px; color: #2f343d; x: 12px; vertical-alignment: center; height: 100%; }
     }
 }
 
@@ -796,5 +820,10 @@ export component App inherits Window {
 export component IconProbe inherits Window {
     in property <string> name;
     background: #ffffff;
-    Icon { name: root.name; tint: #2f343d; width: root.width; height: root.height; }
+    Icon {
+        name: root.name;
+        tint: #2f343d;
+        width: root.width;
+        height: root.height;
+    }
 }

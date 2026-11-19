@@ -1,0 +1,8 @@
+// UI strings come from the 0.74.3 i18n files (packages/rocketchat-i18n), looked up in Rust.
+export global T {
+    in-out property <string> lang: "ja";
+    pure callback lookup(string, string) -> string;
+    pure public function tr(key: string) -> string {
+        return root.lookup(key, root.lang);
+    }
+}

@@ -1,0 +1,334 @@
+// Shared pieces of the 0.74.3 UI: avatar, badge, popover, buttons and inputs.
+// Sizes are from rocketchat_theme (avatar.css, badge.css, popover.css,
+// forms/button.css, forms/input.css) at tag 0.74.3.
+
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+
+export { Icon }
+
+export struct AvatarData {
+    color: color,
+    letter: string,
+    image: image,
+    has-image: bool,
+}
+
+// `/avatar/:name` without an uploaded picture is a colored square with the first
+// ASCII letter or digit (server/startup/avatar.js); zocket draws that natively.
+export component Avatar inherits Rectangle {
+    in property <AvatarData> data;
+    in property <length> size: 36px;
+    width: root.size;
+    height: root.size;
+    border-radius: 2px;
+    clip: true;
+    background: root.data.has-image ? transparent : root.data.color;
+    if !root.data.has-image && root.data.letter != "": Text {
+        width: 100%;
+        height: 100%;
+        text: root.data.letter;
+        color: #ffffff;
+        font-size: root.size / 1.6;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.data.has-image: Image {
+        width: 100%;
+        height: 100%;
+        source: root.data.image;
+        image-fit: cover;
+    }
+}
+
+export component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> fill: Theme.primary;
+    height: 18px;
+    width: label.preferred-width + 12px;
+    border-radius: 2px;
+    background: root.fill;
+    label := Text {
+        x: 6px;
+        width: self.preferred-width;
+        height: 100%;
+        text: root.text;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+export struct PopItem {
+    // "item", "status", "title", "divider"
+    kind: string,
+    id: string,
+    label: string,
+    icon: string,
+    tint: color,
+    bold: bool,
+}
+
+component PopRow inherits Rectangle {
+    in property <PopItem> item;
+    callback picked(string);
+    height: root.item.kind == "divider" ? 34px : (root.item.kind == "title" ? 20px : (root.item.kind == "status" ? 26px : 34px));
+    if root.item.kind == "title": Text {
+        y: 0;
+        height: 12px;
+        text: root.item.label;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.dark;
+    }
+    if root.item.kind == "divider": Rectangle {
+        y: 16px;
+        height: 2px;
+        background: Theme.gray-light;
+    }
+    if root.item.kind == "item" || root.item.kind == "status": HorizontalLayout {
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 4px;
+        Rectangle {
+            width: 20px;
+            Icon {
+                name: root.item.kind == "status" ? "circle" : root.item.icon;
+                tint: root.item.kind == "status" ? root.item.tint : Theme.dark;
+                width: root.item.kind == "status" ? 13px : 20px;
+                height: root.item.kind == "status" ? 10px : 18px;
+                x: root.item.kind == "status" ? 4px : 0px;
+            }
+        }
+        label := Text {
+            text: root.item.label;
+            font-size: 14px;
+            font-weight: root.item.bold ? 900 : 400;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+    }
+    if root.item.kind == "item" || root.item.kind == "status": TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.item.id); }
+    }
+}
+
+// `.rc-popover__content`: white, radius 2, padding 16, min column width 130.
+export component Popover inherits Rectangle {
+    in property <[PopItem]> items;
+    // Anchor: the popover's top-left, or its top-right when `align-right` is set.
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <bool> align-right;
+    callback picked(string);
+    callback dismissed();
+    width: 100%;
+    height: 100%;
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+    card := Rectangle {
+        x: root.align-right ? root.anchor-x - self.width : root.anchor-x;
+        y: root.anchor-y;
+        width: max(130px, column.preferred-width) + 32px;
+        height: column.preferred-height + 32px;
+        background: #ffffff;
+        border-radius: 2px;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #2f343d29;
+        TouchArea {}
+        column := VerticalLayout {
+            x: 16px;
+            y: 16px;
+            width: parent.width - 32px;
+            spacing: 0;
+            for item in root.items: PopRow {
+                item: item;
+                picked(id) => { root.picked(id); }
+            }
+        }
+    }
+}
+
+// forms/button.css: 36px tall, radius 2, 14px text. Primary is blue, secondary gray,
+// "outline" is the account page's white button with a 2px dark border.
+export component RcButton inherits Rectangle {
+    in property <string> text;
+    in property <string> kind: "primary";
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 40px;
+    min-width: label.preferred-width + 32px;
+    border-radius: 2px;
+    border-width: root.kind == "outline" ? 2px : 0px;
+    border-color: Theme.dark;
+    background: !root.enabled ? Theme.gray-light : (root.kind == "primary" ? (touch.has-hover ? Theme.primary-light : Theme.primary) : (root.kind == "danger" ? Theme.error : (root.kind == "outline" ? #ffffff : Theme.gray-medium)));
+    label := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 14px;
+        color: root.kind == "secondary" ? Theme.dark-medium : (root.kind == "outline" ? Theme.dark : #ffffff);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// forms/input.css `.rc-input__element`: 40px, 2px #e1e5e8 border, radius 2, padding 0 16px.
+export component RcInput inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> secret;
+    in property <string> icon;
+    in property <bool> read-only;
+    in-out property <string> text;
+    callback edited(string);
+    callback accepted(string);
+    height: 40px;
+    border-width: 2px;
+    border-color: field.has-focus ? Theme.primary : Theme.gray-light;
+    border-radius: 2px;
+    background: root.read-only ? Theme.gray-lightest : #ffffff;
+    property <length> left: root.icon != "" ? 44px : 16px;
+    if root.icon != "": Icon {
+        x: 14px;
+        y: (parent.height - self.height) / 2;
+        width: 20px;
+        height: 16px;
+        name: root.icon;
+        tint: Theme.dark;
+    }
+    field := TextInput {
+        x: root.left;
+        width: parent.width - root.left - 16px;
+        height: 100%;
+        vertical-alignment: center;
+        text <=> root.text;
+        read-only: root.read-only;
+        input-type: root.secret ? InputType.password : InputType.text;
+        font-size: 14px;
+        color: Theme.dark-medium;
+        single-line: true;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+    if field.text == "" && field.preedit-text == "": Text {
+        x: root.left;
+        width: parent.width - root.left - 16px;
+        height: 100%;
+        vertical-alignment: center;
+        text: root.placeholder;
+        font-size: 14px;
+        color: Theme.gray-medium;
+        overflow: elide;
+    }
+    public function focus-field() {
+        field.focus();
+    }
+}
+
+// forms/switch.css: 36x20 track, 16px knob, blue when on.
+export component RcSwitch inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.checked ? Theme.primary : Theme.gray-medium;
+    Rectangle {
+        x: root.checked ? 18px : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff;
+        animate x { duration: 120ms; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// A yes/no radio pair as the account preferences page draws it.
+export component RcRadio inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    width: row.preferred-width;
+    height: 20px;
+    row := HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: 2px;
+            border-radius: 8px;
+            border-width: 2px;
+            border-color: root.selected ? Theme.primary : Theme.gray-medium;
+            background: #ffffff;
+            if root.selected: Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.primary;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// forms/select.css: a 40px box with the current label and an angle-down icon.
+// The options list is a popover owned by the caller.
+export component RcSelect inherits Rectangle {
+    in property <string> label;
+    callback open();
+    height: 40px;
+    border-width: 2px;
+    border-color: Theme.gray-light;
+    border-radius: 2px;
+    background: #ffffff;
+    Text {
+        x: 16px;
+        width: parent.width - 48px;
+        height: 100%;
+        vertical-alignment: center;
+        text: root.label;
+        font-size: 14px;
+        color: Theme.dark-medium;
+        overflow: elide;
+    }
+    Icon {
+        x: parent.width - 32px;
+        y: 12px;
+        width: 16px;
+        height: 16px;
+        name: "arrow-down";
+        tint: Theme.dark;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+}
