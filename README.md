@@ -16,7 +16,7 @@ Rust workspace, split so a second messenger could be added later without rewriti
 - Realtime is Meteor DDP over WebSocket, using `tokio-tungstenite` (methods, subscriptions, and the `stream-*` channels).
 - A SQLite cache holds rooms, subscriptions, and recent messages so startup does not wait on a full resync.
 
-The UI is a fully native Rust GUI. The candidates are **GPUI**, **Slint**, and **Iced**. Gate 1 picks one with a Windows spike that measures RAM, cold start, Japanese IME behavior, and scrolling a 300-message list. Japanese IME support is a hard requirement. The RAM number to beat is the official client at about **460 MB**.
+The UI is **Slint** (latest 1.x, at least 1.19). Among Slint, GPUI, and Iced it has the most stable Japanese IME, the lowest RAM, a stable 1.x API, a built-in tray, and a virtualized ListView. The royalty-free license is fine for this internal app as long as the About screen shows the AboutSlint widget. Japanese IME support is a hard requirement. The RAM number to beat is the official client at about **460 MB**.
 
 Tauri, WebView, and WebView2 are explicitly not used.
 
@@ -31,7 +31,7 @@ Tauri, WebView, and WebView2 are explicitly not used.
 
 ## Gates
 
-Gate 1 is a native GUI spike: GPUI vs Slint vs Iced on Windows (RAM, cold start, Japanese IME, 300-message list scroll), pick one, then login/session against the dev server.
+Gate 1 is the Slint spike: a window with a room list, a virtualized Japanese message list, and a composer, measured for RAM and cold start. Login and session against the dev server come after that shell is in place.
 
 The rest of the order is in `docs/parity-matrix.md`: room list, history and realtime, send/edit/delete, unread and mentions, files, search, reactions, notifications and tray, user status, then everything else.
 
