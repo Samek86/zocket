@@ -10,8 +10,9 @@ import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
+import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip } from "pages.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip }
 
 export struct FlexRow {
     title: string,
@@ -971,7 +972,7 @@ export component App inherits Window {
     default-font-family: Theme.font;
     default-font-size: 14px;
 
-    // "login", "main", "account"
+    // "login", "main", "account", "directory", "create"
     in-out property <string> screen: "login";
     in-out property <string> account-page: "preferences";
 
@@ -1064,6 +1065,31 @@ export component App inherits Window {
     in property <[TokenRow]> tokens;
     in-out property <string> token-name;
 
+    in property <string> directory-kind: "channels";
+    in property <[DirectoryRow]> directory-rows;
+    in property <string> directory-sort: "usersCount";
+    in property <string> directory-direction: "desc";
+    in property <bool> directory-last: true;
+    in property <bool> directory-loading;
+    in property <bool> directory-more;
+    in property <string> directory-empty;
+    in-out property <string> directory-query;
+
+    in-out property <bool> create-private: true;
+    in-out property <bool> create-read-only: false;
+    in-out property <bool> create-broadcast: false;
+    in-out property <bool> create-encrypted: false;
+    in property <bool> create-can-toggle: true;
+    in property <bool> create-show-encrypted: false;
+    in-out property <string> create-name;
+    in-out property <string> create-user-query;
+    in property <string> create-error;
+    in property <string> create-hint;
+    in property <bool> create-enabled: false;
+    in property <bool> create-busy: false;
+    in property <[UserChip]> create-members;
+    in property <[UserChip]> create-suggestions;
+
     callback submit-login();
     callback switch-language();
     callback add-server();
@@ -1121,6 +1147,19 @@ export component App inherits Window {
     callback menu-note(string);
     callback menu-copy();
     callback menu-paste();
+    callback directory-tab(string);
+    callback directory-sort-by(string);
+    callback directory-open(string);
+    callback directory-load-more();
+    callback directory-query-edited(string);
+    callback create-cancel();
+    callback create-toggle-private(bool);
+    callback create-toggle-broadcast(bool);
+    callback create-name-edited(string);
+    callback create-user-edited(string);
+    callback create-pick(string);
+    callback create-remove(string);
+    callback create-submit();
 
     out property <string> composer-text: composer.text;
     out property <string> last-body: root.messages.length > 0 ? root.messages[root.messages.length - 1].plain : "";
@@ -1440,6 +1479,54 @@ export component App inherits Window {
             two-factor: root.two-factor;
             enable-two-factor => { root.profile-action("enable-2fa"); }
         }
+        if root.screen == "directory": DirectoryPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            kind: root.directory-kind;
+            rows: root.directory-rows;
+            sort-by: root.directory-sort;
+            sort-direction: root.directory-direction;
+            show-last: root.directory-last;
+            loading: root.directory-loading;
+            has-more: root.directory-more;
+            empty: root.directory-empty;
+            query <=> root.directory-query;
+            query-edited(text) => { root.directory-query-edited(text); }
+            tab(kind) => { root.directory-tab(kind); }
+            sort(field) => { root.directory-sort-by(field); }
+            open(key) => { root.directory-open(key); }
+            more => { root.directory-load-more(); }
+        }
+
+        if root.screen == "create": CreateChannelPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            private <=> root.create-private;
+            read-only <=> root.create-read-only;
+            broadcast <=> root.create-broadcast;
+            encrypted <=> root.create-encrypted;
+            can-toggle-private: root.create-can-toggle;
+            show-encrypted: root.create-show-encrypted;
+            name <=> root.create-name;
+            user-query <=> root.create-user-query;
+            error: root.create-error;
+            hint: root.create-hint;
+            can-create: root.create-enabled;
+            busy: root.create-busy;
+            members: root.create-members;
+            suggestions: root.create-suggestions;
+            cancel => { root.create-cancel(); }
+            toggle-private(on) => { root.create-toggle-private(on); }
+            toggle-broadcast(on) => { root.create-toggle-broadcast(on); }
+            name-edited(text) => { root.create-name-edited(text); }
+            user-edited(text) => { root.create-user-edited(text); }
+            pick-user(username) => { root.create-pick(username); }
+            remove-user(username) => { root.create-remove(username); }
+            submit => { root.create-submit(); }
+        }
+
         if root.screen == "account" && root.account-page == "tokens": TokensPage {
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width;
