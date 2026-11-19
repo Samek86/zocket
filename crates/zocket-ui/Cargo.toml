@@ -6,6 +6,7 @@ publish = false
 description = "Slint spike for the zocket desktop client"
 
 [dependencies]
+arboard = "3"
 slint = { version = "1.19", default-features = false, features = [
     "std",
     "backend-winit",
@@ -22,3 +23,4 @@ skia = ["slint/renderer-skia"]
 
 [build-dependencies]
 slint-build = "1.19"
+winres = "0.1"
