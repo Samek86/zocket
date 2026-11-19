@@ -7,7 +7,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-use crate::ddp::{is_ping, message_from_value, parse_frame, LiveEvent};
+use crate::ddp::{
+    is_ping, message_from_value, parse_frame, parse_publication, LiveEvent, PubEvent,
+};
 use crate::{Auth, ChatMessage, Error, Member, Room, Session};
 
 enum Command {
@@ -17,6 +19,13 @@ enum Command {
         method: String,
         params: Value,
         reply: Option<Sender<Result<Value, String>>>,
+    },
+    /// One publication. Documents arrive on `events`; `ready` (or `nosub`) closes it.
+    Subscribe {
+        id: String,
+        name: String,
+        params: Value,
+        events: Sender<PubEvent>,
     },
     Stop,
 }
@@ -167,6 +176,91 @@ impl Rc0743Session {
         }
     }
 
+    /// `mentionedMessages`: messages in the room that mention the logged-in user.
+    pub fn mentioned(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
+        self.message_publication("mentionedMessages", room_id)
+    }
+
+    /// `starredMessages`: messages this user starred in the room.
+    pub fn starred(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
+        self.message_publication("starredMessages", room_id)
+    }
+
+    /// `pinnedMessages`.
+    pub fn pinned(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
+        self.message_publication("pinnedMessages", room_id)
+    }
+
+    fn message_publication(&self, name: &str, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
+        let docs = self.subscribe(name, json!([room_id, 50]))?;
+        let mut messages: Vec<ChatMessage> = docs.iter().map(message_from_value).collect();
+        messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+        Ok(messages)
+    }
+
+    /// `roomFilesWithSearchText`. An empty `search` is the unfiltered list.
+    pub fn room_files(&self, room_id: &str, search: &str) -> Result<Vec<Value>, Error> {
+        let text = if search.is_empty() {
+            Value::Null
+        } else {
+            Value::String(search.to_string())
+        };
+        let mut docs = self.subscribe("roomFilesWithSearchText", json!([room_id, text, 50]))?;
+        docs.sort_by(|a, b| {
+            let stamp = |file: &Value| {
+                file.get("uploadedAt")
+                    .map(|v| crate::ddp::ts_string(Some(v)))
+                    .unwrap_or_default()
+            };
+            stamp(b).cmp(&stamp(a))
+        });
+        Ok(docs)
+    }
+
+    /// `getUsersOfRoom(rid, showAll)`. `show_all` false is the online filter
+    /// the members list opens with.
+    pub fn users_of_room(&self, room_id: &str, show_all: bool) -> Result<(i64, Vec<Value>), Error> {
+        let body = self.call("getUsersOfRoom", json!([room_id, show_all]))?;
+        let total = body.get("total").and_then(|v| v.as_i64()).unwrap_or(0);
+        let records = body
+            .get("records")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok((total, records))
+    }
+
+    /// `rocketchatSearch.getProvider`, then `rocketchatSearch.search`.
+    /// The default provider calls `messageSearch(text, rid, limit)`.
+    pub fn search_messages(&self, room_id: &str, text: &str) -> Result<Vec<ChatMessage>, Error> {
+        let provider = self.call("rocketchatSearch.getProvider", json!([]))?;
+        let page = provider
+            .pointer("/settings/PageSize")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(10);
+        let global = provider
+            .pointer("/settings/GlobalSearchEnabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let result = self.call(
+            "rocketchatSearch.search",
+            json!([
+                text,
+                { "rid": room_id, "uid": self.auth.user_id },
+                { "searchAll": global, "limit": page }
+            ]),
+        )?;
+        let mut messages: Vec<ChatMessage> = result
+            .pointer("/message/docs")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .map(message_from_value)
+            .collect();
+        messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+        Ok(messages)
+    }
+
     fn fire(&self, method: &str, params: Value) {
         let id = self
             .next_call
@@ -262,6 +356,48 @@ impl Session for Rc0743Session {
             .send()
             .map_err(|err| Error::Message(err.to_string()))?;
         read_json(response)
+    }
+
+    fn subscribe(&self, name: &str, params: Value) -> Result<Vec<Value>, Error> {
+        let id = self
+            .next_call
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let sub_id = format!("flex-{id}");
+        let (tx, rx) = mpsc::channel();
+        self.send_command(Command::Subscribe {
+            id: sub_id,
+            name: name.into(),
+            params,
+            events: tx,
+        });
+        let mut docs: HashMap<String, Value> = HashMap::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(Error::Message(format!("{name} timed out")));
+            }
+            match rx.recv_timeout(left) {
+                Ok(PubEvent::Added { id, fields }) | Ok(PubEvent::Changed { id, fields }) => {
+                    let entry = docs.entry(id.clone()).or_insert_with(|| json!({"_id": id}));
+                    if let (Some(obj), Some(patch)) = (entry.as_object_mut(), fields.as_object()) {
+                        for (key, value) in patch {
+                            obj.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+                Ok(PubEvent::Removed { id }) => {
+                    docs.remove(&id);
+                }
+                Ok(PubEvent::Ready {
+                    error: Some(reason),
+                }) => return Err(Error::Message(reason)),
+                Ok(PubEvent::Ready { error: None }) => {
+                    return Ok(docs.into_values().collect());
+                }
+                Err(_) => return Err(Error::Message(format!("{name} timed out"))),
+            }
+        }
     }
 
     fn call(&self, method: &str, params: Value) -> Result<Value, Error> {
@@ -415,21 +551,7 @@ impl Session for Rc0743Session {
     }
 
     fn mentions(&self, room: &Room) -> Result<Vec<ChatMessage>, Error> {
-        if room.kind != "c" {
-            return Ok(Vec::new());
-        }
-        let path = format!(
-            "/api/v1/channels.getAllUserMentionsByChannel?roomId={}",
-            room.id
-        );
-        let body = self.get_json(&path)?;
-        Ok(body
-            .get("mentions")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .map(message_from_value)
-            .collect())
+        self.mentioned(&room.id)
     }
 
     fn watch(&self, room_id: &str) {
@@ -524,6 +646,7 @@ async fn ddp_loop(
     }
     let mut room_subs: Vec<String> = Vec::new();
     let mut pending: HashMap<String, Sender<Result<Value, String>>> = HashMap::new();
+    let mut publications: HashMap<String, Sender<PubEvent>> = HashMap::new();
     let mut next_id = 0u32;
     loop {
         while let Ok(command) = commands.try_recv() {
@@ -563,6 +686,19 @@ async fn ddp_loop(
                     )
                     .await?;
                 }
+                Command::Subscribe {
+                    id,
+                    name,
+                    params,
+                    events,
+                } => {
+                    publications.insert(id.clone(), events);
+                    send(
+                        &mut socket,
+                        json!({"msg":"sub","id":id,"name":name,"params":params}),
+                    )
+                    .await?;
+                }
             }
         }
         let next = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
@@ -588,6 +724,23 @@ async fn ddp_loop(
                     if let Some(reply) = pending.remove(&id) {
                         let _ = reply.send(result);
                     }
+                    continue;
+                }
+                let mut finished: Option<String> = None;
+                for id in publications.keys() {
+                    if let Some(event) = parse_publication(&text, id) {
+                        if matches!(event, PubEvent::Ready { .. }) {
+                            finished = Some(id.clone());
+                        }
+                        if let Some(sender) = publications.get(id) {
+                            let _ = sender.send(event);
+                        }
+                        break;
+                    }
+                }
+                if let Some(id) = finished {
+                    publications.remove(&id);
+                    send(&mut socket, json!({"msg":"unsub","id":id})).await?;
                     continue;
                 }
                 if let Some(event) = parse_frame(&text) {
