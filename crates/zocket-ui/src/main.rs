@@ -2,6 +2,7 @@
 
 mod compose;
 mod copy;
+mod i18n;
 mod memory;
 mod scroll;
 
@@ -9,7 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 
-use compose::{enter_action, EnterAction};
+use compose::{composer_key, enter_action, EnterAction};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use zocket_protocol::{
     connect, display_date, display_time, header_actions, sidebar, ChatMessage, Error, LiveEvent,
@@ -51,6 +52,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let bench = flag("--bench");
 
     let ui = App::new()?;
+    let ja = i18n::use_japanese();
+    apply_locale(&ui, ja);
+    ui.set_server_menu_title(format!("Rocket.Chat - {server}").into());
     ui.set_server_url(server.clone().into());
     if let Some(size) = value("--size") {
         if let Some((w, h)) = size.split_once('x') {
@@ -108,6 +112,13 @@ fn main() -> Result<(), slint::PlatformError> {
 
 fn wire(ui: &App, state: &Rc<RefCell<State>>) {
     let weak = ui.as_weak();
+    ui.on_composer_key(|enter, shift, composing| {
+        if composer_key(enter, shift, composing) == compose::ComposerKey::Send {
+            1
+        } else {
+            0
+        }
+    });
     ui.on_enter_action(|shift, composing| match enter_action(shift, composing) {
         EnterAction::ConfirmComposition => 1,
         EnterAction::Send => 2,
@@ -263,6 +274,45 @@ fn wire(ui: &App, state: &Rc<RefCell<State>>) {
         publish_flex(&ui, &state_find);
     });
 
+    let weak = ui.as_weak();
+    let state_reload = state.clone();
+    ui.on_menu_reload(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = state_reload.borrow().selected.clone();
+        if state_reload.borrow().session.is_some() {
+            if let Some(rooms) = state_reload
+                .borrow()
+                .session
+                .as_ref()
+                .and_then(|session| session.rooms().ok())
+            {
+                state_reload.borrow_mut().rooms = rooms;
+            }
+            if !id.is_empty() {
+                open_room(&ui, &state_reload, id);
+            } else {
+                publish(&ui, &state_reload);
+            }
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_menu_note(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.set_notice(i18n::notice(&id, ui.get_ja()).into());
+    });
+    ui.on_menu_copy(|text, start, end| {
+        let copied = copy_range(&text, start, end);
+        if !copied.is_empty() {
+            let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(copied));
+        }
+    });
+    ui.on_menu_paste(|| {
+        arboard::Clipboard::new()
+            .and_then(|mut clip| clip.get_text())
+            .unwrap_or_default()
+            .into()
+    });
+
     ui.on_copy_message(|sender, time, body| {
         let text = copy::copy_message(&sender, &time, &body);
         let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
@@ -339,6 +389,7 @@ fn take_login(ui: &App, state: &Rc<RefCell<State>>) {
                 } else {
                     publish(ui, state);
                 }
+                ui.invoke_focus_composer();
                 let flex = state.borrow().pending_flex.clone();
                 if !flex.is_empty() {
                     open_flex(ui, state, flex);
@@ -434,10 +485,15 @@ fn publish(ui: &App, state: &Rc<RefCell<State>>) {
         .into_iter()
         .map(|row| {
             let letters = initials(&row.label);
+            let label = if row.section {
+                i18n::section(&row.label, ui.get_ja()).to_string()
+            } else {
+                row.label.clone()
+            };
             SideItem {
                 section: row.section,
                 id: row.id.clone().into(),
-                label: row.label.into(),
+                label: label.into(),
                 kind: row.kind.into(),
                 unread: row.unread,
                 alert: row.alert,
@@ -817,6 +873,39 @@ fn action_row(action: &zocket_protocol::HeaderAction) -> Action {
         id: action.id.into(),
         title: action.title.into(),
         icon: action.icon.into(),
+    }
+}
+
+fn apply_locale(ui: &App, ja: bool) {
+    ui.set_ja(ja);
+    let text = i18n::chrome(ja);
+    ui.set_placeholder_label(text.placeholder.into());
+    ui.set_login_label(text.login.into());
+    ui.set_register_label(text.register.into());
+    ui.set_forgot_label(text.forgot.into());
+    ui.set_user_field_label(text.user_field.into());
+    ui.set_password_field_label(text.password_field.into());
+    ui.set_server_field_label(text.server_field.into());
+}
+
+fn copy_range(text: &str, start: i32, end: i32) -> String {
+    let mut start = start.max(0) as usize;
+    let mut end = end.max(0) as usize;
+    if start > end {
+        std::mem::swap(&mut start, &mut end);
+    }
+    start = start.min(text.len());
+    end = end.min(text.len());
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    if start == end {
+        text.to_string()
+    } else {
+        text[start..end].to_string()
     }
 }
 
