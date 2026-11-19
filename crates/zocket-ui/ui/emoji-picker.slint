@@ -1,0 +1,210 @@
+// The 0.74.3 emoji picker (`emojiPicker.html` / `emojiPicker.css` /
+// `EmojiPicker.js`). 365×290, anchored on the emoji button. Category glyphs
+// are the fontello icons the theme uses (`icon-recent`, `icon-people`, …).
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { Icon } from "icons.slint";
+import "../fonts/fontello.ttf";
+
+export struct EmojiCell {
+    name: string,
+    image: image,
+}
+
+export struct EmojiTab {
+    glyph: string,
+    title: string,
+    active: bool,
+}
+
+export component EmojiPicker inherits Rectangle {
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <[EmojiTab]> tabs;
+    in property <[EmojiCell]> cells;
+    in-out property <string> query;
+    in property <int> tone;
+    in property <bool> tones-open;
+    callback picked(string);
+    callback dismissed();
+    callback search-edited(string);
+    callback category(int);
+    callback toggle-tones();
+    callback tone-picked(int);
+
+    // `.emoji-picker` max-width and `EmojiPicker.width` / `.height`.
+    property <length> card-w: 365px;
+    property <length> card-h: 290px;
+
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+
+    card := Rectangle {
+        x: max(10px, min(root.anchor-x, root.width - self.width - 10px));
+        y: max(10px, min(root.anchor-y, root.height - self.height - 10px));
+        width: root.card-w;
+        height: root.card-h;
+        background: #ffffff;
+        border-radius: 2px;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #2f343d1f;
+        TouchArea {}
+
+        // `.emoji-top`: search is 90%, the tone dot is 10%. Padding is the
+        // popover's 16px. The field is the 35px `.search` (radius 5).
+        search := Rectangle {
+            x: 16px;
+            y: 16px;
+            width: (parent.width - 32px) * 0.9 - 4px;
+            height: 35px;
+            border-width: 1px;
+            border-radius: 5px;
+            border-color: field.has-focus ? Theme.primary : #cfd4d8;
+            background: #ffffff;
+            Icon {
+                x: 8px;
+                y: 9px;
+                width: 16px;
+                height: 16px;
+                name: "magnifier";
+                tint: Theme.gray;
+            }
+            field := TextInput {
+                x: 30px;
+                width: parent.width - 38px;
+                height: 100%;
+                text <=> root.query;
+                single-line: true;
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                edited => { root.search-edited(self.text); }
+            }
+            if field.text == "" && field.preedit-text == "": Text {
+                x: 30px;
+                width: parent.width - 38px;
+                height: 100%;
+                text: T.tr("Search");
+                font-size: 14px;
+                color: Theme.gray;
+                vertical-alignment: center;
+            }
+        }
+        tone := Rectangle {
+            x: parent.width - 16px - 28px;
+            y: 16px;
+            width: 28px;
+            height: 35px;
+            Rectangle {
+                x: 4px;
+                y: 7px;
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: root.tone == 1 ? #fae3c3 : (root.tone == 2 ? #e2cfa1 : (root.tone == 3 ? #dba373 : (root.tone == 4 ? #a88054 : (root.tone == 5 ? #5f4e43 : #ffcf11))));
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-tones(); }
+            }
+        }
+        if root.tones-open: Rectangle {
+            x: tone.x - 2px;
+            y: tone.y + 28px;
+            width: 32px;
+            height: 6 * 24px + 8px;
+            background: #ffffff;
+            border-radius: 4px;
+            drop-shadow-blur: 10px;
+            drop-shadow-color: #00000029;
+            VerticalLayout {
+                y: 4px;
+                padding-left: 6px;
+                spacing: 4px;
+                for index in 6: Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: index == 1 ? #fae3c3 : (index == 2 ? #e2cfa1 : (index == 3 ? #dba373 : (index == 4 ? #a88054 : (index == 5 ? #5f4e43 : #ffcf11))));
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.tone-picked(index); }
+                    }
+                }
+            }
+        }
+
+        // `.filter-item`: equal columns, 2px bottom border. Active is
+        // `@primary-background-color` (#04436a); the rest is #f4f4f4.
+        HorizontalLayout {
+            x: 16px;
+            y: 56px;
+            width: parent.width - 32px;
+            height: 34px;
+            for tab[index] in root.tabs: Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                Text {
+                    y: 4px;
+                    width: 100%;
+                    height: 22px;
+                    text: tab.glyph;
+                    font-family: "fontello";
+                    font-size: 18px;
+                    color: #a0a0a0;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                tab-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.category(index); }
+                }
+                Rectangle {
+                    y: parent.height - 2px;
+                    height: 2px;
+                    width: 100%;
+                    background: tab.active ? #04436a : (tab-touch.has-hover ? #a0a0a0 : #f4f4f4);
+                }
+            }
+        }
+
+        // `.emojis` is 160px. Each `li` is margin 2 + padding, a 32×34 cell,
+        // and nine of those fit the inner width.
+        flick := Flickable {
+            x: 16px;
+            y: 94px;
+            width: parent.width - 32px;
+            height: 160px;
+            grid := Rectangle {
+                width: parent.width;
+                height: max(160px, ((root.cells.length + 8) / 9) * 32px);
+                for cell[index] in root.cells: Rectangle {
+                    x: (index - (index / 9) * 9) * 34px;
+                    y: (index / 9) * 32px;
+                    width: 34px;
+                    height: 32px;
+                    border-radius: 4px;
+                    background: cell-touch.has-hover ? #dddddd : transparent;
+                    Image {
+                        x: 6px;
+                        y: 5px;
+                        width: 22px;
+                        height: 22px;
+                        source: cell.image;
+                        image-fit: contain;
+                    }
+                    cell-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.picked(cell.name); }
+                    }
+                }
+            }
+        }
+    }
+
+    public function focus-search() {
+        field.focus();
+    }
+}

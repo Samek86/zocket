@@ -9,7 +9,7 @@
 const MENTION: &str = "#13679a";
 const MENTION_ME: &str = "#f5455c";
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(
@@ -53,7 +53,11 @@ pub struct Mentions<'a> {
     pub me: &'a str,
     /// `(username, display name)` from the message `mentions` field.
     pub names: &'a [(String, String)],
+    /// Channel names from the message `channels` field, without `#`.
+    pub channels: &'a [String],
     pub use_real_name: bool,
+    /// `UTF8_Names_Validation`, the character class the 0.74.3 mention regex uses.
+    pub pattern: &'a str,
 }
 
 /// Converts one message body. Newlines stay line breaks.
@@ -248,7 +252,9 @@ mod tests {
         Mentions {
             me: "admin",
             names: &[],
+            channels: &[],
             use_real_name: false,
+            pattern: "[0-9a-zA-Z-_.]+",
         }
     }
 
@@ -282,7 +288,9 @@ mod tests {
         let mentions = Mentions {
             me: "admin",
             names: &names,
+            channels: &[],
             use_real_name: true,
+            pattern: "[0-9a-zA-Z-_.]+",
         };
         assert_eq!(
             to_styled("@admin レビュー", &mentions),
