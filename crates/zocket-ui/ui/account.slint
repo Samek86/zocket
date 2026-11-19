@@ -118,16 +118,17 @@ component PrefLine inherits Rectangle {
     callback open-select(string, length, length);
     callback pressed(string);
     property <length> control-w: 482px;
-    height: root.data.kind == "section" ? (root.data.label == "" ? 22px : 72px) : body.preferred-height + 20px;
-    if root.data.kind == "section" && root.data.label != "": Rectangle {
-        y: 0;
+    // `.section`: padding 20px 0, h1 then `.section-content` padding 20px 0, 2px rule between sections.
+    property <bool> first: root.data.key == "first";
+    height: root.data.kind == "section" ? (root.first ? 52px : 112px) : body.preferred-height + 20px;
+    if root.data.kind == "section" && !root.first: Rectangle {
+        y: 20px;
         height: 2px;
         background: Theme.gray-light;
-        visible: root.data.key != "first";
     }
-    if root.data.kind == "section" && root.data.label != "": Text {
+    if root.data.kind == "section": Text {
         x: 10px;
-        y: root.data.key == "first" ? 20px : 42px;
+        y: root.first ? 20px : 80px;
         height: 20px;
         text: root.data.label;
         font-size: 20px;
