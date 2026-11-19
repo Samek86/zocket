@@ -4,14 +4,14 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};
-use slint::{ComponentHandle, Model, SharedString};
+use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{header_actions, sidebar as group, Rc0743Session, Room, Session};
 
 use crate::i18n::{self, t, tf};
 use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, App, Attachment, EmojiCell, EmojiTab,
-    FlexRow, HeaderAction, Msg, MsgLine, MsgPiece, PopItem, ProfileData, Reaction, RoomHeaderData,
-    RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
+    FileRow, FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece, PopItem, ProfileData,
+    Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
 };
 
 thread_local! {
@@ -688,82 +688,103 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// `(title, detail, avatar key)` rows, loaded off the UI thread.
-pub type FlexData = Vec<(String, String, String)>;
-
-pub fn load_flex(session: &Rc0743Session, room: &Room, id: &str) -> (String, FlexData) {
-    let rows: FlexData = match id {
-        "members-list" => session
-            .members(room)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| {
-                let detail = format!("@{} · {}", m.username, m.status);
-                (
-                    if m.name.is_empty() {
-                        m.username.clone()
-                    } else {
-                        m.name
-                    },
-                    detail,
-                    m.username,
-                )
-            })
-            .collect(),
-        "uploaded-files-list" => session
-            .files(room)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|name| (name, String::new(), String::new()))
-            .collect(),
-        "mentions" => session
-            .mentions(room)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| (m.name.clone(), m.text, m.username))
-            .collect(),
-        "user-info" => {
-            let username = text(&room.sub, "/name");
-            session
-                .get_json(&format!(
-                    "/api/v1/users.info?username={}",
-                    crate::url_encode(&username)
-                ))
-                .ok()
-                .map(|body| {
-                    let user = body.get("user").cloned().unwrap_or(Value::Null);
-                    vec![
-                        (
-                            text(&user, "/name"),
-                            format!("@{}", text(&user, "/username")),
-                            username.clone(),
-                        ),
-                        (
-                            text(&user, "/status"),
-                            text(&user, "/utcOffset"),
-                            String::new(),
-                        ),
-                    ]
-                })
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
-    };
-    (id.to_string(), rows)
+/// What a flex tab shows. Message lists, members and files come from the
+/// calls the 0.74.3 client makes; the note panels stay local.
+#[derive(Clone)]
+pub enum FlexPayload {
+    None,
+    Messages(Vec<zocket_protocol::ChatMessage>),
+    Members { total: i64, records: Vec<Value> },
+    Files(Vec<Value>),
 }
 
-pub fn set_flex_rows(ui: &App, state: &Shared, rows: FlexData) {
-    let st = state.borrow();
-    ui.set_flex_rows(model(
-        rows.into_iter()
-            .map(|(title, detail, key)| FlexRow {
-                title: title.into(),
-                detail: detail.into(),
-                has_avatar: !key.is_empty(),
-                avatar: avatar_for(&st, &key),
-            })
-            .collect(),
-    ));
+/// Loads the open flex tab off the UI thread.
+///
+/// Starred, pinned, mentions and files are the DDP publications
+/// `starredMessages`, `pinnedMessages`, `mentionedMessages` and
+/// `roomFilesWithSearchText`. Members is the method `getUsersOfRoom`.
+/// Search is `rocketchatSearch.getProvider` then `rocketchatSearch.search`.
+pub fn load_flex(
+    session: &Rc0743Session,
+    room: &Room,
+    id: &str,
+    query: &str,
+    show_all: bool,
+) -> (String, FlexPayload) {
+    let payload = match id {
+        "members-list" => session
+            .users_of_room(&room.id, show_all)
+            .map(|(total, records)| FlexPayload::Members { total, records })
+            .unwrap_or(FlexPayload::Members {
+                total: 0,
+                records: Vec::new(),
+            }),
+        "uploaded-files-list" => session
+            .room_files(&room.id, query.trim())
+            .map(FlexPayload::Files)
+            .unwrap_or(FlexPayload::Files(Vec::new())),
+        "mentions" => session
+            .mentions(room)
+            .map(FlexPayload::Messages)
+            .unwrap_or(FlexPayload::Messages(Vec::new())),
+        "starred-messages" => session
+            .starred(&room.id)
+            .map(FlexPayload::Messages)
+            .unwrap_or(FlexPayload::Messages(Vec::new())),
+        "pinned-messages" => session
+            .pinned(&room.id)
+            .map(FlexPayload::Messages)
+            .unwrap_or(FlexPayload::Messages(Vec::new())),
+        "rocket-search" => {
+            if query.trim().is_empty() {
+                FlexPayload::None
+            } else {
+                session
+                    .search_messages(&room.id, query.trim())
+                    .map(FlexPayload::Messages)
+                    .unwrap_or(FlexPayload::Messages(Vec::new()))
+            }
+        }
+        _ => FlexPayload::None,
+    };
+    (id.to_string(), payload)
+}
+
+/// Applies a payload that arrived for `id`. A newer tab ignores it.
+pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
+    if state.borrow().flex != id {
+        return;
+    }
+    match payload {
+        FlexPayload::Messages(messages) => {
+            state.borrow_mut().flex_messages = messages;
+            paint_flex_messages(ui, state);
+        }
+        FlexPayload::Members { total, records } => {
+            {
+                let mut st = state.borrow_mut();
+                st.flex_member_total = total;
+                st.flex_members = records;
+            }
+            paint_members(ui, state);
+        }
+        FlexPayload::Files(files) => {
+            state.borrow_mut().flex_files = files;
+            paint_files(ui, state);
+        }
+        FlexPayload::None => {}
+    }
+}
+
+fn flex_kind(id: &str) -> &'static str {
+    match id {
+        "channel-settings" => "room",
+        "members-list" => "members",
+        "uploaded-files-list" => "files",
+        "rocket-search" => "search",
+        "starred-messages" | "pinned-messages" | "mentions" => "messages",
+        _ => "note",
+    }
 }
 
 pub fn flex(ui: &App, state: &Shared) {
@@ -778,84 +799,43 @@ pub fn flex(ui: &App, state: &Shared) {
     ui.set_flex_id(id.clone().into());
     ui.set_flex_title(t(lang, title).into());
     ui.set_flex_icon(icon.into());
-    ui.set_flex_search(id == "rocket-search");
-    let mut note = String::new();
-    let mut rows: FlexData = Vec::new();
+    ui.set_flex_kind(flex_kind(&id).into());
+    ui.set_flex_query(st.flex_query.clone().into());
     let room = st.room().cloned();
     match id.as_str() {
         "channel-settings" => {
             if let Some(room) = &room {
-                rows.push((t(lang, "Name"), room_label(&st, room), String::new()));
-                for (key, pointer) in [
-                    ("Topic", "/topic"),
-                    ("Announcement", "/announcement"),
-                    ("Description", "/description"),
-                ] {
-                    let value = text(&room.room, pointer);
-                    if !value.is_empty() {
-                        rows.push((t(lang, key), value, String::new()));
-                    }
-                }
-                let kind = match room.kind.as_str() {
-                    "p" => "Private_Group",
-                    "d" => "Direct_Messages",
-                    _ => "Channel",
-                };
-                rows.push((t(lang, "Type"), t(lang, kind), String::new()));
-                if room.users_count > 0 {
-                    rows.push((
-                        t(lang, "Members"),
-                        room.users_count.to_string(),
-                        String::new(),
-                    ));
-                }
+                ui.set_flex_info(room_info(&st, room));
             }
         }
         "rocket-search" => {
-            let query = st.flex_query.to_lowercase();
-            if !query.is_empty() {
-                rows = st
-                    .messages
-                    .iter()
-                    .filter(|m| m.text.to_lowercase().contains(&query))
-                    .map(|m| (m.name.clone(), m.text.clone(), m.username.clone()))
-                    .collect();
-            }
+            // The default provider's description, with the HTML sample stripped
+            // to the pattern the 0.74.3 hint shows.
+            let hint = t(lang, "You_can_search_using_RegExp_eg");
+            let hint = hint
+                .replace("<code class='code-colors inline'>", "")
+                .replace("</code>", "");
+            ui.set_flex_note(hint.into());
+            ui.set_flex_searched(!st.flex_query.trim().is_empty());
         }
-        "starred-messages" | "pinned-messages" => {
-            let uid = text(&st.me, "/_id");
-            rows = st
-                .messages
-                .iter()
-                .filter(|m| {
-                    if id == "pinned-messages" {
-                        m.raw
-                            .get("pinned")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                    } else {
-                        m.raw
-                            .get("starred")
-                            .and_then(|v| v.as_array())
-                            .map(|list| list.iter().any(|s| text(s, "/_id") == uid))
-                            .unwrap_or(false)
-                    }
-                })
-                .map(|m| (m.name.clone(), m.text.clone(), m.username.clone()))
-                .collect();
-            if rows.is_empty() {
-                note = t(
+        "members-list" => {
+            ui.set_flex_filter_label(
+                t(
                     lang,
-                    if id == "pinned-messages" {
-                        "No_pinned_messages"
+                    if st.flex_show_all {
+                        "All_users"
                     } else {
-                        "No_starred_messages"
+                        "online"
                     },
-                );
-            }
+                )
+                .into(),
+            );
+            let can_invite = room.as_ref().is_some_and(|room| room.kind != "d")
+                && (st.can("add-user-to-any-c-room") || st.can("add-user-to-joined-room"));
+            ui.set_flex_can_invite(can_invite);
         }
         "keyboard-shortcut-list" => {
-            for (key, keys) in [
+            let rows = [
                 (
                     "Keyboard_Shortcuts_Open_Channel_Slash_User_Search",
                     "Ctrl + p / Ctrl + k",
@@ -868,11 +848,18 @@ pub fn flex(ui: &App, state: &Shared) {
                 ),
                 ("Keyboard_Shortcuts_Move_To_End_Of_Message", "Ctrl + →"),
                 ("Keyboard_Shortcuts_New_Line_In_Message", "Shift + Enter"),
-            ] {
-                rows.push((t(lang, key), keys.to_string(), String::new()));
-            }
+            ]
+            .into_iter()
+            .map(|(key, keys)| (t(lang, key), keys.to_string()))
+            .collect();
+            ui.set_flex_note("".into());
+            drop(st);
+            set_note_rows(ui, rows);
+            ui.set_flex_open(true);
+            return;
         }
         "push-notifications" => {
+            let mut rows = Vec::new();
             if let Some(room) = &room {
                 for (key, field) in [
                     ("Desktop", "desktopNotifications"),
@@ -887,23 +874,327 @@ pub fn flex(ui: &App, state: &Shared) {
                     rows.push((
                         t(lang, key),
                         t(lang, if value == "default" { "Default" } else { value }),
-                        String::new(),
                     ));
                 }
             }
+            ui.set_flex_note("".into());
+            drop(st);
+            set_note_rows(ui, rows);
+            ui.set_flex_open(true);
+            return;
         }
-        "otr" => note = t(lang, "OTR_is_only_available_when_both_users_are_online"),
-        "addUsers" => note = t(lang, "Choose_users"),
-        "mail-messages" => note = t(lang, "Mail_Messages_Instructions"),
-        "clean-history" => note = t(lang, "Prune_Warning_all"),
+        "otr" => {
+            ui.set_flex_note(t(lang, "OTR_is_only_available_when_both_users_are_online").into())
+        }
+        "addUsers" => ui.set_flex_note(t(lang, "Choose_users").into()),
+        "mail-messages" => ui.set_flex_note(t(lang, "Mail_Messages_Instructions").into()),
+        "clean-history" => ui.set_flex_note(t(lang, "Prune_Warning_all").into()),
+        _ => ui.set_flex_note("".into()),
+    }
+    drop(st);
+    match id.as_str() {
+        "members-list" => paint_members(ui, state),
+        "uploaded-files-list" => paint_files(ui, state),
+        "starred-messages" | "pinned-messages" | "mentions" | "rocket-search" => {
+            paint_flex_messages(ui, state);
+        }
         _ => {}
     }
-    ui.set_flex_note(note.into());
-    drop(st);
-    if !rows.is_empty() || ui.get_flex_rows().row_count() == 0 || id == "rocket-search" {
-        set_flex_rows(ui, state, rows);
-    }
     ui.set_flex_open(true);
+}
+
+fn set_note_rows(ui: &App, rows: Vec<(String, String)>) {
+    ui.set_flex_rows(model(
+        rows.into_iter()
+            .map(|(title, detail)| FlexRow {
+                title: title.into(),
+                detail: detail.into(),
+                has_avatar: false,
+                avatar: avatar::data("", None),
+            })
+            .collect(),
+    ));
+}
+
+/// channelSettingsInfo, from the room document the client already holds.
+fn room_info(st: &crate::State, room: &Room) -> RoomInfoData {
+    let direct = room.kind == "d";
+    let archived = room
+        .room
+        .get("archived")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let icon = if room.kind == "p" { "lock" } else { "hashtag" };
+    let can_leave = !direct
+        && room
+            .room
+            .get("cl")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+    RoomInfoData {
+        direct,
+        archived,
+        name: room_label(st, room).into(),
+        icon: icon.into(),
+        avatar: avatar_for(st, &avatar_key(room)),
+        description: text(&room.room, "/description").into(),
+        announcement: text(&room.room, "/announcement").into(),
+        topic: text(&room.room, "/topic").into(),
+        can_edit: st.can("edit-room"),
+        can_leave,
+        can_delete: st.can("delete-c") || st.can("delete-p"),
+    }
+}
+
+fn paint_members(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    let real = real_names(&st);
+    let query = st.flex_query.to_lowercase();
+    let mut rows: Vec<&Value> = st.flex_members.iter().collect();
+    if !query.is_empty() {
+        rows.retain(|user| {
+            text(user, "/username").to_lowercase().contains(&query)
+                || text(user, "/name").to_lowercase().contains(&query)
+        });
+    }
+    rows.sort_by(|a, b| {
+        let left = if real {
+            text(a, "/name")
+        } else {
+            text(a, "/username")
+        };
+        let right = if real {
+            text(b, "/name")
+        } else {
+            text(b, "/username")
+        };
+        left.to_lowercase().cmp(&right.to_lowercase())
+    });
+    let showing = rows.len();
+    let online = st.flex_members.len();
+    ui.set_flex_counter(
+        tf(
+            lang,
+            "Showing_online_users",
+            &[
+                ("total_showing", &showing.to_string()),
+                ("online", &online.to_string()),
+                ("total", &st.flex_member_total.to_string()),
+            ],
+        )
+        .replace("<b>", "")
+        .replace("</b>", "")
+        .into(),
+    );
+    ui.set_flex_members(model(
+        rows.into_iter()
+            .map(|user| {
+                let username = text(user, "/username");
+                let name = text(user, "/name");
+                let display = if real && !name.is_empty() {
+                    name
+                } else {
+                    username.clone()
+                };
+                // `getUsersOfRoom` returns no status. The client joins the
+                // `activeUsers` map; zocket already stores presence it has
+                // looked up, and treats anyone else on this online-only list
+                // as online.
+                let status = st
+                    .presence
+                    .get(&username)
+                    .cloned()
+                    .unwrap_or_else(|| "online".into());
+                MemberRow {
+                    name: display.into(),
+                    status: status.into(),
+                    avatar: avatar_for(&st, &username),
+                }
+            })
+            .collect(),
+    ));
+}
+
+fn paint_files(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    let files = &st.flex_files;
+    ui.set_flex_empty(if files.is_empty() && st.flex_loaded {
+        t(lang, "Room_uploaded_file_list_empty").into()
+    } else {
+        "".into()
+    });
+    ui.set_flex_files(model(
+        files
+            .iter()
+            .map(|file| {
+                let name = text(file, "/name");
+                let mime = text(file, "/type");
+                let (kind, icon) = file_kind(&mime);
+                let extension = name.rsplit('.').next().unwrap_or("").to_string();
+                let uploaded = file
+                    .get("uploadedAt")
+                    .map(|v| zocket_protocol::ts_string(Some(v)))
+                    .unwrap_or_default();
+                let when = if uploaded.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{} {}",
+                        i18n::day(lang, &uploaded),
+                        i18n::time(lang, &uploaded)
+                    )
+                };
+                FileRow {
+                    name: name.into(),
+                    user: text(file, "/user/username").into(),
+                    when: when.into(),
+                    kind: kind.into(),
+                    extension: if kind == "image" {
+                        String::new().into()
+                    } else {
+                        extension.into()
+                    },
+                    icon: icon.into(),
+                    thumb: slint::Image::default(),
+                    has_thumb: false,
+                }
+            })
+            .collect(),
+    ));
+}
+
+/// uploadedFilesList `fileTypeIcon`: pdf, spreadsheet, presentation, or generic.
+pub(crate) fn file_kind(mime: &str) -> (&'static str, &'static str) {
+    if mime.starts_with("image/") {
+        return ("image", "file-generic");
+    }
+    if mime == "application/pdf" {
+        return ("pdf", "file-pdf");
+    }
+    if matches!(
+        mime,
+        "application/vnd.ms-excel"
+            | "application/vnd.oasis.opendocument.spreadsheet"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    ) {
+        return ("sheets", "file-sheets");
+    }
+    if matches!(
+        mime,
+        "application/vnd.ms-powerpoint" | "application/vnd.oasis.opendocument.presentation"
+    ) {
+        return ("ppt", "file-sheets");
+    }
+    ("generic", "file-generic")
+}
+
+fn paint_flex_messages(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let id = st.flex.clone();
+    let lang = st.lang.as_str();
+    let empty_key = match id.as_str() {
+        "starred-messages" => "No_starred_messages",
+        "pinned-messages" => "No_pinned_messages",
+        "mentions" => "No_mentions_found",
+        "rocket-search" => "No_results_found",
+        _ => "",
+    };
+    let show_empty = match id.as_str() {
+        "rocket-search" => st.flex_loaded && !st.flex_query.trim().is_empty(),
+        "starred-messages" | "pinned-messages" | "mentions" => st.flex_loaded,
+        _ => false,
+    };
+    ui.set_flex_empty(
+        if show_empty && st.flex_messages.is_empty() && !empty_key.is_empty() {
+            t(lang, empty_key).into()
+        } else {
+            "".into()
+        },
+    );
+    ui.set_flex_searched(!st.flex_query.trim().is_empty());
+    let messages = flex_message_models(&st, ui);
+    drop(st);
+    ui.set_flex_messages(model(messages));
+}
+
+/// The same rows the room list draws, at the flex tab's column width (400 − 120).
+fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
+    let lang = st.lang.as_str();
+    let me = st.my_username();
+    let real = real_names(st);
+    // Message template: text starts at 70px and ends 50px from the panel edge.
+    let column = (ui.window().size().width as f32 / ui.window().scale_factor()).min(400.0) - 120.0;
+    let mut out = Vec::new();
+    let mut previous_day = String::new();
+    for message in &st.flex_messages {
+        let day = i18n::day(lang, &message.ts);
+        let new_day = day != previous_day;
+        previous_day = day.clone();
+        let names: Vec<(String, String)> = message
+            .raw
+            .get("mentions")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .map(|m| (text(m, "/username"), text(m, "/name")))
+            .collect();
+        let pattern = st
+            .settings
+            .get("UTF8_Names_Validation")
+            .and_then(|v| v.as_str())
+            .unwrap_or("[0-9a-zA-Z-_.]+");
+        let mention_ctx = markdown::Mentions {
+            me: &me,
+            names: &names,
+            channels: &[],
+            use_real_name: real,
+            pattern,
+        };
+        let system_body = system_text(lang, message);
+        let flowed = system_body
+            .is_none()
+            .then(|| flow::layout(&message.text, &mention_ctx, column))
+            .flatten();
+        let (body, plain) = match &system_body {
+            Some(template) => (markdown::system(template), strip_em(template)),
+            None => (
+                markdown::to_styled(&message.text, &mention_ctx),
+                message.text.clone(),
+            ),
+        };
+        let display = if real && !message.name.is_empty() {
+            message.name.clone()
+        } else {
+            message.username.clone()
+        };
+        out.push(Msg {
+            id: message.id.clone().into(),
+            name: display.into(),
+            username: if real {
+                message.username.clone().into()
+            } else {
+                "".into()
+            },
+            time: i18n::time(lang, &message.ts).into(),
+            avatar: avatar_for(st, &message.username),
+            roles: model(Vec::<SharedString>::new()),
+            body: slint::StyledText::from_markdown(&body)
+                .unwrap_or_else(|_| slint::StyledText::from_plain_text(&plain)),
+            plain: plain.into(),
+            flow: flowed.is_some(),
+            lines: model(message_lines(flowed.unwrap_or_default())),
+            system: system_body.is_some(),
+            sequential: false,
+            day: if new_day { day.into() } else { "".into() },
+            first_unread: false,
+            edited: message.raw.get("editedAt").is_some(),
+            attachments: model(Vec::<Attachment>::new()),
+            reactions: model(Vec::<Reaction>::new()),
+        });
+    }
+    out
 }
 
 fn item(kind: &str, id: &str, label: String, icon: &str, bold: bool) -> PopItem {
@@ -1462,4 +1753,24 @@ pub fn pick_emoji(ui: &App, state: &Shared, name: String) {
 pub fn save_emoji_prefs(state: &Shared) {
     let st = state.borrow();
     emoji::save_prefs(st.emoji_tone, &st.emoji_recent);
+}
+
+#[cfg(test)]
+mod flex_tests {
+    use super::file_kind;
+
+    #[test]
+    fn file_icons_follow_the_0743_list() {
+        assert_eq!(file_kind("application/pdf"), ("pdf", "file-pdf"));
+        assert_eq!(
+            file_kind("application/vnd.ms-excel"),
+            ("sheets", "file-sheets")
+        );
+        assert_eq!(
+            file_kind("application/vnd.ms-powerpoint"),
+            ("ppt", "file-sheets")
+        );
+        assert_eq!(file_kind("image/png"), ("image", "file-generic"));
+        assert_eq!(file_kind("text/plain"), ("generic", "file-generic"));
+    }
 }
