@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- The server strip of Rocket.Chat.Electron 2.17.11 (src/public/app.html with the
+     rules from src/stylesheets/pages/app/sidebar.less), one active server.
+     The desktop app sets --background from the server's sidebar color, which is
+     the default #2f343d on the dev server. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; height: 100%; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Helvetica Neue', 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Meiryo UI', Arial, sans-serif; }
+.sidebar { position: fixed; top: 0; bottom: 0; display: flex; flex-direction: column; width: 68px; height: 100%; color: #ffffff; background: #2f343d; align-items: stretch; }
+.sidebar__inner { display: flex; flex-direction: column; flex: 1 1 0; padding-top: 10px; background-color: rgba(0, 0, 0, 0.1); align-items: stretch; }
+.sidebar__list { display: flex; flex-direction: column; flex: 0 0 auto; margin: 0; padding: 0; align-items: stretch; }
+.sidebar__action, .sidebar__list-item { position: relative; flex: 0 0 auto; box-sizing: border-box; margin: 4px 0; font-size: 2.5rem; line-height: 1.25; }
+.sidebar__action { display: flex; flex-direction: row; height: 40px; padding: 0; color: inherit; border: none; background: none; align-items: center; justify-content: center; font-family: inherit; }
+.sidebar__action .sidebar__action-label { width: 40px; height: 40px; opacity: 0.6; color: inherit; background-color: rgba(0, 0, 0, 0.1); }
+.sidebar__add-server .sidebar__action-label { line-height: 30px; }
+.server { position: relative; display: flex; color: inherit; font-size: 24px; align-items: center; flex-flow: row wrap; justify-content: space-between; }
+.server::before { flex: 0 0 auto; width: 5px; height: 30px; margin-right: -5px; content: ""; opacity: 1; border-radius: 0 3px 3px 0; background-color: #ffffff; }
+.server__initials { display: none; flex: 1 1 auto; text-align: center; line-height: 42px; }
+.server__favicon { flex: 1 1 auto; width: 42px; height: 42px; opacity: 1; object-fit: contain; }
+.server__shortcut { visibility: hidden; flex: 1 0 100%; padding-top: 8px; text-align: center; font-size: 12px; line-height: 1; }
+</style>
+</head>
+<body>
+<div class="sidebar">
+  <div class="sidebar__inner">
+    <ol class="sidebar__list sidebar__server-list">
+      <li class="sidebar__list-item server server--active server--with-favicon">
+        <span class="server__initials">RC</span>
+        <img class="server__favicon" id="favicon">
+        <div class="server__shortcut">^1</div>
+      </li>
+    </ol>
+    <button class="sidebar__action sidebar__add-server"><span class="sidebar__action-label">+</span></button>
+  </div>
+</div>
+<script>
+const server = new URLSearchParams(location.search).get('server') || 'http://localhost:3000';
+document.getElementById('favicon').src = server.replace(/\/$/, '') + '/assets/favicon.svg';
+</script>
+</body>
+</html>
