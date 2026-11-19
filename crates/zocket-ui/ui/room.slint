@@ -1,0 +1,720 @@
+// The room column of the 0.74.3 web client: header (header.css), announcement,
+// unread bar, message list (base_old.css `.message`) and message box
+// (message-box.css). Sizes are from tag 0.74.3, checked against the dev server DOM.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icon, Avatar, AvatarData } from "widgets.slint";
+
+export struct Reaction {
+    emoji: string,
+    count: int,
+    mine: bool,
+}
+
+export struct Attachment {
+    // "file", "image", "quote"
+    kind: string,
+    title: string,
+    author: string,
+    author-avatar: AvatarData,
+    time: string,
+    text: string,
+    image: image,
+    image-width: length,
+    image-height: length,
+}
+
+export struct Msg {
+    id: string,
+    name: string,
+    username: string,
+    time: string,
+    avatar: AvatarData,
+    roles: [string],
+    body: styled-text,
+    plain: string,
+    system: bool,
+    sequential: bool,
+    day: string,
+    first-unread: bool,
+    edited: bool,
+    attachments: [Attachment],
+    reactions: [Reaction],
+}
+
+export struct HeaderAction {
+    id: string,
+    icon: string,
+    title: string,
+}
+
+export struct RoomHeaderData {
+    kind: string,
+    name: string,
+    username: string,
+    topic: string,
+    status: string,
+    status-label: string,
+    favorite: bool,
+    avatar: AvatarData,
+    announcement: string,
+}
+
+export component RoomHeader inherits Rectangle {
+    in property <RoomHeaderData> data;
+    in property <[HeaderAction]> actions;
+    in property <bool> has-more;
+    in property <string> active;
+    callback favorite();
+    // Action id and the x of the button's right edge, for the popover anchor.
+    callback action(string, length);
+    height: 64px;
+    background: #ffffff;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-blur: 2px;
+    drop-shadow-color: #1f232914;
+    // `.rc-header__wrap` padding 16px; the favorite star is 1.25em x 1em at 24px.
+    TouchArea {
+        x: 24px;
+        y: 20px;
+        width: 30px;
+        height: 25px;
+        mouse-cursor: pointer;
+        clicked => { root.favorite(); }
+        Icon {
+            y: 1px;
+            width: 30px;
+            height: 24px;
+            name: "star";
+            tint: root.data.favorite ? Theme.alert-light : Theme.gray-medium;
+        }
+    }
+    property <bool> direct: root.data.kind == "d";
+    if root.direct: Avatar {
+        x: 70px;
+        y: 16px;
+        size: 32px;
+        data: root.data.avatar;
+    }
+    property <length> name-x: root.direct ? 118px : 70px;
+    property <length> name-w: root.width - root.name-x - 40px - 39px * (root.actions.length + (root.has-more ? 1 : 0));
+    HorizontalLayout {
+        x: root.name-x;
+        y: root.direct ? 15px : 14px;
+        width: root.name-w;
+        height: 20px;
+        spacing: 0;
+        alignment: start;
+        if !root.direct: Icon {
+            y: 2px;
+            width: 20px;
+            height: 16px;
+            name: root.data.kind == "p" ? "lock" : "hashtag";
+            tint: Theme.dark;
+        }
+        Text {
+            text: root.data.name;
+            font-size: 16px;
+            color: Theme.dark;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.direct: Text {
+            text: " @" + root.data.username;
+            font-size: 16px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+    }
+    if root.direct: Rectangle {
+        x: root.name-x;
+        y: 35px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.status-color(root.data.status);
+    }
+    if root.direct: Text {
+        x: root.name-x + 16px;
+        y: 33px;
+        height: 16px;
+        text: root.data.status-label;
+        font-size: 14px;
+        color: Theme.gray;
+        vertical-alignment: center;
+    }
+    if !root.direct && root.data.topic != "": Text {
+        x: root.name-x;
+        y: 32px;
+        width: root.name-w;
+        height: 19px;
+        text: root.data.topic;
+        font-size: 14px;
+        color: Theme.gray;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // `.rc-room-actions`: 23x21 buttons, 38.5px apart, the last one 31px from the edge.
+    property <int> count: root.actions.length + (root.has-more ? 1 : 0);
+    for item[index] in root.actions: TouchArea {
+        x: root.width - 54px - 38.5px * (root.count - 1 - index);
+        y: 22px;
+        width: 23px;
+        height: 21px;
+        mouse-cursor: pointer;
+        clicked => { root.action(item.id, self.x + self.width); }
+        Icon {
+            y: 1px;
+            width: 23px;
+            height: 18px;
+            name: item.icon;
+            tint: root.active == item.id ? Theme.primary : Theme.text;
+        }
+    }
+    if root.has-more: TouchArea {
+        x: root.width - 54px;
+        y: 22px;
+        width: 23px;
+        height: 21px;
+        mouse-cursor: pointer;
+        clicked => { root.action("more", self.x + self.width); }
+        Icon {
+            y: 1px;
+            width: 23px;
+            height: 18px;
+            name: "menu";
+            tint: Theme.text;
+        }
+    }
+}
+
+component RoleTag inherits Rectangle {
+    in property <string> text;
+    height: 21px;
+    width: label.preferred-width + 10px;
+    border-width: 1px;
+    border-color: Theme.unread-bar;
+    border-radius: 2px;
+    background: #ffffff;
+    label := Text {
+        x: 5px;
+        height: 100%;
+        text: root.text;
+        font-size: 12px;
+        color: Theme.text-light;
+        vertical-alignment: center;
+    }
+}
+
+component AttachmentView inherits Rectangle {
+    in property <Attachment> data;
+    callback open-file();
+    min-height: column.preferred-height;
+    Rectangle {
+        width: 2px;
+        height: 100%;
+        border-radius: 1px;
+        background: Theme.text-light;
+    }
+    column := VerticalLayout {
+        x: 15px;
+        width: parent.width - 15px;
+        spacing: 4px;
+        alignment: start;
+        if root.data.kind == "quote": HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            height: 20px;
+            Avatar {
+                y: 3px;
+                size: 14px;
+                data: root.data.author-avatar;
+            }
+            Text {
+                text: root.data.author;
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.text-light;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.data.time;
+                font-size: 12px;
+                color: Theme.text-light;
+                vertical-alignment: center;
+            }
+        }
+        if root.data.kind == "quote": Text {
+            text: root.data.text;
+            font-size: 14px;
+            color: Theme.text-light;
+            wrap: word-wrap;
+        }
+        if root.data.kind != "quote": HorizontalLayout {
+            height: 24px;
+            spacing: 8px;
+            alignment: start;
+            TouchArea {
+                width: title.preferred-width;
+                mouse-cursor: pointer;
+                clicked => { root.open-file(); }
+                title := Text {
+                    text: root.data.title;
+                    font-size: 16px;
+                    color: Theme.link;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                y: 1px;
+                width: 26px;
+                height: 22px;
+                border-width: 1px;
+                border-color: Theme.text;
+                border-radius: 4px;
+                Icon {
+                    x: 6px;
+                    y: 4px;
+                    width: 14px;
+                    height: 14px;
+                    name: "arrow-down";
+                    tint: Theme.text;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-file(); }
+                }
+            }
+            Icon {
+                y: 6px;
+                width: 12px;
+                height: 12px;
+                name: "angle-down";
+                tint: Theme.text;
+            }
+        }
+        if root.data.kind == "image": Rectangle {
+            width: root.data.image-width;
+            height: root.data.image-height;
+            border-radius: 3px;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.data.image;
+                image-fit: contain;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-file(); }
+            }
+        }
+    }
+}
+
+component MessageView inherits Rectangle {
+    in property <Msg> msg;
+    in property <length> list-width;
+    callback copy-message(Msg);
+    callback copy-all();
+    callback open-attachment(string, int);
+    callback react(string, string);
+    callback hovered(string, length);
+    in property <string> start-label;
+    // `li.start`: the list's 21px top padding, then the 14px line.
+    property <bool> is-start: root.msg.id == "__start";
+    property <length> top-gap: root.msg.day != "" ? 40px : 0px;
+    width: root.list-width;
+    height: root.is-start ? 35px : root.top-gap + column.preferred-height;
+    if root.is-start: Text {
+        y: 21px;
+        width: 100%;
+        height: 14px;
+        text: root.start-label;
+        font-size: 14px;
+        color: Theme.text-light;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.msg.day != "": Rectangle {
+        y: 20px;
+        width: 100%;
+        height: 1px;
+        background: root.msg.first-unread ? Theme.error : Theme.unread-bar;
+    }
+    if root.msg.day != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 10px;
+        width: max(140px, day.preferred-width + 20px);
+        height: 20px;
+        background: #ffffff;
+        day := Text {
+            width: 100%;
+            height: 100%;
+            text: root.msg.day;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.msg.first-unread && root.msg.day == "": Rectangle {
+        y: root.top-gap;
+        width: 100%;
+        height: 1px;
+        background: Theme.error;
+    }
+    if root.msg.first-unread: Text {
+        x: root.width - self.width - 5px;
+        y: root.msg.day != "" ? root.top-gap - 26px + 20px : root.top-gap - 6px;
+        text: "未読メッセージ";
+        font-size: 10px;
+        color: Theme.error;
+    }
+    hover := TouchArea {
+        enabled: !root.is-start;
+        y: root.top-gap;
+        height: root.height - root.top-gap;
+    }
+    if hover.has-hover: Rectangle {
+        y: root.top-gap;
+        height: root.height - root.top-gap;
+        background: #f7f8fa;
+    }
+    ContextMenuArea {
+        y: root.top-gap;
+        height: root.height - root.top-gap;
+        Menu {
+            MenuItem {
+                title: "メッセージをコピー";
+                activated => { root.copy-message(root.msg); }
+            }
+            MenuItem {
+                title: "すべてのテキストをコピー";
+                activated => { root.copy-all(); }
+            }
+        }
+    }
+    if !root.msg.sequential && !root.is-start: Avatar {
+        x: 24px;
+        y: root.top-gap + 8px;
+        size: 36px;
+        data: root.msg.avatar;
+    }
+    column := VerticalLayout {
+        visible: !root.is-start;
+        x: 70px;
+        y: root.top-gap;
+        width: root.width - 120px;
+        padding-top: root.msg.sequential ? 4px : 8px;
+        padding-bottom: 4px;
+        spacing: 0;
+        alignment: start;
+        if !root.msg.sequential: HorizontalLayout {
+            height: 21px;
+            spacing: 0;
+            alignment: start;
+            Text {
+                text: root.msg.name;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            Text {
+                text: " @" + root.msg.username;
+                font-size: 14px;
+                color: Theme.text-light;
+                vertical-alignment: center;
+            }
+            Rectangle { width: 9px; }
+            HorizontalLayout {
+                spacing: 2px;
+                for role in root.msg.roles: RoleTag { text: role; }
+            }
+            Rectangle { width: root.msg.roles.length > 0 ? 4px : 0px; }
+            Text {
+                text: root.msg.time;
+                font-size: 12px;
+                color: Theme.text-light;
+                vertical-alignment: center;
+            }
+            if root.msg.edited: Icon {
+                y: 4px;
+                width: 16px;
+                height: 13px;
+                name: "edit";
+                tint: Theme.text-light;
+            }
+        }
+        if root.msg.plain != "": StyledText {
+            width: root.width - 120px;
+            text: root.msg.body;
+            default-color: root.msg.system ? Theme.text-light : Theme.text;
+            default-font-size: 14px;
+            link-color: Theme.link;
+            selectable: true;
+        }
+        for attachment[index] in root.msg.attachments: VerticalLayout {
+            padding-top: 4px;
+            AttachmentView {
+                data: attachment;
+                open-file => { root.open-attachment(root.msg.id, index); }
+            }
+        }
+        if root.msg.reactions.length > 0: HorizontalLayout {
+            padding-top: 4px;
+            height: 26px;
+            spacing: 4px;
+            alignment: start;
+            for reaction in root.msg.reactions: Rectangle {
+                width: reaction-row.preferred-width + 6px;
+                height: 22px;
+                border-width: 1px;
+                border-color: #e7e7e7;
+                border-radius: 5px;
+                background: #fcfcfc;
+                reaction-row := HorizontalLayout {
+                    x: 2px;
+                    spacing: 1px;
+                    Text {
+                        text: reaction.emoji;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: reaction.count;
+                        font-size: 10.4px;
+                        color: reaction.mine ? #4fb0fc : #aaaaaa;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.react(root.msg.id, reaction.emoji); }
+                }
+            }
+        }
+    }
+}
+
+export component MessageList inherits Rectangle {
+    in property <[Msg]> messages;
+    in property <string> start-label;
+    callback copy-message(Msg);
+    callback copy-all();
+    callback open-attachment(string, int);
+    callback react(string, string);
+    callback load-more();
+    out property <length> content-height: list.content-height;
+    out property <length> content-y: list.content-y;
+    out property <length> visible-height: list.height;
+    public function scroll-to-end() {
+        list.content-y = min(0px, list.height - list.content-height);
+    }
+    public function scroll-to-top() {
+        list.content-y = 0px;
+    }
+    public function is-at-bottom() -> bool {
+        if list.content-height <= list.height + 1px {
+            return true;
+        }
+        return list.content-y <= list.height - list.content-height + 24px;
+    }
+    list := ListView {
+        width: 100%;
+        height: 100%;
+        for msg in root.messages: MessageView {
+            msg: msg;
+            start-label: root.start-label;
+            list-width: list.visible-width;
+            copy-message(m) => { root.copy-message(m); }
+            copy-all => { root.copy-all(); }
+            open-attachment(id, index) => { root.open-attachment(id, index); }
+            react(id, emoji) => { root.react(id, emoji); }
+        }
+    }
+}
+
+export component Composer inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> read-only;
+    in property <string> read-only-label;
+    in property <string> typing;
+    out property <string> text: field.text;
+    callback composer-key(bool, bool, bool) -> int;
+    callback submit(string);
+    callback emoji();
+    callback audio();
+    callback actions(length, length);
+    callback format(string);
+    public function focus-input() {
+        field.focus();
+    }
+    public function insert(value: string) {
+        field.text = field.text + value;
+        field.focus();
+    }
+    public function clear() {
+        field.text = "";
+    }
+    // footer.footer: 98px; `.rc-message-box` padding 24px; the box is 50px with a 2px border.
+    height: 98px;
+    background: #ffffff;
+    if root.typing != "": Text {
+        x: 24px;
+        y: 6px;
+        text: root.typing;
+        font-size: 12px;
+        color: Theme.gray;
+    }
+    if root.read-only: Rectangle {
+        x: 24px;
+        y: 24px;
+        width: root.width - 48px;
+        height: 50px;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.read-only-label;
+            font-size: 14px;
+            color: Theme.gray;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    box := Rectangle {
+        visible: !root.read-only;
+        x: 24px;
+        y: 24px;
+        width: root.width - 48px;
+        height: max(50px, field.preferred-height + 28px);
+        border-width: 2px;
+        border-color: Theme.gray-medium;
+        border-radius: 2px;
+        background: #ffffff;
+        TouchArea {
+            x: 2px;
+            y: 14px;
+            width: 50px;
+            height: 21px;
+            mouse-cursor: pointer;
+            clicked => { root.emoji(); }
+            Icon {
+                x: 11px;
+                y: -1px;
+                width: 28px;
+                height: 22px;
+                name: "emoji";
+                tint: Theme.text;
+            }
+        }
+        field := TextInput {
+            x: 52px;
+            y: 14px;
+            width: box.width - 52px - 102px;
+            font-size: 14px;
+            color: Theme.text;
+            single-line: false;
+            wrap: word-wrap;
+            key-pressed(event) => {
+                // `accept` would swallow letters and IME input; only a plain Enter sends.
+                if root.composer-key(event.text == "\n", event.modifiers.shift, self.preedit-text != "") == 0 {
+                    return reject;
+                }
+                root.submit(self.text);
+                accept
+            }
+        }
+        if field.text == "" && field.preedit-text == "": Text {
+            x: 52px;
+            y: 14px;
+            height: 22px;
+            text: root.placeholder;
+            font-size: 14px;
+            color: Theme.gray-medium;
+            vertical-alignment: center;
+        }
+        if field.text == "": TouchArea {
+            x: box.width - 102px;
+            y: 14px;
+            width: 50px;
+            height: 21px;
+            mouse-cursor: pointer;
+            clicked => { root.audio(); }
+            Icon {
+                x: 11px;
+                y: -1px;
+                width: 28px;
+                height: 22px;
+                name: "mic";
+                tint: Theme.text;
+            }
+        }
+        if field.text != "": TouchArea {
+            x: box.width - 102px;
+            y: 14px;
+            width: 50px;
+            height: 21px;
+            mouse-cursor: pointer;
+            clicked => { root.submit(field.text); }
+            Icon {
+                x: 11px;
+                y: -1px;
+                width: 28px;
+                height: 22px;
+                name: "send";
+                tint: Theme.primary;
+            }
+        }
+        TouchArea {
+            x: box.width - 52px;
+            y: 14px;
+            width: 50px;
+            height: 21px;
+            mouse-cursor: pointer;
+            clicked => { root.actions(box.x + self.x + self.width, box.y); }
+            Icon {
+                x: 11px;
+                y: -1px;
+                width: 28px;
+                height: 22px;
+                name: "plus";
+                tint: Theme.text;
+            }
+        }
+    }
+    // `.rc-message-box__toolbar-markdown`: 20x24 items, 8px apart, centered.
+    property <length> md-x: (root.width - 189px) / 2;
+    for item[index] in [
+        { id: "bold", icon: "bold" },
+        { id: "italic", icon: "italic" },
+        { id: "strike", icon: "strike" },
+        { id: "code", icon: "code" },
+        { id: "multi-line", icon: "multi-line" },
+    ]: TouchArea {
+        visible: !root.read-only;
+        x: root.md-x + 28px * index;
+        y: 74px;
+        width: 20px;
+        height: 24px;
+        mouse-cursor: pointer;
+        clicked => { root.format(item.id); }
+        Icon {
+            width: 20px;
+            height: 16px;
+            name: item.icon;
+            tint: Theme.gray;
+        }
+    }
+    Text {
+        visible: !root.read-only;
+        x: root.md-x + 140px;
+        y: 76px;
+        text: "\\[KaTeX\\]";
+        font-size: 12px;
+        color: Theme.gray;
+    }
+}
