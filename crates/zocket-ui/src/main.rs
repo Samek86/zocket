@@ -2,6 +2,7 @@
 
 mod avatar;
 mod compose;
+mod emoji;
 mod copy;
 mod i18n;
 mod icons;
