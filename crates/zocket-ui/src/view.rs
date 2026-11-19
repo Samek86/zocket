@@ -12,8 +12,8 @@ use crate::i18n::{self, t, tf};
 use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, App, Attachment, DirectoryRow,
     EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece,
-    PopItem, ProfileData, Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared,
-    TokenRow, ToolButton, UserChip,
+    NotifyRow, PopItem, ProfileData, Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry,
+    Shared, TokenRow, ToolButton, UserChip,
 };
 
 thread_local! {
@@ -201,14 +201,18 @@ pub fn sidebar(ui: &App, state: &Shared) {
                     String::new(),
                 ),
             };
+            let hidden = room
+                .and_then(|room| room.sub.get("hideUnreadStatus"))
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
             RoomRow {
                 section: false,
                 first: false,
                 id: entry.id.clone().into(),
                 label: label.into(),
                 kind: entry.kind.into(),
-                unread: entry.unread,
-                mentions,
+                unread: if hidden { 0 } else { entry.unread },
+                mentions: if hidden { 0 } else { mentions },
                 alert: entry.alert,
                 selected: entry.id == st.selected,
                 status: status.into(),
@@ -220,6 +224,7 @@ pub fn sidebar(ui: &App, state: &Shared) {
     ui.set_rooms(model(rows));
     drop(st);
     servers(ui, state);
+    crate::present::refresh(ui, state);
 }
 
 pub fn header(ui: &App, state: &Shared) {
@@ -785,6 +790,7 @@ fn flex_kind(id: &str) -> &'static str {
         "uploaded-files-list" => "files",
         "rocket-search" => "search",
         "starred-messages" | "pinned-messages" | "mentions" => "messages",
+        "push-notifications" => "notifications",
         _ => "note",
     }
 }
@@ -861,27 +867,20 @@ pub fn flex(ui: &App, state: &Shared) {
             return;
         }
         "push-notifications" => {
-            let mut rows = Vec::new();
-            if let Some(room) = &room {
-                for (key, field) in [
-                    ("Desktop", "desktopNotifications"),
-                    ("Mobile", "mobilePushNotifications"),
-                    ("Email", "emailNotifications"),
-                ] {
-                    let value = room
-                        .sub
-                        .get(field)
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("default");
-                    rows.push((
-                        t(lang, key),
-                        t(lang, if value == "default" { "Default" } else { value }),
-                    ));
+            let fresh = room.as_ref().map(room_alerts);
+            drop(st);
+            if let Some(fresh) = fresh {
+                let mut state_mut = state.borrow_mut();
+                let same = state_mut
+                    .alerts
+                    .as_ref()
+                    .is_some_and(|alerts| alerts.room_id == fresh.room_id);
+                if !same {
+                    state_mut.alerts = Some(fresh.clone());
+                    state_mut.alerts_saved = Some(fresh);
                 }
             }
-            ui.set_flex_note("".into());
-            drop(st);
-            set_note_rows(ui, rows);
+            paint_alerts(ui, state);
             ui.set_flex_open(true);
             return;
         }
@@ -903,6 +902,251 @@ pub fn flex(ui: &App, state: &Shared) {
         _ => {}
     }
     ui.set_flex_open(true);
+}
+
+/// The editable room notification form (`pushNotificationsFlexTab`).
+#[derive(Clone, PartialEq)]
+pub struct RoomAlerts {
+    pub room_id: String,
+    pub enabled: bool,
+    pub mute_group: bool,
+    pub show_counter: bool,
+    pub desktop: String,
+    pub audio: String,
+    pub mobile: String,
+    pub email: String,
+    pub sound: String,
+    pub duration: i64,
+}
+
+pub fn room_alerts(room: &Room) -> RoomAlerts {
+    RoomAlerts {
+        room_id: room.id.clone(),
+        enabled: !flag(&room.sub, "disableNotifications"),
+        mute_group: flag(&room.sub, "muteGroupMentions"),
+        show_counter: !flag(&room.sub, "hideUnreadStatus"),
+        desktop: choice(&room.sub, "desktopNotifications"),
+        audio: choice(&room.sub, "audioNotifications"),
+        mobile: choice(&room.sub, "mobilePushNotifications"),
+        email: choice(&room.sub, "emailNotifications"),
+        sound: sound_value(&room.sub),
+        duration: room
+            .sub
+            .get("desktopNotificationDuration")
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            })
+            .unwrap_or(0),
+    }
+}
+
+fn flag(sub: &Value, key: &str) -> bool {
+    sub.get(key)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+fn choice(sub: &Value, key: &str) -> String {
+    sub.get(key)
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("default")
+        .to_string()
+}
+
+fn sound_value(sub: &Value) -> String {
+    match sub.get("audioNotificationValue") {
+        Some(Value::String(text)) if !text.is_empty() && text != "0" => text.clone(),
+        Some(Value::Number(number)) if number.as_i64() != Some(0) => number.to_string(),
+        _ => "0".into(),
+    }
+}
+
+pub fn paint_alerts(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let Some(alerts) = st.alerts.clone() else {
+        ui.set_notify_rows(model(Vec::new()));
+        ui.set_notify_dirty(false);
+        return;
+    };
+    let dirty = st
+        .alerts_saved
+        .as_ref()
+        .is_some_and(|saved| saved != &alerts);
+    let lang = st.lang.as_str();
+    let mut rows = vec![
+        switch(
+            "enabled",
+            t(lang, "Receive_alerts"),
+            t(lang, "Mute_all_notifications"),
+            alerts.enabled,
+        ),
+        switch(
+            "muteGroupMentions",
+            t(lang, "Mute_Group_Mentions"),
+            t(lang, "Receive_Group_Mentions"),
+            alerts.mute_group,
+        ),
+        switch(
+            "showCounter",
+            t(lang, "Show_counter"),
+            t(lang, "Display_unread_counter"),
+            alerts.show_counter,
+        ),
+    ];
+    if alerts.enabled {
+        rows.push(section(t(lang, "Desktop")));
+        rows.push(choice_row(
+            "desktopNotifications",
+            t(lang, "Alerts"),
+            level_label(lang, &alerts.desktop),
+        ));
+        rows.push(choice_row(
+            "audioNotifications",
+            t(lang, "Audio"),
+            level_label(lang, &alerts.audio),
+        ));
+        rows.push(choice_row(
+            "audioNotificationValue",
+            t(lang, "Sound"),
+            sound_label(lang, &alerts.sound),
+        ));
+        rows.push(choice_row(
+            "desktopNotificationDuration",
+            t(lang, "Notifications_Duration"),
+            duration_label(lang, alerts.duration),
+        ));
+        rows.push(section(t(lang, "Mobile")));
+        rows.push(choice_row(
+            "mobilePushNotifications",
+            t(lang, "Alerts"),
+            level_label(lang, &alerts.mobile),
+        ));
+        rows.push(section(t(lang, "Email")));
+        rows.push(choice_row(
+            "emailNotifications",
+            t(lang, "Alerts"),
+            level_label(lang, &alerts.email),
+        ));
+    }
+    drop(st);
+    ui.set_notify_rows(model(rows));
+    ui.set_notify_dirty(dirty);
+}
+
+fn section(label: String) -> NotifyRow {
+    NotifyRow {
+        id: String::new().into(),
+        kind: "section".into(),
+        label: label.into(),
+        detail: String::new().into(),
+        value: String::new().into(),
+        on: false,
+    }
+}
+
+fn switch(id: &str, label: String, detail: String, on: bool) -> NotifyRow {
+    NotifyRow {
+        id: id.into(),
+        kind: "switch".into(),
+        label: label.into(),
+        detail: detail.into(),
+        value: String::new().into(),
+        on,
+    }
+}
+
+fn choice_row(id: &str, label: String, value: String) -> NotifyRow {
+    NotifyRow {
+        id: id.into(),
+        kind: "choice".into(),
+        label: label.into(),
+        detail: String::new().into(),
+        value: value.into(),
+        on: false,
+    }
+}
+
+fn level_label(lang: &str, value: &str) -> String {
+    let key = match value {
+        "all" => "All_messages",
+        "mentions" => "Mentions",
+        "nothing" => "Nothing",
+        _ => "Default",
+    };
+    t(lang, key)
+}
+
+fn sound_label(lang: &str, value: &str) -> String {
+    match value {
+        "none" => t(lang, "None"),
+        "0" => t(lang, "Use_account_preference"),
+        other => other.to_string(),
+    }
+}
+
+fn duration_label(lang: &str, seconds: i64) -> String {
+    if seconds <= 0 {
+        t(lang, "Use_User_Preferences_or_Global_Settings")
+    } else {
+        format!("{} {seconds} {}", t(lang, "Duration"), t(lang, "seconds"))
+    }
+}
+
+pub fn toggle_alert(state: &Shared, id: &str) {
+    let mut st = state.borrow_mut();
+    let Some(alerts) = st.alerts.as_mut() else {
+        return;
+    };
+    match id {
+        "enabled" => alerts.enabled = !alerts.enabled,
+        "muteGroupMentions" => alerts.mute_group = !alerts.mute_group,
+        "showCounter" => alerts.show_counter = !alerts.show_counter,
+        _ => {}
+    }
+}
+
+pub fn set_alert_field(state: &Shared, field: &str, value: &str) {
+    let mut st = state.borrow_mut();
+    let Some(alerts) = st.alerts.as_mut() else {
+        return;
+    };
+    match field {
+        "desktopNotifications" => alerts.desktop = value.to_string(),
+        "audioNotifications" => alerts.audio = value.to_string(),
+        "mobilePushNotifications" => alerts.mobile = value.to_string(),
+        "emailNotifications" => alerts.email = value.to_string(),
+        "audioNotificationValue" => alerts.sound = value.to_string(),
+        "desktopNotificationDuration" => alerts.duration = value.parse().unwrap_or(0),
+        _ => {}
+    }
+}
+
+pub fn alert_menu(lang: &str, field: &str) -> Vec<PopItem> {
+    match field {
+        "audioNotificationValue" => vec![
+            item("item", "0", t(lang, "Use_account_preference"), "", false),
+            item("item", "none", t(lang, "None"), "", false),
+            item("item", "chime", "chime".into(), "", false),
+            item("item", "door", "door".into(), "", false),
+        ],
+        "desktopNotificationDuration" => (0..=5)
+            .map(|seconds| {
+                let label = if seconds == 0 {
+                    t(lang, "Default")
+                } else {
+                    format!("{seconds} {}", t(lang, "seconds"))
+                };
+                item("item", &seconds.to_string(), label, "", false)
+            })
+            .collect(),
+        _ => ["default", "all", "mentions", "nothing"]
+            .into_iter()
+            .map(|value| item("item", value, level_label(lang, value), "", false))
+            .collect(),
+    }
 }
 
 fn set_note_rows(ui: &App, rows: Vec<(String, String)>) {
@@ -1397,13 +1641,19 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
             item("item", "computer", t(lang, "Computer"), "computer", false),
         ],
         "message" => message_items(&st),
-        other => match other.strip_prefix("pref:") {
-            Some(key) => prefs::options(key, lang)
-                .into_iter()
-                .map(|(value, label)| item("item", &value, label, "", false))
-                .collect(),
-            None => Vec::new(),
-        },
+        other => {
+            if let Some(field) = other.strip_prefix("notify:") {
+                alert_menu(lang, field)
+            } else {
+                match other.strip_prefix("pref:") {
+                    Some(key) => prefs::options(key, lang)
+                        .into_iter()
+                        .map(|(value, label)| item("item", &value, label, "", false))
+                        .collect(),
+                    None => Vec::new(),
+                }
+            }
+        }
     };
     drop(st);
     state.borrow_mut().popover = kind.to_string();
