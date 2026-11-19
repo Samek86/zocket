@@ -454,6 +454,10 @@ impl Session for Rc0743Session {
         events
     }
 
+    fn shutdown(&self) {
+        self.send_command(Command::Stop);
+    }
+
     fn logout(&self) -> Result<(), Error> {
         self.send_command(Command::Stop);
         let _ = self.post_json("/api/v1/logout", json!({}));

@@ -45,6 +45,8 @@ pub trait Session: Send + Sync {
     fn toggle_favorite(&self, room_id: &str, favorite: bool);
     fn poll(&self) -> Vec<LiveEvent>;
     fn logout(&self) -> Result<(), Error>;
+    /// Closes the DDP socket and ends its thread without logging out.
+    fn shutdown(&self);
 }
 
 #[derive(Debug, Clone)]
