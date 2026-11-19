@@ -5,7 +5,7 @@
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
-import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput } from "widgets.slint";
+import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, Composer, Attachment, Reaction } from "room.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
@@ -425,6 +425,16 @@ export component App inherits Window {
     in property <length> popover-y;
     in property <bool> popover-right;
 
+    in-out property <bool> modal-open;
+    in property <string> modal-title;
+    in property <string> modal-text;
+    in property <string> modal-icon: "modal-warning";
+    in property <string> modal-confirm;
+    in property <string> modal-cancel;
+    in property <bool> modal-danger;
+    in property <bool> editing;
+    in property <string> hover-id;
+
     in property <[PrefRow]> pref-rows;
     in property <ProfileData> profile;
     in-out property <string> profile-name;
@@ -459,6 +469,9 @@ export component App inherits Window {
     callback copy-all();
     callback open-attachment(string, int);
     callback react(string, string);
+    callback message-action(string, string, length, length);
+    callback modal-result(bool);
+    callback cancel-edit();
     callback close-flex();
     callback flex-search-edited(string);
     callback jump-unread();
@@ -491,6 +504,9 @@ export component App inherits Window {
     }
     public function insert-composer(text: string) {
         composer.insert(text);
+    }
+    public function set-composer(text: string) {
+        composer.set-text(text);
     }
     public function scroll-to-end() {
         list.scroll-to-end();
@@ -643,10 +659,12 @@ export component App inherits Window {
                 height: room.height - 64px - room.banner - 98px;
                 messages: root.messages;
                 start-label: T.tr("Start_of_conversation");
+                hover-id: root.hover-id;
                 copy-message(m) => { root.copy-message(m); }
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
+                action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
             }
             if root.header.announcement != "": Rectangle {
                 y: 64px;
@@ -716,6 +734,8 @@ export component App inherits Window {
                 read-only: root.read-only;
                 read-only-label: root.read-only-label;
                 typing: root.typing;
+                editing: root.editing;
+                cancel-edit => { root.cancel-edit(); }
                 composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
                 submit(text) => { root.submit-message(text); }
                 emoji => { root.emoji(); }
@@ -796,6 +816,18 @@ export component App inherits Window {
         align-right: root.popover-right;
         picked(id) => { root.popover-picked(id); }
         dismissed => { root.popover-open = false; }
+    }
+
+    if root.modal-open: Modal {
+        width: root.width;
+        height: root.height;
+        title: root.modal-title;
+        text: root.modal-text;
+        icon: root.modal-icon;
+        confirm: root.modal-confirm;
+        cancel: root.modal-cancel;
+        danger: root.modal-danger;
+        result(ok) => { root.modal-result(ok); }
     }
 
     if root.app-notice != "": Rectangle {

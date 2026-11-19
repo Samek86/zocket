@@ -321,8 +321,10 @@ component MessageView inherits Rectangle {
     callback copy-all();
     callback open-attachment(string, int);
     callback react(string, string);
-    callback hovered(string, length);
+    // Action id, message id, and the window position of the button for the popover.
+    callback action(string, string, length, length);
     in property <string> start-label;
+    in property <bool> force-hover;
     // `li.start`: the list's 21px top padding, then the 14px line.
     property <bool> is-start: root.msg.id == "__start";
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
@@ -378,137 +380,157 @@ component MessageView inherits Rectangle {
         enabled: !root.is-start;
         y: root.top-gap;
         height: root.height - root.top-gap;
-    }
-    if hover.has-hover: Rectangle {
-        y: root.top-gap;
-        height: root.height - root.top-gap;
-        background: #f7f8fa;
-    }
-    ContextMenuArea {
-        y: root.top-gap;
-        height: root.height - root.top-gap;
-        Menu {
-            MenuItem {
-                title: "メッセージをコピー";
-                activated => { root.copy-message(root.msg); }
-            }
-            MenuItem {
-                title: "すべてのテキストをコピー";
-                activated => { root.copy-all(); }
+        if (hover.has-hover || root.force-hover) && !root.is-start: Rectangle {
+            background: #f7f8fa;
+        }
+        ContextMenuArea {
+            Menu {
+                MenuItem {
+                    title: "メッセージをコピー";
+                    activated => { root.copy-message(root.msg); }
+                }
+                MenuItem {
+                    title: "すべてのテキストをコピー";
+                    activated => { root.copy-all(); }
+                }
             }
         }
-    }
-    if !root.msg.sequential && !root.is-start: Avatar {
-        x: 24px;
-        y: root.top-gap + 8px;
-        size: 36px;
-        data: root.msg.avatar;
-    }
-    column := VerticalLayout {
-        visible: !root.is-start;
-        x: 70px;
-        y: root.top-gap;
-        width: root.width - 120px;
-        padding-top: root.msg.sequential ? 4px : 8px;
-        padding-bottom: 4px;
-        spacing: 0;
-        alignment: start;
-        if !root.msg.sequential: HorizontalLayout {
-            height: 21px;
+        if !root.msg.sequential && !root.is-start: Avatar {
+            x: 24px;
+            y: 8px;
+            size: 36px;
+            data: root.msg.avatar;
+        }
+        column := VerticalLayout {
+            visible: !root.is-start;
+            x: 70px;
+            y: root.top-gap;
+            width: root.width - 120px;
+            padding-top: root.msg.sequential ? 4px : 8px;
+            padding-bottom: 4px;
             spacing: 0;
             alignment: start;
-            Text {
-                text: root.msg.name;
-                font-size: 14px;
-                font-weight: 600;
-                color: Theme.text;
-                vertical-alignment: center;
+            if !root.msg.sequential: HorizontalLayout {
+                height: 21px;
+                spacing: 0;
+                alignment: start;
+                Text {
+                    text: root.msg.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: " @" + root.msg.username;
+                    font-size: 14px;
+                    color: Theme.text-light;
+                    vertical-alignment: center;
+                }
+                Rectangle { width: 9px; }
+                HorizontalLayout {
+                    spacing: 2px;
+                    for role in root.msg.roles: RoleTag { text: role; }
+                }
+                Rectangle { width: root.msg.roles.length > 0 ? 4px : 0px; }
+                Text {
+                    text: root.msg.time;
+                    font-size: 12px;
+                    color: Theme.text-light;
+                    vertical-alignment: center;
+                }
+                if root.msg.edited: Icon {
+                    y: 4px;
+                    width: 16px;
+                    height: 13px;
+                    name: "edit";
+                    tint: Theme.text-light;
+                }
             }
-            Text {
-                text: " @" + root.msg.username;
-                font-size: 14px;
-                color: Theme.text-light;
-                vertical-alignment: center;
+            if root.msg.plain != "": StyledText {
+                width: root.width - 120px;
+                text: root.msg.body;
+                default-color: root.msg.system ? Theme.text-light : Theme.text;
+                default-font-size: 14px;
+                link-color: Theme.link;
+                selectable: true;
             }
-            Rectangle { width: 9px; }
-            HorizontalLayout {
-                spacing: 2px;
-                for role in root.msg.roles: RoleTag { text: role; }
+            for attachment[index] in root.msg.attachments: VerticalLayout {
+                padding-top: 4px;
+                AttachmentView {
+                    data: attachment;
+                    open-file => { root.open-attachment(root.msg.id, index); }
+                }
             }
-            Rectangle { width: root.msg.roles.length > 0 ? 4px : 0px; }
-            Text {
-                text: root.msg.time;
-                font-size: 12px;
-                color: Theme.text-light;
-                vertical-alignment: center;
-            }
-            if root.msg.edited: Icon {
-                y: 4px;
-                width: 16px;
-                height: 13px;
-                name: "edit";
-                tint: Theme.text-light;
-            }
-        }
-        if root.msg.plain != "": StyledText {
-            width: root.width - 120px;
-            text: root.msg.body;
-            default-color: root.msg.system ? Theme.text-light : Theme.text;
-            default-font-size: 14px;
-            link-color: Theme.link;
-            selectable: true;
-        }
-        for attachment[index] in root.msg.attachments: VerticalLayout {
-            padding-top: 4px;
-            AttachmentView {
-                data: attachment;
-                open-file => { root.open-attachment(root.msg.id, index); }
-            }
-        }
-        if root.msg.reactions.length > 0: HorizontalLayout {
-            padding-top: 4px;
-            height: 26px;
-            spacing: 4px;
-            alignment: start;
-            for reaction in root.msg.reactions: Rectangle {
-                width: reaction-row.preferred-width + 6px;
-                height: 22px;
-                border-width: 1px;
-                border-color: #e7e7e7;
-                border-radius: 5px;
-                background: #fcfcfc;
-                reaction-row := HorizontalLayout {
-                    x: 2px;
-                    spacing: 1px;
-                    Text {
-                        text: reaction.emoji;
-                        font-size: 14px;
-                        vertical-alignment: center;
+            if root.msg.reactions.length > 0: HorizontalLayout {
+                padding-top: 4px;
+                height: 26px;
+                spacing: 4px;
+                alignment: start;
+                for reaction in root.msg.reactions: Rectangle {
+                    width: reaction-row.preferred-width + 6px;
+                    height: 22px;
+                    border-width: 1px;
+                    border-color: #e7e7e7;
+                    border-radius: 5px;
+                    background: #fcfcfc;
+                    reaction-row := HorizontalLayout {
+                        x: 2px;
+                        spacing: 1px;
+                        Text {
+                            text: reaction.emoji;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: reaction.count;
+                            font-size: 10.4px;
+                            color: reaction.mine ? #4fb0fc : #aaaaaa;
+                            vertical-alignment: center;
+                        }
                     }
-                    Text {
-                        text: reaction.count;
-                        font-size: 10.4px;
-                        color: reaction.mine ? #4fb0fc : #aaaaaa;
-                        vertical-alignment: center;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.react(root.msg.id, reaction.emoji); }
                     }
                 }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.react(root.msg.id, reaction.emoji); }
-                }
+            }
+        }
+        // `.message-actions`: add-reaction and the menu, 7px from the right edge.
+        if (hover.has-hover || root.force-hover) && !root.is-start && !root.msg.system: Rectangle {
+            x: root.width - 53px;
+            y: 2px;
+            width: 46px;
+            height: 24px;
+            TouchArea {
+                x: 3px;
+                width: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.action("reaction", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); }
+                Icon { y: 4px; width: 20px; height: 16px; name: "add-reaction"; tint: Theme.darkest; }
+            }
+            TouchArea {
+                x: 27px;
+                width: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.action("menu", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); }
+                Icon { y: 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
             }
         }
     }
 }
 
+
 export component MessageList inherits Rectangle {
     in property <[Msg]> messages;
     in property <string> start-label;
+    in property <string> hover-id;
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
     callback react(string, string);
     callback load-more();
+    callback action(string, string, length, length);
     out property <length> content-height: list.content-height;
     out property <length> content-y: list.content-y;
     out property <length> visible-height: list.height;
@@ -530,11 +552,13 @@ export component MessageList inherits Rectangle {
         for msg in root.messages: MessageView {
             msg: msg;
             start-label: root.start-label;
+            force-hover: msg.id == root.hover-id;
             list-width: list.visible-width;
             copy-message(m) => { root.copy-message(m); }
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
             react(id, emoji) => { root.react(id, emoji); }
+            action(kind, id, x, y) => { root.action(kind, id, x, y); }
         }
     }
 }
@@ -544,7 +568,9 @@ export component Composer inherits Rectangle {
     in property <bool> read-only;
     in property <string> read-only-label;
     in property <string> typing;
+    in property <bool> editing;
     out property <string> text: field.text;
+    callback cancel-edit();
     callback composer-key(bool, bool, bool) -> int;
     callback submit(string);
     callback emoji();
@@ -560,6 +586,10 @@ export component Composer inherits Rectangle {
     }
     public function clear() {
         field.text = "";
+    }
+    public function set-text(value: string) {
+        field.text = value;
+        field.focus();
     }
     // footer.footer: 98px; `.rc-message-box` padding 24px; the box is 50px with a 2px border.
     height: 98px;
@@ -595,7 +625,8 @@ export component Composer inherits Rectangle {
         border-width: 2px;
         border-color: Theme.gray-medium;
         border-radius: 2px;
-        background: #ffffff;
+        // `--message-box-editing-color` while a message is being edited.
+        background: root.editing ? #fff5df : #ffffff;
         TouchArea {
             x: 2px;
             y: 14px;
@@ -621,6 +652,10 @@ export component Composer inherits Rectangle {
             single-line: false;
             wrap: word-wrap;
             key-pressed(event) => {
+                if event.text == Key.Escape && root.editing {
+                    root.cancel-edit();
+                    return accept;
+                }
                 // `accept` would swallow letters and IME input; only a plain Enter sends.
                 if root.composer-key(event.text == "\n", event.modifiers.shift, self.preedit-text != "") == 0 {
                     return reject;
