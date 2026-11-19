@@ -155,15 +155,35 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
         ("rocket-search", "Search_Messages", "magnifier", true),
         ("user-info", "User_Info", "user", direct),
         ("members-list", "Members_List", "team", !direct),
-        ("addUsers", "Add_users", "user-plus", !direct && context.can_add_users),
-        ("uploaded-files-list", "Room_uploaded_file_list", "clip", true),
+        (
+            "addUsers",
+            "Add_users",
+            "user-plus",
+            !direct && context.can_add_users,
+        ),
+        (
+            "uploaded-files-list",
+            "Room_uploaded_file_list",
+            "clip",
+            true,
+        ),
         ("mentions", "Mentions", "at", !direct),
         ("starred-messages", "Starred_Messages", "star", true),
-        ("keyboard-shortcut-list", "Keyboard_Shortcuts_Title", "keyboard", true),
+        (
+            "keyboard-shortcut-list",
+            "Keyboard_Shortcuts_Title",
+            "keyboard",
+            true,
+        ),
         ("mail-messages", "Mail_Messages", "mail", context.can_mail),
         ("pinned-messages", "Pinned_Messages", "pin", true),
         ("otr", "OTR", "key", direct && context.otr_enabled),
-        ("push-notifications", "Notifications_Preferences", "bell", true),
+        (
+            "push-notifications",
+            "Notifications_Preferences",
+            "bell",
+            true,
+        ),
     ];
     let mut actions: Vec<HeaderAction> = candidates
         .iter()
@@ -271,8 +291,16 @@ mod tests {
             ..HeaderContext::default()
         };
         let actions = header_actions("d", &context);
-        let bar: Vec<&str> = actions.iter().filter(|a| !a.in_more).map(|a| a.icon).collect();
-        let more: Vec<&str> = actions.iter().filter(|a| a.in_more).map(|a| a.title).collect();
+        let bar: Vec<&str> = actions
+            .iter()
+            .filter(|a| !a.in_more)
+            .map(|a| a.icon)
+            .collect();
+        let more: Vec<&str> = actions
+            .iter()
+            .filter(|a| a.in_more)
+            .map(|a| a.title)
+            .collect();
         assert_eq!(bar, ["info-circled", "magnifier", "user", "clip"]);
         assert_eq!(
             more,
@@ -295,8 +323,20 @@ mod tests {
             can_add_users: true,
         };
         let actions = header_actions("c", &context);
-        let bar: Vec<&str> = actions.iter().filter(|a| !a.in_more).map(|a| a.id).collect();
-        assert_eq!(bar, ["channel-settings", "rocket-search", "members-list", "addUsers"]);
+        let bar: Vec<&str> = actions
+            .iter()
+            .filter(|a| !a.in_more)
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(
+            bar,
+            [
+                "channel-settings",
+                "rocket-search",
+                "members-list",
+                "addUsers"
+            ]
+        );
         let more: Vec<&str> = actions.iter().filter(|a| a.in_more).map(|a| a.id).collect();
         assert_eq!(
             more,

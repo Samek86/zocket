@@ -24,7 +24,14 @@ pub trait Session: Send + Sync {
     /// `GET` raw bytes and the content type (avatars, assets, file downloads).
     fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error>;
     /// `POST /api/v1/rooms.upload/:rid` as multipart.
-    fn upload(&self, room_id: &str, name: &str, mime: &str, data: Vec<u8>, msg: &str) -> Result<Value, Error>;
+    fn upload(
+        &self,
+        room_id: &str,
+        name: &str,
+        mime: &str,
+        data: Vec<u8>,
+        msg: &str,
+    ) -> Result<Value, Error>;
     /// A DDP method call that waits for its `result` frame.
     fn call(&self, method: &str, params: Value) -> Result<Value, Error>;
     fn rooms(&self) -> Result<Vec<Room>, Error>;

@@ -252,7 +252,10 @@ impl Session for Rc0743Session {
             .part("file", part);
         let response = self
             .http
-            .post(format!("{}/api/v1/rooms.upload/{room_id}", self.auth.server))
+            .post(format!(
+                "{}/api/v1/rooms.upload/{room_id}",
+                self.auth.server
+            ))
             .header("X-Auth-Token", &self.auth.token)
             .header("X-User-Id", &self.auth.user_id)
             .multipart(form)
@@ -330,10 +333,7 @@ impl Session for Rc0743Session {
                     .get("lm")
                     .map(|value| crate::ddp::ts_string(Some(value)))
                     .unwrap_or_default(),
-                users_count: room
-                    .get("usersCount")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0) as i32,
+                users_count: room.get("usersCount").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                 sub: sub.clone(),
                 room,
             });
@@ -478,9 +478,8 @@ fn ddp_thread(auth: Auth, commands: Receiver<Command>, events: Sender<LiveEvent>
     }
 }
 
-type Socket = tokio_tungstenite::WebSocketStream<
-    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
->;
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn send(socket: &mut Socket, value: Value) -> Result<(), String> {
     socket
@@ -697,7 +696,9 @@ mod tests {
         assert_eq!(sent.text, marker);
         let members = session.members(general).expect("members");
         assert!(members.iter().any(|member| member.username == "admin"));
-        let prefs = session.get_json("/api/v1/users.getPreferences").expect("prefs");
+        let prefs = session
+            .get_json("/api/v1/users.getPreferences")
+            .expect("prefs");
         assert!(prefs.get("preferences").is_some());
         let settings = session
             .call("getUserRoles", serde_json::json!([]))

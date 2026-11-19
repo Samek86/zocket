@@ -40,7 +40,11 @@ pub fn servers(ui: &App, state: &Shared) {
         .nth(1)
         .unwrap_or(&st.server)
         .to_string();
-    let unread: i32 = st.rooms.iter().filter(|room| room.alert || room.unread > 0).count() as i32;
+    let unread: i32 = st
+        .rooms
+        .iter()
+        .filter(|room| room.alert || room.unread > 0)
+        .count() as i32;
     ui.set_servers(model(vec![ServerEntry {
         title: host.clone().into(),
         initials: host
@@ -170,12 +174,24 @@ pub fn sidebar(ui: &App, state: &Shared) {
                     (
                         room_label(&st, room),
                         avatar_key(room),
-                        room.sub.get("userMentions").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-                        st.presence.get(&name).cloned().unwrap_or_else(|| "offline".into()),
+                        room.sub
+                            .get("userMentions")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0) as i32,
+                        st.presence
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_else(|| "offline".into()),
                         text(&room.room, "/lastMessage/msg"),
                     )
                 }
-                None => (entry.label.clone(), entry.label.clone(), 0, String::new(), String::new()),
+                None => (
+                    entry.label.clone(),
+                    entry.label.clone(),
+                    0,
+                    String::new(),
+                    String::new(),
+                ),
             };
             RoomRow {
                 section: false,
@@ -206,11 +222,19 @@ pub fn header(ui: &App, state: &Shared) {
     };
     let lang = st.lang.as_str();
     let username = text(&room.sub, "/name");
-    let status = st.presence.get(&username).cloned().unwrap_or_else(|| "offline".into());
+    let status = st
+        .presence
+        .get(&username)
+        .cloned()
+        .unwrap_or_else(|| "offline".into());
     let data = RoomHeaderData {
         kind: room.kind.clone().into(),
         name: room_label(&st, room).into(),
-        username: if room.kind == "d" && real_names(&st) { username.clone().into() } else { "".into() },
+        username: if room.kind == "d" && real_names(&st) {
+            username.clone().into()
+        } else {
+            "".into()
+        },
         topic: room.topic.clone().into(),
         status: status.clone().into(),
         status_label: t(lang, &status).into(),
@@ -231,9 +255,17 @@ pub fn header(ui: &App, state: &Shared) {
     ui.set_header_more(actions.iter().any(|action| action.in_more));
     ui.set_header_actions(model(bar));
     ui.set_header(data);
-    let read_only = room.room.get("ro").and_then(|v| v.as_bool()).unwrap_or(false)
+    let read_only = room
+        .room
+        .get("ro")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
         && !st.can("post-readonly");
-    let archived = room.room.get("archived").and_then(|v| v.as_bool()).unwrap_or(false);
+    let archived = room
+        .room
+        .get("archived")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     ui.set_read_only(read_only || archived);
     ui.set_read_only_label(
         if archived {
@@ -253,10 +285,22 @@ fn system_text(lang: &str, message: &zocket_protocol::ChatMessage) -> Option<Str
     let (key, args): (&str, Vec<(&str, String)>) = match message.kind.as_str() {
         "uj" => ("User_joined_channel", vec![]),
         "ul" => ("User_left", vec![]),
-        "au" => ("User_added_by", vec![("user_added", msg.into()), ("user_by", by.into())]),
-        "ru" => ("User_removed_by", vec![("user_removed", msg.into()), ("user_by", by.into())]),
-        "r" => ("Room_name_changed", vec![("room_name", msg.into()), ("user_by", by.into())]),
-        "room_changed_topic" => ("room_changed_topic", vec![("room_topic", msg.into()), ("user_by", by.into())]),
+        "au" => (
+            "User_added_by",
+            vec![("user_added", msg.into()), ("user_by", by.into())],
+        ),
+        "ru" => (
+            "User_removed_by",
+            vec![("user_removed", msg.into()), ("user_by", by.into())],
+        ),
+        "r" => (
+            "Room_name_changed",
+            vec![("room_name", msg.into()), ("user_by", by.into())],
+        ),
+        "room_changed_topic" => (
+            "room_changed_topic",
+            vec![("room_topic", msg.into()), ("user_by", by.into())],
+        ),
         "room_changed_announcement" => (
             "room_changed_announcement",
             vec![("room_announcement", msg.into()), ("user_by", by.into())],
@@ -265,21 +309,44 @@ fn system_text(lang: &str, message: &zocket_protocol::ChatMessage) -> Option<Str
             "room_changed_description",
             vec![("room_description", msg.into()), ("user_by", by.into())],
         ),
-        "room_changed_privacy" => ("room_changed_privacy", vec![("room_type", msg.into()), ("user_by", by.into())]),
+        "room_changed_privacy" => (
+            "room_changed_privacy",
+            vec![("room_type", msg.into()), ("user_by", by.into())],
+        ),
         "message_pinned" => ("Pinned_a_message", vec![]),
         "rm" => ("Message_removed", vec![]),
-        "user-muted" => ("User_muted_by", vec![("user_muted", msg.into()), ("user_by", by.into())]),
-        "user-unmuted" => ("User_unmuted_by", vec![("user_unmuted", msg.into()), ("user_by", by.into())]),
+        "user-muted" => (
+            "User_muted_by",
+            vec![("user_muted", msg.into()), ("user_by", by.into())],
+        ),
+        "user-unmuted" => (
+            "User_unmuted_by",
+            vec![("user_unmuted", msg.into()), ("user_by", by.into())],
+        ),
         "subscription-role-added" => (
             "__username__was_set__role__by__user_by_",
-            vec![("username", msg.into()), ("role", text(raw, "/role")), ("user_by", by.into())],
+            vec![
+                ("username", msg.into()),
+                ("role", text(raw, "/role")),
+                ("user_by", by.into()),
+            ],
         ),
         "subscription-role-removed" => (
             "__username__is_no_longer__role__defined_by__user_by_",
-            vec![("username", msg.into()), ("role", text(raw, "/role")), ("user_by", by.into())],
+            vec![
+                ("username", msg.into()),
+                ("role", text(raw, "/role")),
+                ("user_by", by.into()),
+            ],
         ),
-        "room-archived" => ("This_room_has_been_archived_by__username_", vec![("username", by.into())]),
-        "room-unarchived" => ("This_room_has_been_unarchived_by__username_", vec![("username", by.into())]),
+        "room-archived" => (
+            "This_room_has_been_archived_by__username_",
+            vec![("username", by.into())],
+        ),
+        "room-unarchived" => (
+            "This_room_has_been_unarchived_by__username_",
+            vec![("username", by.into())],
+        ),
         "wm" => ("Welcome", vec![("user", by.into())]),
         _ => return None,
     };
@@ -313,10 +380,11 @@ pub fn messages(ui: &App, state: &Shared) {
         .get("Message_GroupingPeriod")
         .and_then(|v| v.as_i64())
         .unwrap_or(300);
-    let since = st
-        .room()
-        .filter(|room| room.unread > 0)
-        .and_then(|room| room.sub.get("ls").map(|v| zocket_protocol::ts_string(Some(v))));
+    let since = st.room().filter(|room| room.unread > 0).and_then(|room| {
+        room.sub
+            .get("ls")
+            .map(|v| zocket_protocol::ts_string(Some(v)))
+    });
     let mut out = Vec::new();
     if st.history_start {
         out.push(Msg {
@@ -346,7 +414,10 @@ pub fn messages(ui: &App, state: &Shared) {
         };
         previous = Some(message);
         let first_unread = !unread_marked
-            && since.as_deref().map(|ls| message.ts.as_str() > ls).unwrap_or(false)
+            && since
+                .as_deref()
+                .map(|ls| message.ts.as_str() > ls)
+                .unwrap_or(false)
             && message.username != me;
         if first_unread {
             unread_marked = true;
@@ -394,7 +465,11 @@ pub fn messages(ui: &App, state: &Shared) {
         out.push(Msg {
             id: message.id.clone().into(),
             name: display.into(),
-            username: if real { message.username.clone().into() } else { "".into() },
+            username: if real {
+                message.username.clone().into()
+            } else {
+                "".into()
+            },
             time: i18n::time(lang, &message.ts).into(),
             avatar: avatar_for(&st, &message.username),
             roles: model(roles),
@@ -433,8 +508,12 @@ fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec
             if !text(a, "/title_link").is_empty() || !image_url.is_empty() {
                 let image = st.images.get(&image_url).and_then(|i| i.clone());
                 let (mut w, mut h) = (
-                    a.pointer("/image_dimensions/width").and_then(|v| v.as_f64()).unwrap_or(320.0) as f32,
-                    a.pointer("/image_dimensions/height").and_then(|v| v.as_f64()).unwrap_or(200.0) as f32,
+                    a.pointer("/image_dimensions/width")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(320.0) as f32,
+                    a.pointer("/image_dimensions/height")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(200.0) as f32,
                 );
                 if h > 200.0 {
                     w *= 200.0 / h;
@@ -445,8 +524,18 @@ fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec
                     w = 480.0;
                 }
                 Attachment {
-                    kind: if image_url.is_empty() { "file" } else { "image" }.into(),
-                    title: format!("{}: {}", t(lang, "Attachment_File_Uploaded"), text(a, "/title")).into(),
+                    kind: if image_url.is_empty() {
+                        "file"
+                    } else {
+                        "image"
+                    }
+                    .into(),
+                    title: format!(
+                        "{}: {}",
+                        t(lang, "Attachment_File_Uploaded"),
+                        text(a, "/title")
+                    )
+                    .into(),
                     image: image.unwrap_or_default(),
                     image_width: w,
                     image_height: h,
@@ -537,7 +626,15 @@ pub fn load_flex(session: &Rc0743Session, room: &Room, id: &str) -> (String, Fle
             .into_iter()
             .map(|m| {
                 let detail = format!("@{} · {}", m.username, m.status);
-                (if m.name.is_empty() { m.username.clone() } else { m.name }, detail, m.username)
+                (
+                    if m.name.is_empty() {
+                        m.username.clone()
+                    } else {
+                        m.name
+                    },
+                    detail,
+                    m.username,
+                )
             })
             .collect(),
         "uploaded-files-list" => session
@@ -555,13 +652,24 @@ pub fn load_flex(session: &Rc0743Session, room: &Room, id: &str) -> (String, Fle
         "user-info" => {
             let username = text(&room.sub, "/name");
             session
-                .get_json(&format!("/api/v1/users.info?username={}", crate::url_encode(&username)))
+                .get_json(&format!(
+                    "/api/v1/users.info?username={}",
+                    crate::url_encode(&username)
+                ))
                 .ok()
                 .map(|body| {
                     let user = body.get("user").cloned().unwrap_or(Value::Null);
                     vec![
-                        (text(&user, "/name"), format!("@{}", text(&user, "/username")), username.clone()),
-                        (text(&user, "/status"), text(&user, "/utcOffset"), String::new()),
+                        (
+                            text(&user, "/name"),
+                            format!("@{}", text(&user, "/username")),
+                            username.clone(),
+                        ),
+                        (
+                            text(&user, "/status"),
+                            text(&user, "/utcOffset"),
+                            String::new(),
+                        ),
                     ]
                 })
                 .unwrap_or_default()
@@ -622,7 +730,11 @@ pub fn flex(ui: &App, state: &Shared) {
                 };
                 rows.push((t(lang, "Type"), t(lang, kind), String::new()));
                 if room.users_count > 0 {
-                    rows.push((t(lang, "Members"), room.users_count.to_string(), String::new()));
+                    rows.push((
+                        t(lang, "Members"),
+                        room.users_count.to_string(),
+                        String::new(),
+                    ));
                 }
             }
         }
@@ -644,7 +756,10 @@ pub fn flex(ui: &App, state: &Shared) {
                 .iter()
                 .filter(|m| {
                     if id == "pinned-messages" {
-                        m.raw.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false)
+                        m.raw
+                            .get("pinned")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
                     } else {
                         m.raw
                             .get("starred")
@@ -656,15 +771,28 @@ pub fn flex(ui: &App, state: &Shared) {
                 .map(|m| (m.name.clone(), m.text.clone(), m.username.clone()))
                 .collect();
             if rows.is_empty() {
-                note = t(lang, if id == "pinned-messages" { "No_pinned_messages" } else { "No_starred_messages" });
+                note = t(
+                    lang,
+                    if id == "pinned-messages" {
+                        "No_pinned_messages"
+                    } else {
+                        "No_starred_messages"
+                    },
+                );
             }
         }
         "keyboard-shortcut-list" => {
             for (key, keys) in [
-                ("Keyboard_Shortcuts_Open_Channel_Slash_User_Search", "Ctrl + p / Ctrl + k"),
+                (
+                    "Keyboard_Shortcuts_Open_Channel_Slash_User_Search",
+                    "Ctrl + p / Ctrl + k",
+                ),
                 ("Keyboard_Shortcuts_Mark_all_as_read", "Shift + Esc"),
                 ("Keyboard_Shortcuts_Edit_Previous_Message", "↑"),
-                ("Keyboard_Shortcuts_Move_To_Beginning_Of_Message", "Ctrl + ←"),
+                (
+                    "Keyboard_Shortcuts_Move_To_Beginning_Of_Message",
+                    "Ctrl + ←",
+                ),
                 ("Keyboard_Shortcuts_Move_To_End_Of_Message", "Ctrl + →"),
                 ("Keyboard_Shortcuts_New_Line_In_Message", "Shift + Enter"),
             ] {
@@ -678,8 +806,16 @@ pub fn flex(ui: &App, state: &Shared) {
                     ("Mobile", "mobilePushNotifications"),
                     ("Email", "emailNotifications"),
                 ] {
-                    let value = room.sub.get(field).and_then(|v| v.as_str()).unwrap_or("default");
-                    rows.push((t(lang, key), t(lang, if value == "default" { "Default" } else { value }), String::new()));
+                    let value = room
+                        .sub
+                        .get(field)
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default");
+                    rows.push((
+                        t(lang, key),
+                        t(lang, if value == "default" { "Default" } else { value }),
+                        String::new(),
+                    ));
                 }
             }
         }
@@ -723,6 +859,41 @@ fn title(label: String) -> PopItem {
     item("title", "", label, "", false)
 }
 
+/// Icon names this module passes to the sidebar toolbar and popovers.
+#[cfg(test)]
+pub const ICONS_USED: &[&str] = &[
+    "magnifier",
+    "globe",
+    "th-list",
+    "list",
+    "list-alt",
+    "sort",
+    "edit-rounded",
+    "menu",
+    "user",
+    "sign-out",
+    "circle",
+    "user-rounded",
+    "clock",
+    "sort-amount-down",
+    "star",
+    "eye-off",
+    "customize",
+    "video",
+    "computer",
+    "info-circled",
+    "team",
+    "user-plus",
+    "clip",
+    "at",
+    "keyboard",
+    "mail",
+    "pin",
+    "key",
+    "bell",
+    "trash",
+];
+
 const EMOJI: &[&str] = &[
     "👍", "😀", "😂", "😊", "😉", "😍", "🎉", "🙏", "👏", "🙇", "✅", "❤️", "🤔", "😢", "🔥", "👀",
 ];
@@ -745,16 +916,41 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
             let mode = st.pref_str("sidebarViewMode", "medium");
             let mut items = Vec::new();
             if st.setting_bool("Store_Last_Message", true) {
-                items.push(item("item", "view-extended", t(lang, "Extended"), "th-list", mode == "extended"));
+                items.push(item(
+                    "item",
+                    "view-extended",
+                    t(lang, "Extended"),
+                    "th-list",
+                    mode == "extended",
+                ));
             }
-            items.push(item("item", "view-medium", t(lang, "Medium"), "list", mode == "medium"));
-            items.push(item("item", "view-condensed", t(lang, "Condensed"), "list-alt", mode == "condensed"));
+            items.push(item(
+                "item",
+                "view-medium",
+                t(lang, "Medium"),
+                "list",
+                mode == "medium",
+            ));
+            items.push(item(
+                "item",
+                "view-condensed",
+                t(lang, "Condensed"),
+                "list-alt",
+                mode == "condensed",
+            ));
             items.push(divider());
             let hidden = st.pref_bool("sidebarHideAvatar", false);
             items.push(item(
                 "item",
                 "hide-avatars",
-                t(lang, if hidden { "Show_Avatars" } else { "Hide_Avatars" }),
+                t(
+                    lang,
+                    if hidden {
+                        "Show_Avatars"
+                    } else {
+                        "Hide_Avatars"
+                    },
+                ),
                 "user-rounded",
                 false,
             ));
@@ -763,34 +959,92 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
         "sort" => {
             let activity = st.pref_str("sidebarSortby", "alphabetical") == "activity";
             vec![
-                item("item", "sort-alphabetical", t(lang, "Alphabetical"), "sort", !activity),
-                item("item", "sort-activity", t(lang, "Activity"), "clock", activity),
+                item(
+                    "item",
+                    "sort-alphabetical",
+                    t(lang, "Alphabetical"),
+                    "sort",
+                    !activity,
+                ),
+                item(
+                    "item",
+                    "sort-activity",
+                    t(lang, "Activity"),
+                    "clock",
+                    activity,
+                ),
                 divider(),
-                item("item", "group-type", t(lang, "Group_by_Type"), "sort-amount-down", st.pref_bool("sidebarGroupByType", true)),
-                item("item", "group-favorites", t(lang, "Group_favorites"), "star", st.pref_bool("sidebarShowFavorites", true)),
-                item("item", "unread-on-top", t(lang, "Unread_on_top"), "eye-off", st.pref_bool("sidebarShowUnread", false)),
+                item(
+                    "item",
+                    "group-type",
+                    t(lang, "Group_by_Type"),
+                    "sort-amount-down",
+                    st.pref_bool("sidebarGroupByType", true),
+                ),
+                item(
+                    "item",
+                    "group-favorites",
+                    t(lang, "Group_favorites"),
+                    "star",
+                    st.pref_bool("sidebarShowFavorites", true),
+                ),
+                item(
+                    "item",
+                    "unread-on-top",
+                    t(lang, "Unread_on_top"),
+                    "eye-off",
+                    st.pref_bool("sidebarShowUnread", false),
+                ),
             ]
         }
-        "options" => vec![item("item", "administration", t(lang, "Administration"), "customize", false)],
+        "options" => vec![item(
+            "item",
+            "administration",
+            t(lang, "Administration"),
+            "customize",
+            false,
+        )],
         "more" => st
             .room()
             .map(|room| {
                 header_actions(&room.kind, &st.header_context())
                     .into_iter()
                     .filter(|action| action.in_more)
-                    .map(|action| item("item", &format!("flex:{}", action.id), t(lang, action.title), action.icon, false))
+                    .map(|action| {
+                        item(
+                            "item",
+                            &format!("flex:{}", action.id),
+                            t(lang, action.title),
+                            action.icon,
+                            false,
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default(),
         "composer" => vec![
             title(t(lang, "Create_new")),
-            item("item", "video-message", t(lang, "Video_message"), "video", false),
+            item(
+                "item",
+                "video-message",
+                t(lang, "Video_message"),
+                "video",
+                false,
+            ),
             title(t(lang, "Add_files_from")),
             item("item", "computer", t(lang, "Computer"), "computer", false),
         ],
         "emoji" => EMOJI
             .iter()
-            .map(|glyph| item("item", &format!("emoji:{glyph}"), format!("{glyph}  {}", shortname(glyph)), "", false))
+            .map(|glyph| {
+                item(
+                    "item",
+                    &format!("emoji:{glyph}"),
+                    format!("{glyph}  {}", shortname(glyph)),
+                    "",
+                    false,
+                )
+            })
             .collect(),
         other => match other.strip_prefix("pref:") {
             Some(key) => prefs::options(key, lang)
@@ -850,7 +1104,11 @@ pub fn tokens(ui: &App, state: &Shared) {
             .iter()
             .map(|token| TokenRow {
                 name: text(token, "/name").into(),
-                created: i18n::day(&st.lang, &zocket_protocol::ts_string(token.get("createdAt"))).into(),
+                created: i18n::day(
+                    &st.lang,
+                    &zocket_protocol::ts_string(token.get("createdAt")),
+                )
+                .into(),
                 last_token: text(token, "/lastTokenPart").into(),
             })
             .collect(),
@@ -861,7 +1119,9 @@ type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
 
 /// Downloads avatars that are not cached yet; generated SVGs stay native squares.
 pub fn fetch_avatars(state: &Shared) {
-    let Some(session) = crate::session(state) else { return };
+    let Some(session) = crate::session(state) else {
+        return;
+    };
     let mut keys: HashSet<String> = HashSet::new();
     {
         let st = state.borrow();
@@ -905,7 +1165,8 @@ pub fn fetch_avatars(state: &Shared) {
             {
                 let mut st = state.borrow_mut();
                 for (key, pixels) in found {
-                    st.avatars.insert(key, Some(slint::Image::from_rgba8(pixels)));
+                    st.avatars
+                        .insert(key, Some(slint::Image::from_rgba8(pixels)));
                 }
             }
             sidebar(ui, state);
@@ -918,7 +1179,9 @@ pub fn fetch_avatars(state: &Shared) {
 
 /// Downloads image attachments for the open room.
 pub fn fetch_images(state: &Shared) {
-    let Some(session) = crate::session(state) else { return };
+    let Some(session) = crate::session(state) else {
+        return;
+    };
     let wanted: Vec<String> = {
         let mut st = state.borrow_mut();
         let urls: Vec<String> = st
@@ -965,7 +1228,8 @@ pub fn fetch_images(state: &Shared) {
             {
                 let mut st = state.borrow_mut();
                 for (url, pixels) in found {
-                    st.images.insert(url, Some(slint::Image::from_rgba8(pixels)));
+                    st.images
+                        .insert(url, Some(slint::Image::from_rgba8(pixels)));
                 }
             }
             messages(ui, state);

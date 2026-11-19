@@ -41,7 +41,10 @@ pub fn data(key: &str, image: Option<&slint::Image>) -> crate::AvatarData {
 
 /// Decodes a downloaded avatar off the UI thread. The generated SVG returns
 /// `None`: the native square is the same picture.
-pub fn decode(content_type: &str, bytes: &[u8]) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+pub fn decode(
+    content_type: &str,
+    bytes: &[u8],
+) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
     if content_type.contains("svg") || bytes.starts_with(b"<svg") {
         return None;
     }
@@ -63,7 +66,10 @@ mod tests {
         // Checked against /avatar/sato, /avatar/yamada and /avatar/@zocket on the dev server.
         assert_eq!(color("sato"), slint::Color::from_rgb_u8(0x3f, 0x51, 0xb5));
         assert_eq!(color("yamada"), slint::Color::from_rgb_u8(0x03, 0xa9, 0xf4));
-        assert_eq!(color(&room_key("zocket")), slint::Color::from_rgb_u8(0x00, 0xbc, 0xd4));
+        assert_eq!(
+            color(&room_key("zocket")),
+            slint::Color::from_rgb_u8(0x00, 0xbc, 0xd4)
+        );
         assert_eq!(letter("sato"), "S");
         assert_eq!(letter("開発チーム"), "");
         assert_eq!(letter("archive-2025"), "A");
