@@ -75,6 +75,7 @@ component PageHeader inherits Rectangle {
     in property <string> button;
     in property <bool> button-enabled: true;
     callback pressed();
+    y: 0;
     height: 78px;
     Text {
         x: 40px;
@@ -328,6 +329,7 @@ export component ProfilePage inherits Rectangle {
             x: (root.width - 648px) / 2;
             width: 648px;
             Text {
+                x: 0;
                 y: 25px;
                 height: 20px;
                 text: T.tr("Profile_details");
@@ -335,6 +337,7 @@ export component ProfilePage inherits Rectangle {
                 color: Theme.dark;
             }
             Text {
+                x: 0;
                 y: 80px;
                 height: 16px;
                 text: T.tr("Profile_picture");
@@ -342,6 +345,7 @@ export component ProfilePage inherits Rectangle {
                 color: Theme.dark;
             }
             Avatar {
+                x: 0;
                 y: 111px;
                 size: 150px;
                 data: root.data.avatar;
@@ -416,6 +420,7 @@ export component ProfilePage inherits Rectangle {
                 placeholder: T.tr("Use_url_for_avatar");
             }
             Field {
+                x: 0;
                 y: 299px;
                 width: 309px;
                 label: T.tr("Name");
@@ -432,6 +437,7 @@ export component ProfilePage inherits Rectangle {
                 edited => { root.edited(); }
             }
             Field {
+                x: 0;
                 y: 409px;
                 width: 309px;
                 label: T.tr("Email");
@@ -444,12 +450,13 @@ export component ProfilePage inherits Rectangle {
                 y: 409px;
                 width: 309px;
                 label: T.tr("New_password");
-                placeholder: T.tr("Enter_to_confirm_password_change");
+                placeholder: T.tr("New_Password_Placeholder");
                 secret: true;
                 text <=> root.password;
                 edited => { root.edited(); }
             }
             if !root.data.email-verified: RcButton {
+                x: 0;
                 y: 466px;
                 width: self.min-width;
                 kind: "outline";
@@ -457,7 +464,8 @@ export component ProfilePage inherits Rectangle {
                 clicked => { root.resend-verification(); }
             }
             RcButton {
-                y: root.data.email-verified ? 466px : 521px;
+                x: 0;
+                y: 521px;
                 width: 309px;
                 kind: "outline";
                 text: T.tr("Logout_Others");

@@ -40,11 +40,12 @@ pub fn servers(ui: &App, state: &Shared) {
         .nth(1)
         .unwrap_or(&st.server)
         .to_string();
+    // Rocket.Chat.Electron 2.17.11 badges the server with the web client's mention count.
     let unread: i32 = st
         .rooms
         .iter()
-        .filter(|room| room.alert || room.unread > 0)
-        .count() as i32;
+        .map(|room| room.sub.get("userMentions").and_then(|v| v.as_i64()).unwrap_or(0) as i32)
+        .sum();
     ui.set_servers(model(vec![ServerEntry {
         title: host.clone().into(),
         initials: host

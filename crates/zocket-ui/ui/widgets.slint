@@ -73,43 +73,35 @@ export struct PopItem {
 component PopRow inherits Rectangle {
     in property <PopItem> item;
     callback picked(string);
-    height: root.item.kind == "divider" ? 34px : (root.item.kind == "title" ? 20px : (root.item.kind == "status" ? 26px : 34px));
-    if root.item.kind == "title": Text {
-        y: 0;
-        height: 12px;
-        text: root.item.label;
-        font-size: 12px;
-        font-weight: 600;
-        color: Theme.dark;
-    }
+    property <bool> clickable: root.item.kind == "item" || root.item.kind == "status";
+    height: root.item.kind == "title" ? 20px : (root.item.kind == "status" ? 26px : 34px);
+    min-width: root.item.kind == "divider" ? 0px : label.preferred-width + (root.clickable ? 24px : 0px);
     if root.item.kind == "divider": Rectangle {
         y: 16px;
         height: 2px;
         background: Theme.gray-light;
     }
-    if root.item.kind == "item" || root.item.kind == "status": HorizontalLayout {
-        padding-top: 4px;
-        padding-bottom: 4px;
-        spacing: 4px;
-        Rectangle {
-            width: 20px;
-            Icon {
-                name: root.item.kind == "status" ? "circle" : root.item.icon;
-                tint: root.item.kind == "status" ? root.item.tint : Theme.dark;
-                width: root.item.kind == "status" ? 13px : 20px;
-                height: root.item.kind == "status" ? 10px : 18px;
-                x: root.item.kind == "status" ? 4px : 0px;
-            }
-        }
-        label := Text {
-            text: root.item.label;
-            font-size: 14px;
-            font-weight: root.item.bold ? 900 : 400;
-            color: Theme.dark;
-            vertical-alignment: center;
-        }
+    if root.clickable: Icon {
+        x: root.item.kind == "status" ? 4px : 0px;
+        y: (root.height - self.height) / 2;
+        name: root.item.kind == "status" ? "circle" : root.item.icon;
+        tint: root.item.kind == "status" ? root.item.tint : Theme.dark;
+        width: root.item.kind == "status" ? 13px : 20px;
+        height: root.item.kind == "status" ? 10px : 18px;
     }
-    if root.item.kind == "item" || root.item.kind == "status": TouchArea {
+    label := Text {
+        visible: root.item.kind != "divider";
+        x: root.clickable ? 24px : 0px;
+        y: root.item.kind == "title" ? 0px : (root.height - self.height) / 2;
+        width: self.preferred-width;
+        height: root.item.kind == "title" ? 12px : 14px;
+        text: root.item.label;
+        font-size: root.item.kind == "title" ? 12px : 14px;
+        font-weight: root.item.kind == "title" ? 600 : (root.item.bold ? 900 : 400);
+        color: Theme.dark;
+        vertical-alignment: center;
+    }
+    if root.clickable: TouchArea {
         mouse-cursor: pointer;
         clicked => { root.picked(root.item.id); }
     }
@@ -132,7 +124,7 @@ export component Popover inherits Rectangle {
     card := Rectangle {
         x: root.align-right ? root.anchor-x - self.width : root.anchor-x;
         y: root.anchor-y;
-        width: max(130px, column.preferred-width) + 32px;
+        width: max(130px, column.min-width) + 32px;
         height: column.preferred-height + 32px;
         background: #ffffff;
         border-radius: 2px;
