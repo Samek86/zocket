@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 dev/data/
 /target
+tools/screens/node_modules/

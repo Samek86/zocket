@@ -64,6 +64,7 @@ def request(method: str, path: str, payload=None, auth=None, retries: int = 8):
                     "error-duplicate-channel-name",
                     "is the same as what it would be changed to",
                     "error-room-archived",
+                    "error-archived-duplicate-name",
                     "error-user-already-in-room",
                 )
             ):
@@ -207,7 +208,7 @@ ADMIN_PREFERENCES = {
     "sidebarShowUnread": True,
     "sidebarShowFavorites": True,
     "sidebarGroupByType": True,
-    "sidebarViewMode": "medium",
+    "sidebarViewMode": "condensed",
     "sidebarHideAvatar": False,
 }
 
@@ -229,6 +230,9 @@ def ensure_room(auth, kind: str, name: str, members: list[str], **extra) -> dict
     api = "channels" if kind == "c" else "groups"
     key = "channel" if kind == "c" else "group"
     result = request("POST", f"/api/v1/{api}.create", {"name": name, "members": members, **extra}, auth)
+    if result.get("already") and "archived" in result.get("error", ""):
+        print(f"{key} {name} already exists (archived)")
+        return {"_id": None}
     if result.get("already"):
         info = request("GET", f"/api/v1/{api}.info?roomName={urllib.parse.quote(name)}", auth=auth)
         room = info.get(key) or {}
@@ -326,8 +330,9 @@ def office(admin) -> None:
     post_once(admin, "channels", notice["_id"], "年末年始の休業日は 12月29日〜1月3日 です。")
 
     archive = ensure_room(admin, "c", "archive-2025", ["sato"])
-    post_once(admin, "channels", archive["_id"], "2025 年度のプロジェクトは終了しました。")
-    request("POST", "/api/v1/channels.archive", {"roomId": archive["_id"]}, admin)
+    if archive.get("_id"):
+        post_once(admin, "channels", archive["_id"], "2025 年度のプロジェクトは終了しました。")
+        request("POST", "/api/v1/channels.archive", {"roomId": archive["_id"]}, admin)
 
     team = ensure_room(admin, "p", "開発チーム", ["yamada", "sato", "suzuki"])
 
