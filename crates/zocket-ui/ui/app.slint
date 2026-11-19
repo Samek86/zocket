@@ -21,6 +21,17 @@ export struct FlexRow {
     has-avatar: bool,
 }
 
+// One control on the 0.74.3 room notification form.
+export struct NotifyRow {
+    id: string,
+    // "section" | "switch" | "choice"
+    kind: string,
+    label: string,
+    detail: string,
+    value: string,
+    on: bool,
+}
+
 // One row of the 0.74.3 members list (membersList.html / memberlist.css).
 export struct MemberRow {
     name: string,
@@ -841,7 +852,6 @@ component MessageFlex inherits Rectangle {
     }
 }
 
-// The panels this PR does not rebuild (shortcuts, notifications, OTR, add users).
 component NotePanel inherits Rectangle {
     in property <string> note;
     in property <[FlexRow]> rows;
@@ -873,6 +883,121 @@ component NotePanel inherits Rectangle {
     }
 }
 
+component NotifySwitch inherits Rectangle {
+    in property <bool> on;
+    callback toggled();
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.on ? Theme.primary : Theme.gray-medium;
+    Rectangle {
+        x: root.on ? 18px : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// pushNotificationsFlexTab: the three switches, then desktop / mobile / email
+// choices, with Save disabled until something changes.
+component NotificationsPanel inherits Rectangle {
+    in property <[NotifyRow]> rows;
+    in property <bool> dirty;
+    callback toggle(string);
+    callback pick(string);
+    callback save();
+    callback cancel();
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0;
+        list := Flickable {
+            vertical-stretch: 1;
+            content-height: column.preferred-height;
+            column := VerticalLayout {
+                spacing: 0;
+                alignment: start;
+                for row in root.rows: Rectangle {
+                    height: row.kind == "section" ? 36px : (row.detail == "" ? 40px : 56px);
+                    if row.kind != "section": Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.gray-lightest;
+                    }
+                    if row.kind == "section": Text {
+                        y: 14px;
+                        text: row.label;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.dark;
+                    }
+                    if row.kind != "section": VerticalLayout {
+                        x: 0;
+                        y: (parent.height - self.preferred-height) / 2;
+                        width: parent.width - 96px;
+                        spacing: 2px;
+                        Text {
+                            text: row.label;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            overflow: elide;
+                        }
+                        if row.detail != "": Text {
+                            text: row.detail;
+                            font-size: 12px;
+                            color: Theme.gray;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if row.kind == "switch": NotifySwitch {
+                        x: parent.width - self.width;
+                        y: (parent.height - self.height) / 2;
+                        on: row.on;
+                        toggled => { root.toggle(row.id); }
+                    }
+                    if row.kind == "choice": Text {
+                        x: parent.width - self.preferred-width;
+                        y: (parent.height - self.height) / 2;
+                        text: row.value;
+                        font-size: 14px;
+                        color: Theme.primary;
+                        horizontal-alignment: right;
+                    }
+                    if row.kind == "choice": TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick(row.id); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                padding-top: 12px;
+                RcButton {
+                    text: T.tr("Cancel");
+                    kind: "outline";
+                    clicked => { root.cancel(); }
+                }
+                RcButton {
+                    text: T.tr("Save");
+                    enabled: root.dirty;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+    }
+}
+
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
@@ -889,11 +1014,17 @@ component FlexPanel inherits Rectangle {
     in property <[FileRow]> files;
     in property <[Msg]> messages;
     in property <[FlexRow]> rows;
+    in property <[NotifyRow]> notify-rows;
+    in property <bool> notify-dirty;
     in-out property <string> query;
     callback close();
     callback search-edited(string);
     callback action(string);
     callback toggle-filter();
+    callback notify-toggle(string);
+    callback notify-pick(string);
+    callback notify-save();
+    callback notify-cancel();
     width: Theme.flex-width;
     background: #ffffff;
     // A soft edge, the same shadow the 0.74.3 bar draws on the message column.
@@ -950,6 +1081,18 @@ component FlexPanel inherits Rectangle {
                 rows: root.rows;
             }
         }
+        if root.kind == "notifications": NotificationsPanel {
+            x: 24px;
+            y: 8px;
+            width: parent.width - 48px;
+            height: parent.height - 16px;
+            rows: root.notify-rows;
+            dirty: root.notify-dirty;
+            toggle(id) => { root.notify-toggle(id); }
+            pick(id) => { root.notify-pick(id); }
+            save => { root.notify-save(); }
+            cancel => { root.notify-cancel(); }
+        }
         if root.kind == "messages": MessageFlex {
             x: 0px;
             y: 0px;
@@ -962,7 +1105,8 @@ component FlexPanel inherits Rectangle {
 }
 
 export component App inherits Window {
-    title: "zocket";
+    in-out property <string> badge-title: "zocket";
+    title: root.badge-title;
     icon: @image-url("../icons/zet-app-256.png");
     preferred-width: 1280px;
     preferred-height: 800px;
@@ -983,6 +1127,17 @@ export component App inherits Window {
     in-out property <bool> show-servers: true;
     in-out property <bool> show-tray: true;
     in-out property <bool> show-on-unread: false;
+    changed show-tray => { root.tray-visibility(root.show-tray); }
+    callback tray-visibility(bool);
+
+    in property <bool> toast-open: false;
+    in property <string> toast-title;
+    in property <string> toast-body;
+    callback toast-open-room();
+    callback toast-dismiss();
+
+    in property <[NotifyRow]> notify-rows;
+    in property <bool> notify-dirty;
     in property <string> server-menu-title: "Rocket.Chat";
     in property <string> app-notice;
 
@@ -1160,6 +1315,10 @@ export component App inherits Window {
     callback create-pick(string);
     callback create-remove(string);
     callback create-submit();
+    callback notify-toggle(string);
+    callback notify-pick(string);
+    callback notify-save();
+    callback notify-cancel();
 
     out property <string> composer-text: composer.text;
     out property <string> last-body: root.messages.length > 0 ? root.messages[root.messages.length - 1].plain : "";
@@ -1436,11 +1595,17 @@ export component App inherits Window {
             files: root.flex-files;
             messages: root.flex-messages;
             rows: root.flex-rows;
+            notify-rows: root.notify-rows;
+            notify-dirty: root.notify-dirty;
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
             action(id) => { root.flex-action(id); }
             toggle-filter => { root.flex-filter(); }
+            notify-toggle(id) => { root.notify-toggle(id); }
+            notify-pick(id) => { root.notify-pick(id); }
+            notify-save => { root.notify-save(); }
+            notify-cancel => { root.notify-cancel(); }
         }
 
         if root.screen == "account" && root.account-page == "preferences": PreferencesPage {
@@ -1582,6 +1747,66 @@ export component App inherits Window {
         result(ok) => { root.modal-result(ok); }
     }
 
+    if root.toast-open: Rectangle {
+        x: root.width - self.width - 16px;
+        y: 72px;
+        width: min(340px, root.width - 32px);
+        height: toast-body.preferred-height + 56px;
+        background: #ffffff;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.gray-light;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #1f232940;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toast-open-room(); }
+        }
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: 4px;
+            height: 100%;
+            background: Theme.primary;
+        }
+        Text {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 48px;
+            text: root.toast-title;
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.dark;
+            overflow: elide;
+        }
+        toast-body := Text {
+            x: 16px;
+            y: 34px;
+            width: parent.width - 32px;
+            text: root.toast-body;
+            font-size: 13px;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        TouchArea {
+            x: parent.width - 28px;
+            y: 8px;
+            width: 20px;
+            height: 20px;
+            mouse-cursor: pointer;
+            clicked => { root.toast-dismiss(); }
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "×";
+                font-size: 16px;
+                color: Theme.gray;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
     if root.app-notice != "": Rectangle {
         x: root.strip + (root.content-w - self.width) / 2;
         y: root.height - 140px;
@@ -1596,6 +1821,34 @@ export component App inherits Window {
             color: #ffffff;
             font-size: 13px;
             vertical-alignment: center;
+        }
+    }
+}
+
+// The tray lives outside the window. It does not share globals with `App`,
+// so the menu titles are passed in.
+export component ZocketTray inherits SystemTrayIcon {
+    in property <bool> shown: true;
+    in property <string> show-label: "Show";
+    in property <string> quit-label: "Quit";
+    in property <image> mark;
+    in property <string> tip: "zocket";
+    visible: shown;
+    icon: mark;
+    tooltip: tip;
+    title: "zocket";
+    callback show-window();
+    callback quit();
+    clicked => { root.show-window(); }
+    Menu {
+        MenuItem {
+            title: root.show-label;
+            activated => { root.show-window(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: root.quit-label;
+            activated => { root.quit(); }
         }
     }
 }
