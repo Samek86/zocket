@@ -49,9 +49,6 @@ pub fn tf(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
     text
 }
 
-pub fn has(key: &str) -> bool {
-    table("en").contains_key(key)
-}
 
 pub fn os_language() -> &'static str {
     if let Ok(value) = std::env::var("ZOCKET_LANG") {
