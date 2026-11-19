@@ -1,0 +1,15 @@
+[package]
+name = "zocket-protocol"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Rocket.Chat 0.74.3 client behind a session trait"
+
+[dependencies]
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect"] }
+url = "2"
