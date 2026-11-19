@@ -84,6 +84,8 @@ services:
       OVERWRITE_SETTING_Show_Setup_Wizard: completed
       # Default REST limit is 10 calls per 60s per route. Too low for the seed script.
       OVERWRITE_SETTING_API_Enable_Rate_Limiter_Limit_Calls_Default: "100000"
+      # The owner's server has OTR on; the room kebab shows "Off-the-record".
+      OVERWRITE_SETTING_OTR_Enable: "true"
 
 volumes:
   mongo-data:
