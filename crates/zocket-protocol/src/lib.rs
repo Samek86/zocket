@@ -8,13 +8,25 @@ mod group;
 
 pub use client::Rc0743Session;
 pub use ddp::{parse_frame, LiveEvent};
-pub use group::{header_actions, sidebar, HeaderAction, SideEntry};
+pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
 
 use std::fmt;
 
+pub use serde_json::Value;
+
 /// One open session. The UI depends on this trait, not on REST or DDP details.
-pub trait Session: Send {
+pub trait Session: Send + Sync {
     fn auth(&self) -> &Auth;
+    /// `GET` a REST path (for example `/api/v1/me`) with the session headers.
+    fn get_json(&self, path: &str) -> Result<Value, Error>;
+    /// `POST` JSON to a REST path with the session headers.
+    fn post_json(&self, path: &str, body: Value) -> Result<Value, Error>;
+    /// `GET` raw bytes and the content type (avatars, assets, file downloads).
+    fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error>;
+    /// `POST /api/v1/rooms.upload/:rid` as multipart.
+    fn upload(&self, room_id: &str, name: &str, mime: &str, data: Vec<u8>, msg: &str) -> Result<Value, Error>;
+    /// A DDP method call that waits for its `result` frame.
+    fn call(&self, method: &str, params: Value) -> Result<Value, Error>;
     fn rooms(&self) -> Result<Vec<Room>, Error>;
     fn history(&self, room: &Room) -> Result<Vec<ChatMessage>, Error>;
     fn send(&self, room_id: &str, text: &str) -> Result<ChatMessage, Error>;
@@ -49,9 +61,13 @@ pub struct Room {
     pub open: bool,
     pub last_message: String,
     pub users_count: i32,
+    /// The subscription document from `subscriptions.get`.
+    pub sub: Value,
+    /// The room document from `rooms.get` (`Null` when the room was not returned).
+    pub room: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChatMessage {
     pub id: String,
     pub room_id: String,
@@ -61,6 +77,8 @@ pub struct ChatMessage {
     pub ts: String,
     /// Meteor message type (`uj`, `ul`, …). Empty for a normal message.
     pub kind: String,
+    /// The whole message document (attachments, reactions, editedAt, …).
+    pub raw: Value,
 }
 
 impl ChatMessage {
@@ -93,6 +111,15 @@ impl std::error::Error for Error {}
 
 pub fn connect(server: &str, username: &str, password: &str) -> Result<Rc0743Session, Error> {
     Rc0743Session::login(server, username, password)
+}
+
+/// Public REST call without a session (server info, settings, registration).
+pub fn public_post(server: &str, path: &str, body: Value) -> Result<Value, Error> {
+    client::public_post(server, path, body)
+}
+
+pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> {
+    client::public_get(server, path)
 }
 
 pub fn display_time(ts: &str) -> String {

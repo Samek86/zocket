@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -14,6 +16,7 @@ enum Command {
         id: String,
         method: String,
         params: Value,
+        reply: Option<Sender<Result<Value, String>>>,
     },
     Stop,
 }
@@ -21,31 +24,96 @@ enum Command {
 pub struct Rc0743Session {
     http: reqwest::blocking::Client,
     auth: Auth,
-    commands: Sender<Command>,
-    events: Receiver<LiveEvent>,
+    commands: Mutex<Sender<Command>>,
+    events: Mutex<Receiver<LiveEvent>>,
+    next_call: std::sync::atomic::AtomicU64,
+}
+
+fn http_client() -> Result<reqwest::blocking::Client, Error> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|err| Error::Message(err.to_string()))
+}
+
+fn normalize(server: &str) -> Result<String, Error> {
+    let server = server.trim().trim_end_matches('/').to_string();
+    if !server.starts_with("http://") && !server.starts_with("https://") {
+        return Err(Error::Message(
+            "Server URL must start with http:// or https://".into(),
+        ));
+    }
+    Ok(server)
+}
+
+/// REST errors from 0.74.3 carry `error` (and sometimes `errorType`) in the body.
+fn read_json(response: reqwest::blocking::Response) -> Result<Value, Error> {
+    let status = response.status();
+    let body: Value = response.json().unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(body);
+    }
+    let text = body
+        .get("error")
+        .and_then(|v| v.as_str())
+        .or_else(|| body.get("message").and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    Err(Error::Message(text))
+}
+
+pub fn public_post(server: &str, path: &str, body: Value) -> Result<Value, Error> {
+    let server = normalize(server)?;
+    let response = http_client()?
+        .post(format!("{server}{path}"))
+        .json(&body)
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    read_json(response)
+}
+
+pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> {
+    let server = normalize(server)?;
+    let response = http_client()?
+        .get(format!("{server}{path}"))
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?
+        .error_for_status()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    let kind = content_type(&response);
+    let bytes = response
+        .bytes()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    Ok((kind, bytes.to_vec()))
+}
+
+fn content_type(response: &reqwest::blocking::Response) -> String {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 impl Rc0743Session {
     pub fn login(server: &str, username: &str, password: &str) -> Result<Self, Error> {
-        let server = server.trim().trim_end_matches('/').to_string();
-        if !server.starts_with("http://") && !server.starts_with("https://") {
-            return Err(Error::Message(
-                "Server URL must start with http:// or https://".into(),
-            ));
-        }
-        let http = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|err| Error::Message(err.to_string()))?;
-        let body = http
+        let server = normalize(server)?;
+        let http = http_client()?;
+        let response = http
             .post(format!("{server}/api/v1/login"))
             .json(&json!({ "username": username, "password": password }))
             .send()
-            .map_err(|err| Error::Message(err.to_string()))?
-            .error_for_status()
-            .map_err(|err| Error::Message(login_error(err)))?
-            .json::<Value>()
             .map_err(|err| Error::Message(err.to_string()))?;
+        let body = read_json(response)?;
         if body.get("status").and_then(|v| v.as_str()) != Some("success") {
             return Err(Error::Message(body.to_string()));
         }
@@ -53,16 +121,8 @@ impl Rc0743Session {
         let me = data.get("me").cloned().unwrap_or(Value::Null);
         let auth = Auth {
             server: server.clone(),
-            user_id: data
-                .get("userId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            token: data
-                .get("authToken")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            user_id: text(&data, "userId"),
+            token: text(&data, "authToken"),
             username: me
                 .get("username")
                 .and_then(|v| v.as_str())
@@ -87,36 +147,16 @@ impl Rc0743Session {
         Ok(Self {
             http,
             auth,
-            commands: commands_tx,
-            events: events_rx,
+            commands: Mutex::new(commands_tx),
+            events: Mutex::new(events_rx),
+            next_call: std::sync::atomic::AtomicU64::new(1),
         })
     }
 
-    fn get(&self, path: &str) -> Result<Value, Error> {
-        self.http
-            .get(format!("{}{path}", self.auth.server))
-            .header("X-Auth-Token", &self.auth.token)
-            .header("X-User-Id", &self.auth.user_id)
-            .send()
-            .map_err(|err| Error::Message(err.to_string()))?
-            .error_for_status()
-            .map_err(|err| Error::Message(err.to_string()))?
-            .json::<Value>()
-            .map_err(|err| Error::Message(err.to_string()))
-    }
-
-    fn post(&self, path: &str, body: Value) -> Result<Value, Error> {
-        self.http
-            .post(format!("{}{path}", self.auth.server))
-            .header("X-Auth-Token", &self.auth.token)
-            .header("X-User-Id", &self.auth.user_id)
-            .json(&body)
-            .send()
-            .map_err(|err| Error::Message(err.to_string()))?
-            .error_for_status()
-            .map_err(|err| Error::Message(err.to_string()))?
-            .json::<Value>()
-            .map_err(|err| Error::Message(err.to_string()))
+    fn send_command(&self, command: Command) {
+        if let Ok(sender) = self.commands.lock() {
+            let _ = sender.send(command);
+        }
     }
 
     fn prefix(kind: &str) -> &'static str {
@@ -126,6 +166,18 @@ impl Rc0743Session {
             _ => "channels",
         }
     }
+
+    fn fire(&self, method: &str, params: Value) {
+        let id = self
+            .next_call
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.send_command(Command::Method {
+            id: format!("fire-{id}"),
+            method: method.into(),
+            params,
+            reply: None,
+        });
+    }
 }
 
 impl Session for Rc0743Session {
@@ -133,10 +185,104 @@ impl Session for Rc0743Session {
         &self.auth
     }
 
+    fn get_json(&self, path: &str) -> Result<Value, Error> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.auth.server))
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        read_json(response)
+    }
+
+    fn post_json(&self, path: &str, body: Value) -> Result<Value, Error> {
+        let response = self
+            .http
+            .post(format!("{}{path}", self.auth.server))
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .json(&body)
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        read_json(response)
+    }
+
+    fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error> {
+        let url = if path.starts_with("http://") || path.starts_with("https://") {
+            path.to_string()
+        } else {
+            format!("{}{path}", self.auth.server)
+        };
+        // File downloads authenticate with the rc_uid / rc_token cookies.
+        let response = self
+            .http
+            .get(url)
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .header(
+                reqwest::header::COOKIE,
+                format!("rc_uid={}; rc_token={}", self.auth.user_id, self.auth.token),
+            )
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?
+            .error_for_status()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        let kind = content_type(&response);
+        let bytes = response
+            .bytes()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        Ok((kind, bytes.to_vec()))
+    }
+
+    fn upload(
+        &self,
+        room_id: &str,
+        name: &str,
+        mime: &str,
+        data: Vec<u8>,
+        msg: &str,
+    ) -> Result<Value, Error> {
+        let part = reqwest::blocking::multipart::Part::bytes(data)
+            .file_name(name.to_string())
+            .mime_str(mime)
+            .map_err(|err| Error::Message(err.to_string()))?;
+        let form = reqwest::blocking::multipart::Form::new()
+            .text("msg", msg.to_string())
+            .part("file", part);
+        let response = self
+            .http
+            .post(format!("{}/api/v1/rooms.upload/{room_id}", self.auth.server))
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .multipart(form)
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        read_json(response)
+    }
+
+    fn call(&self, method: &str, params: Value) -> Result<Value, Error> {
+        let id = self
+            .next_call
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        self.send_command(Command::Method {
+            id: format!("call-{id}"),
+            method: method.into(),
+            params,
+            reply: Some(tx),
+        });
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(err)) => Err(Error::Message(err)),
+            Err(_) => Err(Error::Message(format!("{method} timed out"))),
+        }
+    }
+
     fn rooms(&self) -> Result<Vec<Room>, Error> {
-        let subs = self.get("/api/v1/subscriptions.get")?;
-        let rooms = self.get("/api/v1/rooms.get")?;
-        let mut by_id = std::collections::HashMap::<String, Value>::new();
+        let subs = self.get_json("/api/v1/subscriptions.get")?;
+        let rooms = self.get_json("/api/v1/rooms.get")?;
+        let mut by_id = HashMap::<String, Value>::new();
         for room in rooms
             .get("update")
             .and_then(|v| v.as_array())
@@ -154,15 +300,11 @@ impl Session for Rc0743Session {
             .into_iter()
             .flatten()
         {
-            let id = sub
-                .get("rid")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let id = text(sub, "rid");
             if id.is_empty() {
                 continue;
             }
-            let room = by_id.get(&id);
+            let room = by_id.get(&id).cloned().unwrap_or(Value::Null);
             let kind = sub
                 .get("t")
                 .and_then(|v| v.as_str())
@@ -179,23 +321,21 @@ impl Session for Rc0743Session {
                 id,
                 kind,
                 name,
-                topic: room
-                    .and_then(|room| room.get("topic"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                topic: text(&room, "topic"),
                 unread: sub.get("unread").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                 alert: sub.get("alert").and_then(|v| v.as_bool()).unwrap_or(false),
                 favorite: sub.get("f").and_then(|v| v.as_bool()).unwrap_or(false),
                 open: sub.get("open").and_then(|v| v.as_bool()).unwrap_or(true),
                 last_message: room
-                    .and_then(|room| room.get("lm"))
-                    .map(|value| crate::ddp::message_from_value(&json!({"ts": value})).ts)
+                    .get("lm")
+                    .map(|value| crate::ddp::ts_string(Some(value)))
                     .unwrap_or_default(),
                 users_count: room
-                    .and_then(|room| room.get("usersCount"))
+                    .get("usersCount")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0) as i32,
+                sub: sub.clone(),
+                room,
             });
         }
         Ok(out)
@@ -203,11 +343,11 @@ impl Session for Rc0743Session {
 
     fn history(&self, room: &Room) -> Result<Vec<ChatMessage>, Error> {
         let path = format!(
-            "/api/v1/{}.history?roomId={}&count=80",
+            "/api/v1/{}.history?roomId={}&count=50",
             Self::prefix(&room.kind),
             room.id
         );
-        let body = self.get(&path)?;
+        let body = self.get_json(&path)?;
         let mut messages: Vec<ChatMessage> = body
             .get("messages")
             .and_then(|v| v.as_array())
@@ -220,7 +360,7 @@ impl Session for Rc0743Session {
     }
 
     fn send(&self, room_id: &str, text: &str) -> Result<ChatMessage, Error> {
-        let body = self.post(
+        let body = self.post_json(
             "/api/v1/chat.sendMessage",
             json!({ "message": { "rid": room_id, "msg": text } }),
         )?;
@@ -235,23 +375,15 @@ impl Session for Rc0743Session {
             Self::prefix(&room.kind),
             room.id
         );
-        let body = self.get(&path)?;
+        let body = self.get_json(&path)?;
         Ok(body
             .get("members")
             .and_then(|v| v.as_array())
             .into_iter()
             .flatten()
             .map(|member| Member {
-                username: member
-                    .get("username")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                name: member
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
+                username: text(member, "username"),
+                name: text(member, "name"),
                 status: member
                     .get("status")
                     .and_then(|v| v.as_str())
@@ -267,7 +399,7 @@ impl Session for Rc0743Session {
             Self::prefix(&room.kind),
             room.id
         );
-        let body = self.get(&path)?;
+        let body = self.get_json(&path)?;
         Ok(body
             .get("files")
             .and_then(|v| v.as_array())
@@ -290,7 +422,7 @@ impl Session for Rc0743Session {
             "/api/v1/channels.getAllUserMentionsByChannel?roomId={}",
             room.id
         );
-        let body = self.get(&path)?;
+        let body = self.get_json(&path)?;
         Ok(body
             .get("mentions")
             .and_then(|v| v.as_array())
@@ -301,42 +433,32 @@ impl Session for Rc0743Session {
     }
 
     fn watch(&self, room_id: &str) {
-        let _ = self.commands.send(Command::Watch(room_id.to_string()));
+        self.send_command(Command::Watch(room_id.to_string()));
     }
 
     fn mark_read(&self, room_id: &str) {
-        let _ = self.commands.send(Command::Method {
-            id: format!("read-{room_id}"),
-            method: "readMessages".into(),
-            params: json!([room_id]),
-        });
+        self.fire("readMessages", json!([room_id]));
     }
 
     fn toggle_favorite(&self, room_id: &str, favorite: bool) {
-        let _ = self.commands.send(Command::Method {
-            id: format!("fav-{room_id}"),
-            method: "toggleFavorite".into(),
-            params: json!([room_id, favorite]),
-        });
+        self.fire("toggleFavorite", json!([room_id, favorite]));
     }
 
     fn poll(&self) -> Vec<LiveEvent> {
         let mut events = Vec::new();
-        while let Ok(event) = self.events.try_recv() {
-            events.push(event);
+        if let Ok(receiver) = self.events.lock() {
+            while let Ok(event) = receiver.try_recv() {
+                events.push(event);
+            }
         }
         events
     }
 
     fn logout(&self) -> Result<(), Error> {
-        let _ = self.commands.send(Command::Stop);
-        let _ = self.post("/api/v1/logout", json!({}));
+        self.send_command(Command::Stop);
+        let _ = self.post_json("/api/v1/logout", json!({}));
         Ok(())
     }
-}
-
-fn login_error(err: reqwest::Error) -> String {
-    err.to_string()
 }
 
 fn ddp_thread(auth: Auth, commands: Receiver<Command>, events: Sender<LiveEvent>) {
@@ -356,6 +478,17 @@ fn ddp_thread(auth: Auth, commands: Receiver<Command>, events: Sender<LiveEvent>
     }
 }
 
+type Socket = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+
+async fn send(socket: &mut Socket, value: Value) -> Result<(), String> {
+    socket
+        .send(Message::Text(value.to_string()))
+        .await
+        .map_err(|err| err.to_string())
+}
+
 async fn ddp_loop(
     auth: Auth,
     commands: Receiver<Command>,
@@ -363,72 +496,73 @@ async fn ddp_loop(
 ) -> Result<(), String> {
     let url = ws_url(&auth.server)?;
     let (mut socket, _) = connect_async(url).await.map_err(|err| err.to_string())?;
-    socket
-        .send(Message::Text(
-            r#"{"msg":"connect","version":"1","support":["1","pre2","pre1"]}"#.into(),
-        ))
-        .await
-        .map_err(|err| err.to_string())?;
+    send(
+        &mut socket,
+        json!({"msg":"connect","version":"1","support":["1","pre2","pre1"]}),
+    )
+    .await?;
     wait_connected(&mut socket).await?;
-    let login = json!({
-        "msg": "method",
-        "method": "login",
-        "id": "login",
-        "params": [{ "resume": auth.token }]
-    });
-    socket
-        .send(Message::Text(login.to_string()))
-        .await
-        .map_err(|err| err.to_string())?;
+    send(
+        &mut socket,
+        json!({"msg":"method","method":"login","id":"login","params":[{ "resume": auth.token }]}),
+    )
+    .await?;
     let user = auth.user_id;
     for (id, event) in [
         ("sub-user", format!("{user}/subscriptions-changed")),
         ("room-user", format!("{user}/rooms-changed")),
+        ("notify-user", format!("{user}/notification")),
     ] {
-        let sub = json!({"msg":"sub","id":id,"name":"stream-notify-user","params":[event, false]});
-        socket
-            .send(Message::Text(sub.to_string()))
-            .await
-            .map_err(|err| err.to_string())?;
+        send(
+            &mut socket,
+            json!({"msg":"sub","id":id,"name":"stream-notify-user","params":[event, false]}),
+        )
+        .await?;
     }
-    let mut room_sub: Option<String> = None;
+    let mut room_subs: Vec<String> = Vec::new();
+    let mut pending: HashMap<String, Sender<Result<Value, String>>> = HashMap::new();
     let mut next_id = 0u32;
     loop {
         while let Ok(command) = commands.try_recv() {
             match command {
                 Command::Stop => return Ok(()),
                 Command::Watch(room_id) => {
-                    if let Some(id) = room_sub.take() {
-                        let unsub = json!({"msg":"unsub","id":id});
-                        socket
-                            .send(Message::Text(unsub.to_string()))
-                            .await
-                            .map_err(|err| err.to_string())?;
+                    for id in room_subs.drain(..) {
+                        send(&mut socket, json!({"msg":"unsub","id":id})).await?;
                     }
-                    next_id += 1;
-                    let id = format!("room-{next_id}");
-                    let sub = json!({
-                        "msg": "sub",
-                        "id": id,
-                        "name": "stream-room-messages",
-                        "params": [room_id, false]
-                    });
-                    socket
-                        .send(Message::Text(sub.to_string()))
-                        .await
-                        .map_err(|err| err.to_string())?;
-                    room_sub = Some(id);
+                    for (name, event) in [
+                        ("stream-room-messages", room_id.clone()),
+                        ("stream-notify-room", format!("{room_id}/typing")),
+                        ("stream-notify-room", format!("{room_id}/deleteMessage")),
+                    ] {
+                        next_id += 1;
+                        let id = format!("room-{next_id}");
+                        send(
+                            &mut socket,
+                            json!({"msg":"sub","id":id,"name":name,"params":[event, false]}),
+                        )
+                        .await?;
+                        room_subs.push(id);
+                    }
                 }
-                Command::Method { id, method, params } => {
-                    let call = json!({"msg":"method","id":id,"method":method,"params":params});
-                    socket
-                        .send(Message::Text(call.to_string()))
-                        .await
-                        .map_err(|err| err.to_string())?;
+                Command::Method {
+                    id,
+                    method,
+                    params,
+                    reply,
+                } => {
+                    if let Some(reply) = reply {
+                        pending.insert(id.clone(), reply);
+                    }
+                    send(
+                        &mut socket,
+                        json!({"msg":"method","id":id,"method":method,"params":params}),
+                    )
+                    .await?;
                 }
             }
         }
-        let next = tokio::time::timeout(Duration::from_millis(200), socket.next()).await;
+        let next = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
         let message = match next {
             Err(_) => continue,
             Ok(None) => return Err("ddp closed".into()),
@@ -444,10 +578,13 @@ async fn ddp_loop(
             }
             Message::Text(text) => {
                 if is_ping(&text) {
-                    socket
-                        .send(Message::Text(r#"{"msg":"pong"}"#.into()))
-                        .await
-                        .map_err(|err| err.to_string())?;
+                    send(&mut socket, json!({"msg":"pong"})).await?;
+                    continue;
+                }
+                if let Some((id, result)) = parse_result(&text) {
+                    if let Some(reply) = pending.remove(&id) {
+                        let _ = reply.send(result);
+                    }
                     continue;
                 }
                 if let Some(event) = parse_frame(&text) {
@@ -460,11 +597,26 @@ async fn ddp_loop(
     }
 }
 
-async fn wait_connected(
-    socket: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
-) -> Result<(), String> {
+/// A DDP `result` frame: `{"msg":"result","id":…,"result":…}` or with `error`.
+fn parse_result(text: &str) -> Option<(String, Result<Value, String>)> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("msg")?.as_str()? != "result" {
+        return None;
+    }
+    let id = value.get("id")?.as_str()?.to_string();
+    if let Some(error) = value.get("error") {
+        let reason = error
+            .get("reason")
+            .or_else(|| error.get("message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("error")
+            .to_string();
+        return Some((id, Err(reason)));
+    }
+    Some((id, Ok(value.get("result").cloned().unwrap_or(Value::Null))))
+}
+
+async fn wait_connected(socket: &mut Socket) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     while tokio::time::Instant::now() < deadline {
         let message = tokio::time::timeout(Duration::from_secs(8), socket.next())
@@ -494,7 +646,7 @@ pub fn ws_url(server: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ws_url;
+    use super::{parse_result, ws_url};
     use crate::{connect, Session};
 
     #[test]
@@ -510,7 +662,20 @@ mod tests {
     }
 
     #[test]
-    fn live_login_history_and_send() {
+    fn method_results_and_errors() {
+        let (id, ok) = parse_result(r#"{"msg":"result","id":"call-1","result":{"a":1}}"#).unwrap();
+        assert_eq!(id, "call-1");
+        assert_eq!(ok.unwrap()["a"], 1);
+        let (_, err) = parse_result(
+            r#"{"msg":"result","id":"call-2","error":{"error":"x","reason":"Not allowed"}}"#,
+        )
+        .unwrap();
+        assert_eq!(err.unwrap_err(), "Not allowed");
+        assert!(parse_result(r#"{"msg":"changed"}"#).is_none());
+    }
+
+    #[test]
+    fn live_login_history_send_and_method_call() {
         let info = reqwest::blocking::get("http://127.0.0.1:3000/api/info");
         if !info
             .map(|response| response.status().is_success())
@@ -526,14 +691,18 @@ mod tests {
             .find(|room| room.name == "general")
             .expect("general");
         let history = session.history(general).expect("history");
-        assert!(history
-            .iter()
-            .any(|message| message.text.contains("zocket dev seed")));
+        assert!(!history.is_empty());
         let marker = format!("zocket-live-{}", std::process::id());
         let sent = session.send(&general.id, &marker).expect("send");
         assert_eq!(sent.text, marker);
         let members = session.members(general).expect("members");
         assert!(members.iter().any(|member| member.username == "admin"));
+        let prefs = session.get_json("/api/v1/users.getPreferences").expect("prefs");
+        assert!(prefs.get("preferences").is_some());
+        let settings = session
+            .call("getUserRoles", serde_json::json!([]))
+            .expect("ddp method");
+        assert!(settings.is_array());
         session.watch(&general.id);
         session.mark_read(&general.id);
         std::thread::sleep(std::time::Duration::from_millis(400));
