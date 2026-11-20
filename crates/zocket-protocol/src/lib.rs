@@ -8,6 +8,7 @@ mod directory;
 mod group;
 mod host;
 mod notify;
+mod totp;
 
 pub use client::Rc0743Session;
 pub use ddp::{message_from_value, parse_frame, parse_publication, ts_string, LiveEvent, PubEvent};
@@ -26,6 +27,10 @@ pub use notify::{
     strip_tags, subscription_change, tray_menu, tray_summary, tray_tooltip, AudioNotice,
     CloseAction, DesktopNotice, DesktopPlan, NotificationCall, SubscriptionChange, TrayMark,
     TraySummary,
+};
+pub use totp::{
+    backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,
+    login_payload, totp_rejected, totp_setup, TotpSetup,
 };
 
 use std::fmt;
