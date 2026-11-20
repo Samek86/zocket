@@ -637,6 +637,13 @@ fn wire(ui: &App, state: &Shared) {
             0
         }
     });
+    ui.on_splice_composer(|text, cursor, chunk| {
+        let (text, caret) = compose::insert_at_caret(&text, cursor, &chunk);
+        CaretEdit {
+            text: text.into(),
+            caret,
+        }
+    });
     on!(ui, state, on_submit_login, |ui, state| {
         match ui.get_login_mode().as_str() {
             "register" => register(&ui, state),
