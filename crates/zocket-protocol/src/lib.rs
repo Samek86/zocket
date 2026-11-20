@@ -16,7 +16,7 @@ mod totp;
 pub use admin::{
     admin_rooms, admin_users, duration_parts, format_bytes, group_settings, info_model,
     number_format, room_subscription_types, setting_groups, AdminRoom, AdminUser, InfoLine,
-    InfoModel, SettingGroup, SettingLine,
+    InfoModel, SettingGroup, SettingLine, GROUP_LABELS,
 };
 
 pub use audio::{
