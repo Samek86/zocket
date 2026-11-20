@@ -452,12 +452,18 @@ component MessageView inherits Rectangle {
     // Action id, message id, and the window position of the button for the popover.
     callback action(string, string, length, length);
     in property <string> start-label;
+    in property <string> more-label;
+    in property <string> loading-label;
     in property <bool> force-hover;
+    callback load-more();
     // `li.start`: the list's 21px top padding, then the 14px line.
+    // `li.load-more`: the 0.74.3 history row (padding 1rem, a label while loading).
     property <bool> is-start: root.msg.id == "__start";
+    property <bool> is-more: root.msg.id == "__more" || root.msg.id == "__loading";
+    property <bool> is-banner: root.is-start || root.is-more;
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
     width: root.list-width;
-    height: root.is-start ? 35px : root.top-gap + column.preferred-height;
+    height: root.is-start ? 35px : (root.is-more ? 42px : root.top-gap + column.preferred-height);
     if root.is-start: Text {
         y: 21px;
         width: 100%;
@@ -465,6 +471,15 @@ component MessageView inherits Rectangle {
         text: root.start-label;
         font-size: 14px;
         color: Theme.text-light;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.is-more: Text {
+        width: 100%;
+        height: 42px;
+        text: root.msg.id == "__loading" ? root.loading-label : root.more-label;
+        font-size: 14px;
+        color: root.msg.id == "__loading" ? Theme.gray : Theme.primary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -505,10 +520,10 @@ component MessageView inherits Rectangle {
         color: Theme.error;
     }
     hover := TouchArea {
-        enabled: !root.is-start;
+        enabled: !root.is-banner;
         y: root.top-gap;
         height: root.height - root.top-gap;
-        if (hover.has-hover || root.force-hover) && !root.is-start: Rectangle {
+        if (hover.has-hover || root.force-hover) && !root.is-banner: Rectangle {
             background: #f7f8fa;
         }
         ContextMenuArea {
@@ -523,14 +538,14 @@ component MessageView inherits Rectangle {
                 }
             }
         }
-        if !root.msg.sequential && !root.is-start: Avatar {
+        if !root.msg.sequential && !root.is-banner: Avatar {
             x: 24px;
             y: 8px;
             size: 36px;
             data: root.msg.avatar;
         }
         column := VerticalLayout {
-            visible: !root.is-start;
+            visible: !root.is-banner;
             x: 70px;
             y: root.top-gap;
             width: root.width - 120px;
@@ -650,7 +665,7 @@ component MessageView inherits Rectangle {
             }
         }
         // `.message-actions`: add-reaction and the menu, 7px from the right edge.
-        if (hover.has-hover || root.force-hover) && !root.is-start && !root.msg.system: Rectangle {
+        if (hover.has-hover || root.force-hover) && !root.is-banner && !root.msg.system: Rectangle {
             x: root.width - 53px;
             y: 2px;
             width: 46px;
@@ -671,12 +686,20 @@ component MessageView inherits Rectangle {
             }
         }
     }
+    if root.msg.id == "__more": TouchArea {
+        width: 100%;
+        height: 42px;
+        mouse-cursor: pointer;
+        clicked => { root.load-more(); }
+    }
 }
 
 
 export component MessageList inherits Rectangle {
     in property <[Msg]> messages;
     in property <string> start-label;
+    in property <string> more-label;
+    in property <string> loading-label;
     in property <string> hover-id;
     callback copy-message(Msg);
     callback copy-all();
@@ -686,33 +709,79 @@ export component MessageList inherits Rectangle {
     in property <string> playing-id;
     in property <float> play-progress;
     callback load-more();
+    // previous content-y, content-y, visible height, content height
+    callback scrolled(length, length, length, length);
     callback action(string, string, length, length);
     out property <length> content-height: list.content-height;
     out property <length> content-y: list.content-y;
     out property <length> visible-height: list.height;
+    out property <bool> at-bottom: list.content-height <= list.height + 1px || list.content-y <= list.height - list.content-height + 24px;
+    // True after opening a room or jumping to the latest messages, so the
+    // jump control stays hidden until the user scrolls up.
+    property <bool> pin-bottom: true;
+    out property <bool> show-jump: !root.at-bottom && !root.pin-bottom;
+    // Anchor captured before older messages are inserted above the viewport.
+    property <bool> hold-scroll: false;
+    property <length> hold-y: 0px;
+    property <length> hold-height: 0px;
     public function scroll-to-end() {
+        root.hold-scroll = false;
+        root.pin-bottom = true;
         list.content-y = min(0px, list.height - list.content-height);
     }
     public function scroll-to-top() {
         list.content-y = 0px;
     }
     public function is-at-bottom() -> bool {
-        if list.content-height <= list.height + 1px {
-            return true;
+        return root.at-bottom;
+    }
+    public function hold-position() {
+        root.hold-y = list.content-y;
+        root.hold-height = list.content-height;
+        root.hold-scroll = true;
+    }
+    public function apply-hold() {
+        if !root.hold-scroll || list.content-height == root.hold-height {
+            return;
         }
-        return list.content-y <= list.height - list.content-height + 24px;
+        // Same shift as `scroll::after_prepend`: content-y minus the height added above.
+        list.content-y = max(min(0px, list.height - list.content-height), min(0px, root.hold-y - (list.content-height - root.hold-height)));
+    }
+    public function release-hold() {
+        root.apply-hold();
+        root.hold-scroll = false;
     }
     list := ListView {
         width: 100%;
         height: 100%;
+        property <bool> watch-scroll: false;
+        property <length> previous-y: 0px;
+        changed content-y => {
+            if self.watch-scroll {
+                if root.pin-bottom && self.content-y > self.previous-y + 0.5px && !root.at-bottom {
+                    root.pin-bottom = false;
+                }
+                root.scrolled(self.previous-y, self.content-y, self.height, self.content-height);
+            }
+            self.previous-y = self.content-y;
+            self.watch-scroll = true;
+        }
+        changed content-height => {
+            if root.hold-scroll {
+                root.apply-hold();
+            }
+        }
         for msg in root.messages: MessageView {
             msg: msg;
             start-label: root.start-label;
+            more-label: root.more-label;
+            loading-label: root.loading-label;
             force-hover: msg.id == root.hover-id;
             list-width: list.visible-width;
             copy-message(m) => { root.copy-message(m); }
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
+            load-more => { root.load-more(); }
             playing-id: root.playing-id;
             play-progress: root.play-progress;
             play-audio(id, index) => { root.play-audio(id, index); }
