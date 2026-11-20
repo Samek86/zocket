@@ -1654,6 +1654,7 @@ export component App inherits Window {
     in-out property <string> emoji-query;
     in property <int> emoji-tone;
     in-out property <bool> emoji-tones;
+    in property <string> emoji-empty;
     callback emoji-picked(string);
     callback emoji-search(string);
     callback emoji-category(int);
@@ -2301,6 +2302,7 @@ export component App inherits Window {
         query <=> root.emoji-query;
         tone: root.emoji-tone;
         tones-open: root.emoji-tones;
+        empty-label: root.emoji-empty;
         picked(name) => { root.emoji-picked(name); }
         dismissed => { root.emoji-open = false; }
         search-edited(text) => { root.emoji-search(text); }

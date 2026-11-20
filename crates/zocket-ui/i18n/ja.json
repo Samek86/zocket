@@ -63,6 +63,7 @@
  "Created_at": "作成日時",
  "Current_Status": "現在のステータス",
  "Custom": "カスタム",
+ "No_custom_emoji": "カスタム絵文字はありません",
  "CustomSoundsFilesystem": "カスタムサウンドファイルシステム",
  "DB_Migration": "データベースマイグレーション",
  "DB_Migration_Date": "データベースマイグレーション日",
