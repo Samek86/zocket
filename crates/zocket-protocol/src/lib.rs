@@ -2,6 +2,7 @@
 //! wrappers for login, the room list, history, and send, and a DDP websocket
 //! for `stream-room-messages` and `stream-notify-user`.
 
+mod admin;
 mod audio;
 mod client;
 mod ddp;
@@ -11,6 +12,12 @@ mod host;
 mod notify;
 mod otr;
 mod totp;
+
+pub use admin::{
+    admin_rooms, admin_users, duration_parts, format_bytes, group_settings, info_model,
+    number_format, room_subscription_types, setting_groups, AdminRoom, AdminUser, InfoLine,
+    InfoModel, SettingGroup, SettingLine,
+};
 
 pub use audio::{
     attachment_url, file_name, format_elapsed, recording_allowed, wav_duration_ms, wav_s16le,
