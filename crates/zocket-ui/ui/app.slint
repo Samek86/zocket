@@ -12,8 +12,9 @@ import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, MsgLine, Ms
 import { EmojiPicker, EmojiCell, EmojiTab } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip } from "pages.slint";
+import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow }
 
 export struct FlexRow {
     title: string,
@@ -1453,7 +1454,7 @@ export component App inherits Window {
     default-font-family: Theme.font;
     default-font-size: 14px;
 
-    // "login", "main", "account", "directory", "create", "add-server"
+    // "login", "main", "account", "directory", "create", "add-server", "admin"
     in-out property <string> screen: "login";
     in-out property <string> account-page: "preferences";
 
@@ -1694,6 +1695,38 @@ export component App inherits Window {
     callback directory-open(string);
     callback directory-load-more();
     callback directory-query-edited(string);
+    in property <[AdminNavItem]> admin-nav;
+    in property <[AdminNavItem]> admin-groups;
+    in property <bool> admin-show-settings;
+    in property <string> admin-page: "info";
+    in property <string> admin-title;
+    in property <string> admin-description;
+    in property <bool> admin-loading;
+    in property <bool> admin-can-refresh;
+    in property <bool> admin-warning;
+    in property <string> admin-warning-text;
+    in property <string> admin-warning-link;
+    in property <[AdminLine]> admin-lines;
+    in property <[AdminUserRow]> admin-users;
+    in property <[AdminRoomRow]> admin-rooms;
+    in property <[AdminSettingRow]> admin-settings;
+    in property <string> admin-count;
+    in property <bool> admin-more;
+    in property <bool> admin-unauthorized;
+    in property <string> admin-unauthorized-text;
+    in-out property <string> admin-query;
+    in-out property <string> admin-settings-query;
+    in property <bool> admin-room-channels;
+    in property <bool> admin-room-direct;
+    in property <bool> admin-room-groups;
+    callback admin-go(string, string);
+    callback admin-close();
+    callback admin-refresh();
+    callback admin-query-edited(string);
+    callback admin-settings-edited(string);
+    callback admin-load-more();
+    callback admin-room-type(string);
+    callback admin-docs();
     callback create-cancel();
     callback create-toggle-private(bool);
     callback create-toggle-broadcast(bool);
@@ -1889,6 +1922,18 @@ export component App inherits Window {
             close => { root.account-close(); }
         }
 
+        if root.screen == "admin": AdminNav {
+            x: 0;
+            height: parent.height;
+            pages: root.admin-nav;
+            groups: root.admin-groups;
+            show-settings: root.admin-show-settings;
+            settings-query <=> root.admin-settings-query;
+            go(kind, id) => { root.admin-go(kind, id); }
+            close => { root.admin-close(); }
+            settings-edited(text) => { root.admin-settings-edited(text); }
+        }
+
         room := Rectangle {
             visible: root.screen == "main" && root.room-open;
             x: Theme.sidebar-width;
@@ -2073,6 +2118,37 @@ export component App inherits Window {
             disable => { root.security-action("disable"); }
             regenerate => { root.security-action("regenerate"); }
         }
+        if root.screen == "admin": AdminPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            page: root.admin-page;
+            title: root.admin-title;
+            description: root.admin-description;
+            loading: root.admin-loading;
+            can-refresh: root.admin-can-refresh;
+            warning: root.admin-warning;
+            warning-text: root.admin-warning-text;
+            warning-link: root.admin-warning-link;
+            lines: root.admin-lines;
+            users: root.admin-users;
+            rooms: root.admin-rooms;
+            settings: root.admin-settings;
+            count: root.admin-count;
+            has-more: root.admin-more;
+            unauthorized: root.admin-unauthorized;
+            unauthorized-text: root.admin-unauthorized-text;
+            query <=> root.admin-query;
+            room-channels: root.admin-room-channels;
+            room-direct: root.admin-room-direct;
+            room-groups: root.admin-room-groups;
+            query-edited(text) => { root.admin-query-edited(text); }
+            refresh => { root.admin-refresh(); }
+            more => { root.admin-load-more(); }
+            room-type(kind) => { root.admin-room-type(kind); }
+            docs => { root.admin-docs(); }
+        }
+
         if root.screen == "directory": DirectoryPage {
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width;

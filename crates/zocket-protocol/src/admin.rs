@@ -62,6 +62,38 @@ pub struct SettingGroup {
     pub label_key: String,
 }
 
+/// Group ids registered with `settings.addGroup` in 0.74.3. The id is the
+/// i18n label unless that call passes another one. Naming them here keeps the
+/// translations in the UI catalog.
+pub const GROUP_LABELS: &[&str] = &[
+    "Accounts",
+    "Analytics",
+    "AtlassianCrowd",
+    "Blockstack",
+    "Bots",
+    "CustomSoundsFilesystem",
+    "EmojiCustomFilesystem",
+    "FileUpload",
+    "General",
+    "InternalHubot",
+    "Layout",
+    "LDAP",
+    "Livechat",
+    "Logs",
+    "Message",
+    "Meta",
+    "OAuth",
+    "OTR",
+    "Push",
+    "RetentionPolicy",
+    "Smarsh",
+    "Setup_Wizard",
+    "SlackBridge",
+    "SMS",
+    "UserDataDownload",
+    "WebRTC",
+];
+
 /// One setting inside a group, read the way `admin.html` orders them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingLine {
@@ -947,7 +979,20 @@ fn setting_line(doc: &Value, server: &str) -> SettingLine {
 fn setting_value(doc: &Value, kind: &str, server: &str) -> (String, bool, bool, String) {
     let raw = doc.get("value").unwrap_or(&Value::Null);
     match kind {
-        "password" => (String::new(), false, true, String::new()),
+        "password" => {
+            let set = match raw {
+                Value::String(text) => !text.is_empty(),
+                Value::Null => false,
+                _ => true,
+            };
+            // The secret itself stays out of the row. "set" only means a value is stored.
+            (
+                (if set { "set" } else { "" }).into(),
+                false,
+                true,
+                String::new(),
+            )
+        }
         "boolean" => (
             if raw.as_bool().unwrap_or(false) {
                 "True"
@@ -1198,6 +1243,13 @@ fn civil_from_days(days: i64) -> (i32, u32, u32) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn group_labels_include_the_main_0743_groups() {
+        assert!(super::GROUP_LABELS.contains(&"General"));
+        assert!(super::GROUP_LABELS.contains(&"Accounts"));
+        assert!(super::GROUP_LABELS.contains(&"FileUpload"));
+    }
 
     #[test]
     fn number_format_matches_underscore_string() {
@@ -1456,8 +1508,8 @@ mod tests {
         assert_eq!(lines[2].value, "http://localhost:3000/cdn");
         let secret = group_settings(&docs, "Email", "http://localhost:3000");
         assert!(secret[0].secret);
-        assert!(secret[0].value.is_empty());
-        assert!(!secret[0].value.contains("secret"));
+        assert_eq!(secret[0].value, "set");
+        assert!(!secret[0].value.contains("super"));
         let color = group_settings(&docs, "Layout", "http://localhost:3000");
         assert_eq!(color[0].swatch, "#1d74f5");
         let accounts = group_settings(&docs, "Accounts", "http://localhost:3000");
