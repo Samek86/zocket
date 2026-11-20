@@ -291,7 +291,20 @@ pub fn header(ui: &App, state: &Shared) {
         favorite: room.favorite,
         avatar: avatar_for(&st, &avatar_key(room)),
         announcement: text(&room.room, "/announcement").into(),
+        otr: st
+            .otr
+            .get(&room.id)
+            .is_some_and(|session| session.established()),
     };
+    ui.set_otr_live(data.otr);
+    ui.set_audio_enabled(zocket_protocol::recording_allowed(
+        st.setting_bool("FileUpload_Enabled", true),
+        st.setting_bool("Message_AudioRecorderEnabled", true),
+        &st.setting_str("FileUpload_MediaTypeWhiteList", ""),
+    ));
+    if st.flex == "otr" {
+        ui.set_otr_phase(crate::otr::phase(&st).into());
+    }
     let actions = header_actions(&room.kind, &st.header_context());
     let bar: Vec<HeaderAction> = actions
         .iter()
@@ -420,6 +433,8 @@ fn minutes(ts: &str) -> i64 {
 }
 
 pub fn messages(ui: &App, state: &Shared) {
+    let jobs = crate::otr::reveal_all(state);
+    crate::otr::dispatch_acks(state, jobs);
     let st = state.borrow();
     let lang = st.lang.as_str();
     let me = st.my_username();
@@ -452,6 +467,7 @@ pub fn messages(ui: &App, state: &Shared) {
         let uid = text(&message.raw, "/u/_id");
         let system_body = system_text(lang, message);
         let system = system_body.is_some();
+        let (shown, otr_mark) = crate::otr::shown(&st, message);
         let sequential = match previous {
             Some(prev) => {
                 !new_day
@@ -503,14 +519,11 @@ pub fn messages(ui: &App, state: &Shared) {
         };
         let flowed = system_body
             .is_none()
-            .then(|| flow::layout(&message.text, &mention_ctx, text_column(ui)))
+            .then(|| flow::layout(&shown, &mention_ctx, text_column(ui)))
             .flatten();
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
-            None => (
-                markdown::to_styled(&message.text, &mention_ctx),
-                message.text.clone(),
-            ),
+            None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
         };
         let mut roles: Vec<SharedString> = Vec::new();
         if !hide_roles {
@@ -553,6 +566,7 @@ pub fn messages(ui: &App, state: &Shared) {
             edited: message.raw.get("editedAt").is_some(),
             attachments: model(attachments(&st, message)),
             reactions: model(reactions(message, &me)),
+            otr: otr_mark.into(),
         });
     }
     ui.set_messages(model(out));
@@ -575,7 +589,20 @@ fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec
         .flatten()
         .map(|a| {
             let image_url = text(a, "/image_url");
-            if !text(a, "/title_link").is_empty() || !image_url.is_empty() {
+            let audio_url = text(a, "/audio_url");
+            if !audio_url.is_empty() {
+                Attachment {
+                    kind: "audio".into(),
+                    title: format!(
+                        "{}: {}",
+                        t(lang, "Attachment_File_Uploaded"),
+                        text(a, "/title")
+                    )
+                    .into(),
+                    text: "0:00".into(),
+                    ..Default::default()
+                }
+            } else if !text(a, "/title_link").is_empty() || !image_url.is_empty() {
                 let image = st.images.get(&image_url).and_then(|i| i.clone());
                 let (mut w, mut h) = (
                     a.pointer("/image_dimensions/width")
@@ -828,6 +855,7 @@ fn flex_kind(id: &str) -> &'static str {
         "rocket-search" => "search",
         "starred-messages" | "pinned-messages" | "mentions" => "messages",
         "push-notifications" => "notifications",
+        "otr" => "otr",
         _ => "note",
     }
 }
@@ -921,9 +949,7 @@ pub fn flex(ui: &App, state: &Shared) {
             ui.set_flex_open(true);
             return;
         }
-        "otr" => {
-            ui.set_flex_note(t(lang, "OTR_is_only_available_when_both_users_are_online").into())
-        }
+        "otr" => ui.set_otr_phase(crate::otr::phase(&st).into()),
         "addUsers" => ui.set_flex_note(t(lang, "Choose_users").into()),
         "mail-messages" => ui.set_flex_note(t(lang, "Mail_Messages_Instructions").into()),
         "clean-history" => ui.set_flex_note(t(lang, "Prune_Warning_all").into()),
@@ -1374,6 +1400,8 @@ pub(crate) fn file_kind(mime: &str) -> (&'static str, &'static str) {
 }
 
 fn paint_flex_messages(ui: &App, state: &Shared) {
+    let jobs = crate::otr::reveal_all(state);
+    crate::otr::dispatch_acks(state, jobs);
     let st = state.borrow();
     let id = st.flex.clone();
     let lang = st.lang.as_str();
@@ -1436,16 +1464,14 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             pattern,
         };
         let system_body = system_text(lang, message);
+        let (shown, otr_mark) = crate::otr::shown(st, message);
         let flowed = system_body
             .is_none()
-            .then(|| flow::layout(&message.text, &mention_ctx, column))
+            .then(|| flow::layout(&shown, &mention_ctx, column))
             .flatten();
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
-            None => (
-                markdown::to_styled(&message.text, &mention_ctx),
-                message.text.clone(),
-            ),
+            None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
         };
         let display = if real && !message.name.is_empty() {
             message.name.clone()
@@ -1475,6 +1501,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             edited: message.raw.get("editedAt").is_some(),
             attachments: model(Vec::<Attachment>::new()),
             reactions: model(Vec::<Reaction>::new()),
+            otr: otr_mark.into(),
         });
     }
     out
