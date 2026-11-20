@@ -6,6 +6,12 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icon, Avatar, AvatarData } from "widgets.slint";
 
+// Result of inserting into the composer at the caret. `caret` is a UTF-8 byte offset.
+export struct CaretEdit {
+    text: string,
+    caret: int,
+}
+
 export struct Reaction {
     // `:shortcode:` sent back to `chat.react`.
     name: string,
@@ -816,11 +822,26 @@ export component Composer inherits Rectangle {
     property <length> otr-pad: root.otr && root.audio-phase != "recording" ? 22px : 0px;
     callback actions(length, length);
     callback format(string);
+    // `text` is the committed field, `cursor` its caret in UTF-8 bytes.
+    // Returns the field with `chunk` inserted there. Not called while a
+    // preedit is open.
+    callback splice(string, int, string) -> CaretEdit;
     public function focus-input() {
         field.focus();
     }
     public function insert(value: string) {
-        field.text = field.text + value;
+        // A live preedit owns the caret. Rewriting `text` would drop the
+        // composition. The emoji picker moves focus to its search field
+        // first, which ends the preedit, so a pick still lands here.
+        if field.preedit-text != "" {
+            return;
+        }
+        let edited = root.splice(field.text, field.cursor-position-byte-offset, value);
+        field.text = edited.text;
+        field.set-selection-offsets(edited.caret, edited.caret);
+        // Focus was on the picker (or a toolbar button). Take it back so the
+        // IME opens at the new caret instead of the old one.
+        field.clear-focus();
         field.focus();
     }
     public function clear() {

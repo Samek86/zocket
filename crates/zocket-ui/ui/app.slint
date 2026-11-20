@@ -8,13 +8,13 @@ import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow }
 
 export struct FlexRow {
     title: string,
@@ -1644,6 +1644,7 @@ export component App inherits Window {
     callback popover-picked(string);
     callback submit-message(string);
     callback composer-key(bool, bool, bool) -> int;
+    callback splice-composer(string, int, string) -> CaretEdit;
     callback emoji(length, length);
     in-out property <bool> emoji-open;
     in property <length> emoji-x;
@@ -2110,6 +2111,7 @@ export component App inherits Window {
                 audio-enabled: root.audio-enabled;
                 cancel-edit => { root.cancel-edit(); }
                 composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
+                splice(text, cursor, chunk) => { return root.splice-composer(text, cursor, chunk); }
                 submit(text) => { root.submit-message(text); }
                 emoji(x, y) => { root.emoji(x, y); }
                 audio => { root.audio(); }
