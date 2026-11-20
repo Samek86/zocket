@@ -116,11 +116,22 @@ fn text(value: &Value, key: &str) -> String {
 
 impl Rc0743Session {
     pub fn login(server: &str, username: &str, password: &str) -> Result<Self, Error> {
+        Self::login_with(server, username, password, None)
+    }
+
+    /// Password login. `code` is the TOTP or backup code `TOTPPassword.js` sends
+    /// after the server answers `totp-required`.
+    pub fn login_with(
+        server: &str,
+        username: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<Self, Error> {
         let server = normalize(server)?;
         let http = http_client()?;
         let response = http
             .post(format!("{server}/api/v1/login"))
-            .json(&json!({ "username": username, "password": password }))
+            .json(&crate::login_payload(username, password, code))
             .send()
             .map_err(|err| Error::Message(err.to_string()))?;
         let body = read_json(response)?;
