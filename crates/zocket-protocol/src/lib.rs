@@ -2,13 +2,20 @@
 //! wrappers for login, the room list, history, and send, and a DDP websocket
 //! for `stream-room-messages` and `stream-notify-user`.
 
+mod audio;
 mod client;
 mod ddp;
 mod directory;
 mod group;
 mod host;
 mod notify;
+mod otr;
 mod totp;
+
+pub use audio::{
+    attachment_url, file_name, format_elapsed, recording_allowed, wav_duration_ms, wav_s16le,
+    MIME as AUDIO_MIME,
+};
 
 pub use client::Rc0743Session;
 pub use ddp::{message_from_value, parse_frame, parse_publication, ts_string, LiveEvent, PubEvent};
@@ -27,6 +34,9 @@ pub use notify::{
     strip_tags, subscription_change, tray_menu, tray_summary, tray_tooltip, AudioNotice,
     CloseAction, DesktopNotice, DesktopPlan, NotificationCall, SubscriptionChange, TrayMark,
     TraySummary,
+};
+pub use otr::{
+    both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
 };
 pub use totp::{
     backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,

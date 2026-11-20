@@ -4,6 +4,7 @@ use crate::notify::{
     audio_notice, desktop_notice, subscription_change, AudioNotice, DesktopNotice,
     SubscriptionChange,
 };
+use crate::otr::{parse_otr_args, OtrEvent};
 use crate::ChatMessage;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +20,8 @@ pub enum LiveEvent {
     Notification(DesktopNotice),
     /// `stream-notify-user` `<uid>/audioNotification`.
     Audio(AudioNotice),
+    /// `stream-notify-user` `<uid>/otr`: handshake, acknowledge, deny, end.
+    Otr(OtrEvent),
     /// `stream-notify-user` `<uid>/subscriptions-changed`, including unread,
     /// alert and userMentions on the subscription document.
     Subscription(SubscriptionChange),
@@ -59,6 +62,9 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
     }
     if collection == "stream-notify-user" && event.ends_with("/audioNotification") {
         return Some(LiveEvent::Audio(audio_notice(args?.first()?)?));
+    }
+    if collection == "stream-notify-user" && event.ends_with("/otr") {
+        return Some(LiveEvent::Otr(parse_otr_args(args?)?));
     }
     if collection == "stream-notify-room" {
         let (room, kind) = event.split_once('/')?;
@@ -298,5 +304,15 @@ mod tests {
         }
         let rooms = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/rooms-changed","args":["updated",{}]}}"#;
         assert_eq!(parse_frame(rooms), Some(LiveEvent::RoomsChanged));
+        let otr = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/otr","args":["handshake",{"roomId":"R1","userId":"PEER","publicKey":"{}","refresh":false}]}}"#;
+        match parse_frame(otr) {
+            Some(LiveEvent::Otr(event)) => {
+                assert_eq!(event.kind, "handshake");
+                assert_eq!(event.room_id, "R1");
+                assert_eq!(event.user_id, "PEER");
+                assert!(!event.refresh);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }
