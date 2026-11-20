@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Map, Value};
@@ -682,10 +683,16 @@ fn reactions(message: &zocket_protocol::ChatMessage, me: &str) -> Vec<Reaction> 
         .map(|(name, value)| {
             let users: Vec<String> = crate::strings(value.get("usernames"));
             let short = name.trim_matches(':');
-            let (col, row) = emoji::glyph(short).unwrap_or((0, 0));
+            let image = match emoji::shortcode(short) {
+                Some(emoji::Shortcode::Custom { name }) => emoji::custom_image(&name),
+                Some(emoji::Shortcode::Standard { col, row }) => {
+                    emoji::cell_image(i32::from(col), i32::from(row))
+                }
+                None => emoji::cell_image(0, 0),
+            };
             Reaction {
                 name: format!(":{short}:").into(),
-                image: emoji::cell_image(i32::from(col), i32::from(row)),
+                image,
                 count: users.len() as i32,
                 mine: users.iter().any(|user| user == me),
             }
@@ -711,10 +718,12 @@ fn message_lines(lines: Vec<flow::Line>) -> Vec<MsgLine> {
                             slint::StyledText::from_plain_text("")
                         },
                         mention: piece.mention.into(),
-                        image: if piece.kind == "emoji" {
+                        image: if piece.kind != "emoji" {
+                            slint::Image::default()
+                        } else if piece.custom.is_empty() {
                             emoji::cell_image(piece.col, piece.row)
                         } else {
-                            slint::Image::default()
+                            emoji::custom_image(&piece.custom)
                         },
                         big: piece.big,
                     })
@@ -2524,6 +2533,92 @@ pub fn fetch_images(state: &Shared) {
     );
 }
 
+struct CustomFetch {
+    gen: u64,
+    list: Option<Vec<zocket_protocol::CustomEmoji>>,
+    images: Vec<(String, Pixels)>,
+}
+
+/// `call('listEmojiCustom')` and the `/emoji-custom/` images those rows point at.
+pub fn fetch_custom_emoji(state: &Shared) {
+    let Some(session) = crate::session(state) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.emoji_gen = st.emoji_gen.wrapping_add(1);
+        st.emoji_gen
+    };
+    let have = emoji::custom_slots();
+    background(
+        move || load_custom_emoji(session, gen, have),
+        apply_custom_emoji,
+    );
+}
+
+fn load_custom_emoji(
+    session: Arc<Rc0743Session>,
+    gen: u64,
+    have: Vec<emoji::CustomSlot>,
+) -> CustomFetch {
+    let list = match zocket_protocol::list_emoji_custom(session.as_ref()) {
+        Ok(list) => list,
+        Err(_) => {
+            return CustomFetch {
+                gen,
+                list: None,
+                images: Vec::new(),
+            };
+        }
+    };
+    let mut images = Vec::new();
+    for emoji in &list {
+        let cached = have.iter().any(|slot| {
+            slot.loaded && slot.name == emoji.name && slot.extension == emoji.extension
+        });
+        if cached {
+            continue;
+        }
+        let path = zocket_protocol::emoji_asset_path(emoji);
+        let Ok((content_type, bytes)) = session.get_bytes(&path) else {
+            continue;
+        };
+        if let Some(pixels) = emoji::decode_custom(&content_type, &bytes) {
+            images.push((emoji.name.clone(), pixels));
+        }
+    }
+    CustomFetch {
+        gen,
+        list: Some(list),
+        images,
+    }
+}
+
+fn apply_custom_emoji(ui: &App, state: &Shared, fetched: CustomFetch) {
+    if state.borrow().emoji_gen != fetched.gen {
+        return;
+    }
+    let was_ready = state.borrow().emoji_custom_ready;
+    let mut changed = false;
+    if let Some(list) = fetched.list {
+        changed = emoji::set_custom(list);
+        state.borrow_mut().emoji_custom_ready = true;
+    }
+    if !fetched.images.is_empty() {
+        changed = true;
+        for (name, pixels) in fetched.images {
+            emoji::set_custom_image(&name, slint::Image::from_rgba8(pixels));
+        }
+    }
+    let became_ready = !was_ready && state.borrow().emoji_custom_ready;
+    if ui.get_emoji_open() && (changed || became_ready) {
+        refresh_emoji(ui, state);
+    }
+    if changed {
+        messages(ui, state);
+    }
+}
+
 pub fn open_emoji(ui: &App, state: &Shared, x: f32, y: f32, target: Option<String>) {
     ui.set_popover_open(false);
     {
@@ -2548,6 +2643,7 @@ pub fn open_emoji(ui: &App, state: &Shared, x: f32, y: f32, target: Option<Strin
     ui.set_emoji_x(x);
     ui.set_emoji_y(y);
     ui.set_emoji_open(true);
+    fetch_custom_emoji(state);
     let weak = ui.as_weak();
     slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
         if let Some(ui) = weak.upgrade() {
@@ -2562,6 +2658,7 @@ pub fn refresh_emoji(ui: &App, state: &Shared) {
     let tone = st.emoji_tone;
     let query = st.emoji_query.clone();
     let recent = st.emoji_recent.clone();
+    let ready = st.emoji_custom_ready;
     let category = emoji::category_id(st.emoji_category);
     let selected = st.emoji_category;
     drop(st);
@@ -2570,12 +2667,24 @@ pub fn refresh_emoji(ui: &App, state: &Shared) {
     } else {
         emoji::cells_for_search(&query, tone)
     };
+    let empty = if !query.trim().is_empty() && cells.is_empty() {
+        t(&lang, "No_results_found")
+    } else if ready && category == "rocket" && query.trim().is_empty() && cells.is_empty() {
+        t(&lang, "No_custom_emoji")
+    } else {
+        String::new()
+    };
+    ui.set_emoji_empty(empty.into());
     ui.set_emoji_cells(model(
         cells
             .into_iter()
             .map(|cell| EmojiCell {
-                name: cell.name.into(),
-                image: emoji::cell_image(i32::from(cell.col), i32::from(cell.row)),
+                name: cell.name.clone().into(),
+                image: if cell.custom {
+                    emoji::custom_image(&cell.name)
+                } else {
+                    emoji::cell_image(i32::from(cell.col), i32::from(cell.row))
+                },
             })
             .collect(),
     ));

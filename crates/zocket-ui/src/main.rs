@@ -90,6 +90,10 @@ pub struct State {
     pub emoji_recent: Vec<String>,
     pub emoji_query: String,
     pub emoji_loaded: bool,
+    /// Bumps when a `listEmojiCustom` call starts, so a slower reply is ignored.
+    pub emoji_gen: u64,
+    /// True after `listEmojiCustom` has returned, including an empty list.
+    pub emoji_custom_ready: bool,
     pub body_width: f32,
     pub directory: DirectoryView,
     pub create: CreateView,
@@ -256,6 +260,8 @@ impl State {
             emoji_recent: Vec::new(),
             emoji_query: String::new(),
             emoji_loaded: false,
+            emoji_gen: 0,
+            emoji_custom_ready: false,
             body_width: 0.0,
             directory: DirectoryView {
                 kind: "channels".into(),
@@ -1674,6 +1680,7 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
     view::tools(ui, state);
     view::sidebar(ui, state);
     view::fetch_avatars(state);
+    view::fetch_custom_emoji(state);
     if state.borrow().screen_script.is_none() {
         let first = {
             let st = state.borrow();

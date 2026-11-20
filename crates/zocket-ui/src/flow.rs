@@ -6,6 +6,8 @@
 //! after the start of a line or whitespace, and only when the user is in
 //! `message.mentions`; `@all` and `@here` always). Emoji shortcodes and
 //! unicode sequences follow emojione, including the "emoji only" 44px size.
+//! Custom emoji from `listEmojiCustom` use the same image size; an alias
+//! draws the canonical image.
 
 use crate::emoji;
 use crate::markdown::{self, Mentions};
@@ -31,6 +33,8 @@ struct Span {
     col: u8,
     row: u8,
     big: bool,
+    /// Canonical custom emoji name. Empty for an atlas glyph.
+    custom: String,
 }
 
 impl Span {
@@ -47,7 +51,14 @@ impl Span {
             col: 0,
             row: 0,
             big: false,
+            custom: String::new(),
         }
+    }
+
+    fn custom(name: String) -> Self {
+        let mut span = Self::emoji(0, 0);
+        span.custom = name;
+        span
     }
 
     fn emoji(col: u8, row: u8) -> Self {
@@ -63,6 +74,7 @@ impl Span {
             col,
             row,
             big: false,
+            custom: String::new(),
         }
     }
 
@@ -79,6 +91,7 @@ impl Span {
             col: 0,
             row: 0,
             big: false,
+            custom: String::new(),
         }
     }
 
@@ -95,6 +108,7 @@ impl Span {
             col: 0,
             row: 0,
             big: false,
+            custom: String::new(),
         }
     }
 }
@@ -131,6 +145,8 @@ pub struct Piece {
     pub col: i32,
     pub row: i32,
     pub big: bool,
+    /// Canonical custom emoji name. Empty for an atlas glyph.
+    pub custom: String,
 }
 
 pub struct Line {
@@ -314,17 +330,16 @@ fn parse_line(line: &str, mentions: &Mentions, mode: &Mode) -> Vec<Span> {
         if c == ':' && mode.emoji {
             if let Some(end) = chars[i + 1..].iter().position(|ch| *ch == ':') {
                 let name: String = chars[i + 1..i + 1 + end].iter().collect();
-                if !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+'))
-                {
-                    if let Some((col, row)) = emoji::glyph(&name) {
-                        flush(&mut plain, &mut out);
-                        out.push(Span::emoji(col, row));
-                        i += end + 2;
-                        continue;
-                    }
+                // Custom names may be any language. `shortcode` only matches an
+                // atlas glyph or a name returned by `listEmojiCustom`.
+                if let Some(found) = emoji::shortcode(&name) {
+                    flush(&mut plain, &mut out);
+                    out.push(match found {
+                        emoji::Shortcode::Standard { col, row } => Span::emoji(col, row),
+                        emoji::Shortcode::Custom { name } => Span::custom(name),
+                    });
+                    i += end + 2;
+                    continue;
                 }
             }
         }
@@ -595,6 +610,7 @@ fn finish_line(spans: &[Span]) -> Line {
             col: i32::from(span.col),
             row: i32::from(span.row),
             big: span.big,
+            custom: span.custom.clone(),
         });
     }
     Line { pieces, big }
@@ -758,5 +774,54 @@ mod tests {
     fn mention_inside_bold_is_not_a_chip() {
         let names = [("admin".to_string(), "Local Admin".to_string())];
         assert!(layout("*@admin*", &mentions(&names, true), 400.0).is_none());
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let _ = crate::emoji::set_custom(Vec::new());
+        }
+    }
+
+    #[test]
+    fn custom_shortcode_and_alias_share_one_image() {
+        let _reset = Reset;
+        crate::emoji::set_custom(vec![zocket_protocol::CustomEmoji {
+            name: "party_parrot".into(),
+            aliases: vec!["parrot".into()],
+            extension: "gif".into(),
+        }]);
+        let lines = layout(":party_parrot: :parrot: done", &mentions(&[], false), 800.0).unwrap();
+        let shown: Vec<_> = lines[0]
+            .pieces
+            .iter()
+            .filter(|piece| piece.kind == "emoji")
+            .collect();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].custom, "party_parrot");
+        assert!(!shown[0].big);
+        assert_eq!(shown[1].custom, "party_parrot");
+        let only = layout(":parrot:", &mentions(&[], false), 400.0).unwrap();
+        assert!(only[0].big);
+        assert!(layout(":not-a-custom:", &mentions(&[], false), 400.0).is_none());
+    }
+
+    #[test]
+    fn japanese_custom_emoji_stays_inline() {
+        let _reset = Reset;
+        crate::emoji::set_custom(vec![zocket_protocol::CustomEmoji {
+            name: "にこ".into(),
+            aliases: vec![],
+            extension: "png".into(),
+        }]);
+        let lines = layout("こんにちは :にこ: です", &mentions(&[], false), 800.0).unwrap();
+        assert_eq!(lines.len(), 1);
+        let emoji = lines[0]
+            .pieces
+            .iter()
+            .find(|piece| piece.kind == "emoji")
+            .expect("custom emoji");
+        assert_eq!(emoji.custom, "にこ");
+        assert!(lines[0].pieces.iter().any(|piece| piece.kind == "text"));
     }
 }
