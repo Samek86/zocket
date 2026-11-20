@@ -9,9 +9,13 @@ mod i18n;
 mod icons;
 mod markdown;
 mod memory;
+mod offscreen;
 mod prefs;
 mod scroll;
 mod view;
+
+#[cfg(test)]
+mod row_layout;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

@@ -397,8 +397,18 @@ component MessageView inherits Rectangle {
     // `li.start`: the list's 21px top padding, then the 14px line.
     property <bool> is-start: root.msg.id == "__start";
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
+    property <bool> show-avatar: !root.msg.sequential && !root.is-start;
+    // `.message` text starts at x=70: 24px gutter + 36px avatar + 10px gap, and stops 50px from the right.
+    property <length> text-width: max(0px, root.width - 120px);
+    property <length> row-pad: root.msg.sequential ? 4px : 8px;
     width: root.list-width;
-    height: root.is-start ? 35px : root.top-gap + column.preferred-height;
+    // The date band is `top-gap` once. The row under it is the avatar slot beside the text,
+    // measured at `text-width`, so wrapped lines and the avatar are inside the height.
+    height: root.is-start ? 35px : root.top-gap + content.preferred-height;
+    out property <length> avatar-top: root.show-avatar ? content.y + root.row-pad : -1px;
+    out property <length> header-top: root.msg.sequential || root.is-start ? -1px : content.y + root.row-pad;
+    out property <length> text-col-width: column.width;
+    out property <length> text-col-height: column.preferred-height;
     if root.is-start: Text {
         y: 21px;
         width: 100%;
@@ -448,8 +458,13 @@ component MessageView inherits Rectangle {
     hover := TouchArea {
         enabled: !root.is-start;
         y: root.top-gap;
-        height: root.height - root.top-gap;
+        width: 100%;
+        height: content.preferred-height;
         if (hover.has-hover || root.force-hover) && !root.is-start: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
             background: #f7f8fa;
         }
         ContextMenuArea {
@@ -464,22 +479,38 @@ component MessageView inherits Rectangle {
                 }
             }
         }
-        if !root.msg.sequential && !root.is-start: Avatar {
-            x: 24px;
-            y: 8px;
-            size: 36px;
-            data: root.msg.avatar;
-        }
-        column := VerticalLayout {
+        // The touch area is already at `top-gap`. A second offset here placed the
+        // text below the avatar, and the row height did not include that gap.
+        content := HorizontalLayout {
             visible: !root.is-start;
-            x: 70px;
-            y: root.top-gap;
-            width: root.width - 120px;
-            padding-top: root.msg.sequential ? 4px : 8px;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            padding-left: 24px;
+            padding-right: 50px;
+            padding-top: root.row-pad;
             padding-bottom: 4px;
-            spacing: 0;
+            spacing: 10px;
             alignment: start;
+            cross-axis-alignment: start;
+            if root.show-avatar: Avatar {
+                width: 36px;
+                height: 36px;
+                vertical-stretch: 0;
+                size: 36px;
+                data: root.msg.avatar;
+            }
+            if !root.show-avatar && !root.is-start: Rectangle {
+                width: 36px;
+                height: 0px;
+                vertical-stretch: 0;
+            }
+            column := VerticalLayout {
+                width: root.text-width;
+                spacing: 0;
+                alignment: start;
             if !root.msg.sequential: HorizontalLayout {
+                width: root.text-width;
                 height: 21px;
                 spacing: 0;
                 alignment: start;
@@ -516,8 +547,11 @@ component MessageView inherits Rectangle {
                     tint: Theme.text-light;
                 }
             }
+            // A URL is one word, and that word is the text's min-width. Pinning the
+            // width makes the line the column wide, so overflow-wrap breaks the URL
+            // and the row height counts every wrapped line.
             if !root.msg.flow && root.msg.plain != "": StyledText {
-                width: root.width - 120px;
+                width: root.text-width;
                 text: root.msg.body;
                 default-color: root.msg.system ? Theme.text-light : Theme.text;
                 default-font-size: 14px;
@@ -525,6 +559,7 @@ component MessageView inherits Rectangle {
                 selectable: true;
             }
             if root.msg.flow: VerticalLayout {
+                width: root.text-width;
                 alignment: start;
                 spacing: 0;
                 for line in root.msg.lines: HorizontalLayout {
@@ -578,6 +613,7 @@ component MessageView inherits Rectangle {
                         clicked => { root.react(root.msg.id, reaction.name); }
                     }
                 }
+            }
             }
         }
         // `.message-actions`: add-reaction and the menu, 7px from the right edge.
@@ -838,4 +874,68 @@ export component Composer inherits Rectangle {
         font-size: 12px;
         color: Theme.gray;
     }
+}
+
+// Headless geometry probe. Rows are the same `MessageView` the list uses.
+// The list sits to the right so a screenshot of x=0..720 shows only the stack.
+export component MessageRowProbe inherits Window {
+    in property <Msg> m0;
+    in property <Msg> m1;
+    in property <Msg> m2;
+    in property <Msg> m3;
+    in property <Msg> m4;
+    in property <Msg> m5;
+    in property <[Msg]> messages;
+    width: 1500px;
+    height: 1400px;
+    background: #ffffff;
+    default-font-family: "Noto Sans";
+    default-font-size: 14px;
+
+    r0 := MessageView { x: 0px; y: 0px; msg: root.m0; list-width: 640px; start-label: ""; }
+    r1 := MessageView { x: 0px; y: r0.y + r0.height; msg: root.m1; list-width: 640px; start-label: ""; }
+    r2 := MessageView { x: 0px; y: r1.y + r1.height; msg: root.m2; list-width: 640px; start-label: ""; }
+    r3 := MessageView { x: 0px; y: r2.y + r2.height; msg: root.m3; list-width: 640px; start-label: ""; }
+    r4 := MessageView { x: 0px; y: r3.y + r3.height; msg: root.m4; list-width: 640px; start-label: ""; }
+    r5 := MessageView { x: 0px; y: r4.y + r4.height; msg: root.m5; list-width: 640px; start-label: ""; }
+    list := MessageList {
+        x: 760px;
+        y: 0px;
+        width: 640px;
+        height: 1200px;
+        messages: root.messages;
+        start-label: "";
+    }
+
+    out property <length> h0: r0.height;
+    out property <length> h1: r1.height;
+    out property <length> h2: r2.height;
+    out property <length> h3: r3.height;
+    out property <length> h4: r4.height;
+    out property <length> h5: r5.height;
+    out property <length> y0: r0.y;
+    out property <length> y1: r1.y;
+    out property <length> y2: r2.y;
+    out property <length> y3: r3.y;
+    out property <length> y4: r4.y;
+    out property <length> y5: r5.y;
+    out property <length> avatar0: r0.avatar-top;
+    out property <length> header0: r0.header-top;
+    out property <length> avatar1: r1.avatar-top;
+    out property <length> header1: r1.header-top;
+    out property <length> avatar2: r2.avatar-top;
+    out property <length> header2: r2.header-top;
+    out property <length> avatar3: r3.avatar-top;
+    out property <length> header3: r3.header-top;
+    out property <length> avatar4: r4.avatar-top;
+    out property <length> header4: r4.header-top;
+    out property <length> avatar5: r5.avatar-top;
+    out property <length> header5: r5.header-top;
+    out property <length> col0: r0.text-col-width;
+    out property <length> col3: r3.text-col-width;
+    out property <length> body0: r0.text-col-height;
+    out property <length> body2: r2.text-col-height;
+    out property <length> body3: r3.text-col-height;
+    out property <length> body5: r5.text-col-height;
+    out property <length> list-h: list.content-height;
 }
