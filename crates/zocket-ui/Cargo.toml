@@ -23,6 +23,7 @@ slint = { version = "1.19", default-features = false, features = [
     "renderer-femtovg",
     "renderer-software",
     "software-renderer-systemfonts",
+    "unstable-fontique-012",
     "software-renderer-path",
     "compat-1-18",
     "system-tray",
