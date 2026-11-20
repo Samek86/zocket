@@ -7,6 +7,7 @@ mod copy;
 mod desktop;
 mod emoji;
 mod flow;
+mod hosts;
 mod i18n;
 mod icons;
 mod markdown;
@@ -26,8 +27,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    connect, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, LiveEvent, Rc0743Session, Room,
-    Session, SidebarOptions,
+    connect, AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HostFailure,
+    LiveEvent, Rc0743Session, Room, Session, SidebarOptions,
 };
 
 slint::include_modules!();
@@ -86,6 +87,15 @@ pub struct State {
     pub toast_room: String,
     pub toast_gen: u64,
     pub rung: HashSet<String>,
+    /// Servers saved by the desktop shell (Electron `rocket.chat.hosts`).
+    pub hosts: hosts::Book,
+    /// False for `--user`, `--screen` and `--check`, so those runs do not write
+    /// the server list into the user config directory.
+    pub persist_hosts: bool,
+    pub add_gen: u64,
+    /// URL the server-strip context menu was opened for.
+    pub menu_url: String,
+    pub about_gen: u64,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -181,6 +191,11 @@ impl State {
             toast_room: String::new(),
             toast_gen: 0,
             rung: HashSet::new(),
+            hosts: hosts::Book::default(),
+            persist_hosts: false,
+            add_gen: 0,
+            menu_url: String::new(),
+            about_gen: 0,
         }
     }
 
@@ -299,16 +314,37 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let tray = ZocketTray::new()?;
     present::install(&ui, tray);
-    ui.window().on_close_requested(|| {
-        // A visible tray keeps the event loop alive after the window hides.
-        // Closing the window quits, which is what the 2.17.11 Close item does.
-        let _ = slint::quit_event_loop();
-        slint::CloseRequestResponse::HideWindow
+    let close_ui = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        let Some(ui) = close_ui.upgrade() else {
+            return slint::CloseRequestResponse::HideWindow;
+        };
+        // `mainWindow.js`: a visible tray hides on close. Without it, Windows
+        // minimizes and Linux quits. File > Quit and the tray Quit item quit.
+        match present::close_choice(ui.get_show_tray()) {
+            zocket_protocol::CloseAction::Hide => {
+                present::mark_hidden();
+                present::refresh_words(&ui);
+                slint::CloseRequestResponse::HideWindow
+            }
+            zocket_protocol::CloseAction::Minimize => {
+                ui.window().set_minimized(true);
+                slint::CloseRequestResponse::KeepWindowShown
+            }
+            zocket_protocol::CloseAction::Quit => {
+                let _ = slint::quit_event_loop();
+                slint::CloseRequestResponse::HideWindow
+            }
+        }
     });
     let lang = i18n::os_language().to_string();
-    ui.global::<T>()
-        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<T>().on_lookup(|key, lang| {
+        i18n::shell(&lang, &key)
+            .unwrap_or_else(|| i18n::t(&lang, &key))
+            .into()
+    });
     ui.global::<T>().set_lang(lang.clone().into());
+    present::refresh_words(&ui);
     ui.global::<Theme>().set_font(default_font().into());
     ui.set_server_url(server.clone().into());
     ui.set_server_menu_title(format!("Rocket.Chat - {server}").into());
@@ -327,6 +363,41 @@ fn main() -> Result<(), slint::PlatformError> {
     CONTEXT.with(|context| *context.borrow_mut() = Some((ui.as_weak(), state.clone())));
     if let (Some(screen), Some(path)) = (value("--screen"), value("--snapshot")) {
         state.borrow_mut().screen_script = Some((screen, path));
+    }
+    // Screen scripts and `--user` keep the CLI server. A normal launch uses the
+    // saved list, or the add-server page when that list is empty.
+    let manual = state.borrow().screen_script.is_none()
+        && !flag("--check")
+        && !flag("--bench")
+        && user.is_empty();
+    if manual {
+        let mut st = state.borrow_mut();
+        st.persist_hosts = true;
+        st.hosts = hosts::Book::load();
+        if value("--server").is_none() {
+            if let Some(active) = preferred_host(&st.hosts) {
+                st.server = active.clone();
+                st.hosts.active = active;
+            } else {
+                st.server.clear();
+            }
+        } else if !st.server.is_empty() {
+            st.hosts.active = st.server.clone();
+        }
+    }
+    {
+        let server_now = state.borrow().server.clone();
+        ui.set_server_url(server_now.clone().into());
+        ui.set_about_version(env!("CARGO_PKG_VERSION").into());
+        ui.set_about_auto(state.borrow().hosts.check_on_start);
+        if let Ok(logo) = slint::Image::load_from_svg_data(include_bytes!("../icons/rc-logo.svg")) {
+            ui.set_shell_logo(logo);
+        }
+        if manual && value("--server").is_none() && server_now.is_empty() {
+            ui.set_screen("add-server".into());
+        } else if manual {
+            ui.set_ask_server(false);
+        }
     }
     view::servers(&ui, &state);
     load_branding(&state);
@@ -489,17 +560,35 @@ fn wire(ui: &App, state: &Shared) {
         };
         state.borrow_mut().lang = next.into();
         ui.global::<T>().set_lang(next.into());
+        present::refresh_words(&ui);
     });
     on!(ui, state, on_add_server, |ui, state| {
-        let _ = state;
-        ui.set_ask_server(true);
-        ui.set_screen("login".into());
+        open_add_server(&ui, state);
     });
     on!(ui, state, on_select_server, |ui, state, index| {
-        let _ = index;
-        if state.borrow().loaded {
-            ui.set_screen("main".into());
+        select_server(&ui, state, index as usize);
+    });
+    on!(ui, state, on_server_menu, |ui, state, index| {
+        open_server_menu(&ui, state, index as usize);
+    });
+    on!(ui, state, on_add_connect, |ui, state, url| {
+        submit_server(&ui, state, url.to_string());
+    });
+    on!(ui, state, on_add_blur, |ui, state, url| {
+        check_server(&ui, state, url.to_string());
+    });
+    on!(ui, state, on_about_check, |ui, state| {
+        check_for_updates(&ui, state);
+    });
+    on!(ui, state, on_about_auto_changed, |_ui, state, on| {
+        let mut st = state.borrow_mut();
+        st.hosts.check_on_start = on;
+        if st.persist_hosts {
+            st.hosts.save();
         }
+    });
+    on!(ui, state, on_quit, |_ui, _state| {
+        let _ = slint::quit_event_loop();
     });
     on!(ui, state, on_open_room, |ui, state, id| {
         open_room(&ui, state, id.to_string());
@@ -1040,6 +1129,299 @@ pub fn url_encode(text: &str) -> String {
     out
 }
 
+fn preferred_host(book: &hosts::Book) -> Option<String> {
+    if book.hosts.iter().any(|host| host.url == book.active) {
+        return Some(book.active.clone());
+    }
+    book.hosts.first().map(|host| host.url.clone())
+}
+
+fn open_add_server(ui: &App, state: &Shared) {
+    state.borrow_mut().hosts.active.clear();
+    ui.set_add_phase("idle".into());
+    ui.set_add_failure("".into());
+    ui.set_add_url("".into());
+    ui.set_screen("add-server".into());
+    ui.set_popover_open(false);
+    view::servers(ui, state);
+}
+
+fn host_at(state: &Shared, index: usize) -> Option<String> {
+    let st = state.borrow();
+    if st.hosts.hosts.is_empty() && !st.server.is_empty() && index == 0 {
+        return Some(st.server.clone());
+    }
+    st.hosts.hosts.get(index).map(|host| host.url.clone())
+}
+
+fn select_server(ui: &App, state: &Shared, index: usize) {
+    let Some(url) = host_at(state, index) else {
+        return;
+    };
+    let loaded_here = {
+        let st = state.borrow();
+        st.loaded && st.server == url
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.hosts.active = url.clone();
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    if loaded_here {
+        ui.set_screen("main".into());
+        view::servers(ui, state);
+        return;
+    }
+    switch_server(ui, state, url);
+}
+
+fn switch_server(ui: &App, state: &Shared, url: String) {
+    let previous = state.borrow().server.clone();
+    if previous != url {
+        if let Some(session) = state.borrow_mut().session.take() {
+            session.shutdown();
+        }
+        let mut st = state.borrow_mut();
+        st.rooms.clear();
+        st.messages.clear();
+        st.selected.clear();
+        st.loaded = false;
+        st.server = url.clone();
+    }
+    ui.set_server_url(url.into());
+    ui.set_ask_server(false);
+    ui.set_screen("login".into());
+    ui.set_login_error("".into());
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    view::servers(ui, state);
+    load_branding(state);
+}
+
+fn open_server_menu(ui: &App, state: &Shared, index: usize) {
+    let Some(url) = host_at(state, index) else {
+        return;
+    };
+    state.borrow_mut().menu_url = url;
+    let y = 14.0 + 58.0 * index as f32;
+    view::open_popover(ui, state, "server", 4.0, y, false);
+}
+
+fn submit_server(ui: &App, state: &Shared, raw: String) {
+    let raw = raw.trim().to_string();
+    // An empty field uses the form's placeholder, the same default the 2.17.11
+    // submit handler falls back to.
+    let target = if raw.is_empty() {
+        ui.set_add_url("https://open.rocket.chat".into());
+        "https://open.rocket.chat".to_string()
+    } else {
+        raw
+    };
+    begin_check(ui, state, target, true);
+}
+
+fn check_server(ui: &App, state: &Shared, raw: String) {
+    let raw = raw.trim().to_string();
+    if raw.is_empty() {
+        ui.set_add_phase("idle".into());
+        ui.set_add_failure("".into());
+        return;
+    }
+    begin_check(ui, state, raw, false);
+}
+
+fn begin_check(ui: &App, state: &Shared, input: String, submit: bool) {
+    ui.set_add_phase("validating".into());
+    ui.set_add_failure("".into());
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.add_gen = st.add_gen.wrapping_add(1);
+        st.add_gen
+    };
+    background(
+        move || {
+            let result =
+                zocket_protocol::validate_server(&input, std::time::Duration::from_millis(2000));
+            (result, submit, gen)
+        },
+        apply_server_check,
+    );
+}
+
+fn apply_server_check(
+    ui: &App,
+    state: &Shared,
+    payload: (Result<AddedHost, HostFailure>, bool, u64),
+) {
+    let (result, submit, gen) = payload;
+    if state.borrow().add_gen != gen {
+        return;
+    }
+    match result {
+        Ok(host) => {
+            ui.set_add_phase("idle".into());
+            ui.set_add_failure("".into());
+            if submit {
+                ui.set_add_url("".into());
+                remember_host(ui, state, host);
+            } else {
+                ui.set_add_url(host.url.into());
+            }
+        }
+        Err(HostFailure::Empty) => {
+            ui.set_add_phase("idle".into());
+            ui.set_add_failure("".into());
+        }
+        Err(failure) => {
+            ui.set_add_phase("invalid".into());
+            ui.set_add_failure(failure_code(failure).into());
+        }
+    }
+}
+
+fn failure_code(failure: HostFailure) -> &'static str {
+    match failure {
+        HostFailure::Timeout => "timeout",
+        HostFailure::BasicAuth => "auth",
+        HostFailure::Offline => "offline",
+        HostFailure::Empty => "",
+        HostFailure::Invalid => "invalid",
+    }
+}
+
+fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
+    let url = host.url.clone();
+    {
+        let mut st = state.borrow_mut();
+        let title = st
+            .hosts
+            .hosts
+            .iter()
+            .find(|item| item.url == host.url)
+            .map(|item| item.title.clone())
+            .unwrap_or(host.title);
+        st.hosts
+            .upsert(url.clone(), title, host.username, host.password);
+        st.hosts.active = url.clone();
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    if state.borrow().loaded && state.borrow().server == url {
+        ui.set_screen("main".into());
+        view::servers(ui, state);
+        return;
+    }
+    switch_server(ui, state, url);
+}
+
+fn remember_signed_in(state: &Shared) {
+    let (url, skip) = {
+        let st = state.borrow();
+        (st.server.clone(), !st.persist_hosts || st.server.is_empty())
+    };
+    if skip {
+        return;
+    }
+    let mut st = state.borrow_mut();
+    if !st.hosts.hosts.iter().any(|host| host.url == url) {
+        st.hosts
+            .upsert(url.clone(), url.clone(), String::new(), String::new());
+    }
+    st.hosts.active = url;
+    st.hosts.save();
+}
+
+fn reload_menu_server(ui: &App, state: &Shared) {
+    let url = state.borrow().menu_url.clone();
+    let current = state.borrow().loaded && state.borrow().server == url;
+    if current {
+        reload(ui, state);
+        return;
+    }
+    if let Some(index) = state
+        .borrow()
+        .hosts
+        .hosts
+        .iter()
+        .position(|host| host.url == url)
+    {
+        select_server(ui, state, index);
+    }
+}
+
+fn remove_menu_server(ui: &App, state: &Shared) {
+    let url = state.borrow().menu_url.clone();
+    if url.is_empty() {
+        return;
+    }
+    let was_session = state.borrow().server == url;
+    {
+        let mut st = state.borrow_mut();
+        st.hosts.remove(&url);
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    if was_session {
+        if let Some(session) = state.borrow_mut().session.take() {
+            session.shutdown();
+        }
+        let mut st = state.borrow_mut();
+        st.rooms.clear();
+        st.messages.clear();
+        st.selected.clear();
+        st.loaded = false;
+        st.server.clear();
+    }
+    state.borrow_mut().hosts.active.clear();
+    if state.borrow().persist_hosts {
+        state.borrow().hosts.save();
+    }
+    ui.set_add_phase("idle".into());
+    ui.set_add_failure("".into());
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    ui.set_screen("add-server".into());
+    view::servers(ui, state);
+}
+
+/// The About dialog's check. 2.17.11 asks electron-updater; this app has no
+/// update feed, so the result is the same string the dialog shows when the
+/// feed has nothing to install.
+fn check_for_updates(ui: &App, state: &Shared) {
+    ui.set_about_status("checking".into());
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.about_gen = st.about_gen.wrapping_add(1);
+        st.about_gen
+    };
+    let weak = ui.as_weak();
+    let pending = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(700), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if pending.borrow().about_gen != gen {
+            return;
+        }
+        ui.set_about_status("none".into());
+        let weak = ui.as_weak();
+        let pending = pending.clone();
+        slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if pending.borrow().about_gen != gen {
+                return;
+            }
+            ui.set_about_status("".into());
+        });
+    });
+}
+
 fn start_login(ui: &App, state: &Shared) {
     ui.set_login_error("".into());
     ui.set_login_notice("".into());
@@ -1084,6 +1466,7 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
     ui.set_ask_server(false);
     ui.set_screen("main".into());
     ui.set_password_field("".into());
+    remember_signed_in(state);
     view::servers(ui, state);
     view::me(ui, state);
     view::tools(ui, state);
@@ -1472,6 +1855,15 @@ fn save_pref(state: &Shared, key: &str, value: Value) {
 
 fn popover_action(ui: &App, state: &Shared, id: String) {
     let kind = state.borrow().popover.clone();
+    if kind == "server" {
+        match id.as_str() {
+            "server-reload" => reload_menu_server(ui, state),
+            "server-remove" => remove_menu_server(ui, state),
+            "server-devtools" => notice(ui, i18n::notice("devtools", &state.borrow().lang)),
+            _ => {}
+        }
+        return;
+    }
     if let Some(key) = kind.strip_prefix("pref:") {
         let key = key.to_string();
         state
