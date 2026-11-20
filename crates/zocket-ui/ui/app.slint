@@ -5,6 +5,7 @@
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
+import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction } from "room.slint";
@@ -80,11 +81,13 @@ component ServerStrip inherits Rectangle {
     in property <[ServerEntry]> servers;
     callback add-server();
     callback select(int);
+    callback server-menu(int);
     width: Theme.strip-width;
     background: #2a2f37;
     for server[index] in root.servers: Rectangle {
         y: 14px + 58px * index;
         height: 50px;
+        // Active server: 30px white bar. An unread inactive server keeps a 6px bar.
         if server.active: Rectangle {
             y: 10px;
             width: 5px;
@@ -93,24 +96,36 @@ component ServerStrip inherits Rectangle {
             border-bottom-right-radius: 3px;
             background: #ffffff;
         }
-        if server.has-favicon: Image {
-            x: 13px;
-            y: 4px;
-            width: 42px;
-            height: 42px;
-            source: server.favicon;
-            image-fit: contain;
+        if !server.active && server.unread > 0: Rectangle {
+            y: 22px;
+            width: 5px;
+            height: 6px;
+            border-top-right-radius: 3px;
+            border-bottom-right-radius: 3px;
+            background: #ffffff;
+            opacity: 0.6;
         }
-        if !server.has-favicon: Text {
+        Rectangle {
             x: 13px;
             y: 4px;
             width: 42px;
             height: 42px;
-            text: server.initials;
-            color: #ffffff;
-            font-size: 24px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+            opacity: server.active ? 1 : (server-touch.has-hover ? 0.8 : 0.6);
+            if server.has-favicon: Image {
+                width: 42px;
+                height: 42px;
+                source: server.favicon;
+                image-fit: contain;
+            }
+            if !server.has-favicon: Text {
+                width: 42px;
+                height: 42px;
+                text: server.initials;
+                color: #ffffff;
+                font-size: 24px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
         if server.unread > 0: Rectangle {
             x: 45px;
@@ -130,9 +145,14 @@ component ServerStrip inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        TouchArea {
+        server-touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.select(index); }
+            pointer-event(event) => {
+                if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                    root.server-menu(index);
+                }
+            }
         }
     }
     // `.sidebar__add-server`: 40px label, 10% black, 60% opacity, "+" at 2.5rem.
@@ -330,6 +350,276 @@ component LoginScreen inherits Rectangle {
             font-size: 13.33px;
             color: #ffffff99;
             horizontal-alignment: center;
+        }
+    }
+}
+
+// Rocket.Chat.Electron 2.17.11 `.add-server-view`: dark page, bundled logo,
+// 520px card, underline field, Connect. The URL stays in the TextInput so a
+// Japanese IME preedit is not rewritten.
+component AddServerScreen inherits Rectangle {
+    in property <image> logo;
+    in-out property <string> url;
+    // "idle" | "validating" | "invalid"
+    in property <string> phase: "idle";
+    // "" | "invalid" | "timeout" | "auth" | "offline"
+    in property <string> failure: "";
+    callback connect(string);
+    callback blur(string);
+    callback switch-language();
+    background: #2f343d;
+    property <string> error-text: root.failure == "timeout" ? T.tr("shell.timeout") : root.failure == "auth" ? T.tr("shell.auth") : root.failure == "offline" ? T.tr("shell.offline") : root.failure == "invalid" ? T.tr("shell.invalid-host") : "";
+    property <string> button-text: root.phase == "validating" ? T.tr("shell.validating") : root.phase == "invalid" ? T.tr("shell.invalid") : T.tr("shell.connect");
+    property <length> card-h: 22px + 40px + 14px + 44px + (root.error-text == "" ? 0px : 40px) + 14px + 40px + 30px;
+    property <length> top: max(24px, (root.height - 100px - root.card-h - 36px) / 2);
+
+    Image {
+        x: (root.width - 440px) / 2;
+        y: root.top;
+        width: 440px;
+        height: 80px;
+        source: root.logo;
+        image-fit: contain;
+    }
+    Rectangle {
+        x: (root.width - 520px) / 2;
+        y: root.top + 100px;
+        width: 520px;
+        height: root.card-h;
+        background: #fafafa;
+        border-radius: 2px;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #0000001a;
+        Text {
+            x: 30px;
+            y: 22px;
+            width: parent.width - 60px;
+            height: 32px;
+            text: T.tr("shell.prompt");
+            font-size: 20px;
+            color: #444444;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 30px;
+            y: 68px;
+            width: parent.width - 60px;
+            height: 44px;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: root.phase == "invalid" ? #b40202 : #dfdfdf;
+            }
+            field := TextInput {
+                x: 8px;
+                y: 4px;
+                width: parent.width - 16px;
+                height: parent.height - 8px;
+                text <=> root.url;
+                font-size: 22px;
+                color: root.phase == "invalid" ? #b40202 : #2f343d;
+                vertical-alignment: center;
+                single-line: true;
+                accepted => { root.connect(self.text); }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.blur(self.text);
+                    }
+                }
+            }
+            if field.text == "" && field.preedit-text == "": Text {
+                x: 8px;
+                width: parent.width - 16px;
+                height: 100%;
+                text: "https://open.rocket.chat";
+                font-size: 22px;
+                color: root.phase == "invalid" ? #b40202 : #9ea2a8;
+                vertical-alignment: center;
+            }
+        }
+        if root.error-text != "": Text {
+            x: 30px;
+            y: 118px;
+            width: parent.width - 60px;
+            height: 36px;
+            text: root.error-text;
+            font-size: 13px;
+            color: #b40202;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            x: 30px;
+            y: root.card-h - 70px;
+            width: parent.width - 60px;
+            height: 40px;
+            border-radius: 2px;
+            background: root.phase == "idle" ? (connect-touch.has-hover ? Theme.primary-light : Theme.primary) : #cbced1;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.button-text;
+                color: #ffffff;
+                font-size: 16px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            connect-touch := TouchArea {
+                enabled: root.phase == "idle";
+                mouse-cursor: root.phase == "idle" ? pointer : default;
+                clicked => { root.connect(field.text); }
+            }
+        }
+    }
+    TouchArea {
+        x: (root.width - 120px) / 2;
+        y: root.top + 100px + root.card-h + 16px;
+        width: 120px;
+        height: 20px;
+        mouse-cursor: pointer;
+        clicked => { root.switch-language(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: T.lang == "ja" ? "English Version" : "日本語版";
+            font-size: 13px;
+            color: #ffffff99;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    init => {
+        field.focus();
+    }
+}
+
+// Rocket.Chat.Electron 2.17.11 `.about-dialog`: 400px card, logo, version,
+// check-for-updates, the startup checkbox, copyright. AboutSlint is required
+// by the Slint royalty-free license and sits above the copyright line.
+component AboutDialog inherits Rectangle {
+    in property <image> logo;
+    in property <string> version;
+    // "" | "checking" | "none"
+    in property <string> status: "";
+    in-out property <bool> auto-check: true;
+    callback check();
+    callback auto-changed(bool);
+    callback close();
+    background: #00000066;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        x: (root.width - 400px) / 2;
+        y: (root.height - card.preferred-height) / 2;
+        width: 400px;
+        height: card.preferred-height;
+        background: #f4f4f4;
+        TouchArea {}
+        card := VerticalLayout {
+            padding: 16px;
+            padding-top: 20px;
+            padding-bottom: 14px;
+            spacing: 10px;
+            alignment: center;
+            Image {
+                width: 280px;
+                height: 56px;
+                source: root.logo;
+                image-fit: contain;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: T.tr("shell.version");
+                    font-size: 12px;
+                    color: #444444;
+                    vertical-alignment: center;
+                }
+                version-field := TextInput {
+                    text: root.version;
+                    read-only: true;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #444444;
+                    width: self.preferred-width;
+                    height: 18px;
+                }
+            }
+            Rectangle {
+                height: 40px;
+                border-radius: 2px;
+                background: root.status == "" ? (check-touch.has-hover ? Theme.primary-light : Theme.primary) : #cbced1;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("shell.check-updates");
+                    color: #ffffff;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                check-touch := TouchArea {
+                    enabled: root.status == "";
+                    mouse-cursor: root.status == "" ? pointer : default;
+                    clicked => { root.check(); }
+                }
+            }
+            if root.status == "checking": Text {
+                text: T.tr("shell.validating");
+                font-size: 13px;
+                color: #444444;
+                horizontal-alignment: center;
+            }
+            if root.status == "none": Text {
+                text: T.tr("shell.no-updates");
+                font-size: 13px;
+                color: #444444;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                height: 20px;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: 2px;
+                    border-width: 1px;
+                    border-color: #7f7f7f;
+                    background: #ffffff;
+                    if root.auto-check: Rectangle {
+                        x: 3px;
+                        y: 3px;
+                        width: 10px;
+                        height: 10px;
+                        background: Theme.primary;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.auto-check = !root.auto-check;
+                            root.auto-changed(root.auto-check);
+                        }
+                    }
+                }
+                Text {
+                    text: T.tr("shell.check-on-start");
+                    font-size: 13px;
+                    color: #444444;
+                    vertical-alignment: center;
+                }
+            }
+            AboutSlint {}
+            Text {
+                text: T.tr("shell.copyright");
+                font-size: 11px;
+                color: #7f7f7f;
+                horizontal-alignment: center;
+            }
         }
     }
 }
@@ -1116,12 +1406,36 @@ export component App inherits Window {
     default-font-family: Theme.font;
     default-font-size: 14px;
 
-    // "login", "main", "account", "directory", "create"
+    // "login", "main", "account", "directory", "create", "add-server"
     in-out property <string> screen: "login";
     in-out property <string> account-page: "preferences";
 
     in property <[ServerEntry]> servers;
+    in property <string> slot0;
+    in property <bool> slot0-on;
+    in property <string> slot1;
+    in property <bool> slot1-on;
+    in property <string> slot2;
+    in property <bool> slot2-on;
+    in property <string> slot3;
+    in property <bool> slot3-on;
+    in property <string> slot4;
+    in property <bool> slot4-on;
+    in property <string> slot5;
+    in property <bool> slot5-on;
+    in property <string> slot6;
+    in property <bool> slot6-on;
+    in property <string> slot7;
+    in property <bool> slot7-on;
     in property <image> login-logo;
+    in property <image> shell-logo;
+    in-out property <string> add-url;
+    in property <string> add-phase: "idle";
+    in property <string> add-failure: "";
+    in-out property <bool> about-open: false;
+    in property <string> about-status: "";
+    in-out property <bool> about-auto: true;
+    in property <string> about-version: "0.1.0";
     in property <image> sidebar-logo;
     in-out property <bool> show-menu-bar: true;
     in-out property <bool> show-servers: true;
@@ -1249,6 +1563,12 @@ export component App inherits Window {
     callback switch-language();
     callback add-server();
     callback select-server(int);
+    callback server-menu(int);
+    callback add-connect(string);
+    callback add-blur(string);
+    callback about-check();
+    callback about-auto-changed(bool);
+    callback quit();
     callback open-room(string);
     callback tool(string, length);
     callback avatar-clicked();
@@ -1358,7 +1678,7 @@ export component App inherits Window {
             title: T.lang == "ja" ? "ファイル(F)" : "&File";
             MenuItem { title: T.lang == "ja" ? "新しいサーバーを追加(N)" : "Add &new server"; shortcut: @keys(Control + N); activated => { root.add-server(); } }
             MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "zocket を終了(Q)" : "&Quit zocket"; shortcut: @keys(Control + Q); activated => { root.close(); } }
+            MenuItem { title: T.lang == "ja" ? "zocket を終了(Q)" : "&Quit zocket"; shortcut: @keys(Control + Q); activated => { root.quit(); } }
         }
         Menu {
             title: T.lang == "ja" ? "編集(E)" : "&Edit";
@@ -1390,7 +1710,14 @@ export component App inherits Window {
         }
         Menu {
             title: T.lang == "ja" ? "ウィンドウ(W)" : "&Window";
-            MenuItem { title: root.server-menu-title; checkable: true; checked: true; shortcut: @keys(Control + "1"); activated => { root.select-server(0); } }
+            if root.slot0 != "": MenuItem { title: root.slot0; checkable: true; checked: root.slot0-on; shortcut: @keys(Control + "1"); activated => { root.select-server(0); } }
+            if root.slot1 != "": MenuItem { title: root.slot1; checkable: true; checked: root.slot1-on; shortcut: @keys(Control + "2"); activated => { root.select-server(1); } }
+            if root.slot2 != "": MenuItem { title: root.slot2; checkable: true; checked: root.slot2-on; shortcut: @keys(Control + "3"); activated => { root.select-server(2); } }
+            if root.slot3 != "": MenuItem { title: root.slot3; checkable: true; checked: root.slot3-on; shortcut: @keys(Control + "4"); activated => { root.select-server(3); } }
+            if root.slot4 != "": MenuItem { title: root.slot4; checkable: true; checked: root.slot4-on; shortcut: @keys(Control + "5"); activated => { root.select-server(4); } }
+            if root.slot5 != "": MenuItem { title: root.slot5; checkable: true; checked: root.slot5-on; shortcut: @keys(Control + "6"); activated => { root.select-server(5); } }
+            if root.slot6 != "": MenuItem { title: root.slot6; checkable: true; checked: root.slot6-on; shortcut: @keys(Control + "7"); activated => { root.select-server(6); } }
+            if root.slot7 != "": MenuItem { title: root.slot7; checkable: true; checked: root.slot7-on; shortcut: @keys(Control + "8"); activated => { root.select-server(7); } }
             MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "再読み込み(R)" : "&Reload"; shortcut: @keys(Control + Shift + R); activated => { root.menu-reload(); } }
             MenuItem { title: T.lang == "ja" ? "開発ツールの切り替え(D)" : "Toggle &DevTools"; activated => { root.menu-note("devtools"); } }
@@ -1408,7 +1735,7 @@ export component App inherits Window {
             MenuItem { title: T.lang == "ja" ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-note("reset"); } }
             MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-note("learn"); } }
-            MenuItem { title: T.lang == "ja" ? "zocket について" : "About zocket"; activated => { root.menu-note("about"); } }
+            MenuItem { title: T.lang == "ja" ? "zocket について" : "About zocket"; activated => { root.about-open = true; } }
         }
     }
 
@@ -1422,6 +1749,21 @@ export component App inherits Window {
         servers: root.servers;
         add-server => { root.add-server(); }
         select(index) => { root.select-server(index); }
+        server-menu(index) => { root.server-menu(index); }
+    }
+
+    if root.screen == "add-server": AddServerScreen {
+        x: root.strip;
+        y: 0;
+        width: root.content-w;
+        height: root.height;
+        logo: root.shell-logo;
+        url <=> root.add-url;
+        phase: root.add-phase;
+        failure: root.add-failure;
+        connect(url) => { root.add-connect(url); }
+        blur(url) => { root.add-blur(url); }
+        switch-language => { root.switch-language(); }
     }
 
     if root.screen == "login": LoginScreen {
@@ -1446,7 +1788,7 @@ export component App inherits Window {
     }
 
     Rectangle {
-        visible: root.screen != "login";
+        visible: root.screen != "login" && root.screen != "add-server";
         x: root.strip;
         y: 0;
         width: root.content-w;
@@ -1735,6 +2077,18 @@ export component App inherits Window {
         dismissed => { root.popover-open = false; }
     }
 
+    if root.about-open: AboutDialog {
+        width: root.width;
+        height: root.height;
+        logo: root.shell-logo;
+        version: root.about-version;
+        status: root.about-status;
+        auto-check <=> root.about-auto;
+        check => { root.about-check(); }
+        auto-changed(on) => { root.about-auto-changed(on); }
+        close => { root.about-open = false; }
+    }
+
     if root.modal-open: Modal {
         width: root.width;
         height: root.height;
@@ -1840,12 +2194,12 @@ export component ZocketTray inherits SystemTrayIcon {
     callback show-window();
     callback quit();
     clicked => { root.show-window(); }
+    // `tray.js` `createContextMenuTemplate`: Show or Hide, then Quit. No separator.
     Menu {
         MenuItem {
             title: root.show-label;
             activated => { root.show-window(); }
         }
-        MenuSeparator {}
         MenuItem {
             title: root.quit-label;
             activated => { root.quit(); }

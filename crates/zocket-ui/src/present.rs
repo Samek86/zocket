@@ -5,8 +5,9 @@ use std::cell::{Cell, RefCell};
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
 use zocket_protocol::{
-    desktop_plan, effective_duration, message_sound, play_audio, should_play_new_room, strip_tags,
-    tray_summary, tray_tooltip, DesktopNotice, TrayMark,
+    close_action, desktop_plan, effective_duration, message_sound, play_audio,
+    should_play_new_room, strip_tags, tray_menu, tray_summary, tray_tooltip, CloseAction,
+    DesktopNotice, TrayMark,
 };
 
 use crate::{badge, desktop, i18n, sound, taskbar, App, Shared, ZocketTray};
@@ -14,14 +15,16 @@ use crate::{badge, desktop, i18n, sound, taskbar, App, Shared, ZocketTray};
 thread_local! {
     static TRAY: RefCell<Option<ZocketTray>> = const { RefCell::new(None) };
     static PREVIOUS: Cell<u8> = const { Cell::new(0) };
+    /// True after the window was hidden to the tray. Electron's Show/Hide item
+    /// follows `isMainWindowVisible`, which minimize does not change.
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn install(ui: &App, tray: ZocketTray) {
     let weak = ui.as_weak();
     tray.on_show_window(move || {
         if let Some(ui) = weak.upgrade() {
-            ui.window().set_minimized(false);
-            let _ = ui.show();
+            toggle_main_window(&ui);
         }
     });
     tray.on_quit(|| {
@@ -30,7 +33,59 @@ pub fn install(ui: &App, tray: ZocketTray) {
     tray.set_shown(ui.get_show_tray());
     tray.set_mark(badge::tray_icon(TrayMark::None).image());
     tray.set_tip("zocket".into());
+    let (show, quit) = tray_menu(false, ui.global::<crate::T>().get_lang() == "ja");
+    tray.set_show_label(show.into());
+    tray.set_quit_label(quit.into());
     TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
+}
+
+/// Left click on the tray icon toggles the window, matching `tray.js`.
+pub fn toggle_main_window(ui: &App) {
+    if HIDDEN.with(|cell| cell.get()) {
+        show_main_window(ui);
+    } else {
+        hide_main_window(ui);
+    }
+}
+
+pub fn show_main_window(ui: &App) {
+    ui.window().set_minimized(false);
+    let _ = ui.show();
+    HIDDEN.with(|cell| cell.set(false));
+    refresh_words(ui);
+}
+
+pub fn hide_main_window(ui: &App) {
+    let _ = ui.hide();
+    HIDDEN.with(|cell| cell.set(true));
+    refresh_words(ui);
+}
+
+pub fn mark_hidden() {
+    HIDDEN.with(|cell| cell.set(true));
+}
+
+/// `mainWindow.js` close path. The caller hides, minimizes, or quits.
+pub fn close_choice(tray_visible: bool) -> CloseAction {
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    close_action(tray_visible, os)
+}
+
+pub fn refresh_words(ui: &App) {
+    let hidden = HIDDEN.with(|cell| cell.get());
+    let (show, quit) = tray_menu(hidden, ui.global::<crate::T>().get_lang() == "ja");
+    TRAY.with(|slot| {
+        if let Some(tray) = slot.borrow().as_ref() {
+            tray.set_show_label(show.into());
+            tray.set_quit_label(quit.into());
+        }
+    });
 }
 
 pub fn set_visible(shown: bool) {
@@ -57,8 +112,10 @@ pub fn refresh(ui: &App, state: &Shared) {
         if let Some(tray) = slot.borrow().as_ref() {
             tray.set_mark(icon.image());
             tray.set_tip(tip.into());
-            tray.set_show_label(if japanese { "表示" } else { "Show" }.into());
-            tray.set_quit_label(if japanese { "終了" } else { "Quit" }.into());
+            let hidden = HIDDEN.with(|cell| cell.get());
+            let (show, quit) = tray_menu(hidden, japanese);
+            tray.set_show_label(show.into());
+            tray.set_quit_label(quit.into());
             tray.set_shown(ui.get_show_tray());
         }
     });
