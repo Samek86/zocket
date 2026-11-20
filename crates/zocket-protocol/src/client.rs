@@ -364,6 +364,23 @@ impl Rc0743Session {
             reply: None,
         });
     }
+
+    /// `loadHistory(rid, end, limit, ls)`. `end` is the oldest loaded `ts`
+    /// (`None` is the latest page). `ls` is the subscription last-seen date.
+    /// Same arguments as `RoomHistoryManager.getMore`.
+    pub fn load_history(
+        &self,
+        room_id: &str,
+        end: Option<&Value>,
+        limit: i64,
+        ls: Option<&Value>,
+    ) -> Result<crate::HistoryPage, Error> {
+        let result = self.call(
+            "loadHistory",
+            crate::history::history_params(room_id, end, limit, ls),
+        )?;
+        Ok(crate::history::parse_history(&result, limit))
+    }
 }
 
 impl Session for Rc0743Session {
@@ -570,21 +587,9 @@ impl Session for Rc0743Session {
     }
 
     fn history(&self, room: &Room) -> Result<Vec<ChatMessage>, Error> {
-        let path = format!(
-            "/api/v1/{}.history?roomId={}&count=50",
-            Self::prefix(&room.kind),
-            room.id
-        );
-        let body = self.get_json(&path)?;
-        let mut messages: Vec<ChatMessage> = body
-            .get("messages")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .map(message_from_value)
-            .collect();
-        messages.reverse();
-        Ok(messages)
+        Ok(self
+            .load_history(&room.id, None, crate::HISTORY_LIMIT, room.sub.get("ls"))?
+            .messages)
     }
 
     fn send(&self, room_id: &str, text: &str) -> Result<ChatMessage, Error> {
