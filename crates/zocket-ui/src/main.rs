@@ -7,6 +7,7 @@ mod copy;
 mod desktop;
 mod emoji;
 mod flow;
+mod fonts;
 mod hosts;
 mod i18n;
 mod icons;
@@ -311,6 +312,9 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(dir) = value("--render-icons") {
         return render_icons(&dir);
     }
+    // Before the window exists, so Japanese fallbacks are in the collection
+    // the first layout shapes with. The family string is applied once `ui` exists.
+    let body_font = fonts::install();
     let server = value("--server").unwrap_or_else(|| "http://127.0.0.1:3000".into());
     let user = value("--user").unwrap_or_default();
     let pass = value("--pass").unwrap_or_default();
@@ -351,7 +355,7 @@ fn main() -> Result<(), slint::PlatformError> {
         .on_fill(|lang, key, name, value| i18n::tf(&lang, &key, &[(&name, &value)]).into());
     ui.global::<T>().set_lang(lang.clone().into());
     present::refresh_words(&ui);
-    ui.global::<Theme>().set_font(default_font().into());
+    ui.global::<Theme>().set_font(body_font.into());
     ui.set_server_url(server.clone().into());
     ui.set_server_menu_title(format!("Rocket.Chat - {server}").into());
     if flag("--no-menu-bar") {
@@ -461,19 +465,6 @@ fn main() -> Result<(), slint::PlatformError> {
     state.borrow_mut().avatars.clear();
     state.borrow_mut().images.clear();
     result
-}
-
-/// The family the official desktop app resolves for Japanese text on this OS:
-/// "Meiryo UI" from the 0.74.3 font stack on Windows.
-fn default_font() -> String {
-    if let Ok(font) = std::env::var("ZOCKET_FONT") {
-        return font;
-    }
-    if cfg!(windows) {
-        "Meiryo UI".into()
-    } else {
-        "Noto Sans".into()
-    }
 }
 
 fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
