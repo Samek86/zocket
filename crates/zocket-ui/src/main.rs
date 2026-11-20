@@ -14,6 +14,7 @@ mod markdown;
 mod memory;
 mod prefs;
 mod present;
+mod qr;
 mod scroll;
 mod sound;
 mod taskbar;
@@ -27,8 +28,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    connect, AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HostFailure,
-    LiveEvent, Rc0743Session, Room, Session, SidebarOptions,
+    AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HostFailure, LiveEvent,
+    Rc0743Session, Room, Session, SidebarOptions,
 };
 
 slint::include_modules!();
@@ -96,6 +97,8 @@ pub struct State {
     /// URL the server-strip context menu was opened for.
     pub menu_url: String,
     pub about_gen: u64,
+    /// A security method is already in flight (`2fa:enable` and the code checks).
+    pub security_busy: bool,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -196,6 +199,7 @@ impl State {
             add_gen: 0,
             menu_url: String::new(),
             about_gen: 0,
+            security_busy: false,
         }
     }
 
@@ -343,6 +347,8 @@ fn main() -> Result<(), slint::PlatformError> {
             .unwrap_or_else(|| i18n::t(&lang, &key))
             .into()
     });
+    ui.global::<T>()
+        .on_fill(|lang, key, name, value| i18n::tf(&lang, &key, &[(&name, &value)]).into());
     ui.global::<T>().set_lang(lang.clone().into());
     present::refresh_words(&ui);
     ui.global::<Theme>().set_font(default_font().into());
@@ -754,6 +760,10 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_modal_result, |ui, state, ok| {
         ui.set_modal_open(false);
+        let code = ui.get_modal_input().to_string();
+        ui.set_modal_ask(false);
+        ui.set_modal_input("".into());
+        ui.set_modal_codes("".into());
         let Some((kind, id)) = state.borrow_mut().confirm.take() else {
             return;
         };
@@ -764,6 +774,17 @@ fn wire(ui: &App, state: &Shared) {
             message_call(state, "delete", id);
         } else if let Some(action) = kind.strip_prefix("room-") {
             room_action(&ui, state, action);
+        } else if kind == "2fa-disable" {
+            submit_totp_code(&ui, state, "2fa:disable", code);
+        } else if kind == "2fa-regenerate" {
+            submit_totp_code(&ui, state, "2fa:regenerateCodes", code);
+        } else if kind == "login-totp" {
+            let code = code.trim().to_string();
+            if code.is_empty() {
+                ask_login_code(&ui, state);
+            } else {
+                start_session(&ui, state, Some(code));
+            }
         }
     });
     on!(ui, state, on_cancel_edit, |ui, state| {
@@ -880,6 +901,15 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_profile_action, |ui, state, action| {
         profile_action(&ui, state, action.to_string());
     });
+    on!(ui, state, on_security_action, |ui, state, action| {
+        match action.as_str() {
+            "enable" => enable_totp(&ui, state),
+            "verify" => verify_totp(&ui, state, ui.get_security_code().to_string()),
+            "disable" => ask_totp_code(&ui, state, "2fa-disable"),
+            "regenerate" => ask_totp_code(&ui, state, "2fa-regenerate"),
+            _ => {}
+        }
+    });
     on!(ui, state, on_token_action, |ui, state, action, name| {
         token_action(&ui, state, action.to_string(), name.to_string());
     });
@@ -976,6 +1006,7 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "UI_Allow_room_names_with_special_chars",
     "Accounts_Directory_DefaultView",
     "E2E_Enable",
+    "Accounts_TwoFactorAuthentication_Enabled",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -990,8 +1021,9 @@ pub fn strings(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn load(server: &str, user: &str, pass: &str) -> Result<Loaded, String> {
-    let session = connect(server, user, pass).map_err(|err| err.to_string())?;
+fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Loaded, String> {
+    let session = Rc0743Session::login_with(server, user, pass, code.as_deref())
+        .map_err(|err| err.to_string())?;
     let rooms = session.rooms().map_err(|err| err.to_string())?;
     let me = session.get_json("/api/v1/me").unwrap_or(Value::Null);
     let prefs = session
@@ -1423,6 +1455,10 @@ fn check_for_updates(ui: &App, state: &Shared) {
 }
 
 fn start_login(ui: &App, state: &Shared) {
+    start_session(ui, state, None);
+}
+
+fn start_session(ui: &App, state: &Shared, code: Option<String>) {
     ui.set_login_error("".into());
     ui.set_login_notice("".into());
     ui.set_login_busy(true);
@@ -1430,7 +1466,7 @@ fn start_login(ui: &App, state: &Shared) {
     let user = ui.get_username_field().to_string();
     let pass = ui.get_password_field().to_string();
     state.borrow_mut().server = server.trim_end_matches('/').to_string();
-    background(move || load(&server, &user, &pass), finish_login);
+    background(move || load(&server, &user, &pass, code), finish_login);
 }
 
 fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
@@ -1438,6 +1474,17 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
     let loaded = match result {
         Ok(loaded) => loaded,
         Err(err) => {
+            let lang = state.borrow().lang.clone();
+            if zocket_protocol::is_totp_required(&err) {
+                ask_login_code(ui, state);
+                return;
+            }
+            if zocket_protocol::is_totp_invalid(&err) {
+                let text = i18n::t(&lang, "Invalid_two_factor_code");
+                ui.set_login_error(text.clone().into());
+                notice(ui, text);
+                return;
+            }
             ui.set_login_error(err.into());
             return;
         }
@@ -1824,13 +1871,18 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
                 "leave" => ("Are_you_sure", "Are_you_sure", "Yes_leave_it"),
                 _ => ("Are_you_sure", "Delete_Room_Warning", "Yes_delete_it"),
             };
-            state.borrow_mut().confirm = Some((format!("room-{id}"), String::new()));
-            ui.set_modal_title(i18n::t(&lang, title).into());
-            ui.set_modal_text(i18n::t(&lang, text).into());
-            ui.set_modal_confirm(i18n::t(&lang, confirm).into());
-            ui.set_modal_cancel(i18n::t(&lang, "Cancel").into());
-            ui.set_modal_danger(id != "hide");
-            ui.set_modal_open(true);
+            show_modal(
+                ui,
+                state,
+                &format!("room-{id}"),
+                &i18n::t(&lang, title),
+                &i18n::t(&lang, text),
+                &i18n::t(&lang, confirm),
+                &i18n::t(&lang, "Cancel"),
+                id != "hide",
+                false,
+                "",
+            );
         }
         _ => {}
     }
@@ -2041,14 +2093,19 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         }
         "delete" => {
             let lang = state.borrow().lang.clone();
+            show_modal(
+                ui,
+                state,
+                "delete",
+                &i18n::t(&lang, "Are_you_sure"),
+                &i18n::t(&lang, "You_will_not_be_able_to_recover"),
+                &i18n::t(&lang, "Yes_delete_it"),
+                &i18n::t(&lang, "Cancel"),
+                true,
+                false,
+                "",
+            );
             state.borrow_mut().confirm = Some(("delete".into(), id));
-            ui.set_modal_title(i18n::t(&lang, "Are_you_sure").into());
-            ui.set_modal_text(i18n::t(&lang, "You_will_not_be_able_to_recover").into());
-            ui.set_modal_icon("modal-warning".into());
-            ui.set_modal_confirm(i18n::t(&lang, "Yes_delete_it").into());
-            ui.set_modal_cancel(i18n::t(&lang, "Cancel").into());
-            ui.set_modal_danger(true);
-            ui.set_modal_open(true);
         }
         other => message_call(state, other, id),
     }
@@ -2202,6 +2259,244 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+fn show_modal(
+    ui: &App,
+    state: &Shared,
+    kind: &str,
+    title: &str,
+    text: &str,
+    confirm: &str,
+    cancel: &str,
+    danger: bool,
+    ask: bool,
+    codes: &str,
+) {
+    state.borrow_mut().confirm = Some((kind.to_string(), String::new()));
+    ui.set_modal_title(title.into());
+    ui.set_modal_text(text.into());
+    ui.set_modal_icon("modal-warning".into());
+    ui.set_modal_confirm(confirm.into());
+    ui.set_modal_cancel(cancel.into());
+    ui.set_modal_danger(danger);
+    ui.set_modal_ask(ask);
+    ui.set_modal_input("".into());
+    ui.set_modal_codes(codes.into());
+    ui.set_modal_open(true);
+}
+
+fn totp_error(lang: &str, err: &str) -> String {
+    if zocket_protocol::is_totp_invalid(err) {
+        i18n::t(lang, "Invalid_two_factor_code")
+    } else {
+        err.to_string()
+    }
+}
+
+fn ask_totp_code(ui: &App, state: &Shared, kind: &str) {
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        kind,
+        &i18n::t(&lang, "Two-factor_authentication"),
+        &i18n::t(&lang, "Open_your_authentication_app_and_enter_the_code"),
+        &i18n::t(&lang, "Verify"),
+        &i18n::t(&lang, "Cancel"),
+        false,
+        true,
+        "",
+    );
+}
+
+fn ask_login_code(ui: &App, state: &Shared) {
+    ask_totp_code(ui, state, "login-totp");
+}
+
+fn show_backup_codes(ui: &App, state: &Shared, codes: &[String]) {
+    let lang = state.borrow().lang.clone();
+    let block = zocket_protocol::format_backup_codes(codes);
+    let text = i18n::tf(
+        &lang,
+        "Make_sure_you_have_a_copy_of_your_codes",
+        &[("codes", &block)],
+    );
+    show_modal(
+        ui,
+        state,
+        "2fa-codes",
+        &i18n::t(&lang, "Backup_codes"),
+        &text,
+        &i18n::t(&lang, "Close"),
+        "",
+        false,
+        false,
+        &block,
+    );
+}
+
+fn set_codes_remaining(ui: &App, count: i64) {
+    ui.set_security_remaining(if count > 0 {
+        count.to_string().into()
+    } else {
+        "".into()
+    });
+}
+
+/// `accountSecurity.js`: the section is hidden unless
+/// `Accounts_TwoFactorAuthentication_Enabled` is on (default true). Enabled
+/// state comes from `2fa:checkCodesRemaining`, which throws `invalid-totp`
+/// until the user finishes registration.
+fn load_security(ui: &App, state: &Shared) {
+    ui.set_security_code("".into());
+    ui.set_security_secret("".into());
+    let allowed = state
+        .borrow()
+        .setting_bool("Accounts_TwoFactorAuthentication_Enabled", true);
+    if !allowed {
+        ui.set_security_phase("off".into());
+        ui.set_security_remaining("".into());
+        return;
+    }
+    ui.set_security_phase("disabled".into());
+    ui.set_security_remaining("".into());
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call("2fa:checkCodesRemaining", json!([]))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| {
+            if ui.get_account_page() != "security" || ui.get_security_phase() == "registering" {
+                return;
+            }
+            let _ = state;
+            if let Ok(value) = result {
+                if let Some(count) = zocket_protocol::codes_remaining(&value) {
+                    ui.set_security_phase("enabled".into());
+                    set_codes_remaining(ui, count);
+                }
+            }
+        },
+    );
+}
+
+fn enable_totp(_ui: &App, state: &Shared) {
+    if state.borrow().security_busy {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    state.borrow_mut().security_busy = true;
+    background(
+        move || {
+            session
+                .call("2fa:enable", json!([]))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| {
+            state.borrow_mut().security_busy = false;
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(value) => match zocket_protocol::totp_setup(&value) {
+                    Some(setup) => {
+                        ui.set_security_qr(qr::qr_image(&setup.url));
+                        ui.set_security_secret(setup.secret.into());
+                        ui.set_security_code("".into());
+                        ui.set_security_phase("registering".into());
+                    }
+                    None => notice(ui, value.to_string()),
+                },
+                Err(err) => notice(ui, totp_error(&lang, &err)),
+            }
+        },
+    );
+}
+
+fn verify_totp(_ui: &App, state: &Shared, code: String) {
+    if state.borrow().security_busy {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let code = code.trim().to_string();
+    state.borrow_mut().security_busy = true;
+    background(
+        move || {
+            session
+                .call("2fa:validateTempToken", json!([code]))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| {
+            state.borrow_mut().security_busy = false;
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(value) => match zocket_protocol::backup_codes(&value) {
+                    Some(codes) => {
+                        ui.set_security_phase("enabled".into());
+                        ui.set_security_code("".into());
+                        ui.set_security_secret("".into());
+                        set_codes_remaining(ui, codes.len() as i64);
+                        notice(ui, i18n::t(&lang, "Two-factor_authentication_enabled"));
+                        show_backup_codes(ui, state, &codes);
+                    }
+                    None => notice(ui, i18n::t(&lang, "Invalid_two_factor_code")),
+                },
+                Err(err) => notice(ui, totp_error(&lang, &err)),
+            }
+        },
+    );
+}
+
+fn submit_totp_code(_ui: &App, state: &Shared, method: &'static str, code: String) {
+    if state.borrow().security_busy {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let code = code.trim().to_string();
+    state.borrow_mut().security_busy = true;
+    background(
+        move || {
+            let result = session
+                .call(method, json!([code]))
+                .map_err(|err| err.to_string());
+            (method, result)
+        },
+        |ui, state, (method, result)| {
+            state.borrow_mut().security_busy = false;
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(value) => {
+                    if method == "2fa:regenerateCodes" {
+                        match zocket_protocol::backup_codes(&value) {
+                            Some(codes) => {
+                                set_codes_remaining(ui, codes.len() as i64);
+                                show_backup_codes(ui, state, &codes);
+                            }
+                            None => notice(ui, i18n::t(&lang, "Invalid_two_factor_code")),
+                        }
+                    } else if zocket_protocol::totp_rejected(&value) {
+                        notice(ui, i18n::t(&lang, "Invalid_two_factor_code"));
+                    } else {
+                        ui.set_security_phase("disabled".into());
+                        ui.set_security_secret("".into());
+                        ui.set_security_remaining("".into());
+                        notice(ui, i18n::t(&lang, "Two-factor_authentication_disabled"));
+                    }
+                }
+                Err(err) => notice(ui, totp_error(&lang, &err)),
+            }
+        },
+    );
+}
+
 fn open_account(ui: &App, state: &Shared, page: String) {
     ui.set_screen("account".into());
     ui.set_account_page(page.clone().into());
@@ -2209,15 +2504,7 @@ fn open_account(ui: &App, state: &Shared, page: String) {
     match page.as_str() {
         "preferences" => view::preferences(ui, state),
         "profile" => view::profile(ui, state),
-        "security" => {
-            let enabled = state
-                .borrow()
-                .me
-                .pointer("/services/totp/enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            ui.set_two_factor(enabled);
-        }
+        "security" => load_security(ui, state),
         "tokens" => {
             let Some(session) = session(state) else {
                 return;
@@ -2517,7 +2804,6 @@ fn profile_action(ui: &App, state: &Shared, action: String) {
                     session.call("sendConfirmationEmail", json!([email]))
                 }
                 "logout-others" => session.call("removeOtherTokens", json!([])),
-                "enable-2fa" => session.call("2fa:enable", json!([])),
                 _ => Ok(Value::Null),
             };
             (action, result.map(|_| ()).map_err(|e| e.to_string()))
@@ -2531,7 +2817,6 @@ fn profile_action(ui: &App, state: &Shared, action: String) {
                     i18n::t(&lang, "Logged_out_of_other_clients_successfully")
                 }
                 (Ok(()), "resend-verification") => i18n::t(&lang, "Verification_email_sent"),
-                (Ok(()), "enable-2fa") => i18n::t(&lang, "Two-factor_authentication"),
                 (Ok(()), _) => i18n::t(&lang, "Avatar_changed_successfully"),
             };
             notice(ui, text);

@@ -39,7 +39,7 @@ zocket status is `todo` until a later gate lands the feature. Threads and discus
 | User info | Publication `fullUserData` (`packages/rocketchat-ui-flextab/client/tabs/userInfo.js`). Method `getFullUserData`. REST `users.info`. | todo | 11 |
 | Preferences and profile | `saveUserPreferences` (`packages/rocketchat-ui-account/client/accountPreferences.js`). `saveUserProfile` (`packages/rocketchat-ui-account/client/accountProfile.js`). | todo | 11 |
 | Slash commands | Method `slashCommand` (`packages/rocketchat-utils/lib/slashCommand.js`). One of the few REST calls the web client makes: `commands.list` (`packages/rocketchat-lib/client/lib/startup/commands.js`). | todo | 11 |
-| 2FA (TOTP) | `packages/rocketchat-2fa/client/TOTPPassword.js` retries login as `{ totp: { code, login } }` after `totp-required`. Server: `packages/rocketchat-2fa/server/loginHandler.js`. REST login accepts `code` and rewrites it the same way. | todo | 11 |
+| 2FA (TOTP) | `packages/rocketchat-2fa/client/TOTPPassword.js` retries login as `{ totp: { code, login } }` after `totp-required`. Server: `packages/rocketchat-2fa/server/loginHandler.js`. REST login accepts `code` and rewrites it the same way. Account page: `2fa:enable`, `2fa:validateTempToken`, `2fa:disable`, `2fa:regenerateCodes`, `2fa:checkCodesRemaining` (`packages/rocketchat-2fa/client/accountSecurity.js`). | partial. My Account > Security follows that page (disabled, QR registration, backup codes, disable and regenerate). Login sends `code` on `POST /api/v1/login` after `totp-required`. Not exercised on a live server here. | 11 |
 | LDAP | `Meteor.loginWithLDAP` (`packages/rocketchat-ldap/client/loginHelper.js`, `packages/rocketchat-ldap/server/loginHandler.js`) when `LDAP_Enable` is true. | todo | 11 |
 | SAML | Browser flow under `/_saml/`, then DDP login `{ saml, credentialToken }` (`packages/meteor-accounts-saml/server/saml_server.js`). | todo | 11 |
 | OAuth (Google, GitHub, Facebook, custom) | Meteor OAuth plus `packages/rocketchat-custom-oauth/client/custom_oauth_client.js`. Service list: `packages/rocketchat-ui-login/client/login/services.js`. Public REST: `settings.oauth`, `service.configurations`. | todo | 11 |
@@ -97,7 +97,7 @@ Regenerate: `node tools/screens/official.mjs`, `python3 tools/screens/compare.py
 | --- | --- | --- | --- |
 | `account-preferences` | close | 3.24% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `account-profile` | close | 1.54% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
-| `account-security` | todo | 23.38% | 2FA text only; 0.74.3 layout differs |
+| `account-security` | partial | 23.38% | centered 649px column with the disabled, QR and enabled states. The checked-in diff is still the old text-only page. A direct `/account/security` load in 0.74.3 leaves the room sidebar up because that template does not call `SideNav.openFlex`; opening Security from My Account keeps the account nav |
 | `account-tokens` | close | 1.41% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `admin-info` | todo | 36.18% | Administration not built |
 | `composer-actions` | close | 7.03% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |

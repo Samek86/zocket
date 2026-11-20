@@ -1519,6 +1519,9 @@ export component App inherits Window {
     in property <string> modal-confirm;
     in property <string> modal-cancel;
     in property <bool> modal-danger;
+    in property <bool> modal-ask: false;
+    in-out property <string> modal-input;
+    in property <string> modal-codes;
     in property <bool> editing;
     in property <string> hover-id;
 
@@ -1530,7 +1533,12 @@ export component App inherits Window {
     in-out property <string> profile-password;
     in-out property <string> profile-avatar-url;
     in-out property <bool> profile-dirty;
-    in property <bool> two-factor;
+    // "off" | "disabled" | "registering" | "enabled"
+    in property <string> security-phase: "disabled";
+    in property <image> security-qr;
+    in property <string> security-secret;
+    in property <string> security-remaining;
+    in-out property <string> security-code;
     in property <[TokenRow]> tokens;
     in-out property <string> token-name;
 
@@ -1617,6 +1625,7 @@ export component App inherits Window {
     callback save-preferences();
     callback save-profile();
     callback profile-action(string);
+    callback security-action(string);
     callback token-action(string, string);
     callback menu-reload();
     callback menu-note(string);
@@ -1983,8 +1992,18 @@ export component App inherits Window {
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width;
             height: parent.height;
-            two-factor: root.two-factor;
-            enable-two-factor => { root.profile-action("enable-2fa"); }
+            phase: root.security-phase;
+            qr: root.security-qr;
+            secret: root.security-secret;
+            remaining: root.security-remaining;
+            code <=> root.security-code;
+            enable => { root.security-action("enable"); }
+            verify(code) => {
+                root.security-code = code;
+                root.security-action("verify");
+            }
+            disable => { root.security-action("disable"); }
+            regenerate => { root.security-action("regenerate"); }
         }
         if root.screen == "directory": DirectoryPage {
             x: Theme.sidebar-width;
@@ -2098,6 +2117,10 @@ export component App inherits Window {
         confirm: root.modal-confirm;
         cancel: root.modal-cancel;
         danger: root.modal-danger;
+        ask: root.modal-ask;
+        input <=> root.modal-input;
+        input-placeholder: T.tr("Enter_authentication_code");
+        codes: root.modal-codes;
         result(ok) => { root.modal-result(ok); }
     }
 
