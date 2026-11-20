@@ -1142,6 +1142,48 @@ component MessageFlex inherits Rectangle {
     }
 }
 
+// otrFlexTab.html: the title, then Start / the wait line / Refresh and End.
+component OtrPanel inherits Rectangle {
+    in property <string> phase;
+    callback action(string);
+    VerticalLayout {
+        width: 100%;
+        spacing: 16px;
+        alignment: start;
+        Text {
+            text: T.tr("Off_the_record_conversation");
+            font-size: 18px;
+            font-weight: 600;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if root.phase == "offline" || root.phase == "unavailable" || root.phase == "wait": Text {
+            text: root.phase == "wait" ? T.tr("Please_wait_while_OTR_is_being_established") : (root.phase == "unavailable" ? T.tr("Off_the_record_conversation_is_not_available_for_your_browser_or_device") : T.tr("OTR_is_only_available_when_both_users_are_online"));
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if root.phase == "start": RcButton {
+            text: T.tr("Start_OTR");
+            clicked => { root.action("otr-start"); }
+        }
+        if root.phase == "live": VerticalLayout {
+            spacing: 12px;
+            alignment: start;
+            RcButton {
+                text: T.tr("Refresh_keys");
+                clicked => { root.action("otr-refresh"); }
+            }
+            RcButton {
+                text: T.tr("End_OTR");
+                kind: "outline";
+                clicked => { root.action("otr-end"); }
+            }
+        }
+    }
+}
+
 component NotePanel inherits Rectangle {
     in property <string> note;
     in property <[FlexRow]> rows;
@@ -1291,8 +1333,9 @@ component NotificationsPanel inherits Rectangle {
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr"
     in property <string> kind;
+    in property <string> otr-phase;
     in property <string> note;
     in property <string> empty;
     in property <string> counter;
@@ -1333,7 +1376,7 @@ component FlexPanel inherits Rectangle {
         // contextual-bar.css content padding is `--default-padding` (24px).
         // Message lists keep the message template's own 24/70 padding, so they
         // sit flush; the other panels pad 24px.
-        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note": Rectangle {
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr": Rectangle {
             x: 24px;
             y: 8px;
             width: parent.width - 48px;
@@ -1369,6 +1412,10 @@ component FlexPanel inherits Rectangle {
             if root.kind == "note": NotePanel {
                 note: root.note;
                 rows: root.rows;
+            }
+            if root.kind == "otr": OtrPanel {
+                phase: root.otr-phase;
+                action(id) => { root.action(id); }
             }
         }
         if root.kind == "notifications": NotificationsPanel {
@@ -1505,6 +1552,14 @@ export component App inherits Window {
     in property <[Msg]> flex-messages;
     in property <[FlexRow]> flex-rows;
     in-out property <string> flex-query;
+    // "offline" | "start" | "wait" | "live" | "unavailable"
+    in property <string> otr-phase: "offline";
+    in property <bool> otr-live;
+    in property <bool> audio-enabled: true;
+    in-out property <string> audio-phase;
+    in-out property <string> audio-time: "00:00";
+    in property <string> playing-id;
+    in property <float> play-progress;
 
     in-out property <bool> popover-open;
     in property <[PopItem]> popover-items;
@@ -1602,6 +1657,9 @@ export component App inherits Window {
     callback emoji-toggle-tones();
     callback emoji-tone-picked(int);
     callback audio();
+    callback audio-cancel();
+    callback audio-confirm();
+    callback play-audio(string, int);
     callback composer-actions(length, length);
     callback format(string);
     callback copy-message(Msg);
@@ -1844,9 +1902,12 @@ export component App inherits Window {
                 messages: root.messages;
                 start-label: T.tr("Start_of_conversation");
                 hover-id: root.hover-id;
+                playing-id: root.playing-id;
+                play-progress: root.play-progress;
                 copy-message(m) => { root.copy-message(m); }
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }
+                play-audio(id, index) => { root.play-audio(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
                 action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
             }
@@ -1919,11 +1980,17 @@ export component App inherits Window {
                 read-only-label: root.read-only-label;
                 typing: root.typing;
                 editing: root.editing;
+                otr: root.otr-live;
+                audio-phase: root.audio-phase;
+                audio-time: root.audio-time;
+                audio-enabled: root.audio-enabled;
                 cancel-edit => { root.cancel-edit(); }
                 composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
                 submit(text) => { root.submit-message(text); }
                 emoji(x, y) => { root.emoji(x, y); }
                 audio => { root.audio(); }
+                audio-cancel => { root.audio-cancel(); }
+                audio-confirm => { root.audio-confirm(); }
                 actions(x, y) => { root.composer-actions(x + room.x, y + self.y); }
                 format(id) => { root.format(id); }
             }
@@ -1935,6 +2002,7 @@ export component App inherits Window {
             title: root.flex-title;
             icon: root.flex-icon;
             kind: root.flex-kind;
+            otr-phase: root.otr-phase;
             note: root.flex-note;
             empty: root.flex-empty;
             counter: root.flex-counter;

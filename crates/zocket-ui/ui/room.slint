@@ -110,6 +110,8 @@ export struct Msg {
     edited: bool,
     attachments: [Attachment],
     reactions: [Reaction],
+    // "" | "otr" | "ack". The key sits on the name line; ack is green.
+    otr: string,
 }
 
 export struct HeaderAction {
@@ -128,6 +130,8 @@ export struct RoomHeaderData {
     favorite: bool,
     avatar: AvatarData,
     announcement: string,
+    // Green key while an OTR session is established (`otr.css` `.otr-icon`).
+    otr: bool,
 }
 
 export component RoomHeader inherits Rectangle {
@@ -175,6 +179,13 @@ export component RoomHeader inherits Rectangle {
         height: 20px;
         spacing: 0;
         alignment: start;
+        if root.data.otr: Icon {
+            y: 2px;
+            width: 16px;
+            height: 14px;
+            name: "key";
+            tint: #008000;
+        }
         if !root.direct: Icon {
             y: 2px;
             width: 20px;
@@ -279,6 +290,9 @@ component RoleTag inherits Rectangle {
 component AttachmentView inherits Rectangle {
     in property <Attachment> data;
     callback open-file();
+    callback play();
+    in property <bool> playing;
+    in property <float> progress;
     min-height: column.preferred-height;
     Rectangle {
         x: 0;
@@ -364,6 +378,48 @@ component AttachmentView inherits Rectangle {
                 tint: Theme.text;
             }
         }
+        if root.data.kind == "audio": Rectangle {
+            height: 36px;
+            border-radius: 4px;
+            background: #f4f5f7;
+            TouchArea {
+                width: 36px;
+                mouse-cursor: pointer;
+                clicked => { root.play(); }
+                Icon {
+                    x: 10px;
+                    y: 10px;
+                    width: 16px;
+                    height: 16px;
+                    name: root.playing ? "pause" : "play";
+                    tint: Theme.dark;
+                }
+            }
+            Rectangle {
+                x: 40px;
+                y: 16px;
+                width: parent.width - 96px;
+                height: 4px;
+                border-radius: 2px;
+                background: #d8dde3;
+                Rectangle {
+                    width: (parent.width) * root.progress;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.primary;
+                }
+            }
+            Text {
+                x: parent.width - 48px;
+                width: 44px;
+                height: 36px;
+                text: root.data.text == "" ? "0:00" : root.data.text;
+                font-size: 12px;
+                color: Theme.gray;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
         if root.data.kind == "image": Rectangle {
             width: root.data.image-width;
             height: root.data.image-height;
@@ -389,7 +445,10 @@ component MessageView inherits Rectangle {
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
+    callback play-audio(string, int);
     callback react(string, string);
+    in property <string> playing-id;
+    in property <float> play-progress;
     // Action id, message id, and the window position of the button for the popover.
     callback action(string, string, length, length);
     in property <string> start-label;
@@ -483,6 +542,13 @@ component MessageView inherits Rectangle {
                 height: 21px;
                 spacing: 0;
                 alignment: start;
+                if root.msg.otr != "": Icon {
+                    y: 3px;
+                    width: 16px;
+                    height: 14px;
+                    name: "key";
+                    tint: root.msg.otr == "ack" ? #008000 : Theme.text-light;
+                }
                 Text {
                     text: root.msg.name;
                     font-size: 14px;
@@ -541,7 +607,10 @@ component MessageView inherits Rectangle {
                 padding-top: 4px;
                 AttachmentView {
                     data: attachment;
+                    playing: root.playing-id == root.msg.id + ":" + index;
+                    progress: root.playing-id == root.msg.id + ":" + index ? root.play-progress : 0;
                     open-file => { root.open-attachment(root.msg.id, index); }
+                    play => { root.play-audio(root.msg.id, index); }
                 }
             }
             if root.msg.reactions.length > 0: HorizontalLayout {
@@ -612,7 +681,10 @@ export component MessageList inherits Rectangle {
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
+    callback play-audio(string, int);
     callback react(string, string);
+    in property <string> playing-id;
+    in property <float> play-progress;
     callback load-more();
     callback action(string, string, length, length);
     out property <length> content-height: list.content-height;
@@ -641,6 +713,9 @@ export component MessageList inherits Rectangle {
             copy-message(m) => { root.copy-message(m); }
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
+            playing-id: root.playing-id;
+            play-progress: root.play-progress;
+            play-audio(id, index) => { root.play-audio(id, index); }
             react(id, emoji) => { root.react(id, emoji); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
         }
@@ -660,6 +735,16 @@ export component Composer inherits Rectangle {
     // Window position of the emoji icon, where 0.74.3 anchors the picker.
     callback emoji(length, length);
     callback audio();
+    callback audio-cancel();
+    callback audio-confirm();
+    in property <string> audio-phase;
+    in property <string> audio-time: "00:00";
+    in property <bool> audio-enabled: true;
+    in property <bool> otr;
+    property <bool> show-mic: root.audio-enabled && field.text == "" && root.audio-phase == "";
+    property <bool> show-send: field.text != "" && root.audio-phase == "";
+    property <length> tools: root.audio-phase == "recording" ? 200px : ((root.show-mic || root.show-send || root.audio-phase == "uploading") ? 102px : 52px);
+    property <length> otr-pad: root.otr && root.audio-phase != "recording" ? 22px : 0px;
     callback actions(length, length);
     callback format(string);
     public function focus-input() {
@@ -731,7 +816,7 @@ export component Composer inherits Rectangle {
         field := TextInput {
             x: 52px;
             y: 14px;
-            width: box.width - 52px - 102px;
+            width: box.width - 52px - root.tools - root.otr-pad;
             font-size: 14px;
             color: Theme.text;
             single-line: false;
@@ -758,7 +843,15 @@ export component Composer inherits Rectangle {
             color: Theme.gray-medium;
             vertical-alignment: center;
         }
-        if field.text == "": TouchArea {
+        if root.otr && root.audio-phase != "recording": Icon {
+            x: box.width - root.tools - 20px;
+            y: 16px;
+            width: 16px;
+            height: 14px;
+            name: "key";
+            tint: #008000;
+        }
+        if root.show-mic: TouchArea {
             x: box.width - 102px;
             y: 14px;
             width: 50px;
@@ -774,7 +867,42 @@ export component Composer inherits Rectangle {
                 tint: Theme.text;
             }
         }
-        if field.text != "": TouchArea {
+        if root.audio-phase == "recording": TouchArea {
+            x: box.width - 200px;
+            y: 12px;
+            width: 28px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.audio-cancel(); }
+            Icon { x: 4px; y: 2px; width: 20px; height: 20px; name: "circle-cross"; tint: #d60000; }
+        }
+        if root.audio-phase == "recording": Text {
+            x: box.width - 168px;
+            y: 14px;
+            width: 64px;
+            text: "• " + root.audio-time;
+            font-size: 14px;
+            color: #d60000;
+            vertical-alignment: center;
+        }
+        if root.audio-phase == "recording": TouchArea {
+            x: box.width - 102px;
+            y: 12px;
+            width: 28px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.audio-confirm(); }
+            Icon { x: 4px; y: 2px; width: 20px; height: 20px; name: "circle-check"; tint: #d60000; }
+        }
+        if root.audio-phase == "uploading": Icon {
+            x: box.width - 80px;
+            y: 14px;
+            width: 20px;
+            height: 20px;
+            name: "loading";
+            tint: Theme.gray;
+        }
+        if root.show-send: TouchArea {
             x: box.width - 102px;
             y: 14px;
             width: 50px;
