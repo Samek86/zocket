@@ -13,6 +13,7 @@ mod i18n;
 mod icons;
 mod markdown;
 mod memory;
+mod offscreen;
 mod otr;
 mod prefs;
 mod present;
@@ -22,6 +23,9 @@ mod scroll;
 mod sound;
 mod taskbar;
 mod view;
+
+#[cfg(test)]
+mod row_layout;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

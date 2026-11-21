@@ -2,12 +2,8 @@
 //! draws every icon with Slint's software renderer.
 
 use std::path::Path;
-use std::rc::Rc;
 
-use slint::platform::software_renderer::{
-    MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
-};
-use slint::platform::{Platform, WindowAdapter};
+use slint::platform::software_renderer::PremultipliedRgbaColor;
 use slint::ComponentHandle;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
@@ -31,21 +27,11 @@ pub struct Rendered {
     pub rgb: Vec<u8>,
 }
 
-struct Offscreen(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Offscreen {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.0.clone())
-    }
-}
-
 /// Draws each icon at `size` x `size` physical pixels in `#2f343d` on white. Writes
-/// `<dir>/<name>.png` when `dir` is given. Must run before any other window is
-/// created in this process, because it installs the software platform.
+/// `<dir>/<name>.png` when `dir` is given. Installs the software platform on this
+/// thread the first time it runs.
 pub fn render_all(dir: Option<&Path>, size: u32) -> Result<Vec<Rendered>, String> {
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(window.clone())))
-        .map_err(|err| format!("set_platform: {err}"))?;
+    let window = crate::offscreen::software_window();
     window.set_size(slint::PhysicalSize::new(size, size));
     let probe = crate::IconProbe::new().map_err(|err| err.to_string())?;
     probe.show().map_err(|err| err.to_string())?;
@@ -234,7 +220,7 @@ mod tests {
         total as f64 * 100.0 / (a.len() as f64 * 255.0)
     }
 
-    /// One test, because the software platform can be installed once per process.
+    /// One draw of every icon. The software platform is shared per thread.
     #[test]
     fn every_icon_matches_the_sprite() {
         let size = 48;
