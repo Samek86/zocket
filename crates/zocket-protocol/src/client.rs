@@ -712,6 +712,7 @@ async fn ddp_loop(
         ("sub-user", format!("{user}/subscriptions-changed")),
         ("room-user", format!("{user}/rooms-changed")),
         ("notify-user", format!("{user}/notification")),
+        ("audio-user", format!("{user}/audioNotification")),
     ] {
         send(
             &mut socket,

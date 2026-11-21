@@ -6,6 +6,7 @@ mod client;
 mod ddp;
 mod directory;
 mod group;
+mod notify;
 
 pub use client::Rc0743Session;
 pub use ddp::{message_from_value, parse_frame, parse_publication, ts_string, LiveEvent, PubEvent};
@@ -14,6 +15,12 @@ pub use directory::{
     BrowsePage, BrowseQuery, ChannelName,
 };
 pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
+pub use notify::{
+    apply_subscription, audio_notice, desktop_notice, desktop_plan, effective_duration,
+    message_sound, notification_call, play_audio, should_play_new_room, strip_tags,
+    subscription_change, tray_summary, tray_tooltip, AudioNotice, DesktopNotice, DesktopPlan,
+    NotificationCall, SubscriptionChange, TrayMark, TraySummary,
+};
 
 use std::fmt;
 
