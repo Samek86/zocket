@@ -1,0 +1,26 @@
+[package]
+name = "zocket-ui"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Slint spike for the zocket desktop client"
+
+[dependencies]
+arboard = "3"
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "software-renderer-systemfonts",
+    "compat-1-18",
+] }
+
+[features]
+default = []
+# Skia is optional because compiling it pulls in the Skia sources.
+skia = ["slint/renderer-skia"]
+
+[build-dependencies]
+slint-build = "1.19"
+winres = "0.1"
