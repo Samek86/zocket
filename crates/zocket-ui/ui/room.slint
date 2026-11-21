@@ -7,9 +7,75 @@ import { Theme } from "theme.slint";
 import { Icon, Avatar, AvatarData } from "widgets.slint";
 
 export struct Reaction {
-    emoji: string,
+    // `:shortcode:` sent back to `chat.react`.
+    name: string,
+    image: image,
     count: int,
     mine: bool,
+}
+
+// One inline run of a message that has a mention chip or an emojione image.
+export struct MsgPiece {
+    // "text", "emoji", "mention"
+    kind: string,
+    // Mention label, or the plain fallback.
+    text: string,
+    // Styled markdown for a text run.
+    body: styled-text,
+    // "user", "me", "all"
+    mention: string,
+    image: image,
+    big: bool,
+}
+
+component MsgPieceView inherits Rectangle {
+    in property <MsgPiece> piece;
+    in property <bool> system;
+    height: piece.big ? 48px : 22px;
+    width: piece.kind == "emoji" ? (piece.big ? 48px : 26px) : (piece.kind == "mention" ? chip.preferred-width : body.preferred-width);
+    if piece.kind == "emoji": Image {
+        x: 2px;
+        y: (parent.height - self.height) / 2;
+        width: piece.big ? 44px : 22px;
+        height: piece.big ? 44px : 22px;
+        source: piece.image;
+        image-fit: contain;
+    }
+    chip := Rectangle {
+        visible: piece.kind == "mention";
+        y: 2px;
+        height: 18px;
+        width: label.preferred-width + 8px;
+        border-radius: 2px;
+        // `.mention-link` is fade(#1d74f5, 20%). Own mentions are
+        // `@primary-action-color` (#13679a). `@all` / `@here` are
+        // `@attention-color` (#9c27b0), which wins over the me color.
+        background: piece.mention == "all" ? #9c27b0 : (piece.mention == "me" ? #13679a : #1d74f533);
+        label := Text {
+            x: 4px;
+            width: self.preferred-width;
+            height: 100%;
+            text: root.piece.text;
+            font-size: 14px;
+            font-weight: 700;
+            color: root.piece.mention == "user" ? #13679a : #ffffff;
+            vertical-alignment: center;
+        }
+    }
+    body := StyledText {
+        visible: piece.kind == "text";
+        y: 1px;
+        text: piece.body;
+        default-color: root.system ? Theme.text-light : Theme.text;
+        default-font-size: 14px;
+        link-color: Theme.link;
+        selectable: true;
+    }
+}
+
+export struct MsgLine {
+    pieces: [MsgPiece],
+    big: bool,
 }
 
 export struct Attachment {
@@ -34,6 +100,9 @@ export struct Msg {
     roles: [string],
     body: styled-text,
     plain: string,
+    // Mention chips and emojione images. Empty when `body` is the whole message.
+    flow: bool,
+    lines: [MsgLine],
     system: bool,
     sequential: bool,
     day: string,
@@ -447,13 +516,26 @@ component MessageView inherits Rectangle {
                     tint: Theme.text-light;
                 }
             }
-            if root.msg.plain != "": StyledText {
+            if !root.msg.flow && root.msg.plain != "": StyledText {
                 width: root.width - 120px;
                 text: root.msg.body;
                 default-color: root.msg.system ? Theme.text-light : Theme.text;
                 default-font-size: 14px;
                 link-color: Theme.link;
                 selectable: true;
+            }
+            if root.msg.flow: VerticalLayout {
+                alignment: start;
+                spacing: 0;
+                for line in root.msg.lines: HorizontalLayout {
+                    alignment: start;
+                    spacing: 0;
+                    height: line.big ? 48px : 22px;
+                    for piece in line.pieces: MsgPieceView {
+                        piece: piece;
+                        system: root.msg.system;
+                    }
+                }
             }
             for attachment[index] in root.msg.attachments: VerticalLayout {
                 padding-top: 4px;
@@ -476,11 +558,13 @@ component MessageView inherits Rectangle {
                     background: #fcfcfc;
                     reaction-row := HorizontalLayout {
                         x: 2px;
-                        spacing: 1px;
-                        Text {
-                            text: reaction.emoji;
-                            font-size: 14px;
-                            vertical-alignment: center;
+                        spacing: 2px;
+                        Image {
+                            y: 2px;
+                            width: 16px;
+                            height: 16px;
+                            source: reaction.image;
+                            image-fit: contain;
                         }
                         Text {
                             text: reaction.count;
@@ -491,7 +575,7 @@ component MessageView inherits Rectangle {
                     }
                     TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.react(root.msg.id, reaction.emoji); }
+                        clicked => { root.react(root.msg.id, reaction.name); }
                     }
                 }
             }
@@ -573,7 +657,8 @@ export component Composer inherits Rectangle {
     callback cancel-edit();
     callback composer-key(bool, bool, bool) -> int;
     callback submit(string);
-    callback emoji();
+    // Window position of the emoji icon, where 0.74.3 anchors the picker.
+    callback emoji(length, length);
     callback audio();
     callback actions(length, length);
     callback format(string);
@@ -633,8 +718,8 @@ export component Composer inherits Rectangle {
             width: 50px;
             height: 21px;
             mouse-cursor: pointer;
-            clicked => { root.emoji(); }
-            Icon {
+            clicked => { root.emoji(emoji-icon.absolute-position.x, emoji-icon.absolute-position.y); }
+            emoji-icon := Icon {
                 x: 11px;
                 y: -1px;
                 width: 28px;

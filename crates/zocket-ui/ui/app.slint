@@ -7,10 +7,11 @@ import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, Composer, Attachment, Reaction } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction } from "room.slint";
+import { EmojiPicker, EmojiCell, EmojiTab } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, Attachment, Reaction, PrefRow, PrefOption, ProfileData, TokenRow }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow }
 
 export struct FlexRow {
     title: string,
@@ -461,7 +462,20 @@ export component App inherits Window {
     callback popover-picked(string);
     callback submit-message(string);
     callback composer-key(bool, bool, bool) -> int;
-    callback emoji();
+    callback emoji(length, length);
+    in-out property <bool> emoji-open;
+    in property <length> emoji-x;
+    in property <length> emoji-y;
+    in property <[EmojiTab]> emoji-tabs;
+    in property <[EmojiCell]> emoji-cells;
+    in-out property <string> emoji-query;
+    in property <int> emoji-tone;
+    in-out property <bool> emoji-tones;
+    callback emoji-picked(string);
+    callback emoji-search(string);
+    callback emoji-category(int);
+    callback emoji-toggle-tones();
+    callback emoji-tone-picked(int);
     callback audio();
     callback composer-actions(length, length);
     callback format(string);
@@ -498,6 +512,9 @@ export component App inherits Window {
 
     public function focus-composer() {
         composer.focus-input();
+    }
+    public function focus-emoji() {
+        emoji_picker.focus-search();
     }
     public function clear-composer() {
         composer.clear();
@@ -738,7 +755,7 @@ export component App inherits Window {
                 cancel-edit => { root.cancel-edit(); }
                 composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
                 submit(text) => { root.submit-message(text); }
-                emoji => { root.emoji(); }
+                emoji(x, y) => { root.emoji(x, y); }
                 audio => { root.audio(); }
                 actions(x, y) => { root.composer-actions(x + room.x, y + self.y); }
                 format(id) => { root.format(id); }
@@ -804,6 +821,25 @@ export component App inherits Window {
             regenerate(name) => { root.token-action("regenerate", name); }
             remove(name) => { root.token-action("remove", name); }
         }
+    }
+
+    emoji_picker := EmojiPicker {
+        visible: root.emoji-open;
+        width: 100%;
+        height: 100%;
+        anchor-x: root.emoji-x;
+        anchor-y: root.emoji-y;
+        tabs: root.emoji-tabs;
+        cells: root.emoji-cells;
+        query <=> root.emoji-query;
+        tone: root.emoji-tone;
+        tones-open: root.emoji-tones;
+        picked(name) => { root.emoji-picked(name); }
+        dismissed => { root.emoji-open = false; }
+        search-edited(text) => { root.emoji-search(text); }
+        category(index) => { root.emoji-category(index); }
+        toggle-tones => { root.emoji-toggle-tones(); }
+        tone-picked(tone) => { root.emoji-tone-picked(tone); }
     }
 
     if root.popover-open: Popover {
