@@ -475,43 +475,157 @@ export component ProfilePage inherits Rectangle {
     }
 }
 
+// `accountSecurity.html`: a preferences-page column, max-width 649px, centered.
+// Phases follow the template: off (setting disabled), disabled, registering
+// (QR from `2fa:enable`), enabled (disable button plus backup codes).
 export component SecurityPage inherits Rectangle {
-    in property <bool> two-factor;
-    callback enable-two-factor();
+    // "off" | "disabled" | "registering" | "enabled"
+    in property <string> phase: "disabled";
+    in property <image> qr;
+    in property <string> secret;
+    // Digits from `2fa:checkCodesRemaining`. Empty or "0" hides the sentence,
+    // matching the template helper (a falsy count renders nothing).
+    in property <string> remaining;
+    in-out property <string> code;
+    callback enable();
+    callback verify(string);
+    callback disable();
+    callback regenerate();
     background: #ffffff;
     PageHeader {
         width: root.width;
         title: T.tr("Security");
     }
-    Rectangle {
-        x: 64px;
-        y: 103px;
-        width: min(804px, root.width - 128px);
-        height: 154px;
-        Text {
-            x: 10px;
-            y: 20px;
-            height: 20px;
-            text: T.tr("Two-factor_authentication");
-            font-size: 20px;
-            font-weight: 500;
-            color: Theme.text;
-        }
-        Text {
-            x: 10px;
-            y: 60px;
-            width: parent.width - 20px;
-            text: root.two-factor ? T.tr("Two-factor_authentication_is_currently_enabled") : T.tr("Two-factor_authentication_is_currently_disabled");
-            font-size: 14px;
-            color: Theme.text;
-            wrap: word-wrap;
-        }
-        if !root.two-factor: RcButton {
-            x: 10px;
-            y: 92px;
-            width: self.min-width;
-            text: T.tr("Enable_two-factor_authentication");
-            clicked => { root.enable-two-factor(); }
+    Flickable {
+        y: 78px;
+        width: 100%;
+        height: root.height - 78px;
+        content-height: column.y + column.preferred-height + 40px;
+        column := VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: 25px;
+            width: min(649px, parent.width - 48px);
+            spacing: 0;
+            if root.phase != "off": VerticalLayout {
+                padding-top: 20px;
+                spacing: 0;
+                Text {
+                    text: T.tr("Two-factor_authentication");
+                    font-size: 20px;
+                    font-weight: 500;
+                    color: Theme.text;
+                    height: 24px;
+                }
+                Rectangle { height: 20px; }
+                if root.phase == "disabled": VerticalLayout {
+                    spacing: 12px;
+                    Text {
+                        width: parent.width;
+                        text: T.tr("Two-factor_authentication_is_currently_disabled");
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        RcButton {
+                            width: self.min-width;
+                            text: T.tr("Enable_two-factor_authentication");
+                            clicked => { root.enable(); }
+                        }
+                    }
+                }
+                if root.phase == "registering": VerticalLayout {
+                    spacing: 12px;
+                    Text {
+                        width: parent.width;
+                        text: T.tr("Scan_QR_code");
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        width: parent.width;
+                        text: T.tf("Scan_QR_code_alternative_s", "code", root.secret);
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Image {
+                            width: 200px;
+                            height: 200px;
+                            source: root.qr;
+                            image-fit: contain;
+                        }
+                    }
+                    RcInput {
+                        text: root.secret;
+                        read-only: true;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        code-input := RcInput {
+                            horizontal-stretch: 1;
+                            text <=> root.code;
+                            placeholder: T.tr("Enter_authentication_code");
+                            submit-on-enter: true;
+                            submitted(text) => { root.verify(text); }
+                            init => { self.focus-field(); }
+                        }
+                        RcButton {
+                            width: self.min-width;
+                            text: T.tr("Verify");
+                            clicked => { root.verify(root.code); }
+                        }
+                    }
+                }
+                if root.phase == "enabled": HorizontalLayout {
+                    alignment: start;
+                    RcButton {
+                        width: self.min-width;
+                        kind: "danger";
+                        text: T.tr("Disable_two-factor_authentication");
+                        clicked => { root.disable(); }
+                    }
+                }
+                Rectangle { height: 20px; }
+                Rectangle { height: 2px; background: Theme.gray-light; }
+            }
+            if root.phase == "enabled": VerticalLayout {
+                padding-top: 20px;
+                spacing: 0;
+                Text {
+                    text: T.tr("Backup_codes");
+                    font-size: 20px;
+                    font-weight: 500;
+                    color: Theme.text;
+                    height: 24px;
+                }
+                Rectangle { height: 20px; }
+                VerticalLayout {
+                    spacing: 12px;
+                    if root.remaining != "" && root.remaining != "0": Text {
+                        width: parent.width;
+                        text: T.tf("You_have_n_codes_remaining", "number", root.remaining);
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        RcButton {
+                            width: self.min-width;
+                            kind: "secondary";
+                            text: T.tr("Regenerate_codes");
+                            clicked => { root.regenerate(); }
+                        }
+                    }
+                }
+                Rectangle { height: 20px; }
+                Rectangle { height: 2px; background: Theme.gray-light; }
+            }
         }
     }
 }
