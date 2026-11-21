@@ -1,0 +1,39 @@
+// Colors and sizes from packages/rocketchat_theme/client/imports/general/variables.css
+// at tag 0.74.3, plus the few literal values the 0.74.3 CSS uses outside variables.
+
+export global Theme {
+    // The family the official client resolves on this OS (set from Rust).
+    in-out property <string> font: "Noto Sans";
+
+    out property <color> darkest: #1f2329;
+    out property <color> dark: #2f343d;
+    out property <color> dark-medium: #414852;
+    out property <color> dark-light: #6c727a;
+    out property <color> gray: #9ea2a8;
+    out property <color> gray-medium: #cbced1;
+    out property <color> gray-light: #e1e5e8;
+    out property <color> gray-lightest: #f2f3f5;
+    out property <color> error: #f5455c;
+    out property <color> alert: #ffd21f;
+    out property <color> alert-light: #f6c502;
+    out property <color> success: #2de0a5;
+    out property <color> primary: #1d74f5;
+    out property <color> primary-light: #175cc4;
+    // `.rc-old` body text and secondary text (base_old.css).
+    out property <color> text: #444444;
+    out property <color> text-light: #a0a0a0;
+    out property <color> link: #13679a;
+    out property <color> announcement: #04436a;
+    out property <color> unread-bar: #eaeaea;
+
+    out property <length> sidebar-width: 280px;
+    out property <length> flex-width: 400px;
+    out property <length> strip-width: 68px;
+
+    pure public function status-color(status: string) -> color {
+        if status == "online" { return root.success; }
+        if status == "away" { return root.alert; }
+        if status == "busy" { return root.error; }
+        return root.gray-medium;
+    }
+}

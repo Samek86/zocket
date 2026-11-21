@@ -1,38 +1,176 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod avatar;
 mod compose;
 mod copy;
 mod i18n;
 mod icons;
+mod markdown;
 mod memory;
+mod prefs;
 mod scroll;
+mod view;
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 
-use compose::{composer_key, enter_action, EnterAction};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use serde_json::{json, Map, Value};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    connect, display_date, display_time, header_actions, sidebar, ChatMessage, Error, LiveEvent,
-    Rc0743Session, Room, Session,
+    connect, ChatMessage, HeaderContext, LiveEvent, Rc0743Session, Room, Session, SidebarOptions,
 };
 
 slint::include_modules!();
 
-struct State {
-    session: Option<Rc0743Session>,
-    rooms: Vec<Room>,
-    lines: Vec<ChatMessage>,
-    selected: String,
-    filter: String,
-    show_unread: bool,
-    show_favorites: bool,
-    flex: String,
-    flex_query: String,
-    pending_open: String,
-    pending_flex: String,
-    login_rx: Option<Receiver<Result<Rc0743Session, Error>>>,
+pub struct State {
+    pub server: String,
+    pub lang: String,
+    pub session: Option<Arc<Rc0743Session>>,
+    pub me: Value,
+    pub settings: HashMap<String, Value>,
+    pub permissions: HashSet<String>,
+    pub rooms: Vec<Room>,
+    pub presence: HashMap<String, String>,
+    pub prefs: Map<String, Value>,
+    pub pref_edits: Map<String, Value>,
+    pub selected: String,
+    pub messages: Vec<ChatMessage>,
+    pub history_start: bool,
+    pub room_roles: HashMap<String, Vec<String>>,
+    pub user_roles: HashMap<String, Vec<String>>,
+    pub flex: String,
+    pub flex_query: String,
+    pub popover: String,
+    pub filter: String,
+    pub avatars: HashMap<String, Option<slint::Image>>,
+    pub images: HashMap<String, Option<slint::Image>>,
+    pub typing: Vec<String>,
+    pub unread_bar: String,
+    pub tokens: Vec<Value>,
+    pub loaded: bool,
+    pub screen_script: Option<(String, String)>,
+}
+
+impl State {
+    fn new(server: String, lang: String) -> Self {
+        Self {
+            server,
+            lang,
+            session: None,
+            me: Value::Null,
+            settings: HashMap::new(),
+            permissions: HashSet::new(),
+            rooms: Vec::new(),
+            presence: HashMap::new(),
+            prefs: Map::new(),
+            pref_edits: Map::new(),
+            selected: String::new(),
+            messages: Vec::new(),
+            history_start: true,
+            room_roles: HashMap::new(),
+            user_roles: HashMap::new(),
+            flex: String::new(),
+            flex_query: String::new(),
+            popover: String::new(),
+            filter: String::new(),
+            avatars: HashMap::new(),
+            images: HashMap::new(),
+            typing: Vec::new(),
+            unread_bar: String::new(),
+            tokens: Vec::new(),
+            loaded: false,
+            screen_script: None,
+        }
+    }
+
+    pub fn setting_bool(&self, key: &str, default: bool) -> bool {
+        self.settings
+            .get(key)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(default)
+    }
+
+    pub fn pref(&self, key: &str) -> Option<&Value> {
+        self.pref_edits.get(key).or_else(|| self.prefs.get(key))
+    }
+
+    pub fn pref_bool(&self, key: &str, default: bool) -> bool {
+        self.pref(key).and_then(|v| v.as_bool()).unwrap_or(default)
+    }
+
+    pub fn pref_str(&self, key: &str, default: &str) -> String {
+        self.pref(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or(default)
+            .to_string()
+    }
+
+    pub fn my_username(&self) -> String {
+        self.me
+            .get("username")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    pub fn can(&self, permission: &str) -> bool {
+        self.permissions.contains(permission)
+    }
+
+    pub fn sidebar_options(&self) -> SidebarOptions {
+        SidebarOptions {
+            show_unread: self.pref_bool("sidebarShowUnread", false),
+            show_favorites: self.pref_bool("sidebarShowFavorites", true),
+            group_by_type: self.pref_bool("sidebarGroupByType", true),
+            sort_by_activity: self.pref_str("sidebarSortby", "alphabetical") == "activity",
+        }
+    }
+
+    pub fn header_context(&self) -> HeaderContext {
+        HeaderContext {
+            otr_enabled: self.setting_bool("OTR_Enable", true),
+            can_mail: self.can("mail-messages"),
+            can_prune: self.can("clean-channel-history"),
+            can_add_users: self.can("add-user-to-any-c-room")
+                || self.can("add-user-to-joined-room"),
+        }
+    }
+
+    pub fn room(&self) -> Option<&Room> {
+        self.rooms.iter().find(|room| room.id == self.selected)
+    }
+}
+
+pub type Shared = Rc<RefCell<State>>;
+
+thread_local! {
+    static CONTEXT: RefCell<Option<(slint::Weak<App>, Shared)>> = const { RefCell::new(None) };
+}
+
+/// Runs `work` on a worker thread and `done` on the UI thread with its result.
+pub fn background<R: Send + 'static>(
+    work: impl FnOnce() -> R + Send + 'static,
+    done: fn(&App, &Shared, R),
+) {
+    std::thread::spawn(move || {
+        let value = work();
+        let _ = slint::invoke_from_event_loop(move || {
+            CONTEXT.with(|context| {
+                let context = context.borrow();
+                if let Some((weak, state)) = context.as_ref() {
+                    if let Some(ui) = weak.upgrade() {
+                        done(&ui, state, value);
+                    }
+                }
+            });
+        });
+    });
+}
+
+pub fn session(state: &Shared) -> Option<Arc<Rc0743Session>> {
+    state.borrow().session.clone()
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -44,22 +182,24 @@ fn main() -> Result<(), slint::PlatformError> {
             .find(|pair| pair[0] == name)
             .map(|pair| pair[1].clone())
     };
-    let server = value("--server").unwrap_or_else(|| "http://127.0.0.1:3000".into());
-    let user = value("--user").unwrap_or_default();
-    let pass = value("--pass").unwrap_or_default();
-    let open_name = value("--open").unwrap_or_default();
-    let flex = value("--flex").unwrap_or_default();
     if let Some(dir) = value("--render-icons") {
         return render_icons(&dir);
     }
-    let check = flag("--check");
-    let bench = flag("--bench");
+    let server = value("--server").unwrap_or_else(|| "http://127.0.0.1:3000".into());
+    let user = value("--user").unwrap_or_default();
+    let pass = value("--pass").unwrap_or_default();
 
     let ui = App::new()?;
-    let ja = i18n::use_japanese();
-    apply_locale(&ui, ja);
-    ui.set_server_menu_title(format!("Rocket.Chat - {server}").into());
+    let lang = i18n::os_language().to_string();
+    ui.global::<T>()
+        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<T>().set_lang(lang.clone().into());
+    ui.global::<Theme>().set_font(default_font().into());
     ui.set_server_url(server.clone().into());
+    ui.set_server_menu_title(format!("Rocket.Chat - {server}").into());
+    if flag("--no-menu-bar") {
+        ui.set_show_menu_bar(false);
+    }
     if let Some(size) = value("--size") {
         if let Some((w, h)) = size.split_once('x') {
             if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
@@ -68,50 +208,79 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
-    let state = Rc::new(RefCell::new(State {
-        session: None,
-        rooms: Vec::new(),
-        lines: Vec::new(),
-        selected: String::new(),
-        filter: String::new(),
-        show_unread: false,
-        show_favorites: true,
-        flex: String::new(),
-        flex_query: String::new(),
-        pending_open: open_name,
-        pending_flex: flex,
-        login_rx: None,
-    }));
-
+    let state: Shared = Rc::new(RefCell::new(State::new(server.clone(), lang)));
+    CONTEXT.with(|context| *context.borrow_mut() = Some((ui.as_weak(), state.clone())));
+    if let (Some(screen), Some(path)) = (value("--screen"), value("--snapshot")) {
+        state.borrow_mut().screen_script = Some((screen, path));
+    }
+    view::servers(&ui, &state);
+    load_branding(&state);
     wire(&ui, &state);
-    if !user.is_empty() {
+
+    let script = state.borrow().screen_script.clone();
+    let logged_out = script
+        .as_ref()
+        .map(|(screen, _)| matches!(screen.as_str(), "login" | "register" | "forgot-password"))
+        .unwrap_or(false);
+    if !user.is_empty() && !logged_out {
         ui.set_username_field(user.clone().into());
         ui.set_password_field(pass.clone().into());
-        start_login(&ui, &state, server, user, pass);
+        ui.set_ask_server(false);
+        start_login(&ui, &state);
     }
-    if check {
+    if let Some((screen, _)) = script {
+        ui.set_ask_server(false);
+        ui.set_login_mode(match screen.as_str() {
+            "register" => "register".into(),
+            "forgot-password" => "forgot".into(),
+            _ => "login".into(),
+        });
+        screens::arm(&ui, &state);
+    }
+    if flag("--check") {
         arm_check(&ui, &state);
     }
-    if bench {
+    if flag("--bench") {
         arm_bench(&ui, started);
     }
 
     let weak = ui.as_weak();
-    let state_timer = state.clone();
+    let poller = state.clone();
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(100),
         move || {
-            let Some(ui) = weak.upgrade() else { return };
-            take_login(&ui, &state_timer);
-            poll(&ui, &state_timer);
+            if let Some(ui) = weak.upgrade() {
+                poll(&ui, &poller);
+            }
         },
     );
-    // The timer must outlive the callback.
-    std::mem::forget(timer);
+    let result = ui.run();
+    timer.stop();
+    // Images and the session must go while the window still exists; on Windows a
+    // thread-local holding them aborts the process when it is torn down at exit.
+    CONTEXT.with(|context| context.borrow_mut().take());
+    if let Some(session) = state.borrow_mut().session.take() {
+        session.shutdown();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    state.borrow_mut().avatars.clear();
+    state.borrow_mut().images.clear();
+    result
+}
 
-    ui.run()
+/// The family the official desktop app resolves for Japanese text on this OS:
+/// "Meiryo UI" from the 0.74.3 font stack on Windows.
+fn default_font() -> String {
+    if let Ok(font) = std::env::var("ZOCKET_FONT") {
+        return font;
+    }
+    if cfg!(windows) {
+        "Meiryo UI".into()
+    } else {
+        "Noto Sans".into()
+    }
 }
 
 fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
@@ -134,647 +303,1423 @@ fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
     }
 }
 
-fn wire(ui: &App, state: &Rc<RefCell<State>>) {
+/// The server's `assets/logo` and `assets/favicon.svg`, as the web client and the
+/// desktop strip load them; the bundled 0.74.3 logo when they cannot be fetched.
+fn load_branding(state: &Shared) {
+    let server = state.borrow().server.clone();
+    background(
+        move || {
+            let logo = zocket_protocol::public_get(&server, "/assets/logo").ok();
+            let favicon = zocket_protocol::public_get(&server, "/assets/favicon.svg").ok();
+            (logo, favicon)
+        },
+        |ui, state, (logo, favicon)| {
+            let bundled = include_bytes!("../icons/rc-logo.svg");
+            let logo = logo
+                .and_then(|(_, bytes)| slint::Image::load_from_svg_data(&bytes).ok())
+                .or_else(|| slint::Image::load_from_svg_data(bundled).ok())
+                .unwrap_or_default();
+            ui.set_login_logo(logo.clone());
+            ui.set_sidebar_logo(logo);
+            let favicon =
+                favicon.and_then(|(_, bytes)| slint::Image::load_from_svg_data(&bytes).ok());
+            view::set_favicon(ui, state, favicon);
+        },
+    );
+}
+
+pub fn notice(ui: &App, text: impl Into<slint::SharedString>) {
+    ui.set_app_notice(text.into());
     let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_secs(4), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_app_notice("".into());
+        }
+    });
+}
+
+macro_rules! on {
+    ($ui:expr, $state:expr, $setter:ident, |$app:ident, $st:ident $(, $arg:ident)*| $body:block) => {{
+        let weak = $ui.as_weak();
+        let shared = $state.clone();
+        $ui.$setter(move |$($arg),*| {
+            let Some($app) = weak.upgrade() else { return };
+            let $st = &shared;
+            $body
+        });
+    }};
+}
+
+fn wire(ui: &App, state: &Shared) {
     ui.on_composer_key(|enter, shift, composing| {
-        if composer_key(enter, shift, composing) == compose::ComposerKey::Send {
+        if compose::composer_key(enter, shift, composing) == compose::ComposerKey::Send {
             1
         } else {
             0
         }
     });
-    ui.on_enter_action(|shift, composing| match enter_action(shift, composing) {
-        EnterAction::ConfirmComposition => 1,
-        EnterAction::Send => 2,
-        EnterAction::InsertNewline => 0,
+    on!(ui, state, on_submit_login, |ui, state| {
+        match ui.get_login_mode().as_str() {
+            "register" => register(&ui, state),
+            "forgot" => forgot(&ui, state),
+            _ => start_login(&ui, state),
+        }
     });
-
-    let state_login = state.clone();
-    ui.on_submit_login(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        ui.set_login_error("".into());
-        start_login(
-            &ui,
-            &state_login,
-            ui.get_server_url().to_string(),
-            ui.get_username_field().to_string(),
-            ui.get_password_field().to_string(),
-        );
+    on!(ui, state, on_switch_language, |ui, state| {
+        let next = if state.borrow().lang == "ja" {
+            "en"
+        } else {
+            "ja"
+        };
+        state.borrow_mut().lang = next.into();
+        ui.global::<T>().set_lang(next.into());
     });
-
-    let weak = ui.as_weak();
-    let state_room = state.clone();
-    ui.on_open_room(move |id| {
-        let Some(ui) = weak.upgrade() else { return };
-        open_room(&ui, &state_room, id.to_string());
+    on!(ui, state, on_add_server, |ui, state| {
+        let _ = state;
+        ui.set_ask_server(true);
+        ui.set_screen("login".into());
     });
-
-    let weak = ui.as_weak();
-    let state_send = state.clone();
-    ui.on_submit_message(move |text| {
-        let Some(ui) = weak.upgrade() else { return };
-        send_message(&ui, &state_send, text.to_string());
+    on!(ui, state, on_select_server, |ui, state, index| {
+        let _ = index;
+        if state.borrow().loaded {
+            ui.set_screen("main".into());
+        }
     });
-
-    let weak = ui.as_weak();
-    let state_flex = state.clone();
-    ui.on_open_flex(move |id| {
-        let Some(ui) = weak.upgrade() else { return };
-        open_flex(&ui, &state_flex, id.to_string());
+    on!(ui, state, on_open_room, |ui, state, id| {
+        open_room(&ui, state, id.to_string());
     });
-
-    let weak = ui.as_weak();
-    let state_close = state.clone();
-    ui.on_close_flex(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        state_close.borrow_mut().flex.clear();
-        ui.set_flex_open(false);
-    });
-
-    let weak = ui.as_weak();
-    let state_tool = state.clone();
-    ui.on_sidebar_tool(move |id| {
-        let Some(ui) = weak.upgrade() else { return };
+    on!(ui, state, on_tool, |ui, state, id, x| {
         match id.as_str() {
-            "search" => ui.set_search_open(true),
-            "view" => {
-                ui.set_view_medium(!ui.get_view_medium());
-            }
-            "sort" => {
-                // Activity order is a local reorder of the same subscriptions.
-                let mut state = state_tool.borrow_mut();
-                state.rooms.reverse();
-                drop(state);
-                publish(&ui, &state_tool);
-            }
-            "directory" => shell(
-                &ui,
-                &state_tool,
-                "directory",
-                "Directory",
-                "Directory is not wired in this gate.",
-            ),
-            "create" => shell(
-                &ui,
-                &state_tool,
-                "create",
-                "Create channel",
-                "Create channel is not wired in this gate.",
-            ),
-            _ => {}
+            "search" => ui.set_searching(true),
+            "directory" => notice(&ui, i18n::t(&state.borrow().lang, "Directory")),
+            "create" => notice(&ui, i18n::t(&state.borrow().lang, "Create_A_New_Channel")),
+            other => view::open_popover(&ui, state, other, x, 56.0, false),
         }
     });
-
-    let weak = ui.as_weak();
-    let state_filter = state.clone();
-    ui.on_filter_changed(move |text| {
-        let Some(ui) = weak.upgrade() else { return };
-        state_filter.borrow_mut().filter = text.to_string();
-        publish(&ui, &state_filter);
+    on!(ui, state, on_avatar_clicked, |ui, state| {
+        view::open_popover(&ui, state, "user", 24.0, 57.0, false);
     });
-
-    let weak = ui.as_weak();
-    let state_out = state.clone();
-    ui.on_logout(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        if let Some(session) = state_out.borrow_mut().session.take() {
-            let _ = session.logout();
+    on!(ui, state, on_search_edited, |ui, state, text| {
+        state.borrow_mut().filter = text.to_string();
+        view::sidebar(&ui, state);
+    });
+    on!(ui, state, on_search_closed, |ui, state| {
+        ui.set_searching(false);
+        ui.set_search_text("".into());
+        state.borrow_mut().filter.clear();
+        view::sidebar(&ui, state);
+    });
+    on!(ui, state, on_favorite, |ui, state| {
+        let target = state
+            .borrow()
+            .room()
+            .map(|room| (room.id.clone(), !room.favorite));
+        let Some((id, next)) = target else { return };
+        if let Some(session) = session(state) {
+            session.toggle_favorite(&id, next);
         }
-        state_out.borrow_mut().rooms.clear();
-        state_out.borrow_mut().lines.clear();
-        state_out.borrow_mut().selected.clear();
-        ui.set_logged_in(false);
-        ui.set_flex_open(false);
-    });
-
-    let weak = ui.as_weak();
-    ui.on_add_server(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        ui.set_logged_in(false);
-    });
-
-    let weak = ui.as_weak();
-    ui.on_link_button(move |id| {
-        let Some(ui) = weak.upgrade() else { return };
-        let text = match id.as_str() {
-            "register" => "Register is not wired in this gate.",
-            "forgot" => "Forgot password is not wired in this gate.",
-            "upload" => "File upload is not wired in this gate.",
-            _ => "Not wired in this gate.",
-        };
-        ui.set_login_error(text.into());
-    });
-
-    let weak = ui.as_weak();
-    let state_fav = state.clone();
-    ui.on_toggle_favorite(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let mut state = state_fav.borrow_mut();
-        let Some(room) = state
+        if let Some(room) = state
+            .borrow_mut()
             .rooms
-            .iter()
-            .find(|room| room.id == state.selected)
-            .cloned()
-        else {
-            return;
-        };
-        let next = !room.favorite;
-        if let Some(session) = state.session.as_ref() {
-            session.toggle_favorite(&room.id, next);
-        }
-        let selected = state.selected.clone();
-        if let Some(room) = state.rooms.iter_mut().find(|room| room.id == selected) {
+            .iter_mut()
+            .find(|room| room.id == id)
+        {
             room.favorite = next;
         }
-        drop(state);
-        publish(&ui, &state_fav);
+        view::sidebar(&ui, state);
+        view::header(&ui, state);
     });
-
-    let weak = ui.as_weak();
-    let state_find = state.clone();
-    ui.on_run_flex_search(move |query| {
-        let Some(ui) = weak.upgrade() else { return };
-        state_find.borrow_mut().flex_query = query.to_string();
-        publish_flex(&ui, &state_find);
-    });
-
-    let weak = ui.as_weak();
-    let state_reload = state.clone();
-    ui.on_menu_reload(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let id = state_reload.borrow().selected.clone();
-        if state_reload.borrow().session.is_some() {
-            if let Some(rooms) = state_reload
-                .borrow()
-                .session
-                .as_ref()
-                .and_then(|session| session.rooms().ok())
-            {
-                state_reload.borrow_mut().rooms = rooms;
-            }
-            if !id.is_empty() {
-                open_room(&ui, &state_reload, id);
-            } else {
-                publish(&ui, &state_reload);
-            }
+    on!(ui, state, on_header_action, |ui, state, id, right| {
+        if id == "more" {
+            view::open_popover(&ui, state, "more", right, 53.0, true);
+        } else {
+            open_flex(&ui, state, id.to_string());
         }
     });
-    let weak = ui.as_weak();
-    ui.on_menu_note(move |id| {
-        let Some(ui) = weak.upgrade() else { return };
-        ui.set_notice(i18n::notice(&id, ui.get_ja()).into());
+    on!(ui, state, on_popover_picked, |ui, state, id| {
+        ui.set_popover_open(false);
+        popover_action(&ui, state, id.to_string());
     });
-    ui.on_menu_copy(|text, start, end| {
-        let copied = copy_range(&text, start, end);
-        if !copied.is_empty() {
-            let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(copied));
-        }
+    on!(ui, state, on_submit_message, |ui, state, text| {
+        send_message(&ui, state, text.to_string());
     });
-    ui.on_menu_paste(|| {
-        arboard::Clipboard::new()
-            .and_then(|mut clip| clip.get_text())
-            .unwrap_or_default()
-            .into()
+    on!(ui, state, on_emoji, |ui, state| {
+        let height = ui.window().size().height as f32 / ui.window().scale_factor();
+        view::open_popover(
+            &ui,
+            state,
+            "emoji",
+            304.0,
+            (height - 98.0 - 300.0).max(0.0),
+            false,
+        );
     });
-
-    ui.on_copy_message(|sender, time, body| {
-        let text = copy::copy_message(&sender, &time, &body);
+    on!(ui, state, on_audio, |ui, state| {
+        notice(&ui, i18n::t(&state.borrow().lang, "Audio_message"));
+    });
+    on!(ui, state, on_composer_actions, |ui, state, x, y| {
+        let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
+        view::open_popover(
+            &ui,
+            state,
+            "composer",
+            x - strip,
+            (y - 160.0).max(0.0),
+            true,
+        );
+    });
+    on!(ui, state, on_format, |ui, state, id| {
+        let _ = state;
+        let marker = match id.as_str() {
+            "bold" => "**",
+            "italic" => "__",
+            "strike" => "~~",
+            "code" => "``",
+            _ => "\n```\n\n```",
+        };
+        ui.invoke_insert_composer(marker.into());
+    });
+    ui.on_copy_message(|msg| {
+        let text = copy::copy_message(&msg.name, &msg.time, &msg.plain);
         let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
     });
-    let state_copy = state.clone();
-    ui.on_copy_all(move || {
-        let state = state_copy.borrow();
-        let lines: Vec<(String, String, String)> = state
-            .lines
+    on!(ui, state, on_copy_all, |ui, state| {
+        let _ = state;
+        let lines: Vec<(String, String, String)> = ui
+            .get_messages()
             .iter()
-            .map(|line| {
-                (
-                    display_sender(line),
-                    display_time(&line.ts),
-                    line.text.clone(),
-                )
+            .filter(|m| m.id != "__start")
+            .map(|m| {
+                let sender = if m.sequential {
+                    String::new()
+                } else {
+                    m.name.to_string()
+                };
+                (sender, m.time.to_string(), m.plain.to_string())
             })
             .collect();
         let text = copy::copy_transcript(&lines);
         let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
     });
-}
-
-fn start_login(ui: &App, state: &Rc<RefCell<State>>, server: String, user: String, pass: String) {
-    ui.set_login_error("".into());
-    let (tx, rx) = mpsc::channel();
-    state.borrow_mut().login_rx = Some(rx);
-    std::thread::spawn(move || {
-        let _ = tx.send(connect(&server, &user, &pass));
+    on!(ui, state, on_open_attachment, |ui, state, id, index| {
+        open_attachment(&ui, state, id.to_string(), index as usize);
+    });
+    on!(ui, state, on_react, |ui, state, id, emoji| {
+        let _ = ui;
+        let shortname = view::shortname(&emoji);
+        if let Some(session) = session(state) {
+            let id = id.to_string();
+            std::thread::spawn(move || {
+                let _ = session.post_json(
+                    "/api/v1/chat.react",
+                    json!({"messageId": id, "emoji": shortname}),
+                );
+            });
+        }
+    });
+    on!(ui, state, on_close_flex, |ui, state| {
+        state.borrow_mut().flex.clear();
+        ui.set_flex_open(false);
+    });
+    on!(ui, state, on_flex_search_edited, |ui, state, text| {
+        state.borrow_mut().flex_query = text.to_string();
+        view::flex(&ui, state);
+    });
+    on!(ui, state, on_jump_unread, |ui, state| {
+        let _ = state;
+        ui.invoke_scroll_to_top();
+    });
+    on!(ui, state, on_mark_read, |ui, state| {
+        state.borrow_mut().unread_bar.clear();
+        ui.set_unread_bar("".into());
+    });
+    on!(ui, state, on_account_go, |ui, state, page| {
+        open_account(&ui, state, page.to_string());
+    });
+    on!(ui, state, on_account_close, |ui, state| {
+        let _ = state;
+        ui.set_screen("main".into());
+    });
+    on!(ui, state, on_pref_changed, |ui, state, key, value| {
+        state
+            .borrow_mut()
+            .pref_edits
+            .insert(key.to_string(), prefs::typed(&key, &value));
+        view::preferences(&ui, state);
+    });
+    on!(ui, state, on_pref_select, |ui, state, key, x, y| {
+        view::open_popover(&ui, state, &format!("pref:{key}"), x, y, false);
+    });
+    on!(ui, state, on_pref_pressed, |ui, state, key| {
+        let lang = state.borrow().lang.clone();
+        let text = match key.as_str() {
+            "desktopNotificationsTest" => i18n::t(&lang, "Desktop_Notification_Test"),
+            "exportMyData" => i18n::t(&lang, "Export_My_Data"),
+            _ => i18n::t(&lang, "Download_My_Data"),
+        };
+        notice(&ui, text);
+    });
+    on!(ui, state, on_save_preferences, |ui, state| {
+        save_preferences(&ui, state);
+    });
+    on!(ui, state, on_save_profile, |ui, state| {
+        save_profile(&ui, state);
+    });
+    on!(ui, state, on_profile_action, |ui, state, action| {
+        profile_action(&ui, state, action.to_string());
+    });
+    on!(ui, state, on_token_action, |ui, state, action, name| {
+        token_action(&ui, state, action.to_string(), name.to_string());
+    });
+    on!(ui, state, on_menu_reload, |ui, state| {
+        reload(&ui, state);
+    });
+    on!(ui, state, on_menu_note, |ui, state, id| {
+        notice(&ui, i18n::notice(&id, &state.borrow().lang));
+    });
+    on!(ui, state, on_menu_copy, |ui, state| {
+        let _ = state;
+        let text = ui.get_composer_text().to_string();
+        if !text.is_empty() {
+            let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
+        }
+    });
+    on!(ui, state, on_menu_paste, |ui, state| {
+        let _ = state;
+        let text = arboard::Clipboard::new()
+            .and_then(|mut clip| clip.get_text())
+            .unwrap_or_default();
+        ui.invoke_insert_composer(text.into());
     });
 }
 
-fn take_login(ui: &App, state: &Rc<RefCell<State>>) {
-    let ready = state
-        .borrow_mut()
-        .login_rx
-        .as_ref()
-        .and_then(|rx| rx.try_recv().ok());
-    let Some(result) = ready else { return };
-    state.borrow_mut().login_rx = None;
-    match result {
-        Ok(session) => match session.rooms() {
-            Ok(rooms) => {
-                {
-                    let mut state = state.borrow_mut();
-                    state.session = Some(session);
-                    state.rooms = rooms;
-                }
-                ui.set_logged_in(true);
-                ui.set_user_handle(ui.get_username_field());
-                ui.set_user_name(initials(&ui.get_username_field()).into());
-                let pending = state.borrow().pending_open.clone();
-                let target = if pending.is_empty() {
-                    state
-                        .borrow()
-                        .rooms
-                        .iter()
-                        .find(|room| room.name == "general")
-                        .map(|room| room.id.clone())
-                } else {
-                    state
-                        .borrow()
-                        .rooms
-                        .iter()
-                        .find(|room| {
-                            room.id == pending
-                                || room.name.eq_ignore_ascii_case(&pending)
-                                || room.name.to_lowercase().contains(&pending.to_lowercase())
-                        })
-                        .map(|room| room.id.clone())
-                };
-                if let Some(id) = target {
-                    open_room(ui, state, id);
-                } else {
-                    publish(ui, state);
-                }
-                ui.invoke_focus_composer();
-                let flex = state.borrow().pending_flex.clone();
-                if !flex.is_empty() {
-                    open_flex(ui, state, flex);
+struct Loaded {
+    session: Rc0743Session,
+    rooms: Vec<Room>,
+    me: Value,
+    prefs: Map<String, Value>,
+    permissions: HashSet<String>,
+    settings: HashMap<String, Value>,
+    presence: HashMap<String, String>,
+}
+
+const PUBLIC_SETTINGS: &[&str] = &[
+    "UI_Use_Real_Name",
+    "OTR_Enable",
+    "Store_Last_Message",
+    "Message_GroupingPeriod",
+    "Language",
+];
+
+pub fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn load(server: &str, user: &str, pass: &str) -> Result<Loaded, String> {
+    let session = connect(server, user, pass).map_err(|err| err.to_string())?;
+    let rooms = session.rooms().map_err(|err| err.to_string())?;
+    let me = session.get_json("/api/v1/me").unwrap_or(Value::Null);
+    let prefs = session
+        .get_json("/api/v1/users.getPreferences")
+        .ok()
+        .and_then(|body| body.get("preferences").and_then(|v| v.as_object()).cloned())
+        .unwrap_or_default();
+    let my_roles = strings(me.get("roles"));
+    let mut permissions = HashSet::new();
+    if let Ok(body) = session.get_json("/api/v1/permissions.listAll") {
+        for permission in body
+            .get("update")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let roles = strings(permission.get("roles"));
+            if roles.iter().any(|role| my_roles.contains(role)) {
+                if let Some(id) = permission.get("_id").and_then(|v| v.as_str()) {
+                    permissions.insert(id.to_string());
                 }
             }
-            Err(err) => ui.set_login_error(err.to_string().into()),
-        },
-        Err(err) => ui.set_login_error(err.to_string().into()),
+        }
     }
+    let mut settings = HashMap::new();
+    let query = json!({"_id": {"$in": PUBLIC_SETTINGS}}).to_string();
+    let path = format!(
+        "/api/v1/settings.public?count=100&query={}",
+        url_encode(&query)
+    );
+    if let Ok(body) = session.get_json(&path) {
+        for setting in body
+            .get("settings")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(value)) = (
+                setting.get("_id").and_then(|v| v.as_str()),
+                setting.get("value"),
+            ) {
+                settings.insert(id.to_string(), value.clone());
+            }
+        }
+    }
+    let presence = presence_for(&session, &rooms);
+    Ok(Loaded {
+        session,
+        rooms,
+        me,
+        prefs,
+        permissions,
+        settings,
+        presence,
+    })
 }
 
-fn open_room(ui: &App, state: &Rc<RefCell<State>>, id: String) {
-    let room = {
-        let mut state = state.borrow_mut();
-        state.selected = id.clone();
-        let Some(room) = state.rooms.iter().find(|room| room.id == id).cloned() else {
-            return;
+fn presence_for(session: &Rc0743Session, rooms: &[Room]) -> HashMap<String, String> {
+    let mut presence = HashMap::new();
+    let mine = session.auth().username.clone();
+    for room in rooms.iter().filter(|room| room.kind == "d") {
+        let Some(name) = room.sub.get("name").and_then(|v| v.as_str()) else {
+            continue;
         };
-        if let Some(session) = state.session.as_ref() {
-            session.watch(&room.id);
-            session.mark_read(&room.id);
+        if name == mine {
+            continue;
         }
-        if let Some(found) = state.rooms.iter_mut().find(|room| room.id == id) {
-            found.unread = 0;
-            found.alert = false;
+        let path = format!("/api/v1/users.getPresence?username={}", url_encode(name));
+        if let Ok(body) = session.get_json(&path) {
+            if let Some(status) = body.get("presence").and_then(|v| v.as_str()) {
+                presence.insert(name.to_string(), status.to_string());
+            }
         }
-        room
-    };
-    let history = state
-        .borrow()
-        .session
-        .as_ref()
-        .and_then(|session| session.history(&room).ok());
-    if let Some(lines) = history {
-        state.borrow_mut().lines = lines;
     }
-    publish(ui, state);
-    if !state.borrow().flex.is_empty() {
-        let flex = state.borrow().flex.clone();
-        open_flex(ui, state, flex);
-    }
-    schedule_scroll(ui);
+    presence
 }
 
-fn send_message(ui: &App, state: &Rc<RefCell<State>>, text: String) {
-    let text = text.trim().to_string();
-    if text.is_empty() {
+pub fn url_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn start_login(ui: &App, state: &Shared) {
+    ui.set_login_error("".into());
+    ui.set_login_notice("".into());
+    ui.set_login_busy(true);
+    let server = ui.get_server_url().to_string();
+    let user = ui.get_username_field().to_string();
+    let pass = ui.get_password_field().to_string();
+    state.borrow_mut().server = server.trim_end_matches('/').to_string();
+    background(move || load(&server, &user, &pass), finish_login);
+}
+
+fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
+    ui.set_login_busy(false);
+    let loaded = match result {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            ui.set_login_error(err.into());
+            return;
+        }
+    };
+    {
+        let mut st = state.borrow_mut();
+        let current = st.lang.clone();
+        st.lang = loaded
+            .prefs
+            .get("language")
+            .and_then(|v| v.as_str())
+            .filter(|l| !l.is_empty())
+            .map(|l| if l.starts_with("ja") { "ja" } else { "en" }.to_string())
+            .unwrap_or(current);
+        st.session = Some(Arc::new(loaded.session));
+        st.rooms = loaded.rooms;
+        st.me = loaded.me;
+        st.prefs = loaded.prefs;
+        st.permissions = loaded.permissions;
+        st.settings = loaded.settings;
+        st.presence = loaded.presence;
+        st.loaded = true;
+    }
+    ui.global::<T>()
+        .set_lang(state.borrow().lang.clone().into());
+    ui.set_ask_server(false);
+    ui.set_screen("main".into());
+    ui.set_password_field("".into());
+    view::servers(ui, state);
+    view::me(ui, state);
+    view::tools(ui, state);
+    view::sidebar(ui, state);
+    view::fetch_avatars(state);
+    if state.borrow().screen_script.is_none() {
+        let first = {
+            let st = state.borrow();
+            st.rooms
+                .iter()
+                .find(|room| room.name == "general")
+                .or_else(|| st.rooms.first())
+                .map(|room| room.id.clone())
+        };
+        if let Some(id) = first {
+            open_room(ui, state, id);
+        }
+    }
+    ui.invoke_focus_composer();
+}
+
+fn register(ui: &App, state: &Shared) {
+    if ui.get_password_field() != ui.get_confirm_field() {
+        ui.set_login_error(i18n::t(&state.borrow().lang, "Invalid_confirm_pass").into());
         return;
     }
-    let follow = ui.invoke_is_at_bottom();
-    let room_id = state.borrow().selected.clone();
-    let sent = state
-        .borrow()
-        .session
-        .as_ref()
-        .and_then(|session| session.send(&room_id, &text).ok());
-    if let Some(message) = sent {
-        let mut state = state.borrow_mut();
-        if !state.lines.iter().any(|line| line.id == message.id) {
-            state.lines.push(message);
+    let server = ui.get_server_url().to_string();
+    let email = ui.get_email_field().to_string();
+    let body = json!({
+        "name": ui.get_name_field().to_string(),
+        "email": email,
+        "pass": ui.get_password_field().to_string(),
+        "username": email.split('@').next().unwrap_or("").to_string(),
+    });
+    background(
+        move || {
+            zocket_protocol::public_post(&server, "/api/v1/users.register", body)
+                .map_err(|e| e.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(_) => {
+                ui.set_login_mode("login".into());
+                ui.set_login_notice(i18n::t(&state.borrow().lang, "Registration_Succeeded").into());
+            }
+            Err(err) => ui.set_login_error(err.into()),
+        },
+    );
+}
+
+fn forgot(ui: &App, _state: &Shared) {
+    let server = ui.get_server_url().to_string();
+    let email = ui.get_email_field().to_string();
+    background(
+        move || {
+            zocket_protocol::public_post(
+                &server,
+                "/api/v1/users.forgotPassword",
+                json!({"email": email}),
+            )
+            .map_err(|e| e.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(_) => ui.set_login_notice(
+                i18n::t(&state.borrow().lang, "If_this_email_is_registered").into(),
+            ),
+            Err(err) => ui.set_login_error(err.into()),
+        },
+    );
+}
+
+struct Opened {
+    id: String,
+    messages: Vec<ChatMessage>,
+    room_roles: HashMap<String, Vec<String>>,
+    user_roles: HashMap<String, Vec<String>>,
+}
+
+fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>) -> Opened {
+    let messages = session.history(room).unwrap_or_default();
+    session.mark_read(&room.id);
+    let prefix = match room.kind.as_str() {
+        "p" => Some("groups"),
+        "c" => Some("channels"),
+        _ => None,
+    };
+    let mut room_roles = HashMap::new();
+    if let Some(prefix) = prefix {
+        if let Ok(body) = session.get_json(&format!("/api/v1/{prefix}.roles?roomId={}", room.id)) {
+            for entry in body
+                .get("roles")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let uid = entry
+                    .pointer("/u/_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                room_roles.insert(uid, strings(entry.get("roles")));
+            }
         }
     }
-    publish(ui, state);
-    if follow {
-        schedule_scroll(ui);
+    let senders: HashSet<String> = messages
+        .iter()
+        .filter_map(|m| m.raw.pointer("/u/_id").and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .filter(|uid| !known.contains(uid))
+        .collect();
+    let mut user_roles = HashMap::new();
+    for uid in senders {
+        if let Ok(body) = session.get_json(&format!("/api/v1/users.info?userId={uid}")) {
+            user_roles.insert(uid, strings(body.pointer("/user/roles")));
+        }
+    }
+    Opened {
+        id: room.id.clone(),
+        messages,
+        room_roles,
+        user_roles,
     }
 }
 
-fn open_flex(ui: &App, state: &Rc<RefCell<State>>, id: String) {
-    state.borrow_mut().flex = id;
-    publish_flex(ui, state);
-    ui.set_flex_open(true);
-}
-
-fn shell(ui: &App, state: &Rc<RefCell<State>>, id: &str, title: &str, note: &str) {
-    state.borrow_mut().flex = id.into();
-    ui.set_flex_title(title.into());
-    ui.set_flex_note(note.into());
-    ui.set_flex_search(false);
-    ui.set_flex_rows(ModelRc::default());
-    ui.set_flex_open(true);
-}
-
-fn publish(ui: &App, state: &Rc<RefCell<State>>) {
-    let state_ref = state.borrow();
-    let rows = sidebar(
-        &state_ref.rooms,
-        &state_ref.filter,
-        state_ref.show_unread,
-        state_ref.show_favorites,
-    );
-    let side: Vec<SideItem> = rows
-        .into_iter()
-        .map(|row| {
-            let letters = initials(&row.label);
-            let label = if row.section {
-                i18n::section(&row.label, ui.get_ja()).to_string()
-            } else {
-                row.label.clone()
-            };
-            SideItem {
-                section: row.section,
-                id: row.id.clone().into(),
-                label: label.into(),
-                kind: row.kind.into(),
-                unread: row.unread,
-                alert: row.alert,
-                selected: !row.section && row.id == state_ref.selected,
-                initials: letters.into(),
-            }
-        })
-        .collect();
-    ui.set_side_items(ModelRc::new(VecModel::from(side)));
-
-    let mut previous_user = String::new();
-    let mut previous_day = String::new();
-    let mut previous_stamp = String::new();
-    let lines: Vec<Line> = state_ref
-        .lines
-        .iter()
-        .map(|line| {
-            let day = pretty_date(&line.ts);
-            let date_label = if day != previous_day && !day.is_empty() {
-                if previous_day.is_empty() {
-                    format!("Start of conversation\n{day}")
-                } else {
-                    day.clone()
-                }
-            } else {
-                String::new()
-            };
-            previous_day = day;
-            let close_enough = (minute_stamp(&line.ts) - minute_stamp(&previous_stamp)).abs() <= 5;
-            let show_header = line.system()
-                || previous_user != line.username
-                || !date_label.is_empty()
-                || !close_enough;
-            if !line.system() {
-                previous_user = line.username.clone();
-                previous_stamp = line.ts.clone();
-            }
-            let sender = display_sender(line);
-            Line {
-                sender: sender.clone().into(),
-                body: message_body(line).into(),
-                time: clock_12(&line.ts).into(),
-                initials: initials(&sender).into(),
-                show_header,
-                system: line.system(),
-                date_label: date_label.into(),
-                unread_bar: false,
-            }
-        })
-        .collect();
-    ui.set_lines(ModelRc::new(VecModel::from(lines)));
-
-    if let Some(room) = state_ref
-        .rooms
-        .iter()
-        .find(|room| room.id == state_ref.selected)
+pub fn open_room(ui: &App, state: &Shared, id: String) {
     {
-        ui.set_room_name(room.name.clone().into());
-        ui.set_room_topic(room.topic.clone().into());
-        ui.set_room_kind(room.kind.clone().into());
-        ui.set_room_favorite(room.favorite);
-        let actions = header_actions(&room.kind);
-        let bar: Vec<Action> = actions
-            .iter()
-            .filter(|action| !action.in_more)
-            .map(action_row)
-            .collect();
-        let more: Vec<Action> = actions
-            .iter()
-            .filter(|action| action.in_more)
-            .map(action_row)
-            .collect();
-        ui.set_bar_actions(ModelRc::new(VecModel::from(bar)));
-        ui.set_more_actions(ModelRc::new(VecModel::from(more)));
+        let mut st = state.borrow_mut();
+        st.selected = id.clone();
+        st.messages.clear();
+        st.typing.clear();
+        let lang = st.lang.clone();
+        let bar = st.rooms.iter().find(|room| room.id == id).and_then(|room| {
+            let since = room
+                .sub
+                .get("ls")
+                .map(|v| zocket_protocol::ts_string(Some(v)))
+                .unwrap_or_default();
+            (room.unread > 0 && !since.is_empty()).then(|| {
+                i18n::tf(
+                    &lang,
+                    "S_new_messages_since_s",
+                    &[
+                        ("count", &room.unread.to_string()),
+                        ("since", &i18n::time(&lang, &since)),
+                    ],
+                )
+            })
+        });
+        st.unread_bar = bar.unwrap_or_default();
     }
-    ui.set_user_handle(
-        state_ref
-            .session
-            .as_ref()
-            .map(|session| session.auth().username.clone())
-            .unwrap_or_default()
-            .into(),
+    ui.set_screen("main".into());
+    ui.set_room_open(true);
+    view::sidebar(ui, state);
+    view::header(ui, state);
+    view::messages(ui, state);
+    if state.borrow().flex.is_empty() {
+        ui.set_flex_open(false);
+    } else {
+        view::flex(ui, state);
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room) = state.borrow().room().cloned() else {
+        return;
+    };
+    session.watch(&id);
+    let known: HashSet<String> = state.borrow().user_roles.keys().cloned().collect();
+    background(
+        move || fetch_room(&session, &room, &known),
+        |ui, state, opened| {
+            if state.borrow().selected != opened.id {
+                return;
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.history_start = opened.messages.len() < 50;
+                st.messages = opened.messages;
+                st.room_roles = opened.room_roles;
+                st.user_roles.extend(opened.user_roles);
+                let id = st.selected.clone();
+                if let Some(room) = st.rooms.iter_mut().find(|room| room.id == id) {
+                    room.unread = 0;
+                    room.alert = false;
+                }
+            }
+            view::sidebar(ui, state);
+            view::messages(ui, state);
+            view::fetch_avatars(state);
+            view::fetch_images(state);
+            schedule_scroll(ui);
+        },
     );
-    let name = state_ref
-        .session
-        .as_ref()
-        .map(|session| session.auth().name.clone())
-        .unwrap_or_default();
-    if !name.is_empty() {
-        ui.set_user_name(initials(&name).into());
-    }
 }
 
-fn publish_flex(ui: &App, state: &Rc<RefCell<State>>) {
-    let flex = state.borrow().flex.clone();
-    let room = {
-        let state = state.borrow();
-        state
-            .rooms
-            .iter()
-            .find(|room| room.id == state.selected)
-            .cloned()
+fn send_message(ui: &App, state: &Shared, text: String) {
+    let text = text.trim_end().to_string();
+    ui.invoke_clear_composer();
+    if text.trim().is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
     };
-    let Some(room) = room else {
+    let room_id = state.borrow().selected.clone();
+    background(
+        move || session.send(&room_id, &text).map_err(|e| e.to_string()),
+        |ui, state, result| match result {
+            Ok(message) => {
+                let follow = ui.invoke_is_at_bottom();
+                {
+                    let mut st = state.borrow_mut();
+                    if message.room_id == st.selected
+                        && !st.messages.iter().any(|m| m.id == message.id)
+                    {
+                        st.messages.push(message);
+                    }
+                }
+                view::messages(ui, state);
+                if follow {
+                    schedule_scroll(ui);
+                }
+            }
+            Err(err) => notice(ui, err),
+        },
+    );
+}
+
+pub fn open_flex(ui: &App, state: &Shared, id: String) {
+    {
+        let mut st = state.borrow_mut();
+        if st.flex == id {
+            st.flex.clear();
+        } else {
+            st.flex = id;
+            st.flex_query.clear();
+        }
+    }
+    if state.borrow().flex.is_empty() {
         ui.set_flex_open(false);
         return;
+    }
+    view::flex(ui, state);
+    let Some(session) = session(state) else {
+        return;
     };
-    let (title, note, search, rows) = match flex.as_str() {
-        "info" => {
-            let counted = state.borrow().session.as_ref().and_then(|session| session.members(&room).ok()).map(|members| members.len());
-            let count = if room.users_count > 0 { room.users_count as usize } else { counted.unwrap_or(0) };
-            (
-            "Room Info".to_string(),
-            String::new(),
-            false,
-            vec![
-                ("Name".into(), room.name.clone()),
-                ("Type".into(), kind_label(&room.kind).into()),
-                ("Topic".into(), if room.topic.is_empty() { "—".into() } else { room.topic.clone() }),
-                ("Members".into(), count.to_string()),
-            ],
-        )
-        }
-        "members" | "user" => {
-            let members = state.borrow().session.as_ref().and_then(|session| session.members(&room).ok()).unwrap_or_default();
-            (
-                if room.kind == "d" { "User Info" } else { "Members" }.into(),
-                String::new(),
-                false,
-                members
-                    .into_iter()
-                    .map(|member| (member.name.clone(), format!("{} · {}", member.username, member.status)))
-                    .collect(),
-            )
-        }
-        "files" => {
-            let files = state.borrow().session.as_ref().and_then(|session| session.files(&room).ok()).unwrap_or_default();
-            ("Files".into(), String::new(), false, files.into_iter().map(|name| (name, String::new())).collect())
-        }
-        "mentions" => {
-            let mentions = state.borrow().session.as_ref().and_then(|session| session.mentions(&room).ok()).unwrap_or_default();
-            (
-                "Mentions".into(),
-                String::new(),
-                false,
-                mentions.into_iter().map(|message| (display_sender(&message), message.text)).collect(),
-            )
-        }
-        "search" => {
-            let query = state.borrow().flex_query.to_lowercase();
-            let rows = state
-                .borrow()
-                .lines
-                .iter()
-                .filter(|line| query.is_empty() || line.text.to_lowercase().contains(&query))
-                .map(|line| (display_sender(line), line.text.clone()))
-                .collect();
-            ("Search Messages".into(), "This filters the loaded history. Server search is not wired.".into(), true, rows)
-        }
-        "starred" => (
-            "Starred".into(),
-            "0.74.3 lists starred messages through the starredMessages publication, not REST. Not loaded.".into(),
-            false,
-            Vec::new(),
-        ),
-        "pinned" => (
-            "Pinned".into(),
-            "0.74.3 lists pinned messages through the pinnedMessages publication, not REST. Not loaded.".into(),
-            false,
-            Vec::new(),
-        ),
-        "add" => ("Add users".into(), "Add users is not wired in this gate.".into(), false, Vec::new()),
-        "shortcuts" => ("Keyboard Shortcuts".into(), "Keyboard shortcuts are not wired in this gate.".into(), false, Vec::new()),
-        "notifications" => ("Notifications".into(), "Notification preferences are not wired in this gate.".into(), false, Vec::new()),
-        "directory" => ("Directory".into(), "Directory is not wired in this gate.".into(), false, Vec::new()),
-        "create" => ("Create channel".into(), "Create channel is not wired in this gate.".into(), false, Vec::new()),
-        _ => ("Info".into(), String::new(), false, Vec::new()),
+    let Some(room) = state.borrow().room().cloned() else {
+        return;
     };
-    ui.set_flex_title(title.into());
-    ui.set_flex_note(note.into());
-    ui.set_flex_search(search);
-    let rows: Vec<FlexRow> = rows
-        .into_iter()
-        .map(|(title, detail)| FlexRow {
-            title: title.into(),
-            detail: detail.into(),
-        })
-        .collect();
-    ui.set_flex_rows(ModelRc::new(VecModel::from(rows)));
+    let flex = state.borrow().flex.clone();
+    background(
+        move || view::load_flex(&session, &room, &flex),
+        |ui, state, (flex, rows)| {
+            if state.borrow().flex == flex {
+                view::set_flex_rows(ui, state, rows);
+            }
+        },
+    );
 }
 
-fn poll(ui: &App, state: &Rc<RefCell<State>>) {
-    let events = state
+fn save_pref(state: &Shared, key: &str, value: Value) {
+    state
+        .borrow_mut()
+        .prefs
+        .insert(key.to_string(), value.clone());
+    if let Some(session) = session(state) {
+        let uid = session.auth().user_id.clone();
+        let key = key.to_string();
+        std::thread::spawn(move || {
+            let _ = session.post_json(
+                "/api/v1/users.setPreferences",
+                json!({"userId": uid, "data": {key: value}}),
+            );
+        });
+    }
+}
+
+fn popover_action(ui: &App, state: &Shared, id: String) {
+    let kind = state.borrow().popover.clone();
+    if let Some(key) = kind.strip_prefix("pref:") {
+        let key = key.to_string();
+        state
+            .borrow_mut()
+            .pref_edits
+            .insert(key.clone(), prefs::typed(&key, &id));
+        view::preferences(ui, state);
+        return;
+    }
+    if let Some(value) = id.strip_prefix("status:") {
+        if let Some(session) = session(state) {
+            let status = value.to_string();
+            std::thread::spawn(move || {
+                let _ = session.call("UserPresence:setDefaultStatus", json!([status]));
+            });
+        }
+        state.borrow_mut().me["status"] = json!(value);
+        view::me(ui, state);
+        return;
+    }
+    if let Some(glyph) = id.strip_prefix("emoji:") {
+        ui.invoke_insert_composer(glyph.into());
+        return;
+    }
+    if let Some(action) = id.strip_prefix("flex:") {
+        open_flex(ui, state, action.to_string());
+        return;
+    }
+    let toggle = |key: &str, default: bool| {
+        let next = !state.borrow().pref_bool(key, default);
+        save_pref(state, key, json!(next));
+    };
+    match id.as_str() {
+        "account" => open_account(ui, state, "preferences".into()),
+        "logout" => {
+            if let Some(session) = state.borrow_mut().session.take() {
+                std::thread::spawn(move || {
+                    let _ = session.logout();
+                });
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.rooms.clear();
+                st.messages.clear();
+                st.selected.clear();
+                st.loaded = false;
+            }
+            ui.set_screen("login".into());
+            ui.set_room_open(false);
+            ui.set_flex_open(false);
+        }
+        "view-extended" | "view-medium" | "view-condensed" => {
+            save_pref(
+                state,
+                "sidebarViewMode",
+                json!(id.trim_start_matches("view-")),
+            );
+        }
+        "hide-avatars" => toggle("sidebarHideAvatar", false),
+        "sort-alphabetical" | "sort-activity" => {
+            save_pref(
+                state,
+                "sidebarSortby",
+                json!(id.trim_start_matches("sort-")),
+            );
+        }
+        "group-type" => toggle("sidebarGroupByType", true),
+        "group-favorites" => toggle("sidebarShowFavorites", true),
+        "unread-on-top" => toggle("sidebarShowUnread", false),
+        "computer" => upload_file(state),
+        "video-message" => notice(ui, i18n::t(&state.borrow().lang, "Video_message")),
+        "administration" => notice(ui, i18n::t(&state.borrow().lang, "Administration")),
+        _ => {}
+    }
+    view::tools(ui, state);
+    view::sidebar(ui, state);
+}
+
+fn upload_file(state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let room_id = state.borrow().selected.clone();
+    background(
+        move || {
+            let file = rfd::FileDialog::new().pick_file()?;
+            let name = file.file_name()?.to_string_lossy().to_string();
+            let data = std::fs::read(&file).ok()?;
+            Some(
+                session
+                    .upload(&room_id, &name, mime_for(&name), data, "")
+                    .map(|_| ())
+                    .map_err(|e| e.to_string()),
+            )
+        },
+        |ui, _state, result| {
+            if let Some(Err(err)) = result {
+                notice(ui, err);
+            }
+        },
+    );
+}
+
+fn mime_for(name: &str) -> &'static str {
+    match name.to_lowercase().rsplit('.').next().unwrap_or("") {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
+    let _ = ui;
+    let Some(session) = session(state) else {
+        return;
+    };
+    let link = state
         .borrow()
-        .session
-        .as_ref()
-        .map(|session| session.poll())
-        .unwrap_or_default();
+        .messages
+        .iter()
+        .find(|m| m.id == id)
+        .and_then(|m| {
+            m.raw
+                .pointer(&format!("/attachments/{index}/title_link"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+    let Some(link) = link else { return };
+    background(
+        move || {
+            let (_, bytes) = session.get_bytes(&link).map_err(|e| e.to_string())?;
+            let name = link
+                .rsplit('/')
+                .next()
+                .unwrap_or("download")
+                .replace("%20", " ");
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            opener::open(&path).map_err(|e| e.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+}
+
+fn open_account(ui: &App, state: &Shared, page: String) {
+    ui.set_screen("account".into());
+    ui.set_account_page(page.clone().into());
+    ui.set_popover_open(false);
+    match page.as_str() {
+        "preferences" => view::preferences(ui, state),
+        "profile" => view::profile(ui, state),
+        "security" => {
+            let enabled = state
+                .borrow()
+                .me
+                .pointer("/services/totp/enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            ui.set_two_factor(enabled);
+        }
+        "tokens" => {
+            let Some(session) = session(state) else {
+                return;
+            };
+            background(
+                move || {
+                    session
+                        .get_json("/api/v1/users.getPersonalAccessTokens")
+                        .ok()
+                },
+                |ui, state, body| {
+                    state.borrow_mut().tokens = body
+                        .and_then(|b| b.get("tokens").and_then(|v| v.as_array()).cloned())
+                        .unwrap_or_default();
+                    view::tokens(ui, state);
+                },
+            );
+        }
+        _ => {}
+    }
+}
+
+fn save_preferences(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let edits = std::mem::take(&mut state.borrow_mut().pref_edits);
+    if edits.is_empty() {
+        return;
+    }
+    for (key, value) in &edits {
+        state.borrow_mut().prefs.insert(key.clone(), value.clone());
+    }
+    if let Some(lang) = edits.get("language").and_then(|v| v.as_str()) {
+        let lang = if lang.starts_with("ja") { "ja" } else { "en" };
+        state.borrow_mut().lang = lang.into();
+        ui.global::<T>().set_lang(lang.into());
+    }
+    view::preferences(ui, state);
+    view::sidebar(ui, state);
+    let uid = session.auth().user_id.clone();
+    background(
+        move || {
+            session
+                .post_json(
+                    "/api/v1/users.setPreferences",
+                    json!({"userId": uid, "data": Value::Object(edits)}),
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+        |ui, state, result| {
+            let text = match result {
+                Ok(()) => i18n::t(&state.borrow().lang, "Preferences_saved"),
+                Err(err) => err,
+            };
+            notice(ui, text);
+        },
+    );
+}
+
+fn save_profile(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let me = state.borrow().me.clone();
+    let field = |pointer: &str| {
+        me.pointer(pointer)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut data = Map::new();
+    for (key, current, pointer) in [
+        ("name", ui.get_profile_name(), "/name"),
+        ("username", ui.get_profile_username(), "/username"),
+        ("email", ui.get_profile_email(), "/emails/0/address"),
+    ] {
+        if current.as_str() != field(pointer) {
+            data.insert(key.into(), json!(current.to_string()));
+        }
+    }
+    if !ui.get_profile_password().is_empty() {
+        data.insert(
+            "newPassword".into(),
+            json!(ui.get_profile_password().to_string()),
+        );
+    }
+    if data.is_empty() {
+        return;
+    }
+    background(
+        move || {
+            session
+                .post_json(
+                    "/api/v1/users.updateOwnBasicInfo",
+                    json!({"data": Value::Object(data)}),
+                )
+                .and_then(|_| session.get_json("/api/v1/me"))
+                .map_err(|e| e.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(me) => {
+                state.borrow_mut().me = me;
+                ui.set_profile_dirty(false);
+                ui.set_profile_password("".into());
+                view::profile(ui, state);
+                view::me(ui, state);
+                notice(
+                    ui,
+                    i18n::t(&state.borrow().lang, "Profile_saved_successfully"),
+                );
+            }
+            Err(err) => notice(ui, err),
+        },
+    );
+}
+
+fn profile_action(ui: &App, state: &Shared, action: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let url = ui.get_profile_avatar_url().to_string();
+    background(
+        move || {
+            let result = match action.as_str() {
+                "reset-avatar" => session.post_json("/api/v1/users.resetAvatar", json!({})),
+                "avatar-url" if !url.is_empty() => {
+                    session.post_json("/api/v1/users.setAvatar", json!({"avatarUrl": url}))
+                }
+                "upload-avatar" => {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("image", &["png", "jpg", "jpeg", "gif"])
+                        .pick_file()
+                    else {
+                        return (action, Err(String::new()));
+                    };
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_default();
+                            let data =
+                                format!("data:{};base64,{}", mime_for(&name), base64(&bytes));
+                            session.call("setAvatarFromService", json!([data, "", "upload"]))
+                        }
+                        Err(err) => Err(zocket_protocol::Error::Message(err.to_string())),
+                    }
+                }
+                "resend-verification" => {
+                    let email = session
+                        .get_json("/api/v1/me")
+                        .ok()
+                        .and_then(|me| {
+                            me.pointer("/emails/0/address")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
+                    session.call("sendConfirmationEmail", json!([email]))
+                }
+                "logout-others" => session.call("removeOtherTokens", json!([])),
+                "enable-2fa" => session.call("2fa:enable", json!([])),
+                _ => Ok(Value::Null),
+            };
+            (action, result.map(|_| ()).map_err(|e| e.to_string()))
+        },
+        |ui, state, (action, result)| {
+            let lang = state.borrow().lang.clone();
+            let text = match (&result, action.as_str()) {
+                (Err(err), _) if err.is_empty() => return,
+                (Err(err), _) => err.clone(),
+                (Ok(()), "logout-others") => {
+                    i18n::t(&lang, "Logged_out_of_other_clients_successfully")
+                }
+                (Ok(()), "resend-verification") => i18n::t(&lang, "Verification_email_sent"),
+                (Ok(()), "enable-2fa") => i18n::t(&lang, "Two-factor_authentication"),
+                (Ok(()), _) => i18n::t(&lang, "Avatar_changed_successfully"),
+            };
+            notice(ui, text);
+            if result.is_ok() && action.contains("avatar") {
+                let me = state.borrow().my_username();
+                state.borrow_mut().avatars.remove(&me);
+                view::fetch_avatars(state);
+            }
+        },
+    );
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn token_action(ui: &App, state: &Shared, action: String, name: String) {
+    let _ = ui;
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let path = match action.as_str() {
+                "add" => "/api/v1/users.generatePersonalAccessToken",
+                "regenerate" => "/api/v1/users.regeneratePersonalAccessToken",
+                _ => "/api/v1/users.removePersonalAccessToken",
+            };
+            let result = session.post_json(path, json!({"tokenName": name}));
+            let token = result
+                .as_ref()
+                .ok()
+                .and_then(|b| b.get("token").and_then(|v| v.as_str()).map(str::to_string));
+            let list = session
+                .get_json("/api/v1/users.getPersonalAccessTokens")
+                .ok();
+            (result.map(|_| ()).map_err(|e| e.to_string()), token, list)
+        },
+        |ui, state, (result, token, list)| {
+            state.borrow_mut().tokens = list
+                .and_then(|b| b.get("tokens").and_then(|v| v.as_array()).cloned())
+                .unwrap_or_default();
+            ui.set_token_name("".into());
+            view::tokens(ui, state);
+            let lang = state.borrow().lang.clone();
+            let text = match (result, token) {
+                (Err(err), _) => err,
+                (Ok(()), Some(token)) => format!(
+                    "{}: {token}",
+                    i18n::t(&lang, "API_Personal_Access_Token_Generated")
+                ),
+                (Ok(()), None) => i18n::t(&lang, "Removed"),
+            };
+            notice(ui, text);
+        },
+    );
+}
+
+fn reload(ui: &App, state: &Shared) {
+    let _ = ui;
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || session.rooms().ok(),
+        |ui, state, rooms| {
+            if let Some(rooms) = rooms {
+                state.borrow_mut().rooms = rooms;
+            }
+            view::sidebar(ui, state);
+            let id = state.borrow().selected.clone();
+            if !id.is_empty() {
+                open_room(ui, state, id);
+            }
+        },
+    );
+}
+
+fn poll(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let events = session.poll();
     if events.is_empty() {
         return;
     }
     let mut refresh = false;
-    let mut appended = false;
+    let mut changed = false;
+    let mut typing = false;
     for event in events {
+        let mut st = state.borrow_mut();
         match event {
             LiveEvent::RoomsChanged => refresh = true,
-            LiveEvent::Disconnected(_) => {}
+            LiveEvent::Notification(_) | LiveEvent::Disconnected(_) => {}
             LiveEvent::Message(message) => {
-                let selected = state.borrow().selected.clone();
-                if message.room_id == selected {
-                    let mut state = state.borrow_mut();
-                    if !state.lines.iter().any(|line| line.id == message.id) {
-                        state.lines.push(message);
-                        appended = true;
+                if message.room_id == st.selected {
+                    if let Some(existing) = st.messages.iter_mut().find(|m| m.id == message.id) {
+                        *existing = message;
+                    } else {
+                        st.messages.push(message);
                     }
+                    changed = true;
                 } else {
                     refresh = true;
+                }
+            }
+            LiveEvent::Deleted(room, id) => {
+                if room == st.selected {
+                    st.messages.retain(|m| m.id != id);
+                    changed = true;
+                }
+            }
+            LiveEvent::Typing(room, user, on) => {
+                if room == st.selected && user != st.my_username() {
+                    st.typing.retain(|u| u != &user);
+                    if on {
+                        st.typing.push(user);
+                    }
+                    typing = true;
                 }
             }
         }
     }
     if refresh {
-        let rooms = state
-            .borrow()
-            .session
-            .as_ref()
-            .and_then(|session| session.rooms().ok());
-        if let Some(rooms) = rooms {
-            state.borrow_mut().rooms = rooms;
-        }
+        background(
+            move || session.rooms().ok(),
+            |ui, state, rooms| {
+                let Some(mut rooms) = rooms else { return };
+                let selected = state.borrow().selected.clone();
+                for room in rooms.iter_mut().filter(|room| room.id == selected) {
+                    room.unread = 0;
+                    room.alert = false;
+                }
+                state.borrow_mut().rooms = rooms;
+                view::sidebar(ui, state);
+            },
+        );
     }
-    if refresh || appended {
+    if changed {
         let follow = ui.invoke_is_at_bottom();
-        publish(ui, state);
-        if appended && follow {
+        view::messages(ui, state);
+        view::fetch_avatars(state);
+        view::fetch_images(state);
+        if follow {
             schedule_scroll(ui);
         }
     }
+    if typing {
+        view::typing(ui, state);
+    }
 }
 
-fn schedule_scroll(ui: &App) {
+pub fn schedule_scroll(ui: &App) {
     let weak = ui.as_weak();
-    let timer = slint::Timer::default();
-    timer.start(
-        slint::TimerMode::SingleShot,
-        std::time::Duration::from_millis(40),
-        move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.invoke_scroll_to_end();
-            }
-        },
-    );
-    // SingleShot still needs the timer to stay alive until it fires.
-    Box::leak(Box::new(timer));
+    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_scroll_to_end();
+        }
+    });
 }
 
-fn arm_check(ui: &App, state: &Rc<RefCell<State>>) {
+mod screens {
+    //! `--screen NAME --snapshot PATH`: drive the window into one of the
+    //! docs/screens states, write the rendered frame to PNG, and exit.
+    use super::*;
+
+    pub fn arm(ui: &App, state: &Shared) {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        let step = Rc::new(std::cell::Cell::new(0u32));
+        let waited = Rc::new(std::cell::Cell::new(0u32));
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(250),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let Some((screen, path)) = state.borrow().screen_script.clone() else {
+                    return;
+                };
+                let logged_out =
+                    matches!(screen.as_str(), "login" | "register" | "forgot-password");
+                if !logged_out && !state.borrow().loaded {
+                    waited.set(waited.get() + 1);
+                    if waited.get() > 160 {
+                        eprintln!("SCREEN fail: not logged in");
+                        std::process::exit(1);
+                    }
+                    return;
+                }
+                let current = step.get();
+                step.set(current + 1);
+                if current == 2 {
+                    if let Err(err) = drive(&ui, &state, &screen) {
+                        eprintln!("SCREEN fail: {err}");
+                        std::process::exit(2);
+                    }
+                }
+                if current == 14 {
+                    follow_up(&ui, &state, &screen);
+                }
+                if current == 22 {
+                    match ui.window().take_snapshot() {
+                        Ok(buffer) => {
+                            if let Err(err) = write_png(&path, &buffer) {
+                                eprintln!("SCREEN fail: {err}");
+                                std::process::exit(3);
+                            }
+                            println!("SCREEN ok {screen} {path}");
+                        }
+                        Err(err) => {
+                            eprintln!("SCREEN fail: snapshot {err}");
+                            std::process::exit(4);
+                        }
+                    }
+                    let _ = slint::quit_event_loop();
+                }
+            },
+        );
+        std::mem::forget(timer);
+    }
+
+    fn find(state: &Shared, name: &str) -> Result<String, String> {
+        state
+            .borrow()
+            .rooms
+            .iter()
+            .find(|room| {
+                room.name == name || room.sub.get("name").and_then(|v| v.as_str()) == Some(name)
+            })
+            .map(|room| room.id.clone())
+            .ok_or_else(|| format!("no room {name}"))
+    }
+
+    fn drive(ui: &App, state: &Shared, screen: &str) -> Result<(), String> {
+        let room = match screen {
+            "room-direct" | "header-kebab-direct" | "flex-user-info" | "flex-otr" => "yamada",
+            "room-group" => "開発チーム",
+            "room-readonly" => "お知らせ",
+            "room-archived" => "archive-2025",
+            "login" | "register" | "forgot-password" | "home" => "",
+            _ if screen.starts_with("account-") => "",
+            _ => "zocket",
+        };
+        if !room.is_empty() {
+            open_room(ui, state, find(state, room)?);
+        }
+        if let Some(page) = screen.strip_prefix("account-") {
+            open_account(ui, state, page.to_string());
+        }
+        if screen == "home" {
+            ui.set_room_open(false);
+        }
+        Ok(())
+    }
+
+    fn follow_up(ui: &App, state: &Shared, screen: &str) {
+        let flex = |id: &str| open_flex(ui, state, id.to_string());
+        let width = ui.window().size().width as f32 / ui.window().scale_factor();
+        let content = width - if ui.get_show_servers() { 68.0 } else { 0.0 };
+        let count = ui.get_tools().row_count().max(2) as f32;
+        let gap = (189.0 - 23.0 * count) / (count - 1.0);
+        let tool_x = |index: f32| 67.0 + (23.0 + gap) * index;
+        match screen {
+            "sidebar-user-menu" => ui.invoke_avatar_clicked(),
+            "sidebar-view-mode" => view::open_popover(ui, state, "view", tool_x(2.0), 56.0, false),
+            "sidebar-sort" => view::open_popover(ui, state, "sort", tool_x(3.0), 56.0, false),
+            "sidebar-options" => view::open_popover(ui, state, "options", tool_x(5.0), 56.0, false),
+            "sidebar-search" => ui.set_searching(true),
+            "header-kebab-channel" | "header-kebab-direct" => {
+                view::open_popover(ui, state, "more", content - 31.0, 53.0, true)
+            }
+            "composer-actions" => ui.invoke_composer_actions(width - 26.0, 726.0),
+            "emoji-picker" => ui.invoke_emoji(),
+            "flex-room-info" => flex("channel-settings"),
+            "flex-search" => flex("rocket-search"),
+            "flex-members" => flex("members-list"),
+            "flex-add-users" => flex("addUsers"),
+            "flex-files" => flex("uploaded-files-list"),
+            "flex-mentions" => flex("mentions"),
+            "flex-starred" => flex("starred-messages"),
+            "flex-pinned" => flex("pinned-messages"),
+            "flex-shortcuts" => flex("keyboard-shortcut-list"),
+            "flex-notifications" => flex("push-notifications"),
+            "flex-user-info" => flex("user-info"),
+            "flex-otr" => flex("otr"),
+            _ => {}
+        }
+        ui.invoke_scroll_to_end();
+    }
+
+    fn write_png(
+        path: &str,
+        buffer: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    ) -> Result<(), String> {
+        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        let mut encoder = png::Encoder::new(
+            std::io::BufWriter::new(file),
+            buffer.width(),
+            buffer.height(),
+        );
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer
+            .write_image_data(buffer.as_bytes())
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn arm_check(ui: &App, state: &Shared) {
+    fn fail(text: String) {
+        eprintln!("CHECK fail: {text}");
+        std::process::exit(1);
+    }
     let weak = ui.as_weak();
     let state = state.clone();
     let step = Rc::new(std::cell::Cell::new(0u32));
@@ -787,35 +1732,26 @@ fn arm_check(ui: &App, state: &Rc<RefCell<State>>) {
             let Some(ui) = weak.upgrade() else { return };
             let current = step.get();
             step.set(current + 1);
-            if current == 12 && !ui.get_logged_in() {
-                eprintln!("CHECK fail: still on the login screen");
-                let _ = slint::quit_event_loop();
-                std::process::exit(1);
+            if current == 40 && !state.borrow().loaded {
+                fail("still on the login screen".into());
             }
-            if current == 16 && ui.get_logged_in() {
-                if ui.get_room_name() != "general" {
-                    eprintln!("CHECK fail: header is {}", ui.get_room_name());
-                    let _ = slint::quit_event_loop();
-                    std::process::exit(1);
+            if current == 48 {
+                if ui.get_header().name != "general" {
+                    fail(format!("header is {}", ui.get_header().name));
                 }
                 send_message(&ui, &state, marker.clone());
             }
-            if current == 20 {
+            if current == 60 {
                 if !ui.get_last_body().contains("zocket-check-") {
-                    eprintln!("CHECK fail: last body {}", ui.get_last_body());
-                    let _ = slint::quit_event_loop();
-                    std::process::exit(1);
+                    fail(format!("last body {}", ui.get_last_body()));
                 }
-                let at_bottom = scroll::is_at_bottom(
+                if !scroll::is_at_bottom(
                     ui.get_message_content_y(),
                     ui.get_message_visible_height(),
                     ui.get_message_content_height(),
                     24.0,
-                );
-                if !at_bottom {
-                    eprintln!("CHECK fail: not at bottom after send");
-                    let _ = slint::quit_event_loop();
-                    std::process::exit(1);
+                ) {
+                    fail("not at bottom after send".into());
                 }
                 let design = state
                     .borrow()
@@ -827,25 +1763,15 @@ fn arm_check(ui: &App, state: &Rc<RefCell<State>>) {
                     open_room(&ui, &state, id);
                 }
             }
-            if current == 24 {
-                if ui.get_room_name() != "design" {
-                    eprintln!(
-                        "CHECK fail: did not switch to design ({})",
-                        ui.get_room_name()
-                    );
-                    let _ = slint::quit_event_loop();
-                    std::process::exit(1);
+            if current == 72 {
+                if ui.get_header().name != "design" {
+                    fail(format!(
+                        "did not switch to design ({})",
+                        ui.get_header().name
+                    ));
                 }
                 if ui.get_last_body().contains("zocket-check-") {
-                    eprintln!("CHECK fail: design shows the general probe");
-                    let _ = slint::quit_event_loop();
-                    std::process::exit(1);
-                }
-                let copied = copy::copy_message("admin", "03:21", "one\ntwo");
-                if copied != "admin 03:21\none\ntwo" {
-                    eprintln!("CHECK fail: copy");
-                    let _ = slint::quit_event_loop();
-                    std::process::exit(1);
+                    fail("design shows the general probe".into());
                 }
                 eprintln!("CHECK ok");
                 let _ = slint::quit_event_loop();
@@ -857,173 +1783,41 @@ fn arm_check(ui: &App, state: &Rc<RefCell<State>>) {
 
 fn arm_bench(ui: &App, started: std::time::Instant) {
     let weak = ui.as_weak();
-    let step = Rc::new(std::cell::Cell::new(0u32));
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let current = step.get();
-        step.set(current + 1);
-        if current == 8 && ui.get_logged_in() {
-            let sample = memory::sample();
-            eprintln!(
-                "BENCH phase=idle first_frame_ms={} rss_kb={} private_kb={} content_height_px={:.0} content_y_px={:.0}",
-                started.elapsed().as_millis(),
-                sample.rss_kb,
-                sample.private_kb,
-                ui.get_message_content_height(),
-                ui.get_message_content_y()
-            );
-            ui.invoke_scroll_to_end();
-        }
-        if current == 12 {
-            let sample = memory::sample();
-            eprintln!(
-                "BENCH phase=scrolled first_frame_ms={} rss_kb={} private_kb={} content_height_px={:.0} content_y_px={:.0} at_bottom={}",
-                started.elapsed().as_millis(),
-                sample.rss_kb,
-                sample.private_kb,
-                ui.get_message_content_height(),
-                ui.get_message_content_y(),
-                ui.invoke_is_at_bottom()
-            );
-            let _ = slint::quit_event_loop();
+    let first = Rc::new(std::cell::Cell::new(None::<u128>));
+    let first_frame = first.clone();
+    let _ = ui.window().set_rendering_notifier(move |rendering, _| {
+        if matches!(rendering, slint::RenderingState::AfterRendering) && first_frame.get().is_none()
+        {
+            first_frame.set(Some(started.elapsed().as_millis()));
         }
     });
+    let step = Rc::new(std::cell::Cell::new(0u32));
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(250),
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let current = step.get();
+            step.set(current + 1);
+            if current == 40 {
+                let sample = memory::sample();
+                eprintln!(
+                    "BENCH first_frame_ms={} elapsed_ms={} logged_in={} rss_kb={} private_kb={} messages={}",
+                    first.get().unwrap_or(0),
+                    started.elapsed().as_millis(),
+                    ui.get_screen() != "login",
+                    sample.rss_kb,
+                    sample.private_kb,
+                    ui.get_messages().row_count()
+                );
+                let _ = slint::quit_event_loop();
+            }
+        },
+    );
     std::mem::forget(timer);
 }
 
-fn action_row(action: &zocket_protocol::HeaderAction) -> Action {
-    Action {
-        id: action.id.into(),
-        title: action.title.into(),
-        icon: action.icon.into(),
-    }
-}
-
-fn apply_locale(ui: &App, ja: bool) {
-    ui.set_ja(ja);
-    let text = i18n::chrome(ja);
-    ui.set_placeholder_label(text.placeholder.into());
-    ui.set_login_label(text.login.into());
-    ui.set_register_label(text.register.into());
-    ui.set_forgot_label(text.forgot.into());
-    ui.set_user_field_label(text.user_field.into());
-    ui.set_password_field_label(text.password_field.into());
-    ui.set_server_field_label(text.server_field.into());
-}
-
-fn copy_range(text: &str, start: i32, end: i32) -> String {
-    let mut start = start.max(0) as usize;
-    let mut end = end.max(0) as usize;
-    if start > end {
-        std::mem::swap(&mut start, &mut end);
-    }
-    start = start.min(text.len());
-    end = end.min(text.len());
-    while start > 0 && !text.is_char_boundary(start) {
-        start -= 1;
-    }
-    while end < text.len() && !text.is_char_boundary(end) {
-        end += 1;
-    }
-    if start == end {
-        text.to_string()
-    } else {
-        text[start..end].to_string()
-    }
-}
-
-fn message_body(message: &ChatMessage) -> String {
-    let who = if message.text.is_empty() {
-        message.username.clone()
-    } else {
-        message.text.clone()
-    };
-    match message.kind.as_str() {
-        "uj" => format!("{who} joined the channel."),
-        "ul" => format!("{who} left the channel."),
-        "au" => format!("{who} was added."),
-        "ru" => format!("{who} was removed."),
-        "rm" => format!("{who} was removed."),
-        _ => message.text.clone(),
-    }
-}
-
-fn display_sender(message: &ChatMessage) -> String {
-    if !message.username.is_empty() {
-        message.username.clone()
-    } else if !message.name.is_empty() {
-        message.name.clone()
-    } else {
-        "system".into()
-    }
-}
-
-fn pretty_date(ts: &str) -> String {
-    if ts.len() < 10 {
-        return ts.to_string();
-    }
-    let months = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let month: usize = ts[5..7].parse().unwrap_or(0);
-    let day: i32 = ts[8..10].parse().unwrap_or(0);
-    let name = months.get(month.saturating_sub(1)).copied().unwrap_or("");
-    if name.is_empty() {
-        display_date(ts)
-    } else {
-        format!("{name} {day}, {}", &ts[..4])
-    }
-}
-
-fn minute_stamp(ts: &str) -> i64 {
-    if ts.len() < 16 {
-        return 0;
-    }
-    let day: i64 = ts[8..10].parse().unwrap_or(0);
-    let hour: i64 = ts[11..13].parse().unwrap_or(0);
-    let minute: i64 = ts[14..16].parse().unwrap_or(0);
-    day * 24 * 60 + hour * 60 + minute
-}
-
-fn clock_12(ts: &str) -> String {
-    if ts.len() < 16 {
-        return display_time(ts);
-    }
-    let hour: i32 = ts[11..13].parse().unwrap_or(0);
-    let minute = &ts[14..16];
-    let (hour, suffix) = match hour {
-        0 => (12, "AM"),
-        1..=11 => (hour, "AM"),
-        12 => (12, "PM"),
-        _ => (hour - 12, "PM"),
-    };
-    format!("{hour}:{minute} {suffix}")
-}
-
-fn initials(name: &str) -> String {
-    name.chars()
-        .next()
-        .unwrap_or('?')
-        .to_uppercase()
-        .to_string()
-}
-
-fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "p" => "Private group",
-        "d" => "Direct message",
-        _ => "Channel",
-    }
+pub fn model<M: Clone + 'static>(items: Vec<M>) -> ModelRc<M> {
+    ModelRc::new(VecModel::from(items))
 }

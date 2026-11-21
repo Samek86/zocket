@@ -1,0 +1,306 @@
+//! Rocket.Chat 0.74.3 message markup (packages/rocketchat-markdown "original"
+//! parser and rocketchat-mentions) rewritten as the CommonMark subset that
+//! Slint's `StyledText` draws.
+//!
+//! 0.74.3 rules: `*bold*`, `_italic_`, `~strike~`, `` `code` ``, ```` ``` ```` blocks,
+//! `[text](url)`, `<url|text>`, bare http(s) links, `@user` mentions and
+//! `:shortname:` emoji. Everything else is literal text.
+
+const MENTION: &str = "#13679a";
+const MENTION_ME: &str = "#f5455c";
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '-'
+                | '.'
+                | '!'
+                | '<'
+                | '>'
+                | '|'
+                | '~'
+                | '&'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Emoji shortnames (`:thumbsup:`) to the character the emoji font draws.
+pub fn emoji(shortname: &str) -> Option<&'static str> {
+    let name = shortname.trim_matches(':');
+    emojis::get_by_shortcode(name)
+        .or_else(|| emojis::get_by_shortcode(&name.replace('-', "_")))
+        .map(|e| e.as_str())
+}
+
+pub struct Mentions<'a> {
+    pub me: &'a str,
+    /// `(username, display name)` from the message `mentions` field.
+    pub names: &'a [(String, String)],
+    pub use_real_name: bool,
+}
+
+/// Converts one message body. Newlines stay line breaks.
+pub fn to_styled(text: &str, mentions: &Mentions) -> String {
+    let mut out = String::new();
+    let mut in_block = false;
+    for (index, line) in text.split('\n').enumerate() {
+        if line.trim_start().starts_with("```") {
+            in_block = !in_block;
+            let rest = line.trim_start().trim_start_matches("```");
+            if !rest.trim().is_empty() {
+                if index > 0 {
+                    out.push_str("  \n");
+                }
+                out.push('`');
+                out.push_str(&rest.replace('`', "'"));
+                out.push('`');
+            }
+            continue;
+        }
+        if index > 0 && !out.is_empty() {
+            out.push_str("  \n");
+        }
+        if in_block {
+            if !line.is_empty() {
+                out.push('`');
+                out.push_str(&line.replace('`', "'"));
+                out.push('`');
+            }
+        } else {
+            out.push_str(&inline(line, mentions));
+        }
+    }
+    out
+}
+
+fn inline(line: &str, mentions: &Mentions) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut plain = String::new();
+    let flush = |plain: &mut String, out: &mut String| {
+        if !plain.is_empty() {
+            out.push_str(&escape(plain));
+            plain.clear();
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        let rest: String = chars[i..].iter().collect();
+        let boundary = i == 0 || !chars[i - 1].is_alphanumeric();
+        if c == '`' {
+            if let Some(end) = chars[i + 1..].iter().position(|x| *x == '`') {
+                flush(&mut plain, &mut out);
+                let code: String = chars[i + 1..i + 1 + end].iter().collect();
+                if !code.is_empty() {
+                    out.push('`');
+                    out.push_str(&code);
+                    out.push('`');
+                }
+                i += end + 2;
+                continue;
+            }
+        }
+        if (c == '*' || c == '_' || c == '~') && boundary {
+            if let Some(end) = chars[i + 1..].iter().position(|x| *x == c) {
+                let inner: String = chars[i + 1..i + 1 + end].iter().collect();
+                let after_ok = chars
+                    .get(i + 2 + end)
+                    .map(|n| !n.is_alphanumeric())
+                    .unwrap_or(true);
+                if !inner.trim().is_empty()
+                    && !inner.starts_with(' ')
+                    && !inner.ends_with(' ')
+                    && after_ok
+                {
+                    flush(&mut plain, &mut out);
+                    let marker = match c {
+                        '*' => "**",
+                        '_' => "*",
+                        _ => "~~",
+                    };
+                    out.push_str(marker);
+                    out.push_str(&inline(&inner, mentions));
+                    out.push_str(marker);
+                    i += end + 2;
+                    continue;
+                }
+            }
+        }
+        if c == '[' {
+            if let Some(close) = rest.find("](") {
+                if let Some(end) = rest[close..].find(')') {
+                    let label = &rest[1..close];
+                    let url = &rest[close + 2..close + end];
+                    if url.starts_with("http") {
+                        flush(&mut plain, &mut out);
+                        out.push_str(&format!("[{}]({})", escape(label), url.replace(')', "%29")));
+                        i += rest[..close + end + 1].chars().count();
+                        continue;
+                    }
+                }
+            }
+        }
+        if c == '<' && (rest.starts_with("<http://") || rest.starts_with("<https://")) {
+            if let Some(end) = rest.find('>') {
+                let inner = &rest[1..end];
+                let (url, label) = inner.split_once('|').unwrap_or((inner, inner));
+                flush(&mut plain, &mut out);
+                out.push_str(&format!("[{}]({})", escape(label), url.replace(')', "%29")));
+                i += rest[..end + 1].chars().count();
+                continue;
+            }
+        }
+        if boundary && (rest.starts_with("http://") || rest.starts_with("https://")) {
+            let url: String = rest.chars().take_while(|x| !x.is_whitespace()).collect();
+            flush(&mut plain, &mut out);
+            out.push_str(&format!("[{}]({})", escape(&url), url.replace(')', "%29")));
+            i += url.chars().count();
+            continue;
+        }
+        if c == '@' && boundary {
+            let name: String = chars[i + 1..]
+                .iter()
+                .take_while(|x| x.is_alphanumeric() || matches!(x, '.' | '_' | '-'))
+                .collect();
+            let known = mentions.names.iter().find(|(user, _)| user == &name);
+            if known.is_some() || name == "all" || name == "here" {
+                flush(&mut plain, &mut out);
+                let shown = match known {
+                    Some((_, real)) if mentions.use_real_name && !real.is_empty() => real.clone(),
+                    _ => name.clone(),
+                };
+                let color = if name == mentions.me || name == "all" || name == "here" {
+                    MENTION_ME
+                } else {
+                    MENTION
+                };
+                out.push_str(&format!(
+                    "<font color=\"{color}\">**{}**</font>",
+                    escape(&shown)
+                ));
+                i += 1 + name.chars().count();
+                continue;
+            }
+        }
+        if c == ':' {
+            if let Some(end) = chars[i + 1..].iter().position(|x| *x == ':') {
+                let name: String = chars[i + 1..i + 1 + end].iter().collect();
+                if !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|x| x.is_ascii_alphanumeric() || matches!(x, '_' | '-' | '+'))
+                {
+                    if let Some(glyph) = emoji(&name) {
+                        plain.push_str(glyph);
+                        i += end + 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        plain.push(c);
+        i += 1;
+    }
+    flush(&mut plain, &mut out);
+    out
+}
+
+/// `<em>x</em>` in the i18n system-message templates becomes bold.
+pub fn system(template: &str) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("<em>") {
+        out.push_str(&escape(&rest[..start]));
+        let after = &rest[start + 4..];
+        let end = after.find("</em>").unwrap_or(after.len());
+        out.push_str("**");
+        out.push_str(&escape(&after[..end]));
+        out.push_str("**");
+        rest = after.get(end + 5..).unwrap_or("");
+    }
+    out.push_str(&escape(rest));
+    format!("*{out}*")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{emoji, system, to_styled, Mentions};
+
+    fn plain() -> Mentions<'static> {
+        Mentions {
+            me: "admin",
+            names: &[],
+            use_real_name: false,
+        }
+    }
+
+    #[test]
+    fn rocketchat_markup_becomes_commonmark() {
+        assert_eq!(
+            to_styled("*太字* と _斜体_ と `code`", &plain()),
+            "**太字** と *斜体* と `code`"
+        );
+        assert_eq!(to_styled("~消す~", &plain()), "~~消す~~");
+        assert_eq!(to_styled("2*3*4", &plain()), "2\\*3\\*4");
+        assert_eq!(to_styled("a.b", &plain()), "a\\.b");
+    }
+
+    #[test]
+    fn newlines_and_links() {
+        assert_eq!(to_styled("one\ntwo", &plain()), "one  \ntwo");
+        assert_eq!(
+            to_styled("see https://example.com/x", &plain()),
+            "see [https://example\\.com/x](https://example.com/x)"
+        );
+        assert_eq!(
+            to_styled("<https://example.com|site>", &plain()),
+            "[site](https://example.com)"
+        );
+    }
+
+    #[test]
+    fn mentions_use_real_names() {
+        let names = [("admin".to_string(), "Local Admin".to_string())];
+        let mentions = Mentions {
+            me: "admin",
+            names: &names,
+            use_real_name: true,
+        };
+        assert_eq!(
+            to_styled("@admin レビュー", &mentions),
+            "<font color=\"#f5455c\">**Local Admin**</font> レビュー"
+        );
+    }
+
+    #[test]
+    fn emoji_shortnames() {
+        assert_eq!(emoji(":thumbsup:"), Some("👍"));
+        assert_eq!(to_styled(":tada: done", &plain()), "🎉 done");
+    }
+
+    #[test]
+    fn system_templates() {
+        assert_eq!(
+            system("<em>admin</em> がユーザー"),
+            "***admin** がユーザー*"
+        );
+    }
+}

@@ -130,7 +130,12 @@ mod tests {
 
     const SOURCES: &[&str] = &[
         include_str!("../ui/app.slint"),
+        include_str!("../ui/account.slint"),
+        include_str!("../ui/room.slint"),
+        include_str!("../ui/sidebar.slint"),
+        include_str!("../ui/widgets.slint"),
         include_str!("main.rs"),
+        include_str!("view.rs"),
         include_str!("../../zocket-protocol/src/group.rs"),
     ];
 
@@ -157,6 +162,29 @@ mod tests {
                 "file-sheets",
                 "folder"
             ]
+        );
+    }
+
+    #[test]
+    fn toolbar_popover_and_header_icons_exist() {
+        let mut names: Vec<&str> = crate::view::ICONS_USED.to_vec();
+        for kind in ["c", "p", "d"] {
+            let context = zocket_protocol::HeaderContext {
+                otr_enabled: true,
+                can_mail: true,
+                can_prune: true,
+                can_add_users: true,
+            };
+            names.extend(
+                zocket_protocol::header_actions(kind, &context)
+                    .iter()
+                    .map(|a| a.icon),
+            );
+        }
+        let missing: Vec<&&str> = names.iter().filter(|name| !exists(name)).collect();
+        assert!(
+            missing.is_empty(),
+            "icons not in the 0.74.3 sprite: {missing:?}"
         );
     }
 
