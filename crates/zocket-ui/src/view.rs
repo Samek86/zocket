@@ -455,7 +455,17 @@ pub fn messages(ui: &App, state: &Shared) {
             .map(|v| zocket_protocol::ts_string(Some(v)))
     });
     let mut out = Vec::new();
-    if st.history_start {
+    if st.history_more {
+        out.push(Msg {
+            id: if st.history_loading {
+                "__loading"
+            } else {
+                "__more"
+            }
+            .into(),
+            ..Default::default()
+        });
+    } else if st.history_start {
         out.push(Msg {
             id: "__start".into(),
             ..Default::default()
@@ -575,6 +585,7 @@ pub fn messages(ui: &App, state: &Shared) {
     }
     ui.set_messages(model(out));
     ui.set_history_start(st.history_start);
+    ui.set_history_unseen(st.history_unseen);
     drop(st);
     typing(ui, state);
 }

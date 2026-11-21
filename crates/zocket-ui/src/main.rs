@@ -31,8 +31,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HostFailure, LiveEvent,
-    Rc0743Session, Room, Session, SidebarOptions,
+    prepend_unique, AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HistoryPage,
+    HostFailure, LiveEvent, Rc0743Session, Room, Session, SidebarOptions, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -50,7 +50,14 @@ pub struct State {
     pub pref_edits: Map<String, Value>,
     pub selected: String,
     pub messages: Vec<ChatMessage>,
+    /// No older page (`RoomHistoryManager.hasMore` is false): show the start line.
     pub history_start: bool,
+    /// An older page may exist. The load-more row stays at the top.
+    pub history_more: bool,
+    pub history_loading: bool,
+    /// A new message arrived while the list was scrolled up.
+    pub history_unseen: bool,
+    pub history_gen: u64,
     pub room_roles: HashMap<String, Vec<String>>,
     pub user_roles: HashMap<String, Vec<String>>,
     pub flex: String,
@@ -217,6 +224,10 @@ impl State {
             selected: String::new(),
             messages: Vec::new(),
             history_start: true,
+            history_more: false,
+            history_loading: false,
+            history_unseen: false,
+            history_gen: 0,
             room_roles: HashMap::new(),
             user_roles: HashMap::new(),
             flex: String::new(),
@@ -801,7 +812,7 @@ fn wire(ui: &App, state: &Shared) {
         let lines: Vec<(String, String, String)> = ui
             .get_messages()
             .iter()
-            .filter(|m| m.id != "__start")
+            .filter(|m| !m.id.starts_with("__"))
             .map(|m| {
                 let sender = if m.sequential {
                     String::new()
@@ -923,6 +934,22 @@ fn wire(ui: &App, state: &Shared) {
         let _ = state;
         ui.invoke_scroll_to_top();
     });
+    on!(ui, state, on_jump_recent, |ui, state| {
+        state.borrow_mut().history_unseen = false;
+        ui.set_history_unseen(false);
+        ui.invoke_scroll_to_end();
+    });
+    on!(ui, state, on_history_load_more, |ui, state| {
+        load_older(&ui, state);
+    });
+    on!(
+        ui,
+        state,
+        on_history_scrolled,
+        |ui, state, previous, y, visible, content| {
+            on_history_scrolled(&ui, state, previous, y, visible, content);
+        }
+    );
     on!(ui, state, on_mark_read, |ui, state| {
         state.borrow_mut().unread_bar.clear();
         ui.set_unread_bar("".into());
@@ -1707,14 +1734,41 @@ fn forgot(ui: &App, _state: &Shared) {
 
 struct Opened {
     id: String,
+    gen: u64,
     messages: Vec<ChatMessage>,
+    has_more: bool,
+    error: Option<String>,
     room_roles: HashMap<String, Vec<String>>,
     user_roles: HashMap<String, Vec<String>>,
 }
 
-fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>) -> Opened {
-    let messages = session.history(room).unwrap_or_default();
+fn sender_roles(
+    session: &Rc0743Session,
+    messages: &[ChatMessage],
+    known: &HashSet<String>,
+) -> HashMap<String, Vec<String>> {
+    let senders: HashSet<String> = messages
+        .iter()
+        .filter_map(|message| message.raw.pointer("/u/_id").and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .filter(|uid| !uid.is_empty() && !known.contains(uid))
+        .collect();
+    let mut user_roles = HashMap::new();
+    for uid in senders {
+        if let Ok(body) = session.get_json(&format!("/api/v1/users.info?userId={uid}")) {
+            user_roles.insert(uid, strings(body.pointer("/user/roles")));
+        }
+    }
+    user_roles
+}
+
+fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>, gen: u64) -> Opened {
+    let loaded = session.load_history(&room.id, None, HISTORY_LIMIT, room.sub.get("ls"));
     session.mark_read(&room.id);
+    let (messages, has_more, error) = match loaded {
+        Ok(page) => (page.messages, page.has_more, None),
+        Err(err) => (Vec::new(), true, Some(err.to_string())),
+    };
     let prefix = match room.kind.as_str() {
         "p" => Some("groups"),
         "c" => Some("channels"),
@@ -1738,21 +1792,13 @@ fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>) -> 
             }
         }
     }
-    let senders: HashSet<String> = messages
-        .iter()
-        .filter_map(|m| m.raw.pointer("/u/_id").and_then(|v| v.as_str()))
-        .map(str::to_string)
-        .filter(|uid| !known.contains(uid))
-        .collect();
-    let mut user_roles = HashMap::new();
-    for uid in senders {
-        if let Ok(body) = session.get_json(&format!("/api/v1/users.info?userId={uid}")) {
-            user_roles.insert(uid, strings(body.pointer("/user/roles")));
-        }
-    }
+    let user_roles = sender_roles(session, &messages, known);
     Opened {
         id: room.id.clone(),
+        gen,
         messages,
+        has_more,
+        error,
         room_roles,
         user_roles,
     }
@@ -1767,6 +1813,10 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         st.selected = id.clone();
         st.messages.clear();
         st.typing.clear();
+        st.history_loading = false;
+        st.history_more = false;
+        st.history_start = false;
+        st.history_unseen = false;
         let lang = st.lang.clone();
         let bar = st.rooms.iter().find(|room| room.id == id).and_then(|room| {
             let since = room
@@ -1805,16 +1855,31 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     };
     session.watch(&id);
     present::clear_room_sound(state, &id);
-    let known: HashSet<String> = state.borrow().user_roles.keys().cloned().collect();
+    let (known, gen) = {
+        let mut st = state.borrow_mut();
+        st.history_gen += 1;
+        st.history_loading = true;
+        st.history_more = true;
+        st.history_start = false;
+        (
+            st.user_roles.keys().cloned().collect::<HashSet<_>>(),
+            st.history_gen,
+        )
+    };
+    view::messages(ui, state);
+    ui.invoke_scroll_to_end();
     background(
-        move || fetch_room(&session, &room, &known),
+        move || fetch_room(&session, &room, &known, gen),
         |ui, state, opened| {
-            if state.borrow().selected != opened.id {
+            if state.borrow().selected != opened.id || state.borrow().history_gen != opened.gen {
                 return;
             }
+            let error = opened.error.clone();
             {
                 let mut st = state.borrow_mut();
-                st.history_start = opened.messages.len() < 50;
+                st.history_loading = false;
+                st.history_more = opened.has_more;
+                st.history_start = !opened.has_more;
                 st.messages = opened.messages;
                 st.room_roles = opened.room_roles;
                 st.user_roles.extend(opened.user_roles);
@@ -1829,8 +1894,126 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
             view::fetch_avatars(state);
             view::fetch_images(state);
             schedule_scroll(ui);
+            if let Some(err) = error {
+                notice(ui, err);
+            }
         },
     );
+}
+
+struct OlderLoad {
+    id: String,
+    gen: u64,
+    page: Result<HistoryPage, String>,
+    user_roles: HashMap<String, Vec<String>>,
+}
+
+/// `RoomHistoryManager.getMore`: `loadHistory` with the oldest message `ts`.
+fn load_older(ui: &App, state: &Shared) {
+    let job = {
+        let mut st = state.borrow_mut();
+        if st.history_loading || !st.history_more || st.selected.is_empty() {
+            return;
+        }
+        let Some(session) = st.session.clone() else {
+            return;
+        };
+        let end = st
+            .messages
+            .first()
+            .and_then(|message| message.raw.get("ts").cloned());
+        if !st.messages.is_empty() && zocket_protocol::ts_string(end.as_ref()).is_empty() {
+            st.history_more = false;
+            st.history_start = true;
+            None
+        } else {
+            let room_id = st.selected.clone();
+            let ls = st
+                .rooms
+                .iter()
+                .find(|room| room.id == room_id)
+                .and_then(|room| room.sub.get("ls").cloned());
+            st.history_gen += 1;
+            st.history_loading = true;
+            let known = st.user_roles.keys().cloned().collect::<HashSet<_>>();
+            Some((session, room_id, end, ls, st.history_gen, known))
+        }
+    };
+    view::messages(ui, state);
+    let Some((session, room_id, end, ls, gen, known)) = job else {
+        return;
+    };
+    background(
+        move || {
+            let page = session
+                .load_history(&room_id, end.as_ref(), HISTORY_LIMIT, ls.as_ref())
+                .map_err(|err| err.to_string());
+            let user_roles = page
+                .as_ref()
+                .map(|page| sender_roles(&session, &page.messages, &known))
+                .unwrap_or_default();
+            OlderLoad {
+                id: room_id,
+                gen,
+                page,
+                user_roles,
+            }
+        },
+        apply_older,
+    );
+}
+
+fn apply_older(ui: &App, state: &Shared, older: OlderLoad) {
+    if state.borrow().selected != older.id || state.borrow().history_gen != older.gen {
+        return;
+    }
+    match older.page {
+        Ok(page) => {
+            let had = !state.borrow().messages.is_empty();
+            if had {
+                ui.invoke_hold_history();
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.history_loading = false;
+                st.history_more = page.has_more;
+                st.history_start = !page.has_more;
+                let existing = std::mem::take(&mut st.messages);
+                st.messages = prepend_unique(page.messages, existing);
+                st.user_roles.extend(older.user_roles);
+            }
+            view::messages(ui, state);
+            view::fetch_avatars(state);
+            view::fetch_images(state);
+            if had {
+                schedule_release(ui);
+            } else {
+                schedule_scroll(ui);
+            }
+        }
+        Err(err) => {
+            state.borrow_mut().history_loading = false;
+            view::messages(ui, state);
+            notice(ui, err);
+        }
+    }
+}
+
+fn on_history_scrolled(
+    ui: &App,
+    state: &Shared,
+    previous: f32,
+    y: f32,
+    visible: f32,
+    content: f32,
+) {
+    if scroll::is_at_bottom(y, visible, content, 24.0) && state.borrow().history_unseen {
+        state.borrow_mut().history_unseen = false;
+        ui.set_history_unseen(false);
+    }
+    if scroll::reached_top(previous, y, visible, content) {
+        load_older(ui, state);
+    }
 }
 
 fn send_message(ui: &App, state: &Shared, text: String) {
@@ -1896,6 +2079,12 @@ fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
         let mut st = state.borrow_mut();
         if message.room_id == st.selected && !st.messages.iter().any(|m| m.id == message.id) {
             st.messages.push(message);
+            if !follow {
+                st.history_unseen = true;
+            }
+        }
+        if follow {
+            st.history_unseen = false;
         }
     }
     view::messages(ui, state);
@@ -3071,6 +3260,7 @@ fn poll(ui: &App, state: &Shared) {
     }
     let mut refresh = false;
     let mut changed = false;
+    let mut arrived = false;
     let mut typing = false;
     let mut sidebar_dirty = false;
     let mut notices = Vec::new();
@@ -3092,6 +3282,7 @@ fn poll(ui: &App, state: &Shared) {
                         *existing = message;
                     } else {
                         st.messages.push(message);
+                        arrived = true;
                     }
                     changed = true;
                 } else {
@@ -3212,6 +3403,14 @@ fn poll(ui: &App, state: &Shared) {
     }
     if changed {
         let follow = ui.invoke_is_at_bottom();
+        {
+            let mut st = state.borrow_mut();
+            if follow {
+                st.history_unseen = false;
+            } else if arrived {
+                st.history_unseen = true;
+            }
+        }
         view::messages(ui, state);
         view::fetch_avatars(state);
         view::fetch_images(state);
@@ -3229,6 +3428,16 @@ pub fn schedule_scroll(ui: &App) {
     slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
         if let Some(ui) = weak.upgrade() {
             ui.invoke_scroll_to_end();
+        }
+    });
+}
+
+/// Re-apply the pre-prepend anchor after the list has finished laying out.
+fn schedule_release(ui: &App) {
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_release_history_hold();
         }
     });
 }
