@@ -21,6 +21,17 @@ About opens a panel with the `AboutSlint` widget.
 
 The font is Noto Sans JP (variable, SIL Open Font License), imported from `crates/zocket-ui/fonts/NotoSansJP-VF.ttf`. The license is `crates/zocket-ui/fonts/OFL.txt`. `default-font-family` is `"Noto Sans JP"`.
 
+## Icons
+
+Every icon comes from the Rocket.Chat 0.74.3 sprite, vendored byte-for-byte as `crates/zocket-ui/icons/rocketchat-0.74.3-icons.svg` (`packages/rocketchat-ui-master/public/icons.svg` at tag `0.74.3`, commit `202a465f`, MIT, license next to it). `build.rs` parses each `<symbol>` with usvg and generates `icons.slint` in `OUT_DIR`: an `Icon { name; tint; }` component whose layers are Slint `Path` elements. Paths that paint `currentColor` take `tint`; the few fixed colors in the sprite stay fixed. The symbol is aspect-fit and centered in the element box and clipped to it, like `.rc-icon`.
+
+Icons are vector paths, so nothing is read from disk, no SVG is decoded at runtime, and no texture is involved. The earlier build drew hand-copied FontAwesome SVGs through `Image` + `colorize`. On FemtoVG, `colorize` renders each image into an offscreen texture (`itemrenderer.rs`, `colorize_image`). That is the only part of the earlier window that needed render-to-texture, and it is the part that was invisible on the owner's Windows machine. Under Wine with Mesa the old exe drew its icons, so the driver-specific failure could not be reproduced here. `Path` uses the same fill pipeline as rounded rectangles, which did render.
+
+Checks:
+
+- `cargo test -p zocket-ui icons` checks that the sprite yields 117 icons (119 symbols, `sort` and `team` are defined twice), that every icon name written in the UI or protocol sources exists, and that every icon drawn by the Slint software renderer is within 2% mean pixel difference of resvg drawing the same symbol at 48 px.
+- `zocket-ui --render-icons DIR` draws every icon at 64 px with the software renderer and writes `DIR/<name>.png`. It exits non-zero if an icon that should show ink is blank. Seven symbols are white-only or drawn outside their viewBox in the sprite (`checkmark-circled`, `cross-circled`, `file-document`, `file-generic`, `file-pdf`, `file-sheets`, `folder`); a browser shows nothing on white for those either.
+
 ## Text selection
 
 A message body is a read-only `TextInput` with `wrap: word-wrap` and no fixed height, so a drag selects the wrapped lines of that one message and Ctrl+C copies them. The input has to be as tall as the wrapped text. An earlier `height: max(preferred-height, 20px)` collapsed the hit target to one line, which is why a drag copied only the first line.
