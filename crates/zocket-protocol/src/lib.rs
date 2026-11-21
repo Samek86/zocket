@@ -7,7 +7,7 @@ mod ddp;
 mod group;
 
 pub use client::Rc0743Session;
-pub use ddp::{message_from_value, parse_frame, ts_string, LiveEvent};
+pub use ddp::{message_from_value, parse_frame, parse_publication, ts_string, LiveEvent, PubEvent};
 pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
 
 use std::fmt;
@@ -34,6 +34,9 @@ pub trait Session: Send + Sync {
     ) -> Result<Value, Error>;
     /// A DDP method call that waits for its `result` frame.
     fn call(&self, method: &str, params: Value) -> Result<Value, Error>;
+    /// Subscribe, collect every `added` document, unsubscribe on `ready`.
+    /// The 0.74.3 flex tab loads starred, pinned, mentions and files this way.
+    fn subscribe(&self, name: &str, params: Value) -> Result<Vec<Value>, Error>;
     fn rooms(&self) -> Result<Vec<Room>, Error>;
     fn history(&self, room: &Room) -> Result<Vec<ChatMessage>, Error>;
     fn send(&self, room_id: &str, text: &str) -> Result<ChatMessage, Error>;
