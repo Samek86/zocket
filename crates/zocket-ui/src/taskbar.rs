@@ -27,6 +27,7 @@ pub fn hwnd(ui: &crate::App) -> Option<isize> {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use slint::ComponentHandle;
         let handle = ui.window().window_handle();
         let raw = handle.window_handle().ok()?.as_raw();
         match raw {
