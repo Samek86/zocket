@@ -83,3 +83,51 @@ Gate 2 copies the 0.74.3 web client (as the desktop app shows it) instead of the
 9. Notifications and tray.
 10. User status, presence, and avatars.
 11. Everything else in the table: pins, stars, read receipts, emoji, user info, preferences, slash commands, 2FA and external login, snippets, E2E, WebRTC, livechat, admin.
+
+## Screens (docs/screens)
+
+`docs/screens/<name>/official.png` is the 0.74.3 web client in headless Chrome (ja, 1212x800 web view) plus the Rocket.Chat.Electron 2.17.11 server strip, 1280x800. `zocket.png` is `zocket-ui --screen <name> --snapshot` through FemtoVG on Xvfb with the menu bar hidden. `diff.png` marks pixels whose largest channel difference is over 32/255; the percentage is the share of such pixels. Both sides run against the same dev server minutes apart. On Linux, Chrome and zocket both resolve Latin to Noto Sans and Japanese to Noto Sans CJK JP (Segoe UI and Meiryo UI are aliased), so the number measures layout, size and color, not font choice. Text anti-aliasing alone keeps every screen above 0%. No screen is pixel-identical yet; `close` means no structural difference was found by eye in the side-by-side.
+
+Regenerate: `node tools/screens/official.mjs`, `python3 tools/screens/compare.py compose`, `tools/screens/zocket.sh`, `python3 tools/screens/compare.py diff`.
+
+| Screen | Status | Diff | Remaining difference |
+| --- | --- | --- | --- |
+| `account-preferences` | close | 3.24% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `account-profile` | close | 1.54% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `account-security` | todo | 23.38% | 2FA text only; 0.74.3 layout differs |
+| `account-tokens` | close | 1.41% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `admin-info` | todo | 36.18% | Administration not built |
+| `composer-actions` | close | 7.03% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `create-channel` | todo | 14.50% | not built (shows a notice) |
+| `directory` | todo | 14.64% | not built (shows a notice) |
+| `emoji-picker` | partial | 10.36% | 16 common emoji in a popover; not the 0.74.3 picker |
+| `flex-add-users` | partial | 9.29% | note only; no user picker |
+| `flex-files` | partial | 8.51% | file names only; no thumbnails/search |
+| `flex-members` | partial | 11.59% | generic list; no online/all toggle, search or invite button |
+| `flex-mentions` | partial | 9.68% | generic list |
+| `flex-notifications` | partial | 9.46% | shows current values; no editable form |
+| `flex-otr` | partial | 2.17% | description only; OTR handshake not implemented |
+| `flex-pinned` | partial | 9.48% | loaded history only |
+| `flex-room-info` | partial | 12.31% | generic contextual bar; 0.74.3 per-panel layout (avatar, edit/leave/hide buttons) not built |
+| `flex-search` | partial | 9.33% | generic panel; filters loaded history, not `chat.search` |
+| `flex-shortcuts` | partial | 9.46% | list of shortcuts, not the 0.74.3 table |
+| `flex-starred` | partial | 9.79% | loaded history only |
+| `flex-user-info` | partial | 3.86% | name/status only; 0.74.3 card not built |
+| `forgot-password` | close | 0.95% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `header-kebab-channel` | close | 6.91% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `header-kebab-direct` | close | 1.76% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `home` | close | 1.87% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `login` | close | 0.91% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `message-hover` | partial | 6.69% | no hover action bar |
+| `message-menu` | partial | 7.10% | no message menu (reply/edit/permalink/…) |
+| `register` | close | 1.14% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `room-archived` | close | 1.46% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `room-channel` | close | 6.68% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `room-direct` | close | 1.52% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `room-group` | close | 1.56% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `room-readonly` | close | 1.53% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `sidebar-options` | close | 6.61% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `sidebar-search` | partial | 8.88% | search field filters the list; 0.74.3 spotlight results list not built |
+| `sidebar-sort` | close | 5.85% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `sidebar-user-menu` | close | 6.51% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
+| `sidebar-view-mode` | close | 6.80% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |

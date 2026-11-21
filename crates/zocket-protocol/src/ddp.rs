@@ -2,10 +2,16 @@ use serde_json::Value;
 
 use crate::ChatMessage;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LiveEvent {
     Message(ChatMessage),
     RoomsChanged,
+    /// `stream-notify-room` `<rid>/typing`: room id, username, typing or stopped.
+    Typing(String, String, bool),
+    /// `stream-notify-room` `<rid>/deleteMessage`: room id, message id.
+    Deleted(String, String),
+    /// `stream-notify-user` `<uid>/notification` payload.
+    Notification(Value),
     Disconnected(String),
 }
 
@@ -36,6 +42,22 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
         && (event.ends_with("/subscriptions-changed") || event.ends_with("/rooms-changed"))
     {
         return Some(LiveEvent::RoomsChanged);
+    }
+    if collection == "stream-notify-user" && event.ends_with("/notification") {
+        return Some(LiveEvent::Notification(args?.first()?.clone()));
+    }
+    if collection == "stream-notify-room" {
+        let (room, kind) = event.split_once('/')?;
+        let args = args?;
+        if kind == "typing" {
+            let user = args.first()?.as_str()?.to_string();
+            let on = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
+            return Some(LiveEvent::Typing(room.to_string(), user, on));
+        }
+        if kind == "deleteMessage" {
+            let id = args.first()?.get("_id")?.as_str()?.to_string();
+            return Some(LiveEvent::Deleted(room.to_string(), id));
+        }
     }
     None
 }
@@ -75,10 +97,11 @@ pub fn message_from_value(value: &Value) -> ChatMessage {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        raw: value.clone(),
     }
 }
 
-fn ts_string(value: Option<&Value>) -> String {
+pub fn ts_string(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Object(obj)) => obj
@@ -117,6 +140,20 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn typing_and_delete_events() {
+        let typing = r#"{"msg":"changed","collection":"stream-notify-room","fields":{"eventName":"R1/typing","args":["sato",true]}}"#;
+        assert_eq!(
+            parse_frame(typing),
+            Some(LiveEvent::Typing("R1".into(), "sato".into(), true))
+        );
+        let deleted = r#"{"msg":"changed","collection":"stream-notify-room","fields":{"eventName":"R1/deleteMessage","args":[{"_id":"m9"}]}}"#;
+        assert_eq!(
+            parse_frame(deleted),
+            Some(LiveEvent::Deleted("R1".into(), "m9".into()))
+        );
     }
 
     #[test]

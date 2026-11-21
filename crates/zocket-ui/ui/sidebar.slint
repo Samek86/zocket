@@ -1,0 +1,264 @@
+// Sidebar of the 0.74.3 web client: sidebarHeader, roomList, sidebarFooter.
+// Geometry from sidebar.css, sidebar-header.css, sidebar-item.css and
+// rooms-list.css at tag 0.74.3 (checked against the DOM of the dev server).
+
+import { Theme } from "theme.slint";
+import { Icon, Avatar, AvatarData, Badge } from "widgets.slint";
+
+export struct RoomRow {
+    section: bool,
+    first: bool,
+    id: string,
+    label: string,
+    // c, p, d, l
+    kind: string,
+    unread: int,
+    mentions: int,
+    alert: bool,
+    selected: bool,
+    status: string,
+    avatar: AvatarData,
+    last-message: string,
+}
+
+export struct ToolButton {
+    id: string,
+    icon: string,
+    tooltip: string,
+}
+
+component SidebarItem inherits Rectangle {
+    in property <RoomRow> data;
+    in property <string> view-mode;
+    in property <bool> hide-avatar;
+    callback open(string);
+    property <length> thumb: root.view-mode == "condensed" ? 18px : (root.view-mode == "extended" ? 36px : 27px);
+    property <length> name-x: root.hide-avatar ? 24px : 24px + root.thumb + 3px;
+    property <bool> bright: root.data.alert || root.data.unread > 0;
+    property <color> ink: root.bright ? #ffffff : Theme.gray;
+    height: root.view-mode == "condensed" ? 24px : (root.view-mode == "extended" ? 52px : 34px);
+    background: root.data.selected ? Theme.dark-medium : (touch.has-hover ? Theme.darkest : transparent);
+    border-radius: 2px;
+    if !root.hide-avatar: Avatar {
+        x: 24px;
+        y: (root.height - root.thumb) / 2;
+        size: root.thumb;
+        data: root.data.avatar;
+    }
+    property <length> line-y: root.view-mode == "extended" ? 8px : (root.height - 19px) / 2;
+    if root.data.kind == "d": Rectangle {
+        x: root.name-x + 7px;
+        y: root.line-y + 7px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: root.data.status == "online" ? Theme.success : (root.data.status == "away" ? Theme.alert : (root.data.status == "busy" ? Theme.error : Theme.darkest));
+    }
+    if root.data.kind == "c" || root.data.kind == "p": Icon {
+        x: root.name-x;
+        y: root.line-y + 2px;
+        width: 20px;
+        height: 16px;
+        name: root.data.kind == "p" ? "lock" : "hashtag";
+        tint: root.ink;
+    }
+    property <length> text-x: root.name-x + 22px;
+    property <length> badge-w: badge.visible ? badge.width + 6px : 0px;
+    Text {
+        x: root.text-x;
+        y: root.line-y;
+        width: root.width - 26px - root.text-x - root.badge-w;
+        height: 19px;
+        text: root.data.label;
+        font-size: 14px;
+        font-weight: root.bright ? 600 : 400;
+        color: root.ink;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.view-mode == "extended": Text {
+        x: root.name-x;
+        y: root.line-y + 21px;
+        width: root.width - 26px - root.name-x;
+        height: 16px;
+        text: root.data.last-message;
+        font-size: 12px;
+        color: Theme.gray;
+        overflow: elide;
+    }
+    badge := Badge {
+        visible: root.data.unread > 0;
+        x: root.width - 26px - self.width;
+        y: root.line-y + 1px;
+        text: root.data.mentions > 0 ? "@ " + root.data.unread : root.data.unread;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(root.data.id); }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <[RoomRow]> rows;
+    in property <[ToolButton]> tools;
+    in property <string> view-mode: "condensed";
+    in property <bool> hide-avatar;
+    in property <AvatarData> me;
+    in property <string> my-status: "online";
+    in property <image> footer-logo;
+    in property <bool> searching;
+    in-out property <string> search-text;
+    in property <string> search-placeholder;
+    // Tool id and the x of its button, for anchoring the popover.
+    callback tool(string, length);
+    callback avatar-clicked();
+    callback open(string);
+    callback search-edited(string);
+    callback search-closed();
+    width: Theme.sidebar-width;
+    background: Theme.dark;
+    clip: true;
+
+    // header: padding 24px, 23px thumb, 10px status bullet with a 2px border.
+    Rectangle {
+        x: 24px;
+        y: 24px;
+        width: 23px;
+        height: 23px;
+        Avatar {
+            size: 23px;
+            data: root.me;
+        }
+        Rectangle {
+            x: 15px;
+            y: 14px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            border-width: 2px;
+            border-color: Theme.dark;
+            background: Theme.status-color(root.my-status);
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.avatar-clicked(); }
+        }
+    }
+
+    // `.sidebar__toolbar` spans 67..256 with the buttons spread evenly.
+    property <length> bar-x: 67px;
+    property <length> bar-w: 189px;
+    property <length> gap: root.tools.length > 1 ? (root.bar-w - 23px * root.tools.length) / (root.tools.length - 1) : 0px;
+    if !root.searching: Rectangle {
+        for tool[index] in root.tools: Rectangle {
+            x: root.bar-x + (23px + root.gap) * index;
+            y: 25px;
+            width: 23px;
+            height: 21px;
+            Icon {
+                y: 1px;
+                width: 23px;
+                height: 18px;
+                name: tool.icon;
+                tint: touch.has-hover ? #ffffff : Theme.gray;
+            }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.tool(tool.id, parent.x); }
+            }
+        }
+    }
+
+    // toolbar.css: the search field replaces the toolbar while searching.
+    if root.searching: Rectangle {
+        x: 67px;
+        y: 17px;
+        width: 189px;
+        height: 36px;
+        border-radius: 2px;
+        background: #ffffff;
+        Icon {
+            x: 10px;
+            y: 10px;
+            width: 20px;
+            height: 16px;
+            name: "magnifier";
+            tint: Theme.dark;
+        }
+        search := TextInput {
+            x: 36px;
+            width: parent.width - 64px;
+            height: 100%;
+            vertical-alignment: center;
+            text <=> root.search-text;
+            font-size: 14px;
+            color: Theme.dark;
+            single-line: true;
+            edited => { root.search-edited(self.text); }
+            init => { self.focus(); }
+        }
+        if search.text == "" && search.preedit-text == "": Text {
+            x: 36px;
+            width: parent.width - 64px;
+            height: 100%;
+            vertical-alignment: center;
+            text: root.search-placeholder;
+            font-size: 14px;
+            color: Theme.gray;
+            overflow: elide;
+        }
+        TouchArea {
+            x: parent.width - 28px;
+            width: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.search-closed(); }
+            Icon {
+                width: 16px;
+                height: 16px;
+                name: "cross";
+                tint: Theme.dark;
+            }
+        }
+    }
+
+    Flickable {
+        y: 71px;
+        width: 100%;
+        height: root.height - 71px - 48px;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            alignment: start;
+            for row in root.rows: Rectangle {
+                height: row.section ? (row.first ? 28px : 50px) : item.height;
+                if row.section: Text {
+                    x: 24px;
+                    y: row.first ? 0px : 22px;
+                    height: 12px;
+                    text: row.label;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+                item := SidebarItem {
+                    visible: !row.section;
+                    data: row;
+                    view-mode: root.view-mode;
+                    hide-avatar: root.hide-avatar;
+                    open(id) => { root.open(id); }
+                }
+            }
+        }
+    }
+
+    // sidebar__footer: 48px, padding 12px 24px; the server's sidenav logo.
+    Image {
+        x: 24px;
+        y: root.height - 36px;
+        width: 132px;
+        height: 24px;
+        source: root.footer-logo;
+        image-fit: contain;
+        horizontal-alignment: left;
+    }
+}
