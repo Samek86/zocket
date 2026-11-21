@@ -33,9 +33,13 @@ export component Avatar inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    // x/y take the picture out of the avatar's implicit layout. An image with
+    // only a source size is stacked as its own row above the message header.
     if root.data.has-image: Image {
-        width: 100%;
-        height: 100%;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
         source: root.data.image;
         image-fit: cover;
     }
