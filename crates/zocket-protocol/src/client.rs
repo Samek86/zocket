@@ -347,6 +347,12 @@ impl Rc0743Session {
         self.call("joinRoom", json!([room_id]))
     }
 
+    /// A DDP method whose result the caller does not wait for. OTR uses this
+    /// for `stream-notify-user`, the same call `Notifications.notifyUser` makes.
+    pub fn emit(&self, method: &str, params: Value) {
+        self.fire(method, params);
+    }
+
     fn fire(&self, method: &str, params: Value) {
         let id = self
             .next_call
@@ -724,6 +730,7 @@ async fn ddp_loop(
         ("room-user", format!("{user}/rooms-changed")),
         ("notify-user", format!("{user}/notification")),
         ("audio-user", format!("{user}/audioNotification")),
+        ("otr-user", format!("{user}/otr")),
     ] {
         send(
             &mut socket,
