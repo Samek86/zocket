@@ -1,11 +1,31 @@
 //! Rocket.Chat 0.74.3 client. The web UI talks DDP. This crate uses the REST
-//! wrappers for login, the room list, history, and send, and a DDP websocket
+//! wrappers for login, the room list, and send, DDP `loadHistory` for the
+//! open room, DDP `listEmojiCustom` for custom emoji, and a DDP websocket
 //! for `stream-room-messages` and `stream-notify-user`.
 
+mod admin;
+mod audio;
 mod client;
 mod ddp;
 mod directory;
+mod emoji;
 mod group;
+mod history;
+mod host;
+mod notify;
+mod otr;
+mod totp;
+
+pub use admin::{
+    admin_rooms, admin_users, duration_parts, format_bytes, group_settings, info_model,
+    number_format, room_subscription_types, setting_groups, AdminRoom, AdminUser, InfoLine,
+    InfoModel, SettingGroup, SettingLine, GROUP_LABELS,
+};
+
+pub use audio::{
+    attachment_url, file_name, format_elapsed, recording_allowed, wav_duration_ms, wav_s16le,
+    MIME as AUDIO_MIME,
+};
 
 pub use client::Rc0743Session;
 pub use ddp::{message_from_value, parse_frame, parse_publication, ts_string, LiveEvent, PubEvent};
@@ -13,7 +33,29 @@ pub use directory::{
     browse_channels_params, channel_name, create_room_params, directory_path, parse_browse_page,
     BrowsePage, BrowseQuery, ChannelName,
 };
+pub use emoji::{
+    emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
+};
 pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
+pub use history::{prepend_unique, HistoryPage, HISTORY_LIMIT};
+pub use host::{
+    add_host, host_title, info_request, retry_url, server_initials, validate_server, AddedHost,
+    HostFailure, InfoRequest,
+};
+pub use notify::{
+    apply_subscription, audio_notice, close_action, desktop_notice, desktop_plan,
+    effective_duration, message_sound, notification_call, play_audio, should_play_new_room,
+    strip_tags, subscription_change, tray_menu, tray_summary, tray_tooltip, AudioNotice,
+    CloseAction, DesktopNotice, DesktopPlan, NotificationCall, SubscriptionChange, TrayMark,
+    TraySummary,
+};
+pub use otr::{
+    both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
+};
+pub use totp::{
+    backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,
+    login_payload, totp_rejected, totp_setup, TotpSetup,
+};
 
 use std::fmt;
 

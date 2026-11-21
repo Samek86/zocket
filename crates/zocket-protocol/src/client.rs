@@ -116,11 +116,22 @@ fn text(value: &Value, key: &str) -> String {
 
 impl Rc0743Session {
     pub fn login(server: &str, username: &str, password: &str) -> Result<Self, Error> {
+        Self::login_with(server, username, password, None)
+    }
+
+    /// Password login. `code` is the TOTP or backup code `TOTPPassword.js` sends
+    /// after the server answers `totp-required`.
+    pub fn login_with(
+        server: &str,
+        username: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<Self, Error> {
         let server = normalize(server)?;
         let http = http_client()?;
         let response = http
             .post(format!("{server}/api/v1/login"))
-            .json(&json!({ "username": username, "password": password }))
+            .json(&crate::login_payload(username, password, code))
             .send()
             .map_err(|err| Error::Message(err.to_string()))?;
         let body = read_json(response)?;
@@ -336,6 +347,12 @@ impl Rc0743Session {
         self.call("joinRoom", json!([room_id]))
     }
 
+    /// A DDP method whose result the caller does not wait for. OTR uses this
+    /// for `stream-notify-user`, the same call `Notifications.notifyUser` makes.
+    pub fn emit(&self, method: &str, params: Value) {
+        self.fire(method, params);
+    }
+
     fn fire(&self, method: &str, params: Value) {
         let id = self
             .next_call
@@ -346,6 +363,23 @@ impl Rc0743Session {
             params,
             reply: None,
         });
+    }
+
+    /// `loadHistory(rid, end, limit, ls)`. `end` is the oldest loaded `ts`
+    /// (`None` is the latest page). `ls` is the subscription last-seen date.
+    /// Same arguments as `RoomHistoryManager.getMore`.
+    pub fn load_history(
+        &self,
+        room_id: &str,
+        end: Option<&Value>,
+        limit: i64,
+        ls: Option<&Value>,
+    ) -> Result<crate::HistoryPage, Error> {
+        let result = self.call(
+            "loadHistory",
+            crate::history::history_params(room_id, end, limit, ls),
+        )?;
+        Ok(crate::history::parse_history(&result, limit))
     }
 }
 
@@ -553,21 +587,9 @@ impl Session for Rc0743Session {
     }
 
     fn history(&self, room: &Room) -> Result<Vec<ChatMessage>, Error> {
-        let path = format!(
-            "/api/v1/{}.history?roomId={}&count=50",
-            Self::prefix(&room.kind),
-            room.id
-        );
-        let body = self.get_json(&path)?;
-        let mut messages: Vec<ChatMessage> = body
-            .get("messages")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .map(message_from_value)
-            .collect();
-        messages.reverse();
-        Ok(messages)
+        Ok(self
+            .load_history(&room.id, None, crate::HISTORY_LIMIT, room.sub.get("ls"))?
+            .messages)
     }
 
     fn send(&self, room_id: &str, text: &str) -> Result<ChatMessage, Error> {
@@ -712,6 +734,8 @@ async fn ddp_loop(
         ("sub-user", format!("{user}/subscriptions-changed")),
         ("room-user", format!("{user}/rooms-changed")),
         ("notify-user", format!("{user}/notification")),
+        ("audio-user", format!("{user}/audioNotification")),
+        ("otr-user", format!("{user}/otr")),
     ] {
         send(
             &mut socket,

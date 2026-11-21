@@ -7,8 +7,10 @@
 //! fontello glyphs shipped in the 0.74.3 theme.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+
+use zocket_protocol::CustomEmoji;
 
 use image::RgbaImage;
 use serde_json::{json, Value};
@@ -214,6 +216,35 @@ pub struct Cell {
     pub name: String,
     pub col: u8,
     pub row: u8,
+    /// True when the cell is a server custom emoji, not an atlas glyph.
+    pub custom: bool,
+}
+
+/// A `:shortcode:` that the message list should draw as an image.
+#[derive(Debug)]
+pub enum Shortcode {
+    Standard {
+        col: u8,
+        row: u8,
+    },
+    /// `name` is the canonical custom emoji (an alias resolves to it).
+    Custom {
+        name: String,
+    },
+}
+
+/// Standard glyph, or a custom emoji from `listEmojiCustom`. Custom wins when
+/// a server emoji reuses a standard shortcode, which is how the 0.74.3
+/// `emojiCustom` package treats its own list.
+pub fn shortcode(name: &str) -> Option<Shortcode> {
+    let name = normalize(name);
+    if name.is_empty() || name.chars().any(char::is_whitespace) {
+        return None;
+    }
+    if let Some(canonical) = custom_canonical(name) {
+        return Some(Shortcode::Custom { name: canonical });
+    }
+    glyph(name).map(|(col, row)| Shortcode::Standard { col, row })
 }
 
 /// Picker tabs in 0.74.3 order: recent, custom, then emojione.
@@ -282,11 +313,14 @@ pub fn category_id(index: usize) -> String {
 }
 
 pub fn cells_for_category(id: &str, tone: u8, recent: &[String]) -> Vec<Cell> {
+    if id == "rocket" {
+        return custom_cells();
+    }
     let cat = catalog();
     if id == "recent" {
         return recent
             .iter()
-            .filter_map(|name| resolve(name, tone).map(|(name, col, row)| Cell { name, col, row }))
+            .filter_map(|name| cell_for(name, tone))
             .collect();
     }
     let Some((_, idxs)) = cat.categories.iter().find(|(name, _)| name == id) else {
@@ -295,9 +329,34 @@ pub fn cells_for_category(id: &str, tone: u8, recent: &[String]) -> Vec<Cell> {
     idxs.iter()
         .filter_map(|idx| {
             let base = &cat.names[*idx].text;
-            resolve(base, tone).map(|(name, col, row)| Cell { name, col, row })
+            if custom_canonical(base).is_some() {
+                return None;
+            }
+            resolve(base, tone).map(|(name, col, row)| Cell {
+                name,
+                col,
+                row,
+                custom: false,
+            })
         })
         .collect()
+}
+
+fn cell_for(name: &str, tone: u8) -> Option<Cell> {
+    if let Some(Shortcode::Custom { name }) = shortcode(name) {
+        return Some(Cell {
+            name,
+            col: 0,
+            row: 0,
+            custom: true,
+        });
+    }
+    resolve(name, tone).map(|(name, col, row)| Cell {
+        name,
+        col,
+        row,
+        custom: false,
+    })
 }
 
 /// Shortcodes that contain `term`, in category order. Tone variants are not
@@ -309,16 +368,33 @@ pub fn cells_for_search(term: &str, tone: u8) -> Vec<Cell> {
     }
     let cat = catalog();
     let mut out = Vec::new();
-    for (_, idxs) in &cat.categories {
+    let mut saw_rocket = false;
+    for (id, idxs) in &cat.categories {
+        if id == "rocket" {
+            saw_rocket = true;
+            out.extend(custom_search(&term));
+            continue;
+        }
         for idx in idxs {
             let base = &cat.names[*idx].text;
+            if custom_canonical(base).is_some() {
+                continue;
+            }
             if !base.to_ascii_lowercase().contains(&term) {
                 continue;
             }
             if let Some((name, col, row)) = resolve(base, tone) {
-                out.push(Cell { name, col, row });
+                out.push(Cell {
+                    name,
+                    col,
+                    row,
+                    custom: false,
+                });
             }
         }
+    }
+    if !saw_rocket {
+        out.extend(custom_search(&term));
     }
     out
 }
@@ -396,9 +472,243 @@ fn prefs_path() -> PathBuf {
     home.join(".config").join("zocket").join("emoji.json")
 }
 
+struct CustomIndex {
+    entries: Vec<CustomEmoji>,
+    by_name: HashMap<String, usize>,
+}
+
+impl CustomIndex {
+    fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+            by_name: HashMap::new(),
+        }
+    }
+}
+
+thread_local! {
+    static CUSTOM: RefCell<CustomIndex> = RefCell::new(CustomIndex::empty());
+    static CUSTOM_IMAGES: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    static CUSTOM_TILES: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+}
+
+/// What the picker already has, so a later `listEmojiCustom` can skip files
+/// that are already decoded.
+pub struct CustomSlot {
+    pub name: String,
+    pub extension: String,
+    pub loaded: bool,
+}
+
+/// Replace the custom emoji list. Returns whether the rows changed.
+/// Images for names that disappeared are dropped.
+pub fn set_custom(list: Vec<CustomEmoji>) -> bool {
+    let changed = CUSTOM.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.entries == list {
+            return false;
+        }
+        *slot = index_custom(list);
+        true
+    });
+    if changed {
+        let names = CUSTOM.with(|slot| {
+            slot.borrow()
+                .entries
+                .iter()
+                .map(|emoji| emoji.name.clone())
+                .collect::<HashSet<_>>()
+        });
+        CUSTOM_IMAGES.with(|images| images.borrow_mut().retain(|name, _| names.contains(name)));
+        CUSTOM_TILES.with(|tiles| tiles.borrow_mut().retain(|name, _| names.contains(name)));
+    }
+    changed
+}
+
+pub fn custom_slots() -> Vec<CustomSlot> {
+    CUSTOM.with(|slot| {
+        let slot = slot.borrow();
+        CUSTOM_IMAGES.with(|images| {
+            let images = images.borrow();
+            slot.entries
+                .iter()
+                .map(|emoji| CustomSlot {
+                    name: emoji.name.clone(),
+                    extension: emoji.extension.clone(),
+                    loaded: images.contains_key(&emoji.name),
+                })
+                .collect()
+        })
+    })
+}
+
+pub fn custom_canonical(name: &str) -> Option<String> {
+    let name = normalize(name);
+    if name.is_empty() {
+        return None;
+    }
+    CUSTOM.with(|slot| {
+        let slot = slot.borrow();
+        let index = *slot.by_name.get(name)?;
+        Some(slot.entries[index].name.clone())
+    })
+}
+
+fn index_custom(list: Vec<CustomEmoji>) -> CustomIndex {
+    let mut by_name = HashMap::new();
+    for (index, emoji) in list.iter().enumerate() {
+        by_name.insert(emoji.name.clone(), index);
+    }
+    for (index, emoji) in list.iter().enumerate() {
+        for alias in &emoji.aliases {
+            by_name.entry(alias.clone()).or_insert(index);
+        }
+    }
+    CustomIndex {
+        entries: list,
+        by_name,
+    }
+}
+
+fn custom_cells() -> Vec<Cell> {
+    CUSTOM.with(|slot| {
+        slot.borrow()
+            .entries
+            .iter()
+            .map(|emoji| Cell {
+                name: emoji.name.clone(),
+                col: 0,
+                row: 0,
+                custom: true,
+            })
+            .collect()
+    })
+}
+
+fn custom_search(term: &str) -> Vec<Cell> {
+    CUSTOM.with(|slot| {
+        slot.borrow()
+            .entries
+            .iter()
+            .filter(|emoji| {
+                emoji.name.to_lowercase().contains(term)
+                    || emoji
+                        .aliases
+                        .iter()
+                        .any(|alias| alias.to_lowercase().contains(term))
+            })
+            .map(|emoji| Cell {
+                name: emoji.name.clone(),
+                col: 0,
+                row: 0,
+                custom: true,
+            })
+            .collect()
+    })
+}
+
+/// The decoded custom emoji, or a quiet tile until `GET /emoji-custom/…` returns.
+pub fn custom_image(name: &str) -> Image {
+    if let Some(image) = CUSTOM_IMAGES.with(|images| images.borrow().get(name).cloned()) {
+        return image;
+    }
+    CUSTOM_TILES.with(|tiles| {
+        if let Some(image) = tiles.borrow().get(name) {
+            return image.clone();
+        }
+        let image = paint_tile(name);
+        tiles.borrow_mut().insert(name.to_string(), image.clone());
+        image
+    })
+}
+
+pub fn set_custom_image(name: &str, image: Image) {
+    CUSTOM_IMAGES.with(|images| {
+        images.borrow_mut().insert(name.to_string(), image);
+    });
+}
+
+fn paint_tile(name: &str) -> Image {
+    let palette: [[u8; 3]; 6] = [
+        [0xE8, 0xF1, 0xFE],
+        [0xFE, 0xF3, 0xE2],
+        [0xE7, 0xF6, 0xEE],
+        [0xF8, 0xE8, 0xF6],
+        [0xEE, 0xF2, 0xF5],
+        [0xFD, 0xEE, 0xEE],
+    ];
+    let mut hash: u32 = 2166136261;
+    for byte in name.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(16777619);
+    }
+    let rgb = palette[(hash as usize) % palette.len()];
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(TILE, TILE);
+    for pixel in buffer.make_mut_slice() {
+        *pixel = Rgba8Pixel {
+            r: rgb[0],
+            g: rgb[1],
+            b: rgb[2],
+            a: 255,
+        };
+    }
+    Image::from_rgba8(buffer)
+}
+
+/// First frame of a custom emoji file, scaled so the long side is at most 64px
+/// (the message "emoji only" size is 44). SVG placeholders from the file route
+/// stay on the tile.
+pub fn decode_custom(
+    content_type: &str,
+    bytes: &[u8],
+) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    if content_type.contains("svg") || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
+        return None;
+    }
+    let image = image::load_from_memory(bytes).ok()?;
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let image = if width > 64 || height > 64 {
+        let scale = 64.0 / width.max(height) as f32;
+        let next_w = ((width as f32) * scale).round().max(1.0) as u32;
+        let next_h = ((height as f32) * scale).round().max(1.0) as u32;
+        image.resize(next_w, next_h, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
+    let rgba = image.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(slint::SharedPixelBuffer::clone_from_slice(
+        rgba.as_raw(),
+        width,
+        height,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cells_for_category, cells_for_search, glyph, match_unicode, resolve};
+    use super::{
+        cells_for_category, cells_for_search, decode_custom, glyph, match_unicode, resolve,
+        set_custom, shortcode, tabs, Shortcode,
+    };
+    use zocket_protocol::CustomEmoji;
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let _ = set_custom(Vec::new());
+        }
+    }
+
+    fn sample() -> Vec<CustomEmoji> {
+        vec![CustomEmoji {
+            name: "party_parrot".into(),
+            aliases: vec!["parrot".into()],
+            extension: "gif".into(),
+        }]
+    }
 
     #[test]
     fn people_start_with_grinning() {
@@ -430,5 +740,62 @@ mod tests {
         let (end, col, row) = match_unicode("🎉 done").unwrap();
         assert_eq!(&"🎉 done"[..end], "🎉");
         assert_eq!((col, row), glyph("tada").unwrap());
+    }
+
+    #[test]
+    fn rocket_tab_lists_custom_emoji_and_aliases_search() {
+        let _reset = Reset;
+        assert!(tabs().iter().any(|tab| tab.i18n == "Custom"));
+        set_custom(sample());
+        let cells = cells_for_category("rocket", 0, &[]);
+        assert_eq!(cells.len(), 1);
+        assert!(cells[0].custom);
+        assert_eq!(cells[0].name, "party_parrot");
+        let found = cells_for_search("parrot", 0);
+        assert!(found
+            .iter()
+            .any(|cell| cell.custom && cell.name == "party_parrot"));
+        let recent = cells_for_category("recent", 0, &["parrot".into(), "grinning".into()]);
+        assert!(recent[0].custom);
+        assert_eq!(recent[0].name, "party_parrot");
+        assert_eq!(recent[1].name, "grinning");
+        assert!(!recent[1].custom);
+    }
+
+    #[test]
+    fn custom_shortcode_wins_and_standard_still_resolves() {
+        let _reset = Reset;
+        set_custom(sample());
+        match shortcode("parrot") {
+            Some(Shortcode::Custom { name }) => assert_eq!(name, "party_parrot"),
+            other => panic!("expected custom, got {other:?}"),
+        }
+        assert!(matches!(
+            shortcode("tada"),
+            Some(Shortcode::Standard { .. })
+        ));
+        assert!(shortcode("not-an-emoji").is_none());
+    }
+
+    #[test]
+    fn decode_scales_large_png_and_skips_svg() {
+        let bytes = png(80, 40);
+        let decoded = decode_custom("image/png", &bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (64, 32));
+        assert!(decode_custom("image/svg+xml", b"<svg></svg>").is_none());
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let pixels = vec![255u8; (width * height * 4) as usize];
+        let mut bytes = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut bytes),
+            &pixels,
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        bytes
     }
 }

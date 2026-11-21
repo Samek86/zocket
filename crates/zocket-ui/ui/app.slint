@@ -5,20 +5,33 @@
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
+import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip } from "pages.slint";
+import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip, MessageRowProbe }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe }
 
 export struct FlexRow {
     title: string,
     detail: string,
     avatar: AvatarData,
     has-avatar: bool,
+}
+
+// One control on the 0.74.3 room notification form.
+export struct NotifyRow {
+    id: string,
+    // "section" | "switch" | "choice"
+    kind: string,
+    label: string,
+    detail: string,
+    value: string,
+    on: bool,
 }
 
 // One row of the 0.74.3 members list (membersList.html / memberlist.css).
@@ -69,11 +82,13 @@ component ServerStrip inherits Rectangle {
     in property <[ServerEntry]> servers;
     callback add-server();
     callback select(int);
+    callback server-menu(int);
     width: Theme.strip-width;
     background: #2a2f37;
     for server[index] in root.servers: Rectangle {
         y: 14px + 58px * index;
         height: 50px;
+        // Active server: 30px white bar. An unread inactive server keeps a 6px bar.
         if server.active: Rectangle {
             y: 10px;
             width: 5px;
@@ -82,24 +97,36 @@ component ServerStrip inherits Rectangle {
             border-bottom-right-radius: 3px;
             background: #ffffff;
         }
-        if server.has-favicon: Image {
-            x: 13px;
-            y: 4px;
-            width: 42px;
-            height: 42px;
-            source: server.favicon;
-            image-fit: contain;
+        if !server.active && server.unread > 0: Rectangle {
+            y: 22px;
+            width: 5px;
+            height: 6px;
+            border-top-right-radius: 3px;
+            border-bottom-right-radius: 3px;
+            background: #ffffff;
+            opacity: 0.6;
         }
-        if !server.has-favicon: Text {
+        Rectangle {
             x: 13px;
             y: 4px;
             width: 42px;
             height: 42px;
-            text: server.initials;
-            color: #ffffff;
-            font-size: 24px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+            opacity: server.active ? 1 : (server-touch.has-hover ? 0.8 : 0.6);
+            if server.has-favicon: Image {
+                width: 42px;
+                height: 42px;
+                source: server.favicon;
+                image-fit: contain;
+            }
+            if !server.has-favicon: Text {
+                width: 42px;
+                height: 42px;
+                text: server.initials;
+                color: #ffffff;
+                font-size: 24px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
         }
         if server.unread > 0: Rectangle {
             x: 45px;
@@ -119,9 +146,14 @@ component ServerStrip inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        TouchArea {
+        server-touch := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.select(index); }
+            pointer-event(event) => {
+                if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                    root.server-menu(index);
+                }
+            }
         }
     }
     // `.sidebar__add-server`: 40px label, 10% black, 60% opacity, "+" at 2.5rem.
@@ -319,6 +351,276 @@ component LoginScreen inherits Rectangle {
             font-size: 13.33px;
             color: #ffffff99;
             horizontal-alignment: center;
+        }
+    }
+}
+
+// Rocket.Chat.Electron 2.17.11 `.add-server-view`: dark page, bundled logo,
+// 520px card, underline field, Connect. The URL stays in the TextInput so a
+// Japanese IME preedit is not rewritten.
+component AddServerScreen inherits Rectangle {
+    in property <image> logo;
+    in-out property <string> url;
+    // "idle" | "validating" | "invalid"
+    in property <string> phase: "idle";
+    // "" | "invalid" | "timeout" | "auth" | "offline"
+    in property <string> failure: "";
+    callback connect(string);
+    callback blur(string);
+    callback switch-language();
+    background: #2f343d;
+    property <string> error-text: root.failure == "timeout" ? T.tr("shell.timeout") : root.failure == "auth" ? T.tr("shell.auth") : root.failure == "offline" ? T.tr("shell.offline") : root.failure == "invalid" ? T.tr("shell.invalid-host") : "";
+    property <string> button-text: root.phase == "validating" ? T.tr("shell.validating") : root.phase == "invalid" ? T.tr("shell.invalid") : T.tr("shell.connect");
+    property <length> card-h: 22px + 40px + 14px + 44px + (root.error-text == "" ? 0px : 40px) + 14px + 40px + 30px;
+    property <length> top: max(24px, (root.height - 100px - root.card-h - 36px) / 2);
+
+    Image {
+        x: (root.width - 440px) / 2;
+        y: root.top;
+        width: 440px;
+        height: 80px;
+        source: root.logo;
+        image-fit: contain;
+    }
+    Rectangle {
+        x: (root.width - 520px) / 2;
+        y: root.top + 100px;
+        width: 520px;
+        height: root.card-h;
+        background: #fafafa;
+        border-radius: 2px;
+        drop-shadow-blur: 16px;
+        drop-shadow-color: #0000001a;
+        Text {
+            x: 30px;
+            y: 22px;
+            width: parent.width - 60px;
+            height: 32px;
+            text: T.tr("shell.prompt");
+            font-size: 20px;
+            color: #444444;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 30px;
+            y: 68px;
+            width: parent.width - 60px;
+            height: 44px;
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: root.phase == "invalid" ? #b40202 : #dfdfdf;
+            }
+            field := TextInput {
+                x: 8px;
+                y: 4px;
+                width: parent.width - 16px;
+                height: parent.height - 8px;
+                text <=> root.url;
+                font-size: 22px;
+                color: root.phase == "invalid" ? #b40202 : #2f343d;
+                vertical-alignment: center;
+                single-line: true;
+                accepted => { root.connect(self.text); }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.blur(self.text);
+                    }
+                }
+            }
+            if field.text == "" && field.preedit-text == "": Text {
+                x: 8px;
+                width: parent.width - 16px;
+                height: 100%;
+                text: "https://open.rocket.chat";
+                font-size: 22px;
+                color: root.phase == "invalid" ? #b40202 : #9ea2a8;
+                vertical-alignment: center;
+            }
+        }
+        if root.error-text != "": Text {
+            x: 30px;
+            y: 118px;
+            width: parent.width - 60px;
+            height: 36px;
+            text: root.error-text;
+            font-size: 13px;
+            color: #b40202;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            x: 30px;
+            y: root.card-h - 70px;
+            width: parent.width - 60px;
+            height: 40px;
+            border-radius: 2px;
+            background: root.phase == "idle" ? (connect-touch.has-hover ? Theme.primary-light : Theme.primary) : #cbced1;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: root.button-text;
+                color: #ffffff;
+                font-size: 16px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            connect-touch := TouchArea {
+                enabled: root.phase == "idle";
+                mouse-cursor: root.phase == "idle" ? pointer : default;
+                clicked => { root.connect(field.text); }
+            }
+        }
+    }
+    TouchArea {
+        x: (root.width - 120px) / 2;
+        y: root.top + 100px + root.card-h + 16px;
+        width: 120px;
+        height: 20px;
+        mouse-cursor: pointer;
+        clicked => { root.switch-language(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: T.lang == "ja" ? "English Version" : "日本語版";
+            font-size: 13px;
+            color: #ffffff99;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    init => {
+        field.focus();
+    }
+}
+
+// Rocket.Chat.Electron 2.17.11 `.about-dialog`: 400px card, logo, version,
+// check-for-updates, the startup checkbox, copyright. AboutSlint is required
+// by the Slint royalty-free license and sits above the copyright line.
+component AboutDialog inherits Rectangle {
+    in property <image> logo;
+    in property <string> version;
+    // "" | "checking" | "none"
+    in property <string> status: "";
+    in-out property <bool> auto-check: true;
+    callback check();
+    callback auto-changed(bool);
+    callback close();
+    background: #00000066;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        x: (root.width - 400px) / 2;
+        y: (root.height - card.preferred-height) / 2;
+        width: 400px;
+        height: card.preferred-height;
+        background: #f4f4f4;
+        TouchArea {}
+        card := VerticalLayout {
+            padding: 16px;
+            padding-top: 20px;
+            padding-bottom: 14px;
+            spacing: 10px;
+            alignment: center;
+            Image {
+                width: 280px;
+                height: 56px;
+                source: root.logo;
+                image-fit: contain;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: T.tr("shell.version");
+                    font-size: 12px;
+                    color: #444444;
+                    vertical-alignment: center;
+                }
+                version-field := TextInput {
+                    text: root.version;
+                    read-only: true;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #444444;
+                    width: self.preferred-width;
+                    height: 18px;
+                }
+            }
+            Rectangle {
+                height: 40px;
+                border-radius: 2px;
+                background: root.status == "" ? (check-touch.has-hover ? Theme.primary-light : Theme.primary) : #cbced1;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("shell.check-updates");
+                    color: #ffffff;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                check-touch := TouchArea {
+                    enabled: root.status == "";
+                    mouse-cursor: root.status == "" ? pointer : default;
+                    clicked => { root.check(); }
+                }
+            }
+            if root.status == "checking": Text {
+                text: T.tr("shell.validating");
+                font-size: 13px;
+                color: #444444;
+                horizontal-alignment: center;
+            }
+            if root.status == "none": Text {
+                text: T.tr("shell.no-updates");
+                font-size: 13px;
+                color: #444444;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                height: 20px;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: 2px;
+                    border-width: 1px;
+                    border-color: #7f7f7f;
+                    background: #ffffff;
+                    if root.auto-check: Rectangle {
+                        x: 3px;
+                        y: 3px;
+                        width: 10px;
+                        height: 10px;
+                        background: Theme.primary;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.auto-check = !root.auto-check;
+                            root.auto-changed(root.auto-check);
+                        }
+                    }
+                }
+                Text {
+                    text: T.tr("shell.check-on-start");
+                    font-size: 13px;
+                    color: #444444;
+                    vertical-alignment: center;
+                }
+            }
+            AboutSlint {}
+            Text {
+                text: T.tr("shell.copyright");
+                font-size: 11px;
+                color: #7f7f7f;
+                horizontal-alignment: center;
+            }
         }
     }
 }
@@ -841,7 +1143,48 @@ component MessageFlex inherits Rectangle {
     }
 }
 
-// The panels this PR does not rebuild (shortcuts, notifications, OTR, add users).
+// otrFlexTab.html: the title, then Start / the wait line / Refresh and End.
+component OtrPanel inherits Rectangle {
+    in property <string> phase;
+    callback action(string);
+    VerticalLayout {
+        width: 100%;
+        spacing: 16px;
+        alignment: start;
+        Text {
+            text: T.tr("Off_the_record_conversation");
+            font-size: 18px;
+            font-weight: 600;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if root.phase == "offline" || root.phase == "unavailable" || root.phase == "wait": Text {
+            text: root.phase == "wait" ? T.tr("Please_wait_while_OTR_is_being_established") : (root.phase == "unavailable" ? T.tr("Off_the_record_conversation_is_not_available_for_your_browser_or_device") : T.tr("OTR_is_only_available_when_both_users_are_online"));
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if root.phase == "start": RcButton {
+            text: T.tr("Start_OTR");
+            clicked => { root.action("otr-start"); }
+        }
+        if root.phase == "live": VerticalLayout {
+            spacing: 12px;
+            alignment: start;
+            RcButton {
+                text: T.tr("Refresh_keys");
+                clicked => { root.action("otr-refresh"); }
+            }
+            RcButton {
+                text: T.tr("End_OTR");
+                kind: "outline";
+                clicked => { root.action("otr-end"); }
+            }
+        }
+    }
+}
+
 component NotePanel inherits Rectangle {
     in property <string> note;
     in property <[FlexRow]> rows;
@@ -873,11 +1216,127 @@ component NotePanel inherits Rectangle {
     }
 }
 
+component NotifySwitch inherits Rectangle {
+    in property <bool> on;
+    callback toggled();
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.on ? Theme.primary : Theme.gray-medium;
+    Rectangle {
+        x: root.on ? 18px : 2px;
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #ffffff;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+// pushNotificationsFlexTab: the three switches, then desktop / mobile / email
+// choices, with Save disabled until something changes.
+component NotificationsPanel inherits Rectangle {
+    in property <[NotifyRow]> rows;
+    in property <bool> dirty;
+    callback toggle(string);
+    callback pick(string);
+    callback save();
+    callback cancel();
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0;
+        list := Flickable {
+            vertical-stretch: 1;
+            content-height: column.preferred-height;
+            column := VerticalLayout {
+                spacing: 0;
+                alignment: start;
+                for row in root.rows: Rectangle {
+                    height: row.kind == "section" ? 36px : (row.detail == "" ? 40px : 56px);
+                    if row.kind != "section": Rectangle {
+                        y: parent.height - 1px;
+                        width: 100%;
+                        height: 1px;
+                        background: Theme.gray-lightest;
+                    }
+                    if row.kind == "section": Text {
+                        y: 14px;
+                        text: row.label;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.dark;
+                    }
+                    if row.kind != "section": VerticalLayout {
+                        x: 0;
+                        y: (parent.height - self.preferred-height) / 2;
+                        width: parent.width - 96px;
+                        spacing: 2px;
+                        Text {
+                            text: row.label;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            overflow: elide;
+                        }
+                        if row.detail != "": Text {
+                            text: row.detail;
+                            font-size: 12px;
+                            color: Theme.gray;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if row.kind == "switch": NotifySwitch {
+                        x: parent.width - self.width;
+                        y: (parent.height - self.height) / 2;
+                        on: row.on;
+                        toggled => { root.toggle(row.id); }
+                    }
+                    if row.kind == "choice": Text {
+                        x: parent.width - self.preferred-width;
+                        y: (parent.height - self.height) / 2;
+                        text: row.value;
+                        font-size: 14px;
+                        color: Theme.primary;
+                        horizontal-alignment: right;
+                    }
+                    if row.kind == "choice": TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick(row.id); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                padding-top: 12px;
+                RcButton {
+                    text: T.tr("Cancel");
+                    kind: "outline";
+                    clicked => { root.cancel(); }
+                }
+                RcButton {
+                    text: T.tr("Save");
+                    enabled: root.dirty;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+    }
+}
+
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr"
     in property <string> kind;
+    in property <string> otr-phase;
     in property <string> note;
     in property <string> empty;
     in property <string> counter;
@@ -889,11 +1348,17 @@ component FlexPanel inherits Rectangle {
     in property <[FileRow]> files;
     in property <[Msg]> messages;
     in property <[FlexRow]> rows;
+    in property <[NotifyRow]> notify-rows;
+    in property <bool> notify-dirty;
     in-out property <string> query;
     callback close();
     callback search-edited(string);
     callback action(string);
     callback toggle-filter();
+    callback notify-toggle(string);
+    callback notify-pick(string);
+    callback notify-save();
+    callback notify-cancel();
     width: Theme.flex-width;
     background: #ffffff;
     // A soft edge, the same shadow the 0.74.3 bar draws on the message column.
@@ -912,7 +1377,7 @@ component FlexPanel inherits Rectangle {
         // contextual-bar.css content padding is `--default-padding` (24px).
         // Message lists keep the message template's own 24/70 padding, so they
         // sit flush; the other panels pad 24px.
-        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note": Rectangle {
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr": Rectangle {
             x: 24px;
             y: 8px;
             width: parent.width - 48px;
@@ -949,6 +1414,22 @@ component FlexPanel inherits Rectangle {
                 note: root.note;
                 rows: root.rows;
             }
+            if root.kind == "otr": OtrPanel {
+                phase: root.otr-phase;
+                action(id) => { root.action(id); }
+            }
+        }
+        if root.kind == "notifications": NotificationsPanel {
+            x: 24px;
+            y: 8px;
+            width: parent.width - 48px;
+            height: parent.height - 16px;
+            rows: root.notify-rows;
+            dirty: root.notify-dirty;
+            toggle(id) => { root.notify-toggle(id); }
+            pick(id) => { root.notify-pick(id); }
+            save => { root.notify-save(); }
+            cancel => { root.notify-cancel(); }
         }
         if root.kind == "messages": MessageFlex {
             x: 0px;
@@ -962,7 +1443,8 @@ component FlexPanel inherits Rectangle {
 }
 
 export component App inherits Window {
-    title: "zocket";
+    in-out property <string> badge-title: "zocket";
+    title: root.badge-title;
     icon: @image-url("../icons/zet-app-256.png");
     preferred-width: 1280px;
     preferred-height: 800px;
@@ -972,17 +1454,52 @@ export component App inherits Window {
     default-font-family: Theme.font;
     default-font-size: 14px;
 
-    // "login", "main", "account", "directory", "create"
+    // "login", "main", "account", "directory", "create", "add-server", "admin"
     in-out property <string> screen: "login";
     in-out property <string> account-page: "preferences";
 
     in property <[ServerEntry]> servers;
+    in property <string> slot0;
+    in property <bool> slot0-on;
+    in property <string> slot1;
+    in property <bool> slot1-on;
+    in property <string> slot2;
+    in property <bool> slot2-on;
+    in property <string> slot3;
+    in property <bool> slot3-on;
+    in property <string> slot4;
+    in property <bool> slot4-on;
+    in property <string> slot5;
+    in property <bool> slot5-on;
+    in property <string> slot6;
+    in property <bool> slot6-on;
+    in property <string> slot7;
+    in property <bool> slot7-on;
     in property <image> login-logo;
+    in property <image> shell-logo;
+    in-out property <string> add-url;
+    in property <string> add-phase: "idle";
+    in property <string> add-failure: "";
+    in-out property <bool> about-open: false;
+    in property <string> about-status: "";
+    in-out property <bool> about-auto: true;
+    in property <string> about-version: "0.1.0";
     in property <image> sidebar-logo;
     in-out property <bool> show-menu-bar: true;
     in-out property <bool> show-servers: true;
     in-out property <bool> show-tray: true;
     in-out property <bool> show-on-unread: false;
+    changed show-tray => { root.tray-visibility(root.show-tray); }
+    callback tray-visibility(bool);
+
+    in property <bool> toast-open: false;
+    in property <string> toast-title;
+    in property <string> toast-body;
+    callback toast-open-room();
+    callback toast-dismiss();
+
+    in property <[NotifyRow]> notify-rows;
+    in property <bool> notify-dirty;
     in property <string> server-menu-title: "Rocket.Chat";
     in property <string> app-notice;
 
@@ -1013,6 +1530,7 @@ export component App inherits Window {
     in property <bool> header-more;
     in property <[Msg]> messages;
     in property <bool> history-start: true;
+    in property <bool> history-unseen: false;
     in property <bool> read-only;
     in property <string> read-only-label;
     in property <string> typing;
@@ -1036,6 +1554,14 @@ export component App inherits Window {
     in property <[Msg]> flex-messages;
     in property <[FlexRow]> flex-rows;
     in-out property <string> flex-query;
+    // "offline" | "start" | "wait" | "live" | "unavailable"
+    in property <string> otr-phase: "offline";
+    in property <bool> otr-live;
+    in property <bool> audio-enabled: true;
+    in-out property <string> audio-phase;
+    in-out property <string> audio-time: "00:00";
+    in property <string> playing-id;
+    in property <float> play-progress;
 
     in-out property <bool> popover-open;
     in property <[PopItem]> popover-items;
@@ -1050,6 +1576,9 @@ export component App inherits Window {
     in property <string> modal-confirm;
     in property <string> modal-cancel;
     in property <bool> modal-danger;
+    in property <bool> modal-ask: false;
+    in-out property <string> modal-input;
+    in property <string> modal-codes;
     in property <bool> editing;
     in property <string> hover-id;
 
@@ -1061,7 +1590,12 @@ export component App inherits Window {
     in-out property <string> profile-password;
     in-out property <string> profile-avatar-url;
     in-out property <bool> profile-dirty;
-    in property <bool> two-factor;
+    // "off" | "disabled" | "registering" | "enabled"
+    in property <string> security-phase: "disabled";
+    in property <image> security-qr;
+    in property <string> security-secret;
+    in property <string> security-remaining;
+    in-out property <string> security-code;
     in property <[TokenRow]> tokens;
     in-out property <string> token-name;
 
@@ -1094,6 +1628,12 @@ export component App inherits Window {
     callback switch-language();
     callback add-server();
     callback select-server(int);
+    callback server-menu(int);
+    callback add-connect(string);
+    callback add-blur(string);
+    callback about-check();
+    callback about-auto-changed(bool);
+    callback quit();
     callback open-room(string);
     callback tool(string, length);
     callback avatar-clicked();
@@ -1104,6 +1644,7 @@ export component App inherits Window {
     callback popover-picked(string);
     callback submit-message(string);
     callback composer-key(bool, bool, bool) -> int;
+    callback splice-composer(string, int, string) -> CaretEdit;
     callback emoji(length, length);
     in-out property <bool> emoji-open;
     in property <length> emoji-x;
@@ -1113,12 +1654,16 @@ export component App inherits Window {
     in-out property <string> emoji-query;
     in property <int> emoji-tone;
     in-out property <bool> emoji-tones;
+    in property <string> emoji-empty;
     callback emoji-picked(string);
     callback emoji-search(string);
     callback emoji-category(int);
     callback emoji-toggle-tones();
     callback emoji-tone-picked(int);
     callback audio();
+    callback audio-cancel();
+    callback audio-confirm();
+    callback play-audio(string, int);
     callback composer-actions(length, length);
     callback format(string);
     callback copy-message(Msg);
@@ -1133,6 +1678,9 @@ export component App inherits Window {
     callback flex-action(string);
     callback flex-filter();
     callback jump-unread();
+    callback jump-recent();
+    callback history-load-more();
+    callback history-scrolled(length, length, length, length);
     callback mark-read();
     callback account-go(string);
     callback account-close();
@@ -1142,6 +1690,7 @@ export component App inherits Window {
     callback save-preferences();
     callback save-profile();
     callback profile-action(string);
+    callback security-action(string);
     callback token-action(string, string);
     callback menu-reload();
     callback menu-note(string);
@@ -1152,6 +1701,38 @@ export component App inherits Window {
     callback directory-open(string);
     callback directory-load-more();
     callback directory-query-edited(string);
+    in property <[AdminNavItem]> admin-nav;
+    in property <[AdminNavItem]> admin-groups;
+    in property <bool> admin-show-settings;
+    in property <string> admin-page: "info";
+    in property <string> admin-title;
+    in property <string> admin-description;
+    in property <bool> admin-loading;
+    in property <bool> admin-can-refresh;
+    in property <bool> admin-warning;
+    in property <string> admin-warning-text;
+    in property <string> admin-warning-link;
+    in property <[AdminLine]> admin-lines;
+    in property <[AdminUserRow]> admin-users;
+    in property <[AdminRoomRow]> admin-rooms;
+    in property <[AdminSettingRow]> admin-settings;
+    in property <string> admin-count;
+    in property <bool> admin-more;
+    in property <bool> admin-unauthorized;
+    in property <string> admin-unauthorized-text;
+    in-out property <string> admin-query;
+    in-out property <string> admin-settings-query;
+    in property <bool> admin-room-channels;
+    in property <bool> admin-room-direct;
+    in property <bool> admin-room-groups;
+    callback admin-go(string, string);
+    callback admin-close();
+    callback admin-refresh();
+    callback admin-query-edited(string);
+    callback admin-settings-edited(string);
+    callback admin-load-more();
+    callback admin-room-type(string);
+    callback admin-docs();
     callback create-cancel();
     callback create-toggle-private(bool);
     callback create-toggle-broadcast(bool);
@@ -1160,6 +1741,10 @@ export component App inherits Window {
     callback create-pick(string);
     callback create-remove(string);
     callback create-submit();
+    callback notify-toggle(string);
+    callback notify-pick(string);
+    callback notify-save();
+    callback notify-cancel();
 
     out property <string> composer-text: composer.text;
     out property <string> last-body: root.messages.length > 0 ? root.messages[root.messages.length - 1].plain : "";
@@ -1191,6 +1776,12 @@ export component App inherits Window {
     public function is-at-bottom() -> bool {
         return list.is-at-bottom();
     }
+    public function hold-history() {
+        list.hold-position();
+    }
+    public function release-history-hold() {
+        list.release-hold();
+    }
 
     // Rocket.Chat.Electron 2.17.11 src/scripts/menus.js with src/i18n/lang/ja.i18n.json.
     MenuBar {
@@ -1199,7 +1790,7 @@ export component App inherits Window {
             title: T.lang == "ja" ? "ファイル(F)" : "&File";
             MenuItem { title: T.lang == "ja" ? "新しいサーバーを追加(N)" : "Add &new server"; shortcut: @keys(Control + N); activated => { root.add-server(); } }
             MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "zocket を終了(Q)" : "&Quit zocket"; shortcut: @keys(Control + Q); activated => { root.close(); } }
+            MenuItem { title: T.lang == "ja" ? "zocket を終了(Q)" : "&Quit zocket"; shortcut: @keys(Control + Q); activated => { root.quit(); } }
         }
         Menu {
             title: T.lang == "ja" ? "編集(E)" : "&Edit";
@@ -1231,7 +1822,14 @@ export component App inherits Window {
         }
         Menu {
             title: T.lang == "ja" ? "ウィンドウ(W)" : "&Window";
-            MenuItem { title: root.server-menu-title; checkable: true; checked: true; shortcut: @keys(Control + "1"); activated => { root.select-server(0); } }
+            if root.slot0 != "": MenuItem { title: root.slot0; checkable: true; checked: root.slot0-on; shortcut: @keys(Control + "1"); activated => { root.select-server(0); } }
+            if root.slot1 != "": MenuItem { title: root.slot1; checkable: true; checked: root.slot1-on; shortcut: @keys(Control + "2"); activated => { root.select-server(1); } }
+            if root.slot2 != "": MenuItem { title: root.slot2; checkable: true; checked: root.slot2-on; shortcut: @keys(Control + "3"); activated => { root.select-server(2); } }
+            if root.slot3 != "": MenuItem { title: root.slot3; checkable: true; checked: root.slot3-on; shortcut: @keys(Control + "4"); activated => { root.select-server(3); } }
+            if root.slot4 != "": MenuItem { title: root.slot4; checkable: true; checked: root.slot4-on; shortcut: @keys(Control + "5"); activated => { root.select-server(4); } }
+            if root.slot5 != "": MenuItem { title: root.slot5; checkable: true; checked: root.slot5-on; shortcut: @keys(Control + "6"); activated => { root.select-server(5); } }
+            if root.slot6 != "": MenuItem { title: root.slot6; checkable: true; checked: root.slot6-on; shortcut: @keys(Control + "7"); activated => { root.select-server(6); } }
+            if root.slot7 != "": MenuItem { title: root.slot7; checkable: true; checked: root.slot7-on; shortcut: @keys(Control + "8"); activated => { root.select-server(7); } }
             MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "再読み込み(R)" : "&Reload"; shortcut: @keys(Control + Shift + R); activated => { root.menu-reload(); } }
             MenuItem { title: T.lang == "ja" ? "開発ツールの切り替え(D)" : "Toggle &DevTools"; activated => { root.menu-note("devtools"); } }
@@ -1249,7 +1847,7 @@ export component App inherits Window {
             MenuItem { title: T.lang == "ja" ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-note("reset"); } }
             MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-note("learn"); } }
-            MenuItem { title: T.lang == "ja" ? "zocket について" : "About zocket"; activated => { root.menu-note("about"); } }
+            MenuItem { title: T.lang == "ja" ? "zocket について" : "About zocket"; activated => { root.about-open = true; } }
         }
     }
 
@@ -1263,6 +1861,21 @@ export component App inherits Window {
         servers: root.servers;
         add-server => { root.add-server(); }
         select(index) => { root.select-server(index); }
+        server-menu(index) => { root.server-menu(index); }
+    }
+
+    if root.screen == "add-server": AddServerScreen {
+        x: root.strip;
+        y: 0;
+        width: root.content-w;
+        height: root.height;
+        logo: root.shell-logo;
+        url <=> root.add-url;
+        phase: root.add-phase;
+        failure: root.add-failure;
+        connect(url) => { root.add-connect(url); }
+        blur(url) => { root.add-blur(url); }
+        switch-language => { root.switch-language(); }
     }
 
     if root.screen == "login": LoginScreen {
@@ -1287,7 +1900,7 @@ export component App inherits Window {
     }
 
     Rectangle {
-        visible: root.screen != "login";
+        visible: root.screen != "login" && root.screen != "add-server";
         x: root.strip;
         y: 0;
         width: root.content-w;
@@ -1321,6 +1934,18 @@ export component App inherits Window {
             close => { root.account-close(); }
         }
 
+        if root.screen == "admin": AdminNav {
+            x: 0;
+            height: parent.height;
+            pages: root.admin-nav;
+            groups: root.admin-groups;
+            show-settings: root.admin-show-settings;
+            settings-query <=> root.admin-settings-query;
+            go(kind, id) => { root.admin-go(kind, id); }
+            close => { root.admin-close(); }
+            settings-edited(text) => { root.admin-settings-edited(text); }
+        }
+
         room := Rectangle {
             visible: root.screen == "main" && root.room-open;
             x: Theme.sidebar-width;
@@ -1333,12 +1958,84 @@ export component App inherits Window {
                 height: room.height - 64px - room.banner - 98px;
                 messages: root.messages;
                 start-label: T.tr("Start_of_conversation");
+                more-label: T.tr("Load_more");
+                loading-label: T.tr("Loading...");
                 hover-id: root.hover-id;
+                playing-id: root.playing-id;
+                play-progress: root.play-progress;
                 copy-message(m) => { root.copy-message(m); }
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }
+                play-audio(id, index) => { root.play-audio(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
+                load-more => { root.history-load-more(); }
+                scrolled(previous, y, visible, content) => { root.history-scrolled(previous, y, visible, content); }
                 action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
+            }
+            // `.jump-recent`: shown while the latest messages are off screen.
+            if list.show-jump && !root.history-unseen: Rectangle {
+                x: 20px;
+                y: list.y + list.height - 24px;
+                width: room.width - 40px;
+                height: 24px;
+                background: #ffffff;
+                border-top-left-radius: 4px;
+                border-top-right-radius: 4px;
+                border-width: 1px;
+                border-color: Theme.gray-light;
+                Text {
+                    x: parent.width - self.preferred-width - 28px;
+                    width: self.preferred-width;
+                    height: 100%;
+                    text: T.tr("Jump_to_recent_messages");
+                    font-size: 12.8px;
+                    color: Theme.link;
+                    vertical-alignment: center;
+                }
+                Icon {
+                    x: parent.width - 22px;
+                    y: 6px;
+                    width: 12px;
+                    height: 12px;
+                    name: "arrow-down";
+                    tint: Theme.link;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.jump-recent(); }
+                }
+            }
+            // `.new-message`: a new message arrived while the list was scrolled up.
+            if list.show-jump && root.history-unseen: Rectangle {
+                y: list.y + list.height - 38px;
+                height: 30px;
+                width: new-label.preferred-width + 36px;
+                x: (room.width - self.width) / 2;
+                border-radius: 20px;
+                background: Theme.primary;
+                drop-shadow-blur: 8px;
+                drop-shadow-color: #00000040;
+                Icon {
+                    x: 10px;
+                    y: 8px;
+                    width: 14px;
+                    height: 14px;
+                    name: "arrow-down";
+                    tint: #ffffff;
+                }
+                new-label := Text {
+                    x: 28px;
+                    width: self.preferred-width;
+                    height: 100%;
+                    text: T.tr("New_messages");
+                    font-size: 12.8px;
+                    color: #ffffff;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.jump-recent(); }
+                }
             }
             if root.header.announcement != "": Rectangle {
                 y: 64px;
@@ -1409,11 +2106,18 @@ export component App inherits Window {
                 read-only-label: root.read-only-label;
                 typing: root.typing;
                 editing: root.editing;
+                otr: root.otr-live;
+                audio-phase: root.audio-phase;
+                audio-time: root.audio-time;
+                audio-enabled: root.audio-enabled;
                 cancel-edit => { root.cancel-edit(); }
                 composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
+                splice(text, cursor, chunk) => { return root.splice-composer(text, cursor, chunk); }
                 submit(text) => { root.submit-message(text); }
                 emoji(x, y) => { root.emoji(x, y); }
                 audio => { root.audio(); }
+                audio-cancel => { root.audio-cancel(); }
+                audio-confirm => { root.audio-confirm(); }
                 actions(x, y) => { root.composer-actions(x + room.x, y + self.y); }
                 format(id) => { root.format(id); }
             }
@@ -1425,6 +2129,7 @@ export component App inherits Window {
             title: root.flex-title;
             icon: root.flex-icon;
             kind: root.flex-kind;
+            otr-phase: root.otr-phase;
             note: root.flex-note;
             empty: root.flex-empty;
             counter: root.flex-counter;
@@ -1436,11 +2141,17 @@ export component App inherits Window {
             files: root.flex-files;
             messages: root.flex-messages;
             rows: root.flex-rows;
+            notify-rows: root.notify-rows;
+            notify-dirty: root.notify-dirty;
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
             action(id) => { root.flex-action(id); }
             toggle-filter => { root.flex-filter(); }
+            notify-toggle(id) => { root.notify-toggle(id); }
+            notify-pick(id) => { root.notify-pick(id); }
+            notify-save => { root.notify-save(); }
+            notify-cancel => { root.notify-cancel(); }
         }
 
         if root.screen == "account" && root.account-page == "preferences": PreferencesPage {
@@ -1476,9 +2187,50 @@ export component App inherits Window {
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width;
             height: parent.height;
-            two-factor: root.two-factor;
-            enable-two-factor => { root.profile-action("enable-2fa"); }
+            phase: root.security-phase;
+            qr: root.security-qr;
+            secret: root.security-secret;
+            remaining: root.security-remaining;
+            code <=> root.security-code;
+            enable => { root.security-action("enable"); }
+            verify(code) => {
+                root.security-code = code;
+                root.security-action("verify");
+            }
+            disable => { root.security-action("disable"); }
+            regenerate => { root.security-action("regenerate"); }
         }
+        if root.screen == "admin": AdminPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            page: root.admin-page;
+            title: root.admin-title;
+            description: root.admin-description;
+            loading: root.admin-loading;
+            can-refresh: root.admin-can-refresh;
+            warning: root.admin-warning;
+            warning-text: root.admin-warning-text;
+            warning-link: root.admin-warning-link;
+            lines: root.admin-lines;
+            users: root.admin-users;
+            rooms: root.admin-rooms;
+            settings: root.admin-settings;
+            count: root.admin-count;
+            has-more: root.admin-more;
+            unauthorized: root.admin-unauthorized;
+            unauthorized-text: root.admin-unauthorized-text;
+            query <=> root.admin-query;
+            room-channels: root.admin-room-channels;
+            room-direct: root.admin-room-direct;
+            room-groups: root.admin-room-groups;
+            query-edited(text) => { root.admin-query-edited(text); }
+            refresh => { root.admin-refresh(); }
+            more => { root.admin-load-more(); }
+            room-type(kind) => { root.admin-room-type(kind); }
+            docs => { root.admin-docs(); }
+        }
+
         if root.screen == "directory": DirectoryPage {
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width;
@@ -1550,6 +2302,7 @@ export component App inherits Window {
         query <=> root.emoji-query;
         tone: root.emoji-tone;
         tones-open: root.emoji-tones;
+        empty-label: root.emoji-empty;
         picked(name) => { root.emoji-picked(name); }
         dismissed => { root.emoji-open = false; }
         search-edited(text) => { root.emoji-search(text); }
@@ -1570,6 +2323,18 @@ export component App inherits Window {
         dismissed => { root.popover-open = false; }
     }
 
+    if root.about-open: AboutDialog {
+        width: root.width;
+        height: root.height;
+        logo: root.shell-logo;
+        version: root.about-version;
+        status: root.about-status;
+        auto-check <=> root.about-auto;
+        check => { root.about-check(); }
+        auto-changed(on) => { root.about-auto-changed(on); }
+        close => { root.about-open = false; }
+    }
+
     if root.modal-open: Modal {
         width: root.width;
         height: root.height;
@@ -1579,7 +2344,71 @@ export component App inherits Window {
         confirm: root.modal-confirm;
         cancel: root.modal-cancel;
         danger: root.modal-danger;
+        ask: root.modal-ask;
+        input <=> root.modal-input;
+        input-placeholder: T.tr("Enter_authentication_code");
+        codes: root.modal-codes;
         result(ok) => { root.modal-result(ok); }
+    }
+
+    if root.toast-open: Rectangle {
+        x: root.width - self.width - 16px;
+        y: 72px;
+        width: min(340px, root.width - 32px);
+        height: toast-body.preferred-height + 56px;
+        background: #ffffff;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.gray-light;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #1f232940;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toast-open-room(); }
+        }
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: 4px;
+            height: 100%;
+            background: Theme.primary;
+        }
+        Text {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 48px;
+            text: root.toast-title;
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.dark;
+            overflow: elide;
+        }
+        toast-body := Text {
+            x: 16px;
+            y: 34px;
+            width: parent.width - 32px;
+            text: root.toast-body;
+            font-size: 13px;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        TouchArea {
+            x: parent.width - 28px;
+            y: 8px;
+            width: 20px;
+            height: 20px;
+            mouse-cursor: pointer;
+            clicked => { root.toast-dismiss(); }
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "×";
+                font-size: 16px;
+                color: Theme.gray;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
     }
 
     if root.app-notice != "": Rectangle {
@@ -1596,6 +2425,34 @@ export component App inherits Window {
             color: #ffffff;
             font-size: 13px;
             vertical-alignment: center;
+        }
+    }
+}
+
+// The tray lives outside the window. It does not share globals with `App`,
+// so the menu titles are passed in.
+export component ZocketTray inherits SystemTrayIcon {
+    in property <bool> shown: true;
+    in property <string> show-label: "Show";
+    in property <string> quit-label: "Quit";
+    in property <image> mark;
+    in property <string> tip: "zocket";
+    visible: shown;
+    icon: mark;
+    tooltip: tip;
+    title: "zocket";
+    callback show-window();
+    callback quit();
+    clicked => { root.show-window(); }
+    // `tray.js` `createContextMenuTemplate`: Show or Hide, then Quit. No separator.
+    Menu {
+        MenuItem {
+            title: root.show-label;
+            activated => { root.show-window(); }
+        }
+        MenuItem {
+            title: root.quit-label;
+            activated => { root.quit(); }
         }
     }
 }

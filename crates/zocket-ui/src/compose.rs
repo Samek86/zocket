@@ -48,6 +48,43 @@ pub fn enter_action(shift: bool, composing: bool) -> EnterAction {
     }
 }
 
+/// Insert `chunk` at the caret.
+///
+/// `cursor` is a UTF-8 byte offset, the same unit as Slint's
+/// `TextInput.cursor-position-byte-offset`. The 0.74.3 message box reads
+/// `selectionStart` and inserts `:shortcode:` there
+/// (`packages/rocketchat-ui-message/client/messageBox.js`). An offset that
+/// lands inside a character moves back to the character boundary so a
+/// Japanese caret is not split. The caller must not use this while an IME
+/// preedit is open: rewriting `text` would drop the composition.
+pub fn insert_at_caret(text: &str, cursor: i32, chunk: &str) -> (String, i32) {
+    let at = clamp_boundary(text, cursor);
+    let mut out = String::with_capacity(text.len() + chunk.len());
+    out.push_str(&text[..at]);
+    out.push_str(chunk);
+    out.push_str(&text[at..]);
+    let caret = i32::try_from(at + chunk.len()).unwrap_or(i32::MAX);
+    (out, caret)
+}
+
+fn clamp_boundary(text: &str, offset: i32) -> usize {
+    if offset <= 0 {
+        return 0;
+    }
+    let offset = offset as usize;
+    if offset >= text.len() {
+        return text.len();
+    }
+    if text.is_char_boundary(offset) {
+        return offset;
+    }
+    let mut at = offset;
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
     use super::{composer_key, enter_action, ComposerKey, EnterAction};
@@ -91,5 +128,37 @@ mod tests {
     #[test]
     fn plain_enter_sends() {
         assert_eq!(composer_key(true, false, false), ComposerKey::Send);
+    }
+
+    #[test]
+    fn emoji_lands_at_the_caret() {
+        let (text, caret) = super::insert_at_caret("hello world", 5, " :tada:");
+        assert_eq!(text, "hello :tada: world");
+        assert_eq!(caret as usize, "hello :tada:".len());
+    }
+
+    #[test]
+    fn caret_at_either_end() {
+        let (text, caret) = super::insert_at_caret("abc", 0, ":ok:");
+        assert_eq!(text, ":ok:abc");
+        assert_eq!(caret as usize, ":ok:".len());
+        let (text, caret) = super::insert_at_caret("abc", 99, "!");
+        assert_eq!(text, "abc!");
+        assert_eq!(caret, 4);
+    }
+
+    #[test]
+    fn japanese_caret_stays_on_a_character_boundary() {
+        // あいう is 9 bytes; the caret after あい is byte 6.
+        let (text, caret) = super::insert_at_caret("あいう", 6, ":tada:");
+        assert_eq!(text, "あい:tada:う");
+        assert_eq!(caret, 6 + ":tada:".len() as i32);
+        // Byte 1 sits inside あ (E3 81 82). Insert before that character.
+        let (text, caret) = super::insert_at_caret("あいう", 1, "X");
+        assert_eq!(text, "Xあいう");
+        assert_eq!(caret, 1);
+        let (text, caret) = super::insert_at_caret("hello", 2, "あ");
+        assert_eq!(text, "heあllo");
+        assert_eq!(caret, 2 + "あ".len() as i32);
     }
 }
