@@ -4,14 +4,14 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 use serde_json::{Map, Value};
-use slint::{Model, SharedString};
+use slint::{ComponentHandle, Model, SharedString};
 use zocket_protocol::{header_actions, sidebar as group, Rc0743Session, Room, Session};
 
 use crate::i18n::{self, t, tf};
 use crate::{
-    avatar, background, markdown, model, prefs, App, Attachment, FlexRow, HeaderAction, Msg,
-    PopItem, ProfileData, Reaction, RoomHeaderData, RoomRow, ServerEntry, Shared, TokenRow,
-    ToolButton,
+    avatar, background, emoji, flow, markdown, model, prefs, App, Attachment, EmojiCell, EmojiTab,
+    FlexRow, HeaderAction, Msg, MsgLine, MsgPiece, PopItem, ProfileData, Reaction, RoomHeaderData,
+    RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
 };
 
 thread_local! {
@@ -436,17 +436,35 @@ pub fn messages(ui: &App, state: &Shared) {
             .flatten()
             .map(|m| (text(m, "/username"), text(m, "/name")))
             .collect();
+        let channels: Vec<String> = message
+            .raw
+            .get("channels")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .map(|channel| text(channel, "/name"))
+            .filter(|name| !name.is_empty())
+            .collect();
+        let pattern = st
+            .settings
+            .get("UTF8_Names_Validation")
+            .and_then(|v| v.as_str())
+            .unwrap_or("[0-9a-zA-Z-_.]+");
+        let mention_ctx = markdown::Mentions {
+            me: &me,
+            names: &names,
+            channels: &channels,
+            use_real_name: real,
+            pattern,
+        };
+        let flowed = system_body
+            .is_none()
+            .then(|| flow::layout(&message.text, &mention_ctx, text_column(ui)))
+            .flatten();
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
             None => (
-                markdown::to_styled(
-                    &message.text,
-                    &markdown::Mentions {
-                        me: &me,
-                        names: &names,
-                        use_real_name: real,
-                    },
-                ),
+                markdown::to_styled(&message.text, &mention_ctx),
                 message.text.clone(),
             ),
         };
@@ -482,6 +500,8 @@ pub fn messages(ui: &App, state: &Shared) {
             body: slint::StyledText::from_markdown(&body)
                 .unwrap_or_else(|_| slint::StyledText::from_plain_text(&plain)),
             plain: plain.into(),
+            flow: flowed.is_some(),
+            lines: model(message_lines(flowed.unwrap_or_default())),
             system,
             sequential,
             day: if new_day { day.into() } else { "".into() },
@@ -575,8 +595,11 @@ fn reactions(message: &zocket_protocol::ChatMessage, me: &str) -> Vec<Reaction> 
         .flatten()
         .map(|(name, value)| {
             let users: Vec<String> = crate::strings(value.get("usernames"));
+            let short = name.trim_matches(':');
+            let (col, row) = emoji::glyph(short).unwrap_or((0, 0));
             Reaction {
-                emoji: markdown::emoji(name).unwrap_or(name.as_str()).into(),
+                name: format!(":{short}:").into(),
+                image: emoji::cell_image(i32::from(col), i32::from(row)),
                 count: users.len() as i32,
                 mine: users.iter().any(|user| user == me),
             }
@@ -584,11 +607,55 @@ fn reactions(message: &zocket_protocol::ChatMessage, me: &str) -> Vec<Reaction> 
         .collect()
 }
 
-pub fn shortname(glyph: &str) -> String {
-    emojis::get(glyph)
-        .and_then(|emoji| emoji.shortcode())
-        .map(|code| format!(":{code}:"))
-        .unwrap_or_else(|| glyph.to_string())
+fn message_lines(lines: Vec<flow::Line>) -> Vec<MsgLine> {
+    lines
+        .into_iter()
+        .map(|line| MsgLine {
+            big: line.big,
+            pieces: model(
+                line.pieces
+                    .into_iter()
+                    .map(|piece| MsgPiece {
+                        kind: piece.kind.into(),
+                        text: piece.text.clone().into(),
+                        body: if piece.kind == "text" {
+                            slint::StyledText::from_markdown(&piece.text)
+                                .unwrap_or_else(|_| slint::StyledText::from_plain_text(&piece.text))
+                        } else {
+                            slint::StyledText::from_plain_text("")
+                        },
+                        mention: piece.mention.into(),
+                        image: if piece.kind == "emoji" {
+                            emoji::cell_image(piece.col, piece.row)
+                        } else {
+                            slint::Image::default()
+                        },
+                        big: piece.big,
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
+}
+
+/// The message column inside `.message` (`x: 70px`, right padding 50px).
+pub fn text_column(ui: &App) -> f32 {
+    let width = ui.window().size().width as f32 / ui.window().scale_factor();
+    let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
+    let flex = if ui.get_flex_open() { 400.0 } else { 0.0 };
+    (width - strip - 280.0 - flex - 120.0).max(80.0)
+}
+
+pub fn reflow(ui: &App, state: &Shared) {
+    let width = text_column(ui);
+    let mut st = state.borrow_mut();
+    if (width - st.body_width).abs() < 1.0 || st.messages.is_empty() {
+        st.body_width = width;
+        return;
+    }
+    st.body_width = width;
+    drop(st);
+    messages(ui, state);
 }
 
 pub fn typing(ui: &App, state: &Shared) {
@@ -900,10 +967,6 @@ pub const ICONS_USED: &[&str] = &[
     "trash",
 ];
 
-const EMOJI: &[&str] = &[
-    "👍", "😀", "😂", "😊", "😉", "😍", "🎉", "🙏", "👏", "🙇", "✅", "❤️", "🤔", "😢", "🔥", "👀",
-];
-
 pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right: bool) {
     let st = state.borrow();
     let lang = st.lang.as_str();
@@ -1041,18 +1104,6 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
             item("item", "computer", t(lang, "Computer"), "computer", false),
         ],
         "message" => message_items(&st),
-        "emoji" | "react" => EMOJI
-            .iter()
-            .map(|glyph| {
-                item(
-                    "item",
-                    &format!("emoji:{glyph}"),
-                    format!("{glyph}  {}", shortname(glyph)),
-                    "",
-                    false,
-                )
-            })
-            .collect(),
         other => match other.strip_prefix("pref:") {
             Some(key) => prefs::options(key, lang)
                 .into_iter()
@@ -1321,4 +1372,94 @@ pub fn fetch_images(state: &Shared) {
             messages(ui, state);
         },
     );
+}
+
+pub fn open_emoji(ui: &App, state: &Shared, x: f32, y: f32, target: Option<String>) {
+    ui.set_popover_open(false);
+    {
+        let mut st = state.borrow_mut();
+        if !st.emoji_loaded {
+            let (tone, recent) = emoji::load_prefs();
+            st.emoji_tone = tone;
+            st.emoji_recent = recent;
+            st.emoji_loaded = true;
+        }
+        st.emoji_for = target.unwrap_or_default();
+        st.emoji_query.clear();
+        st.emoji_category = if st.emoji_recent.is_empty() {
+            emoji::category_index("people")
+        } else {
+            emoji::category_index("recent")
+        };
+    }
+    ui.set_emoji_query("".into());
+    ui.set_emoji_tones(false);
+    refresh_emoji(ui, state);
+    ui.set_emoji_x(x);
+    ui.set_emoji_y(y);
+    ui.set_emoji_open(true);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_focus_emoji();
+        }
+    });
+}
+
+pub fn refresh_emoji(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.clone();
+    let tone = st.emoji_tone;
+    let query = st.emoji_query.clone();
+    let recent = st.emoji_recent.clone();
+    let category = emoji::category_id(st.emoji_category);
+    let selected = st.emoji_category;
+    drop(st);
+    let cells = if query.trim().is_empty() {
+        emoji::cells_for_category(&category, tone, &recent)
+    } else {
+        emoji::cells_for_search(&query, tone)
+    };
+    ui.set_emoji_cells(model(
+        cells
+            .into_iter()
+            .map(|cell| EmojiCell {
+                name: cell.name.into(),
+                image: emoji::cell_image(i32::from(cell.col), i32::from(cell.row)),
+            })
+            .collect(),
+    ));
+    ui.set_emoji_tabs(model(
+        emoji::tabs()
+            .into_iter()
+            .enumerate()
+            .map(|(index, tab)| EmojiTab {
+                glyph: tab.glyph.to_string().into(),
+                title: t(&lang, tab.i18n).into(),
+                active: index == selected,
+            })
+            .collect(),
+    ));
+    ui.set_emoji_tone(i32::from(tone));
+}
+
+pub fn pick_emoji(ui: &App, state: &Shared, name: String) {
+    let target = {
+        let mut st = state.borrow_mut();
+        emoji::remember(st.emoji_tone, &mut st.emoji_recent, &name);
+        st.emoji_for.clone()
+    };
+    ui.set_emoji_open(false);
+    ui.set_emoji_tones(false);
+    let shortcode = format!(":{name}:");
+    if target.is_empty() {
+        ui.invoke_insert_composer(shortcode.into());
+    } else {
+        crate::react(state, target, shortcode);
+    }
+}
+
+pub fn save_emoji_prefs(state: &Shared) {
+    let st = state.borrow();
+    emoji::save_prefs(st.emoji_tone, &st.emoji_recent);
 }

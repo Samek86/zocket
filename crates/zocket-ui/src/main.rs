@@ -3,6 +3,8 @@
 mod avatar;
 mod compose;
 mod copy;
+mod emoji;
+mod flow;
 mod i18n;
 mod icons;
 mod markdown;
@@ -55,6 +57,14 @@ pub struct State {
     pub target: String,
     pub editing: Option<String>,
     pub confirm: Option<(String, String)>,
+    /// Empty when the emoji picker inserts into the composer; otherwise the message id.
+    pub emoji_for: String,
+    pub emoji_category: usize,
+    pub emoji_tone: u8,
+    pub emoji_recent: Vec<String>,
+    pub emoji_query: String,
+    pub emoji_loaded: bool,
+    pub body_width: f32,
 }
 
 impl State {
@@ -89,6 +99,13 @@ impl State {
             target: String::new(),
             editing: None,
             confirm: None,
+            emoji_for: String::new(),
+            emoji_category: 0,
+            emoji_tone: 0,
+            emoji_recent: Vec::new(),
+            emoji_query: String::new(),
+            emoji_loaded: false,
+            body_width: 0.0,
         }
     }
 
@@ -260,6 +277,7 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(ui) = weak.upgrade() {
                 poll(&ui, &poller);
+                view::reflow(&ui, &poller);
             }
         },
     );
@@ -450,16 +468,34 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_submit_message, |ui, state, text| {
         send_message(&ui, state, text.to_string());
     });
-    on!(ui, state, on_emoji, |ui, state| {
-        let height = ui.window().size().height as f32 / ui.window().scale_factor();
-        view::open_popover(
-            &ui,
-            state,
-            "emoji",
-            304.0,
-            (height - 98.0 - 300.0).max(0.0),
-            false,
-        );
+    on!(ui, state, on_emoji, |ui, state, x, y| {
+        view::open_emoji(&ui, state, x, y, None);
+    });
+    on!(ui, state, on_emoji_picked, |ui, state, name| {
+        view::pick_emoji(&ui, state, name.to_string());
+    });
+    on!(ui, state, on_emoji_search, |ui, state, text| {
+        state.borrow_mut().emoji_query = text.to_string();
+        view::refresh_emoji(&ui, state);
+    });
+    on!(ui, state, on_emoji_category, |ui, state, index| {
+        {
+            let mut st = state.borrow_mut();
+            st.emoji_category = index as usize;
+            st.emoji_query.clear();
+        }
+        ui.set_emoji_query("".into());
+        view::refresh_emoji(&ui, state);
+    });
+    on!(ui, state, on_emoji_toggle_tones, |ui, state| {
+        let _ = state;
+        ui.set_emoji_tones(!ui.get_emoji_tones());
+    });
+    on!(ui, state, on_emoji_tone_picked, |ui, state, tone| {
+        state.borrow_mut().emoji_tone = tone.clamp(0, 5) as u8;
+        ui.set_emoji_tones(false);
+        view::refresh_emoji(&ui, state);
+        view::save_emoji_prefs(state);
     });
     on!(ui, state, on_audio, |ui, state| {
         notice(&ui, i18n::t(&state.borrow().lang, "Audio_message"));
@@ -513,7 +549,11 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_react, |ui, state, id, emoji| {
         let _ = ui;
-        let shortname = view::shortname(&emoji);
+        let shortname = if emoji.starts_with(':') {
+            emoji.to_string()
+        } else {
+            format!(":{emoji}:")
+        };
         if let Some(session) = session(state) {
             let id = id.to_string();
             std::thread::spawn(move || {
@@ -529,7 +569,7 @@ fn wire(ui: &App, state: &Shared) {
         if kind == "menu" {
             view::open_popover(&ui, state, "message", x, y, true);
         } else {
-            view::open_popover(&ui, state, "react", x - 300.0, y, false);
+            view::open_emoji(&ui, state, x, y, Some(id.to_string()));
         }
     });
     on!(ui, state, on_modal_result, |ui, state, ok| {
@@ -1111,15 +1151,6 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         view::me(ui, state);
         return;
     }
-    if let Some(glyph) = id.strip_prefix("emoji:") {
-        if kind == "react" {
-            let target = state.borrow().target.clone();
-            react(state, target, view::shortname(glyph));
-        } else {
-            ui.invoke_insert_composer(glyph.into());
-        }
-        return;
-    }
     if let Some(action) = id.strip_prefix("msg:") {
         message_menu(ui, state, action);
         return;
@@ -1178,7 +1209,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
     view::sidebar(ui, state);
 }
 
-fn react(state: &Shared, id: String, shortname: String) {
+pub(crate) fn react(state: &Shared, id: String, shortname: String) {
     let Some(session) = session(state) else {
         return;
     };
@@ -1946,7 +1977,11 @@ mod screens {
                 view::open_popover(ui, state, "more", content - 31.0, 53.0, true)
             }
             "composer-actions" => ui.invoke_composer_actions(width - 26.0, 726.0),
-            "emoji-picker" => ui.invoke_emoji(),
+            "emoji-picker" => {
+                let height = ui.window().size().height as f32 / ui.window().scale_factor();
+                // Composer emoji icon on a 1280 window with the server strip.
+                view::open_emoji(ui, state, 385.0, height - 60.0, None);
+            }
             "flex-room-info" => flex("channel-settings"),
             "flex-search" => flex("rocket-search"),
             "flex-members" => flex("members-list"),
