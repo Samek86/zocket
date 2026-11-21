@@ -2,8 +2,10 @@
 // at tag 0.74.3, plus the few literal values the 0.74.3 CSS uses outside variables.
 
 export global Theme {
-    // The family the official client resolves on this OS (set from Rust).
-    in-out property <string> font: "Noto Sans";
+    // Latin face from the 0.74.3 / 2.17.11 stack. Rust replaces this with the
+    // first face that is actually installed (Segoe UI, or Selawik / Roboto /
+    // Noto Sans). Japanese is a per-script fallback, not this family.
+    in-out property <string> font: "Segoe UI";
 
     out property <color> darkest: #1f2329;
     out property <color> dark: #2f343d;

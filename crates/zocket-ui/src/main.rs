@@ -1,16 +1,26 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod avatar;
+mod badge;
 mod compose;
 mod copy;
+mod desktop;
 mod emoji;
 mod flow;
+mod fonts;
+mod hosts;
 mod i18n;
 mod icons;
 mod markdown;
 mod memory;
+mod otr;
 mod prefs;
+mod present;
+mod qr;
+mod record;
 mod scroll;
+mod sound;
+mod taskbar;
 mod view;
 
 use std::cell::RefCell;
@@ -21,8 +31,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    connect, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, LiveEvent, Rc0743Session, Room,
-    Session, SidebarOptions,
+    prepend_unique, AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HistoryPage,
+    HostFailure, LiveEvent, Rc0743Session, Room, Session, SidebarOptions, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -40,7 +50,14 @@ pub struct State {
     pub pref_edits: Map<String, Value>,
     pub selected: String,
     pub messages: Vec<ChatMessage>,
+    /// No older page (`RoomHistoryManager.hasMore` is false): show the start line.
     pub history_start: bool,
+    /// An older page may exist. The load-more row stays at the top.
+    pub history_more: bool,
+    pub history_loading: bool,
+    /// A new message arrived while the list was scrolled up.
+    pub history_unseen: bool,
+    pub history_gen: u64,
     pub room_roles: HashMap<String, Vec<String>>,
     pub user_roles: HashMap<String, Vec<String>>,
     pub flex: String,
@@ -73,9 +90,70 @@ pub struct State {
     pub emoji_recent: Vec<String>,
     pub emoji_query: String,
     pub emoji_loaded: bool,
+    /// Bumps when a `listEmojiCustom` call starts, so a slower reply is ignored.
+    pub emoji_gen: u64,
+    /// True after `listEmojiCustom` has returned, including an empty list.
+    pub emoji_custom_ready: bool,
     pub body_width: f32,
     pub directory: DirectoryView,
     pub create: CreateView,
+    pub alerts: Option<view::RoomAlerts>,
+    pub alerts_saved: Option<view::RoomAlerts>,
+    pub toast_room: String,
+    pub toast_gen: u64,
+    pub rung: HashSet<String>,
+    /// Servers saved by the desktop shell (Electron `rocket.chat.hosts`).
+    pub hosts: hosts::Book,
+    /// False for `--user`, `--screen` and `--check`, so those runs do not write
+    /// the server list into the user config directory.
+    pub persist_hosts: bool,
+    pub add_gen: u64,
+    /// URL the server-strip context menu was opened for.
+    pub menu_url: String,
+    pub about_gen: u64,
+    /// A security method is already in flight (`2fa:enable` and the code checks).
+    pub security_busy: bool,
+    /// OTR sessions keyed by direct room id. Keys stay in this process.
+    pub otr: HashMap<String, zocket_protocol::OtrRoom>,
+    pub audio_child: Option<std::process::Child>,
+    pub audio_path: String,
+    pub audio_started: Option<std::time::Instant>,
+    pub play_child: Option<std::process::Child>,
+    pub play_path: String,
+    pub play_started: Option<std::time::Instant>,
+    pub play_secs: f32,
+    pub admin: AdminView,
+}
+
+/// Administration (`adminFlex`, Info, Users, Rooms, settings groups).
+pub struct AdminView {
+    pub page: String,
+    pub group: String,
+    pub stats: Value,
+    pub server_info: Value,
+    pub instances: Vec<Value>,
+    pub stats_ready: bool,
+    pub stats_failed: bool,
+    pub refreshing: bool,
+    pub info_ready: bool,
+    pub users: Vec<Value>,
+    pub user_filter: String,
+    pub user_limit: i64,
+    pub users_ready: bool,
+    pub users_gen: u64,
+    pub rooms: Vec<Value>,
+    pub room_filter: String,
+    /// Checked room-type boxes. Empty means the subscription asks for c, d and p
+    /// and the table does not filter further, as `adminRooms.js` does.
+    pub room_types: Vec<String>,
+    pub room_limit: i64,
+    pub rooms_ready: bool,
+    pub rooms_gen: u64,
+    pub settings: Vec<Value>,
+    pub settings_filter: String,
+    pub settings_ready: bool,
+    pub info_gen: u64,
+    pub settings_gen: u64,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -102,6 +180,38 @@ pub struct CreateView {
     pub user_gen: u64,
 }
 
+impl AdminView {
+    fn new() -> Self {
+        Self {
+            page: "info".into(),
+            group: String::new(),
+            stats: Value::Null,
+            server_info: Value::Null,
+            instances: Vec::new(),
+            stats_ready: false,
+            stats_failed: false,
+            refreshing: false,
+            info_ready: false,
+            users: Vec::new(),
+            user_filter: String::new(),
+            user_limit: 50,
+            users_ready: false,
+            users_gen: 0,
+            rooms: Vec::new(),
+            room_filter: String::new(),
+            room_types: Vec::new(),
+            room_limit: 50,
+            rooms_ready: false,
+            rooms_gen: 0,
+            settings: Vec::new(),
+            settings_filter: String::new(),
+            settings_ready: false,
+            info_gen: 0,
+            settings_gen: 0,
+        }
+    }
+}
+
 impl State {
     fn new(server: String, lang: String) -> Self {
         Self {
@@ -118,6 +228,10 @@ impl State {
             selected: String::new(),
             messages: Vec::new(),
             history_start: true,
+            history_more: false,
+            history_loading: false,
+            history_unseen: false,
+            history_gen: 0,
             room_roles: HashMap::new(),
             user_roles: HashMap::new(),
             flex: String::new(),
@@ -146,6 +260,8 @@ impl State {
             emoji_recent: Vec::new(),
             emoji_query: String::new(),
             emoji_loaded: false,
+            emoji_gen: 0,
+            emoji_custom_ready: false,
             body_width: 0.0,
             directory: DirectoryView {
                 kind: "channels".into(),
@@ -166,6 +282,26 @@ impl State {
                 name_gen: 0,
                 user_gen: 0,
             },
+            alerts: None,
+            alerts_saved: None,
+            toast_room: String::new(),
+            toast_gen: 0,
+            rung: HashSet::new(),
+            hosts: hosts::Book::default(),
+            persist_hosts: false,
+            add_gen: 0,
+            menu_url: String::new(),
+            about_gen: 0,
+            security_busy: false,
+            otr: HashMap::new(),
+            audio_child: None,
+            audio_path: String::new(),
+            audio_started: None,
+            play_child: None,
+            play_path: String::new(),
+            play_started: None,
+            play_secs: 0.0,
+            admin: AdminView::new(),
         }
     }
 
@@ -277,16 +413,50 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(dir) = value("--render-icons") {
         return render_icons(&dir);
     }
+    // Before the window exists, so Japanese fallbacks are in the collection
+    // the first layout shapes with. The family string is applied once `ui` exists.
+    let body_font = fonts::install();
     let server = value("--server").unwrap_or_else(|| "http://127.0.0.1:3000".into());
     let user = value("--user").unwrap_or_default();
     let pass = value("--pass").unwrap_or_default();
 
     let ui = App::new()?;
+    let tray = ZocketTray::new()?;
+    present::install(&ui, tray);
+    let close_ui = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        let Some(ui) = close_ui.upgrade() else {
+            return slint::CloseRequestResponse::HideWindow;
+        };
+        // `mainWindow.js`: a visible tray hides on close. Without it, Windows
+        // minimizes and Linux quits. File > Quit and the tray Quit item quit.
+        match present::close_choice(ui.get_show_tray()) {
+            zocket_protocol::CloseAction::Hide => {
+                present::mark_hidden();
+                present::refresh_words(&ui);
+                slint::CloseRequestResponse::HideWindow
+            }
+            zocket_protocol::CloseAction::Minimize => {
+                ui.window().set_minimized(true);
+                slint::CloseRequestResponse::KeepWindowShown
+            }
+            zocket_protocol::CloseAction::Quit => {
+                let _ = slint::quit_event_loop();
+                slint::CloseRequestResponse::HideWindow
+            }
+        }
+    });
     let lang = i18n::os_language().to_string();
+    ui.global::<T>().on_lookup(|key, lang| {
+        i18n::shell(&lang, &key)
+            .unwrap_or_else(|| i18n::t(&lang, &key))
+            .into()
+    });
     ui.global::<T>()
-        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+        .on_fill(|lang, key, name, value| i18n::tf(&lang, &key, &[(&name, &value)]).into());
     ui.global::<T>().set_lang(lang.clone().into());
-    ui.global::<Theme>().set_font(default_font().into());
+    present::refresh_words(&ui);
+    ui.global::<Theme>().set_font(body_font.into());
     ui.set_server_url(server.clone().into());
     ui.set_server_menu_title(format!("Rocket.Chat - {server}").into());
     if flag("--no-menu-bar") {
@@ -304,6 +474,41 @@ fn main() -> Result<(), slint::PlatformError> {
     CONTEXT.with(|context| *context.borrow_mut() = Some((ui.as_weak(), state.clone())));
     if let (Some(screen), Some(path)) = (value("--screen"), value("--snapshot")) {
         state.borrow_mut().screen_script = Some((screen, path));
+    }
+    // Screen scripts and `--user` keep the CLI server. A normal launch uses the
+    // saved list, or the add-server page when that list is empty.
+    let manual = state.borrow().screen_script.is_none()
+        && !flag("--check")
+        && !flag("--bench")
+        && user.is_empty();
+    if manual {
+        let mut st = state.borrow_mut();
+        st.persist_hosts = true;
+        st.hosts = hosts::Book::load();
+        if value("--server").is_none() {
+            if let Some(active) = preferred_host(&st.hosts) {
+                st.server = active.clone();
+                st.hosts.active = active;
+            } else {
+                st.server.clear();
+            }
+        } else if !st.server.is_empty() {
+            st.hosts.active = st.server.clone();
+        }
+    }
+    {
+        let server_now = state.borrow().server.clone();
+        ui.set_server_url(server_now.clone().into());
+        ui.set_about_version(env!("CARGO_PKG_VERSION").into());
+        ui.set_about_auto(state.borrow().hosts.check_on_start);
+        if let Ok(logo) = slint::Image::load_from_svg_data(include_bytes!("../icons/rc-logo.svg")) {
+            ui.set_shell_logo(logo);
+        }
+        if manual && value("--server").is_none() && server_now.is_empty() {
+            ui.set_screen("add-server".into());
+        } else if manual {
+            ui.set_ask_server(false);
+        }
     }
     view::servers(&ui, &state);
     load_branding(&state);
@@ -361,19 +566,6 @@ fn main() -> Result<(), slint::PlatformError> {
     state.borrow_mut().avatars.clear();
     state.borrow_mut().images.clear();
     result
-}
-
-/// The family the official desktop app resolves for Japanese text on this OS:
-/// "Meiryo UI" from the 0.74.3 font stack on Windows.
-fn default_font() -> String {
-    if let Ok(font) = std::env::var("ZOCKET_FONT") {
-        return font;
-    }
-    if cfg!(windows) {
-        "Meiryo UI".into()
-    } else {
-        "Noto Sans".into()
-    }
 }
 
 fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
@@ -451,6 +643,13 @@ fn wire(ui: &App, state: &Shared) {
             0
         }
     });
+    ui.on_splice_composer(|text, cursor, chunk| {
+        let (text, caret) = compose::insert_at_caret(&text, cursor, &chunk);
+        CaretEdit {
+            text: text.into(),
+            caret,
+        }
+    });
     on!(ui, state, on_submit_login, |ui, state| {
         match ui.get_login_mode().as_str() {
             "register" => register(&ui, state),
@@ -466,17 +665,35 @@ fn wire(ui: &App, state: &Shared) {
         };
         state.borrow_mut().lang = next.into();
         ui.global::<T>().set_lang(next.into());
+        present::refresh_words(&ui);
     });
     on!(ui, state, on_add_server, |ui, state| {
-        let _ = state;
-        ui.set_ask_server(true);
-        ui.set_screen("login".into());
+        open_add_server(&ui, state);
     });
     on!(ui, state, on_select_server, |ui, state, index| {
-        let _ = index;
-        if state.borrow().loaded {
-            ui.set_screen("main".into());
+        select_server(&ui, state, index as usize);
+    });
+    on!(ui, state, on_server_menu, |ui, state, index| {
+        open_server_menu(&ui, state, index as usize);
+    });
+    on!(ui, state, on_add_connect, |ui, state, url| {
+        submit_server(&ui, state, url.to_string());
+    });
+    on!(ui, state, on_add_blur, |ui, state, url| {
+        check_server(&ui, state, url.to_string());
+    });
+    on!(ui, state, on_about_check, |ui, state| {
+        check_for_updates(&ui, state);
+    });
+    on!(ui, state, on_about_auto_changed, |_ui, state, on| {
+        let mut st = state.borrow_mut();
+        st.hosts.check_on_start = on;
+        if st.persist_hosts {
+            st.hosts.save();
         }
+    });
+    on!(ui, state, on_quit, |_ui, _state| {
+        let _ = slint::quit_event_loop();
     });
     on!(ui, state, on_open_room, |ui, state, id| {
         open_room(&ui, state, id.to_string());
@@ -566,7 +783,16 @@ fn wire(ui: &App, state: &Shared) {
         view::save_emoji_prefs(state);
     });
     on!(ui, state, on_audio, |ui, state| {
-        notice(&ui, i18n::t(&state.borrow().lang, "Audio_message"));
+        record::start(&ui, state);
+    });
+    on!(ui, state, on_audio_cancel, |ui, state| {
+        record::cancel(&ui, state);
+    });
+    on!(ui, state, on_audio_confirm, |ui, state| {
+        record::confirm(&ui, state);
+    });
+    on!(ui, state, on_play_audio, |ui, state, id, index| {
+        record::toggle(&ui, state, id.to_string(), index);
     });
     on!(ui, state, on_composer_actions, |ui, state, x, y| {
         let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
@@ -599,7 +825,7 @@ fn wire(ui: &App, state: &Shared) {
         let lines: Vec<(String, String, String)> = ui
             .get_messages()
             .iter()
-            .filter(|m| m.id != "__start")
+            .filter(|m| !m.id.starts_with("__"))
             .map(|m| {
                 let sender = if m.sequential {
                     String::new()
@@ -642,9 +868,24 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_modal_result, |ui, state, ok| {
         ui.set_modal_open(false);
+        let code = ui.get_modal_input().to_string();
+        ui.set_modal_ask(false);
+        ui.set_modal_input("".into());
+        ui.set_modal_codes("".into());
         let Some((kind, id)) = state.borrow_mut().confirm.take() else {
             return;
         };
+        if kind == "otr-accept" {
+            if ok {
+                otr::accept(&ui, state, &id);
+            } else {
+                otr::decline(&ui, state, &id);
+            }
+            return;
+        }
+        if kind == "otr-info" {
+            return;
+        }
         if !ok {
             return;
         }
@@ -652,6 +893,17 @@ fn wire(ui: &App, state: &Shared) {
             message_call(state, "delete", id);
         } else if let Some(action) = kind.strip_prefix("room-") {
             room_action(&ui, state, action);
+        } else if kind == "2fa-disable" {
+            submit_totp_code(&ui, state, "2fa:disable", code);
+        } else if kind == "2fa-regenerate" {
+            submit_totp_code(&ui, state, "2fa:regenerateCodes", code);
+        } else if kind == "login-totp" {
+            let code = code.trim().to_string();
+            if code.is_empty() {
+                ask_login_code(&ui, state);
+            } else {
+                start_session(&ui, state, Some(code));
+            }
         }
     });
     on!(ui, state, on_cancel_edit, |ui, state| {
@@ -695,6 +947,22 @@ fn wire(ui: &App, state: &Shared) {
         let _ = state;
         ui.invoke_scroll_to_top();
     });
+    on!(ui, state, on_jump_recent, |ui, state| {
+        state.borrow_mut().history_unseen = false;
+        ui.set_history_unseen(false);
+        ui.invoke_scroll_to_end();
+    });
+    on!(ui, state, on_history_load_more, |ui, state| {
+        load_older(&ui, state);
+    });
+    on!(
+        ui,
+        state,
+        on_history_scrolled,
+        |ui, state, previous, y, visible, content| {
+            on_history_scrolled(&ui, state, previous, y, visible, content);
+        }
+    );
     on!(ui, state, on_mark_read, |ui, state| {
         state.borrow_mut().unread_bar.clear();
         ui.set_unread_bar("".into());
@@ -717,13 +985,47 @@ fn wire(ui: &App, state: &Shared) {
         view::open_popover(&ui, state, &format!("pref:{key}"), x, y, false);
     });
     on!(ui, state, on_pref_pressed, |ui, state, key| {
+        if key.as_str() == "desktopNotificationsTest" {
+            present::show_test(&ui, state);
+            return;
+        }
         let lang = state.borrow().lang.clone();
         let text = match key.as_str() {
-            "desktopNotificationsTest" => i18n::t(&lang, "Desktop_Notification_Test"),
             "exportMyData" => i18n::t(&lang, "Export_My_Data"),
             _ => i18n::t(&lang, "Download_My_Data"),
         };
         notice(&ui, text);
+    });
+    on!(ui, state, on_tray_visibility, |_ui, _state, shown| {
+        present::set_visible(shown);
+    });
+    on!(ui, state, on_toast_open_room, |ui, state| {
+        present::open_toast(&ui, state);
+    });
+    on!(ui, state, on_toast_dismiss, |ui, _state| {
+        ui.set_toast_open(false);
+    });
+    on!(ui, state, on_notify_toggle, |ui, state, id| {
+        view::toggle_alert(state, &id);
+        view::paint_alerts(&ui, state);
+    });
+    on!(ui, state, on_notify_pick, |ui, state, id| {
+        let width = ui.window().size().width as f32 / ui.window().scale_factor();
+        view::open_popover(
+            &ui,
+            state,
+            &format!("notify:{id}"),
+            width - 280.0,
+            180.0,
+            true,
+        );
+    });
+    on!(ui, state, on_notify_save, |ui, state| {
+        save_alerts(&ui, state);
+    });
+    on!(ui, state, on_notify_cancel, |ui, state| {
+        state.borrow_mut().flex.clear();
+        ui.set_flex_open(false);
     });
     on!(ui, state, on_save_preferences, |ui, state| {
         save_preferences(&ui, state);
@@ -733,6 +1035,15 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_profile_action, |ui, state, action| {
         profile_action(&ui, state, action.to_string());
+    });
+    on!(ui, state, on_security_action, |ui, state, action| {
+        match action.as_str() {
+            "enable" => enable_totp(&ui, state),
+            "verify" => verify_totp(&ui, state, ui.get_security_code().to_string()),
+            "disable" => ask_totp_code(&ui, state, "2fa-disable"),
+            "regenerate" => ask_totp_code(&ui, state, "2fa-regenerate"),
+            _ => {}
+        }
     });
     on!(ui, state, on_token_action, |ui, state, action, name| {
         token_action(&ui, state, action.to_string(), name.to_string());
@@ -771,6 +1082,32 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_directory_query_edited, |ui, state, text| {
         directory_query(&ui, state, text.to_string());
+    });
+    on!(ui, state, on_admin_go, |ui, state, kind, id| {
+        admin_go(&ui, state, kind.to_string(), id.to_string());
+    });
+    on!(ui, state, on_admin_close, |ui, state| {
+        let _ = state;
+        ui.set_screen("main".into());
+    });
+    on!(ui, state, on_admin_refresh, |ui, state| {
+        refresh_admin_stats(&ui, state);
+    });
+    on!(ui, state, on_admin_query_edited, |ui, state, text| {
+        admin_query(&ui, state, text.to_string());
+    });
+    on!(ui, state, on_admin_settings_edited, |ui, state, text| {
+        state.borrow_mut().admin.settings_filter = text.to_string();
+        view::admin(&ui, state);
+    });
+    on!(ui, state, on_admin_load_more, |ui, state| {
+        admin_more(&ui, state);
+    });
+    on!(ui, state, on_admin_room_type, |ui, state, kind| {
+        admin_room_type(&ui, state, kind.to_string());
+    });
+    on!(ui, state, on_admin_docs, |_ui, _state| {
+        let _ = opener::open(view::oplog_docs_url());
     });
     on!(ui, state, on_create_cancel, |ui, state| {
         let _ = state;
@@ -830,6 +1167,7 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "UI_Allow_room_names_with_special_chars",
     "Accounts_Directory_DefaultView",
     "E2E_Enable",
+    "Accounts_TwoFactorAuthentication_Enabled",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -844,8 +1182,9 @@ pub fn strings(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn load(server: &str, user: &str, pass: &str) -> Result<Loaded, String> {
-    let session = connect(server, user, pass).map_err(|err| err.to_string())?;
+fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Loaded, String> {
+    let session = Rc0743Session::login_with(server, user, pass, code.as_deref())
+        .map_err(|err| err.to_string())?;
     let rooms = session.rooms().map_err(|err| err.to_string())?;
     let me = session.get_json("/api/v1/me").unwrap_or(Value::Null);
     let prefs = session
@@ -983,7 +1322,304 @@ pub fn url_encode(text: &str) -> String {
     out
 }
 
+fn preferred_host(book: &hosts::Book) -> Option<String> {
+    if book.hosts.iter().any(|host| host.url == book.active) {
+        return Some(book.active.clone());
+    }
+    book.hosts.first().map(|host| host.url.clone())
+}
+
+fn open_add_server(ui: &App, state: &Shared) {
+    state.borrow_mut().hosts.active.clear();
+    ui.set_add_phase("idle".into());
+    ui.set_add_failure("".into());
+    ui.set_add_url("".into());
+    ui.set_screen("add-server".into());
+    ui.set_popover_open(false);
+    view::servers(ui, state);
+}
+
+fn host_at(state: &Shared, index: usize) -> Option<String> {
+    let st = state.borrow();
+    if st.hosts.hosts.is_empty() && !st.server.is_empty() && index == 0 {
+        return Some(st.server.clone());
+    }
+    st.hosts.hosts.get(index).map(|host| host.url.clone())
+}
+
+fn select_server(ui: &App, state: &Shared, index: usize) {
+    let Some(url) = host_at(state, index) else {
+        return;
+    };
+    let loaded_here = {
+        let st = state.borrow();
+        st.loaded && st.server == url
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.hosts.active = url.clone();
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    if loaded_here {
+        ui.set_screen("main".into());
+        view::servers(ui, state);
+        return;
+    }
+    switch_server(ui, state, url);
+}
+
+fn switch_server(ui: &App, state: &Shared, url: String) {
+    let previous = state.borrow().server.clone();
+    if previous != url {
+        if let Some(session) = state.borrow_mut().session.take() {
+            session.shutdown();
+        }
+        let mut st = state.borrow_mut();
+        st.rooms.clear();
+        st.messages.clear();
+        st.selected.clear();
+        st.loaded = false;
+        st.server = url.clone();
+    }
+    ui.set_server_url(url.into());
+    ui.set_ask_server(false);
+    ui.set_screen("login".into());
+    ui.set_login_error("".into());
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    view::servers(ui, state);
+    load_branding(state);
+}
+
+fn open_server_menu(ui: &App, state: &Shared, index: usize) {
+    let Some(url) = host_at(state, index) else {
+        return;
+    };
+    state.borrow_mut().menu_url = url;
+    let y = 14.0 + 58.0 * index as f32;
+    view::open_popover(ui, state, "server", 4.0, y, false);
+}
+
+fn submit_server(ui: &App, state: &Shared, raw: String) {
+    let raw = raw.trim().to_string();
+    // An empty field uses the form's placeholder, the same default the 2.17.11
+    // submit handler falls back to.
+    let target = if raw.is_empty() {
+        ui.set_add_url("https://open.rocket.chat".into());
+        "https://open.rocket.chat".to_string()
+    } else {
+        raw
+    };
+    begin_check(ui, state, target, true);
+}
+
+fn check_server(ui: &App, state: &Shared, raw: String) {
+    let raw = raw.trim().to_string();
+    if raw.is_empty() {
+        ui.set_add_phase("idle".into());
+        ui.set_add_failure("".into());
+        return;
+    }
+    begin_check(ui, state, raw, false);
+}
+
+fn begin_check(ui: &App, state: &Shared, input: String, submit: bool) {
+    ui.set_add_phase("validating".into());
+    ui.set_add_failure("".into());
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.add_gen = st.add_gen.wrapping_add(1);
+        st.add_gen
+    };
+    background(
+        move || {
+            let result =
+                zocket_protocol::validate_server(&input, std::time::Duration::from_millis(2000));
+            (result, submit, gen)
+        },
+        apply_server_check,
+    );
+}
+
+fn apply_server_check(
+    ui: &App,
+    state: &Shared,
+    payload: (Result<AddedHost, HostFailure>, bool, u64),
+) {
+    let (result, submit, gen) = payload;
+    if state.borrow().add_gen != gen {
+        return;
+    }
+    match result {
+        Ok(host) => {
+            ui.set_add_phase("idle".into());
+            ui.set_add_failure("".into());
+            if submit {
+                ui.set_add_url("".into());
+                remember_host(ui, state, host);
+            } else {
+                ui.set_add_url(host.url.into());
+            }
+        }
+        Err(HostFailure::Empty) => {
+            ui.set_add_phase("idle".into());
+            ui.set_add_failure("".into());
+        }
+        Err(failure) => {
+            ui.set_add_phase("invalid".into());
+            ui.set_add_failure(failure_code(failure).into());
+        }
+    }
+}
+
+fn failure_code(failure: HostFailure) -> &'static str {
+    match failure {
+        HostFailure::Timeout => "timeout",
+        HostFailure::BasicAuth => "auth",
+        HostFailure::Offline => "offline",
+        HostFailure::Empty => "",
+        HostFailure::Invalid => "invalid",
+    }
+}
+
+fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
+    let url = host.url.clone();
+    {
+        let mut st = state.borrow_mut();
+        let title = st
+            .hosts
+            .hosts
+            .iter()
+            .find(|item| item.url == host.url)
+            .map(|item| item.title.clone())
+            .unwrap_or(host.title);
+        st.hosts
+            .upsert(url.clone(), title, host.username, host.password);
+        st.hosts.active = url.clone();
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    if state.borrow().loaded && state.borrow().server == url {
+        ui.set_screen("main".into());
+        view::servers(ui, state);
+        return;
+    }
+    switch_server(ui, state, url);
+}
+
+fn remember_signed_in(state: &Shared) {
+    let (url, skip) = {
+        let st = state.borrow();
+        (st.server.clone(), !st.persist_hosts || st.server.is_empty())
+    };
+    if skip {
+        return;
+    }
+    let mut st = state.borrow_mut();
+    if !st.hosts.hosts.iter().any(|host| host.url == url) {
+        st.hosts
+            .upsert(url.clone(), url.clone(), String::new(), String::new());
+    }
+    st.hosts.active = url;
+    st.hosts.save();
+}
+
+fn reload_menu_server(ui: &App, state: &Shared) {
+    let url = state.borrow().menu_url.clone();
+    let current = state.borrow().loaded && state.borrow().server == url;
+    if current {
+        reload(ui, state);
+        return;
+    }
+    if let Some(index) = state
+        .borrow()
+        .hosts
+        .hosts
+        .iter()
+        .position(|host| host.url == url)
+    {
+        select_server(ui, state, index);
+    }
+}
+
+fn remove_menu_server(ui: &App, state: &Shared) {
+    let url = state.borrow().menu_url.clone();
+    if url.is_empty() {
+        return;
+    }
+    let was_session = state.borrow().server == url;
+    {
+        let mut st = state.borrow_mut();
+        st.hosts.remove(&url);
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    if was_session {
+        if let Some(session) = state.borrow_mut().session.take() {
+            session.shutdown();
+        }
+        let mut st = state.borrow_mut();
+        st.rooms.clear();
+        st.messages.clear();
+        st.selected.clear();
+        st.loaded = false;
+        st.server.clear();
+    }
+    state.borrow_mut().hosts.active.clear();
+    if state.borrow().persist_hosts {
+        state.borrow().hosts.save();
+    }
+    ui.set_add_phase("idle".into());
+    ui.set_add_failure("".into());
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    ui.set_screen("add-server".into());
+    view::servers(ui, state);
+}
+
+/// The About dialog's check. 2.17.11 asks electron-updater; this app has no
+/// update feed, so the result is the same string the dialog shows when the
+/// feed has nothing to install.
+fn check_for_updates(ui: &App, state: &Shared) {
+    ui.set_about_status("checking".into());
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.about_gen = st.about_gen.wrapping_add(1);
+        st.about_gen
+    };
+    let weak = ui.as_weak();
+    let pending = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(700), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if pending.borrow().about_gen != gen {
+            return;
+        }
+        ui.set_about_status("none".into());
+        let weak = ui.as_weak();
+        let pending = pending.clone();
+        slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if pending.borrow().about_gen != gen {
+                return;
+            }
+            ui.set_about_status("".into());
+        });
+    });
+}
+
 fn start_login(ui: &App, state: &Shared) {
+    start_session(ui, state, None);
+}
+
+fn start_session(ui: &App, state: &Shared, code: Option<String>) {
     ui.set_login_error("".into());
     ui.set_login_notice("".into());
     ui.set_login_busy(true);
@@ -991,7 +1627,7 @@ fn start_login(ui: &App, state: &Shared) {
     let user = ui.get_username_field().to_string();
     let pass = ui.get_password_field().to_string();
     state.borrow_mut().server = server.trim_end_matches('/').to_string();
-    background(move || load(&server, &user, &pass), finish_login);
+    background(move || load(&server, &user, &pass, code), finish_login);
 }
 
 fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
@@ -999,6 +1635,17 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
     let loaded = match result {
         Ok(loaded) => loaded,
         Err(err) => {
+            let lang = state.borrow().lang.clone();
+            if zocket_protocol::is_totp_required(&err) {
+                ask_login_code(ui, state);
+                return;
+            }
+            if zocket_protocol::is_totp_invalid(&err) {
+                let text = i18n::t(&lang, "Invalid_two_factor_code");
+                ui.set_login_error(text.clone().into());
+                notice(ui, text);
+                return;
+            }
             ui.set_login_error(err.into());
             return;
         }
@@ -1027,11 +1674,13 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
     ui.set_ask_server(false);
     ui.set_screen("main".into());
     ui.set_password_field("".into());
+    remember_signed_in(state);
     view::servers(ui, state);
     view::me(ui, state);
     view::tools(ui, state);
     view::sidebar(ui, state);
     view::fetch_avatars(state);
+    view::fetch_custom_emoji(state);
     if state.borrow().screen_script.is_none() {
         let first = {
             let st = state.borrow();
@@ -1099,14 +1748,41 @@ fn forgot(ui: &App, _state: &Shared) {
 
 struct Opened {
     id: String,
+    gen: u64,
     messages: Vec<ChatMessage>,
+    has_more: bool,
+    error: Option<String>,
     room_roles: HashMap<String, Vec<String>>,
     user_roles: HashMap<String, Vec<String>>,
 }
 
-fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>) -> Opened {
-    let messages = session.history(room).unwrap_or_default();
+fn sender_roles(
+    session: &Rc0743Session,
+    messages: &[ChatMessage],
+    known: &HashSet<String>,
+) -> HashMap<String, Vec<String>> {
+    let senders: HashSet<String> = messages
+        .iter()
+        .filter_map(|message| message.raw.pointer("/u/_id").and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .filter(|uid| !uid.is_empty() && !known.contains(uid))
+        .collect();
+    let mut user_roles = HashMap::new();
+    for uid in senders {
+        if let Ok(body) = session.get_json(&format!("/api/v1/users.info?userId={uid}")) {
+            user_roles.insert(uid, strings(body.pointer("/user/roles")));
+        }
+    }
+    user_roles
+}
+
+fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>, gen: u64) -> Opened {
+    let loaded = session.load_history(&room.id, None, HISTORY_LIMIT, room.sub.get("ls"));
     session.mark_read(&room.id);
+    let (messages, has_more, error) = match loaded {
+        Ok(page) => (page.messages, page.has_more, None),
+        Err(err) => (Vec::new(), true, Some(err.to_string())),
+    };
     let prefix = match room.kind.as_str() {
         "p" => Some("groups"),
         "c" => Some("channels"),
@@ -1130,32 +1806,31 @@ fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>) -> 
             }
         }
     }
-    let senders: HashSet<String> = messages
-        .iter()
-        .filter_map(|m| m.raw.pointer("/u/_id").and_then(|v| v.as_str()))
-        .map(str::to_string)
-        .filter(|uid| !known.contains(uid))
-        .collect();
-    let mut user_roles = HashMap::new();
-    for uid in senders {
-        if let Ok(body) = session.get_json(&format!("/api/v1/users.info?userId={uid}")) {
-            user_roles.insert(uid, strings(body.pointer("/user/roles")));
-        }
-    }
+    let user_roles = sender_roles(session, &messages, known);
     Opened {
         id: room.id.clone(),
+        gen,
         messages,
+        has_more,
+        error,
         room_roles,
         user_roles,
     }
 }
 
 pub fn open_room(ui: &App, state: &Shared, id: String) {
+    if state.borrow().selected != id {
+        record::cancel(ui, state);
+    }
     {
         let mut st = state.borrow_mut();
         st.selected = id.clone();
         st.messages.clear();
         st.typing.clear();
+        st.history_loading = false;
+        st.history_more = false;
+        st.history_start = false;
+        st.history_unseen = false;
         let lang = st.lang.clone();
         let bar = st.rooms.iter().find(|room| room.id == id).and_then(|room| {
             let since = room
@@ -1193,16 +1868,32 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         return;
     };
     session.watch(&id);
-    let known: HashSet<String> = state.borrow().user_roles.keys().cloned().collect();
+    present::clear_room_sound(state, &id);
+    let (known, gen) = {
+        let mut st = state.borrow_mut();
+        st.history_gen += 1;
+        st.history_loading = true;
+        st.history_more = true;
+        st.history_start = false;
+        (
+            st.user_roles.keys().cloned().collect::<HashSet<_>>(),
+            st.history_gen,
+        )
+    };
+    view::messages(ui, state);
+    ui.invoke_scroll_to_end();
     background(
-        move || fetch_room(&session, &room, &known),
+        move || fetch_room(&session, &room, &known, gen),
         |ui, state, opened| {
-            if state.borrow().selected != opened.id {
+            if state.borrow().selected != opened.id || state.borrow().history_gen != opened.gen {
                 return;
             }
+            let error = opened.error.clone();
             {
                 let mut st = state.borrow_mut();
-                st.history_start = opened.messages.len() < 50;
+                st.history_loading = false;
+                st.history_more = opened.has_more;
+                st.history_start = !opened.has_more;
                 st.messages = opened.messages;
                 st.room_roles = opened.room_roles;
                 st.user_roles.extend(opened.user_roles);
@@ -1217,8 +1908,126 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
             view::fetch_avatars(state);
             view::fetch_images(state);
             schedule_scroll(ui);
+            if let Some(err) = error {
+                notice(ui, err);
+            }
         },
     );
+}
+
+struct OlderLoad {
+    id: String,
+    gen: u64,
+    page: Result<HistoryPage, String>,
+    user_roles: HashMap<String, Vec<String>>,
+}
+
+/// `RoomHistoryManager.getMore`: `loadHistory` with the oldest message `ts`.
+fn load_older(ui: &App, state: &Shared) {
+    let job = {
+        let mut st = state.borrow_mut();
+        if st.history_loading || !st.history_more || st.selected.is_empty() {
+            return;
+        }
+        let Some(session) = st.session.clone() else {
+            return;
+        };
+        let end = st
+            .messages
+            .first()
+            .and_then(|message| message.raw.get("ts").cloned());
+        if !st.messages.is_empty() && zocket_protocol::ts_string(end.as_ref()).is_empty() {
+            st.history_more = false;
+            st.history_start = true;
+            None
+        } else {
+            let room_id = st.selected.clone();
+            let ls = st
+                .rooms
+                .iter()
+                .find(|room| room.id == room_id)
+                .and_then(|room| room.sub.get("ls").cloned());
+            st.history_gen += 1;
+            st.history_loading = true;
+            let known = st.user_roles.keys().cloned().collect::<HashSet<_>>();
+            Some((session, room_id, end, ls, st.history_gen, known))
+        }
+    };
+    view::messages(ui, state);
+    let Some((session, room_id, end, ls, gen, known)) = job else {
+        return;
+    };
+    background(
+        move || {
+            let page = session
+                .load_history(&room_id, end.as_ref(), HISTORY_LIMIT, ls.as_ref())
+                .map_err(|err| err.to_string());
+            let user_roles = page
+                .as_ref()
+                .map(|page| sender_roles(&session, &page.messages, &known))
+                .unwrap_or_default();
+            OlderLoad {
+                id: room_id,
+                gen,
+                page,
+                user_roles,
+            }
+        },
+        apply_older,
+    );
+}
+
+fn apply_older(ui: &App, state: &Shared, older: OlderLoad) {
+    if state.borrow().selected != older.id || state.borrow().history_gen != older.gen {
+        return;
+    }
+    match older.page {
+        Ok(page) => {
+            let had = !state.borrow().messages.is_empty();
+            if had {
+                ui.invoke_hold_history();
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.history_loading = false;
+                st.history_more = page.has_more;
+                st.history_start = !page.has_more;
+                let existing = std::mem::take(&mut st.messages);
+                st.messages = prepend_unique(page.messages, existing);
+                st.user_roles.extend(older.user_roles);
+            }
+            view::messages(ui, state);
+            view::fetch_avatars(state);
+            view::fetch_images(state);
+            if had {
+                schedule_release(ui);
+            } else {
+                schedule_scroll(ui);
+            }
+        }
+        Err(err) => {
+            state.borrow_mut().history_loading = false;
+            view::messages(ui, state);
+            notice(ui, err);
+        }
+    }
+}
+
+fn on_history_scrolled(
+    ui: &App,
+    state: &Shared,
+    previous: f32,
+    y: f32,
+    visible: f32,
+    content: f32,
+) {
+    if scroll::is_at_bottom(y, visible, content, 24.0) && state.borrow().history_unseen {
+        state.borrow_mut().history_unseen = false;
+        ui.set_history_unseen(false);
+    }
+    if scroll::reached_top(previous, y, visible, content) {
+        load_older(ui, state);
+    }
 }
 
 fn send_message(ui: &App, state: &Shared, text: String) {
@@ -1231,6 +2040,23 @@ fn send_message(ui: &App, state: &Shared, text: String) {
         return;
     };
     let room_id = state.borrow().selected.clone();
+    match otr::seal(state, &room_id, &text) {
+        Ok(Some((id, cipher))) => {
+            background(
+                move || otr::send(&session, &room_id, &id, &cipher),
+                |ui, state, result| match result {
+                    Ok(message) => push_sent(ui, state, message),
+                    Err(err) => notice(ui, err),
+                },
+            );
+            return;
+        }
+        Ok(None) => {}
+        Err(err) => {
+            notice(ui, err);
+            return;
+        }
+    }
     let editing = state.borrow_mut().editing.take();
     if let Some(id) = editing {
         ui.set_editing(false);
@@ -1255,24 +2081,30 @@ fn send_message(ui: &App, state: &Shared, text: String) {
     background(
         move || session.send(&room_id, &text).map_err(|e| e.to_string()),
         |ui, state, result| match result {
-            Ok(message) => {
-                let follow = ui.invoke_is_at_bottom();
-                {
-                    let mut st = state.borrow_mut();
-                    if message.room_id == st.selected
-                        && !st.messages.iter().any(|m| m.id == message.id)
-                    {
-                        st.messages.push(message);
-                    }
-                }
-                view::messages(ui, state);
-                if follow {
-                    schedule_scroll(ui);
-                }
-            }
+            Ok(message) => push_sent(ui, state, message),
             Err(err) => notice(ui, err),
         },
     );
+}
+
+fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
+    let follow = ui.invoke_is_at_bottom();
+    {
+        let mut st = state.borrow_mut();
+        if message.room_id == st.selected && !st.messages.iter().any(|m| m.id == message.id) {
+            st.messages.push(message);
+            if !follow {
+                st.history_unseen = true;
+            }
+        }
+        if follow {
+            st.history_unseen = false;
+        }
+    }
+    view::messages(ui, state);
+    if follow {
+        schedule_scroll(ui);
+    }
 }
 
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
@@ -1375,6 +2207,9 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
         "invite" => {
             open_flex(ui, state, "addUsers".into());
         }
+        "otr-start" => otr::start(ui, state),
+        "otr-refresh" => otr::refresh(ui, state),
+        "otr-end" => otr::end(ui, state),
         "edit" => notice(ui, i18n::t(&state.borrow().lang, "Edit")),
         "hide" | "leave" | "delete" => {
             let lang = state.borrow().lang.clone();
@@ -1383,13 +2218,18 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
                 "leave" => ("Are_you_sure", "Are_you_sure", "Yes_leave_it"),
                 _ => ("Are_you_sure", "Delete_Room_Warning", "Yes_delete_it"),
             };
-            state.borrow_mut().confirm = Some((format!("room-{id}"), String::new()));
-            ui.set_modal_title(i18n::t(&lang, title).into());
-            ui.set_modal_text(i18n::t(&lang, text).into());
-            ui.set_modal_confirm(i18n::t(&lang, confirm).into());
-            ui.set_modal_cancel(i18n::t(&lang, "Cancel").into());
-            ui.set_modal_danger(id != "hide");
-            ui.set_modal_open(true);
+            show_modal(
+                ui,
+                state,
+                &format!("room-{id}"),
+                &i18n::t(&lang, title),
+                &i18n::t(&lang, text),
+                &i18n::t(&lang, confirm),
+                &i18n::t(&lang, "Cancel"),
+                id != "hide",
+                false,
+                "",
+            );
         }
         _ => {}
     }
@@ -1414,6 +2254,15 @@ fn save_pref(state: &Shared, key: &str, value: Value) {
 
 fn popover_action(ui: &App, state: &Shared, id: String) {
     let kind = state.borrow().popover.clone();
+    if kind == "server" {
+        match id.as_str() {
+            "server-reload" => reload_menu_server(ui, state),
+            "server-remove" => remove_menu_server(ui, state),
+            "server-devtools" => notice(ui, i18n::notice("devtools", &state.borrow().lang)),
+            _ => {}
+        }
+        return;
+    }
     if let Some(key) = kind.strip_prefix("pref:") {
         let key = key.to_string();
         state
@@ -1421,6 +2270,44 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             .pref_edits
             .insert(key.clone(), prefs::typed(&key, &id));
         view::preferences(ui, state);
+        if matches!(
+            key.as_str(),
+            "newMessageNotification" | "newRoomNotification"
+        ) && id != "none"
+        {
+            let volume = state
+                .borrow()
+                .pref("notificationsSoundVolume")
+                .and_then(|value| value.as_i64())
+                .unwrap_or(100)
+                .clamp(0, 100) as u8;
+            sound::play(&id, volume);
+        }
+        return;
+    }
+    if let Some(field) = kind.strip_prefix("notify:") {
+        let field = field.to_string();
+        view::set_alert_field(state, &field, &id);
+        view::paint_alerts(ui, state);
+        if field == "audioNotificationValue" && id != "none" {
+            let (kind, volume) = {
+                let st = state.borrow();
+                let kind = if id == "0" {
+                    st.pref_str("newMessageNotification", "chime")
+                } else {
+                    id.clone()
+                };
+                let volume = st
+                    .pref("notificationsSoundVolume")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(100)
+                    .clamp(0, 100) as u8;
+                (kind, volume)
+            };
+            if kind != "none" {
+                sound::play(&kind, volume);
+            }
+        }
         return;
     }
     if let Some(value) = id.strip_prefix("status:") {
@@ -1485,7 +2372,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         "unread-on-top" => toggle("sidebarShowUnread", false),
         "computer" => upload_file(state),
         "video-message" => notice(ui, i18n::t(&state.borrow().lang, "Video_message")),
-        "administration" => notice(ui, i18n::t(&state.borrow().lang, "Administration")),
+        "administration" => open_admin(ui, state),
         _ => {}
     }
     view::tools(ui, state);
@@ -1553,14 +2440,19 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         }
         "delete" => {
             let lang = state.borrow().lang.clone();
+            show_modal(
+                ui,
+                state,
+                "delete",
+                &i18n::t(&lang, "Are_you_sure"),
+                &i18n::t(&lang, "You_will_not_be_able_to_recover"),
+                &i18n::t(&lang, "Yes_delete_it"),
+                &i18n::t(&lang, "Cancel"),
+                true,
+                false,
+                "",
+            );
             state.borrow_mut().confirm = Some(("delete".into(), id));
-            ui.set_modal_title(i18n::t(&lang, "Are_you_sure").into());
-            ui.set_modal_text(i18n::t(&lang, "You_will_not_be_able_to_recover").into());
-            ui.set_modal_icon("modal-warning".into());
-            ui.set_modal_confirm(i18n::t(&lang, "Yes_delete_it").into());
-            ui.set_modal_cancel(i18n::t(&lang, "Cancel").into());
-            ui.set_modal_danger(true);
-            ui.set_modal_open(true);
         }
         other => message_call(state, other, id),
     }
@@ -1714,6 +2606,244 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn show_modal(
+    ui: &App,
+    state: &Shared,
+    kind: &str,
+    title: &str,
+    text: &str,
+    confirm: &str,
+    cancel: &str,
+    danger: bool,
+    ask: bool,
+    codes: &str,
+) {
+    state.borrow_mut().confirm = Some((kind.to_string(), String::new()));
+    ui.set_modal_title(title.into());
+    ui.set_modal_text(text.into());
+    ui.set_modal_icon("modal-warning".into());
+    ui.set_modal_confirm(confirm.into());
+    ui.set_modal_cancel(cancel.into());
+    ui.set_modal_danger(danger);
+    ui.set_modal_ask(ask);
+    ui.set_modal_input("".into());
+    ui.set_modal_codes(codes.into());
+    ui.set_modal_open(true);
+}
+
+fn totp_error(lang: &str, err: &str) -> String {
+    if zocket_protocol::is_totp_invalid(err) {
+        i18n::t(lang, "Invalid_two_factor_code")
+    } else {
+        err.to_string()
+    }
+}
+
+fn ask_totp_code(ui: &App, state: &Shared, kind: &str) {
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        kind,
+        &i18n::t(&lang, "Two-factor_authentication"),
+        &i18n::t(&lang, "Open_your_authentication_app_and_enter_the_code"),
+        &i18n::t(&lang, "Verify"),
+        &i18n::t(&lang, "Cancel"),
+        false,
+        true,
+        "",
+    );
+}
+
+fn ask_login_code(ui: &App, state: &Shared) {
+    ask_totp_code(ui, state, "login-totp");
+}
+
+fn show_backup_codes(ui: &App, state: &Shared, codes: &[String]) {
+    let lang = state.borrow().lang.clone();
+    let block = zocket_protocol::format_backup_codes(codes);
+    let text = i18n::tf(
+        &lang,
+        "Make_sure_you_have_a_copy_of_your_codes",
+        &[("codes", &block)],
+    );
+    show_modal(
+        ui,
+        state,
+        "2fa-codes",
+        &i18n::t(&lang, "Backup_codes"),
+        &text,
+        &i18n::t(&lang, "Close"),
+        "",
+        false,
+        false,
+        &block,
+    );
+}
+
+fn set_codes_remaining(ui: &App, count: i64) {
+    ui.set_security_remaining(if count > 0 {
+        count.to_string().into()
+    } else {
+        "".into()
+    });
+}
+
+/// `accountSecurity.js`: the section is hidden unless
+/// `Accounts_TwoFactorAuthentication_Enabled` is on (default true). Enabled
+/// state comes from `2fa:checkCodesRemaining`, which throws `invalid-totp`
+/// until the user finishes registration.
+fn load_security(ui: &App, state: &Shared) {
+    ui.set_security_code("".into());
+    ui.set_security_secret("".into());
+    let allowed = state
+        .borrow()
+        .setting_bool("Accounts_TwoFactorAuthentication_Enabled", true);
+    if !allowed {
+        ui.set_security_phase("off".into());
+        ui.set_security_remaining("".into());
+        return;
+    }
+    ui.set_security_phase("disabled".into());
+    ui.set_security_remaining("".into());
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call("2fa:checkCodesRemaining", json!([]))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| {
+            if ui.get_account_page() != "security" || ui.get_security_phase() == "registering" {
+                return;
+            }
+            let _ = state;
+            if let Ok(value) = result {
+                if let Some(count) = zocket_protocol::codes_remaining(&value) {
+                    ui.set_security_phase("enabled".into());
+                    set_codes_remaining(ui, count);
+                }
+            }
+        },
+    );
+}
+
+fn enable_totp(_ui: &App, state: &Shared) {
+    if state.borrow().security_busy {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    state.borrow_mut().security_busy = true;
+    background(
+        move || {
+            session
+                .call("2fa:enable", json!([]))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| {
+            state.borrow_mut().security_busy = false;
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(value) => match zocket_protocol::totp_setup(&value) {
+                    Some(setup) => {
+                        ui.set_security_qr(qr::qr_image(&setup.url));
+                        ui.set_security_secret(setup.secret.into());
+                        ui.set_security_code("".into());
+                        ui.set_security_phase("registering".into());
+                    }
+                    None => notice(ui, value.to_string()),
+                },
+                Err(err) => notice(ui, totp_error(&lang, &err)),
+            }
+        },
+    );
+}
+
+fn verify_totp(_ui: &App, state: &Shared, code: String) {
+    if state.borrow().security_busy {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let code = code.trim().to_string();
+    state.borrow_mut().security_busy = true;
+    background(
+        move || {
+            session
+                .call("2fa:validateTempToken", json!([code]))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| {
+            state.borrow_mut().security_busy = false;
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(value) => match zocket_protocol::backup_codes(&value) {
+                    Some(codes) => {
+                        ui.set_security_phase("enabled".into());
+                        ui.set_security_code("".into());
+                        ui.set_security_secret("".into());
+                        set_codes_remaining(ui, codes.len() as i64);
+                        notice(ui, i18n::t(&lang, "Two-factor_authentication_enabled"));
+                        show_backup_codes(ui, state, &codes);
+                    }
+                    None => notice(ui, i18n::t(&lang, "Invalid_two_factor_code")),
+                },
+                Err(err) => notice(ui, totp_error(&lang, &err)),
+            }
+        },
+    );
+}
+
+fn submit_totp_code(_ui: &App, state: &Shared, method: &'static str, code: String) {
+    if state.borrow().security_busy {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let code = code.trim().to_string();
+    state.borrow_mut().security_busy = true;
+    background(
+        move || {
+            let result = session
+                .call(method, json!([code]))
+                .map_err(|err| err.to_string());
+            (method, result)
+        },
+        |ui, state, (method, result)| {
+            state.borrow_mut().security_busy = false;
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(value) => {
+                    if method == "2fa:regenerateCodes" {
+                        match zocket_protocol::backup_codes(&value) {
+                            Some(codes) => {
+                                set_codes_remaining(ui, codes.len() as i64);
+                                show_backup_codes(ui, state, &codes);
+                            }
+                            None => notice(ui, i18n::t(&lang, "Invalid_two_factor_code")),
+                        }
+                    } else if zocket_protocol::totp_rejected(&value) {
+                        notice(ui, i18n::t(&lang, "Invalid_two_factor_code"));
+                    } else {
+                        ui.set_security_phase("disabled".into());
+                        ui.set_security_secret("".into());
+                        ui.set_security_remaining("".into());
+                        notice(ui, i18n::t(&lang, "Two-factor_authentication_disabled"));
+                    }
+                }
+                Err(err) => notice(ui, totp_error(&lang, &err)),
+            }
+        },
+    );
+}
+
 fn open_account(ui: &App, state: &Shared, page: String) {
     ui.set_screen("account".into());
     ui.set_account_page(page.clone().into());
@@ -1721,15 +2851,7 @@ fn open_account(ui: &App, state: &Shared, page: String) {
     match page.as_str() {
         "preferences" => view::preferences(ui, state),
         "profile" => view::profile(ui, state),
-        "security" => {
-            let enabled = state
-                .borrow()
-                .me
-                .pointer("/services/totp/enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            ui.set_two_factor(enabled);
-        }
+        "security" => load_security(ui, state),
         "tokens" => {
             let Some(session) = session(state) else {
                 return;
@@ -1750,6 +2872,142 @@ fn open_account(ui: &App, state: &Shared, page: String) {
         }
         _ => {}
     }
+}
+
+fn save_alerts(_ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (room_id, current, saved) = {
+        let st = state.borrow();
+        match (&st.alerts, &st.alerts_saved) {
+            (Some(current), Some(saved)) if current != saved => {
+                (current.room_id.clone(), current.clone(), saved.clone())
+            }
+            _ => return,
+        }
+    };
+    let mut calls: Vec<(&'static str, Value)> = Vec::new();
+    let mut push = |field: &str, value: &str| {
+        if let Some((method, call)) = zocket_protocol::notification_call(field, value) {
+            let params = match call {
+                zocket_protocol::NotificationCall::Settings(text) => {
+                    json!([room_id.clone(), field, text])
+                }
+                zocket_protocol::NotificationCall::Duration(seconds) => {
+                    json!([room_id.clone(), seconds])
+                }
+                zocket_protocol::NotificationCall::Audio(stored) => {
+                    json!([room_id.clone(), stored])
+                }
+            };
+            calls.push((method, params));
+        }
+    };
+    if current.enabled != saved.enabled {
+        push(
+            "disableNotifications",
+            if current.enabled { "0" } else { "1" },
+        );
+    }
+    if current.mute_group != saved.mute_group {
+        push(
+            "muteGroupMentions",
+            if current.mute_group { "1" } else { "0" },
+        );
+    }
+    if current.show_counter != saved.show_counter {
+        push(
+            "hideUnreadStatus",
+            if current.show_counter { "0" } else { "1" },
+        );
+    }
+    if current.desktop != saved.desktop {
+        push("desktopNotifications", &current.desktop);
+    }
+    if current.audio != saved.audio {
+        push("audioNotifications", &current.audio);
+    }
+    if current.mobile != saved.mobile {
+        push("mobilePushNotifications", &current.mobile);
+    }
+    if current.email != saved.email {
+        push("emailNotifications", &current.email);
+    }
+    if current.duration != saved.duration {
+        push("desktopNotificationDuration", &current.duration.to_string());
+    }
+    if current.sound != saved.sound {
+        push("audioNotificationValue", &current.sound);
+    }
+    if calls.is_empty() {
+        return;
+    }
+    background(
+        move || {
+            for (method, params) in calls {
+                session
+                    .call(method, params)
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(())
+        },
+        |ui, state, result: Result<(), String>| {
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(()) => {
+                    let alerts = state.borrow().alerts.clone();
+                    if let Some(alerts) = alerts {
+                        if let Some(room) = state
+                            .borrow_mut()
+                            .rooms
+                            .iter_mut()
+                            .find(|room| room.id == alerts.room_id)
+                        {
+                            if let Some(sub) = room.sub.as_object_mut() {
+                                sub.insert("disableNotifications".into(), json!(!alerts.enabled));
+                                sub.insert("muteGroupMentions".into(), json!(alerts.mute_group));
+                                sub.insert("hideUnreadStatus".into(), json!(!alerts.show_counter));
+                                sub.insert(
+                                    "desktopNotifications".into(),
+                                    json!(alerts.desktop.clone()),
+                                );
+                                sub.insert(
+                                    "audioNotifications".into(),
+                                    json!(alerts.audio.clone()),
+                                );
+                                sub.insert(
+                                    "mobilePushNotifications".into(),
+                                    json!(alerts.mobile.clone()),
+                                );
+                                sub.insert(
+                                    "emailNotifications".into(),
+                                    json!(alerts.email.clone()),
+                                );
+                                sub.insert(
+                                    "desktopNotificationDuration".into(),
+                                    json!(alerts.duration),
+                                );
+                                sub.insert(
+                                    "audioNotificationValue".into(),
+                                    if alerts.sound == "0" {
+                                        json!(0)
+                                    } else {
+                                        json!(alerts.sound.clone())
+                                    },
+                                );
+                            }
+                        }
+                        state.borrow_mut().alerts_saved = Some(alerts);
+                    }
+                    view::paint_alerts(ui, state);
+                    view::sidebar(ui, state);
+                    notice(ui, i18n::t(&lang, "Preferences_saved"));
+                }
+                Err(err) => notice(ui, err),
+            }
+        },
+    );
 }
 
 fn save_preferences(ui: &App, state: &Shared) {
@@ -1893,7 +3151,6 @@ fn profile_action(ui: &App, state: &Shared, action: String) {
                     session.call("sendConfirmationEmail", json!([email]))
                 }
                 "logout-others" => session.call("removeOtherTokens", json!([])),
-                "enable-2fa" => session.call("2fa:enable", json!([])),
                 _ => Ok(Value::Null),
             };
             (action, result.map(|_| ()).map_err(|e| e.to_string()))
@@ -1907,7 +3164,6 @@ fn profile_action(ui: &App, state: &Shared, action: String) {
                     i18n::t(&lang, "Logged_out_of_other_clients_successfully")
                 }
                 (Ok(()), "resend-verification") => i18n::t(&lang, "Verification_email_sent"),
-                (Ok(()), "enable-2fa") => i18n::t(&lang, "Two-factor_authentication"),
                 (Ok(()), _) => i18n::t(&lang, "Avatar_changed_successfully"),
             };
             notice(ui, text);
@@ -2018,18 +3274,29 @@ fn poll(ui: &App, state: &Shared) {
     }
     let mut refresh = false;
     let mut changed = false;
+    let mut arrived = false;
     let mut typing = false;
+    let mut sidebar_dirty = false;
+    let mut notices = Vec::new();
+    let mut audios = Vec::new();
+    let mut subs = Vec::new();
+    let mut otr_events = Vec::new();
     for event in events {
         let mut st = state.borrow_mut();
         match event {
             LiveEvent::RoomsChanged => refresh = true,
-            LiveEvent::Notification(_) | LiveEvent::Disconnected(_) => {}
+            LiveEvent::Notification(notice) => notices.push(notice),
+            LiveEvent::Audio(notice) => audios.push(notice),
+            LiveEvent::Otr(event) => otr_events.push(event),
+            LiveEvent::Subscription(change) => subs.push(change),
+            LiveEvent::Disconnected(_) => {}
             LiveEvent::Message(message) => {
                 if message.room_id == st.selected {
                     if let Some(existing) = st.messages.iter_mut().find(|m| m.id == message.id) {
                         *existing = message;
                     } else {
                         st.messages.push(message);
+                        arrived = true;
                     }
                     changed = true;
                 } else {
@@ -2053,6 +3320,86 @@ fn poll(ui: &App, state: &Shared) {
             }
         }
     }
+    let mut read_open = false;
+    for change in subs {
+        if change.action == "removed" {
+            if !change.room_id.is_empty() {
+                state
+                    .borrow_mut()
+                    .rooms
+                    .retain(|room| room.id != change.room_id);
+                sidebar_dirty = true;
+            }
+            continue;
+        }
+        if change.room_id.is_empty() {
+            refresh = true;
+            continue;
+        }
+        let applied = {
+            let mut st = state.borrow_mut();
+            let selected = st.selected.clone();
+            st.rooms
+                .iter_mut()
+                .find(|room| room.id == change.room_id)
+                .map(|room| {
+                    zocket_protocol::apply_subscription(room, &change.doc);
+                    let name = room
+                        .sub
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let has_ls = room
+                        .sub
+                        .get("ls")
+                        .is_some_and(|value| !zocket_protocol::ts_string(Some(value)).is_empty());
+                    (name, has_ls, room.alert, room.unread, room.id == selected)
+                })
+        };
+        match applied {
+            None => refresh = true,
+            Some((name, has_ls, alert, unread, selected)) => {
+                sidebar_dirty = true;
+                present::maybe_new_room(ui, state, &change.room_id, &name, has_ls, alert);
+                if selected && present::window_focused(ui) && (alert || unread > 0) {
+                    read_open = true;
+                }
+            }
+        }
+    }
+    if read_open {
+        let id = state.borrow().selected.clone();
+        session.mark_read(&id);
+        if let Some(room) = state
+            .borrow_mut()
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == id)
+        {
+            room.unread = 0;
+            room.alert = false;
+            if let Some(sub) = room.sub.as_object_mut() {
+                sub.insert("unread".into(), json!(0));
+                sub.insert("alert".into(), json!(false));
+            }
+        }
+        sidebar_dirty = true;
+    }
+    if sidebar_dirty {
+        view::sidebar(ui, state);
+    }
+    for notice in &notices {
+        present::on_desktop(ui, state, notice);
+    }
+    for audio in &audios {
+        present::on_audio(ui, state, &audio.room_id);
+    }
+    for event in otr_events {
+        otr::on_event(ui, state, event);
+    }
+    otr::tick(ui, state);
+    record::tick(ui, state);
     if refresh {
         background(
             move || session.rooms().ok(),
@@ -2070,6 +3417,14 @@ fn poll(ui: &App, state: &Shared) {
     }
     if changed {
         let follow = ui.invoke_is_at_bottom();
+        {
+            let mut st = state.borrow_mut();
+            if follow {
+                st.history_unseen = false;
+            } else if arrived {
+                st.history_unseen = true;
+            }
+        }
         view::messages(ui, state);
         view::fetch_avatars(state);
         view::fetch_images(state);
@@ -2087,6 +3442,16 @@ pub fn schedule_scroll(ui: &App) {
     slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
         if let Some(ui) = weak.upgrade() {
             ui.invoke_scroll_to_end();
+        }
+    });
+}
+
+/// Re-apply the pre-prepend anchor after the list has finished laying out.
+fn schedule_release(ui: &App) {
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(200), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_release_history_hold();
         }
     });
 }
@@ -2704,6 +4069,420 @@ fn finish_open_room(ui: &App, state: &Shared, result: Result<(String, Vec<Room>)
     }
 }
 
+fn open_admin(ui: &App, state: &Shared) {
+    ui.set_popover_open(false);
+    ui.set_emoji_open(false);
+    {
+        let mut st = state.borrow_mut();
+        st.admin.page = "info".into();
+        st.admin.group.clear();
+        st.admin.stats = Value::Null;
+        st.admin.server_info = Value::Null;
+        st.admin.instances.clear();
+        st.admin.stats_ready = false;
+        st.admin.stats_failed = false;
+        st.admin.refreshing = false;
+        st.admin.info_ready = false;
+        st.admin.settings.clear();
+        st.admin.settings_filter.clear();
+        st.admin.settings_ready = false;
+        st.admin.info_gen += 1;
+        st.admin.settings_gen += 1;
+    }
+    ui.set_admin_query(String::new().into());
+    ui.set_admin_settings_query(String::new().into());
+    ui.set_screen("admin".into());
+    view::admin(ui, state);
+    load_admin_info(state, false);
+    load_admin_settings(state);
+}
+
+fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
+    let reload = {
+        let mut st = state.borrow_mut();
+        match kind.as_str() {
+            "group" => {
+                st.admin.page = "group".into();
+                st.admin.group = id;
+                None
+            }
+            "page" if id == "users" => {
+                st.admin.page = "users".into();
+                st.admin.user_filter.clear();
+                st.admin.user_limit = 50;
+                st.admin.users_ready = false;
+                st.admin.users_gen += 1;
+                Some("users")
+            }
+            "page" if id == "rooms" => {
+                st.admin.page = "rooms".into();
+                st.admin.room_filter.clear();
+                st.admin.room_types.clear();
+                st.admin.room_limit = 50;
+                st.admin.rooms_ready = false;
+                st.admin.rooms_gen += 1;
+                Some("rooms")
+            }
+            "page" => {
+                st.admin.page = id;
+                None
+            }
+            _ => None,
+        }
+    };
+    if reload.is_some() {
+        ui.set_admin_query(String::new().into());
+    }
+    view::admin(ui, state);
+    match reload {
+        Some("users") => load_admin_users(state),
+        Some("rooms") => load_admin_rooms(state),
+        _ => {}
+    }
+}
+
+fn admin_query(ui: &App, state: &Shared, text: String) {
+    let page = state.borrow().admin.page.clone();
+    let gen = {
+        let mut st = state.borrow_mut();
+        if page == "users" {
+            st.admin.user_filter = text;
+            st.admin.users_ready = false;
+            st.admin.users_gen += 1;
+            st.admin.users_gen
+        } else if page == "rooms" {
+            st.admin.room_filter = text;
+            st.admin.rooms_ready = false;
+            st.admin.rooms_gen += 1;
+            st.admin.rooms_gen
+        } else {
+            return;
+        }
+    };
+    view::admin(ui, state);
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+        if weak.upgrade().is_none() {
+            return;
+        }
+        let current = {
+            let st = shared.borrow();
+            if page == "users" {
+                st.admin.users_gen
+            } else {
+                st.admin.rooms_gen
+            }
+        };
+        if current != gen {
+            return;
+        }
+        if page == "users" {
+            load_admin_users(&shared);
+        } else {
+            load_admin_rooms(&shared);
+        }
+    });
+}
+
+fn admin_room_type(ui: &App, state: &Shared, kind: String) {
+    if !matches!(kind.as_str(), "c" | "d" | "p") {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        if let Some(index) = st.admin.room_types.iter().position(|item| item == &kind) {
+            st.admin.room_types.remove(index);
+        } else {
+            st.admin.room_types.push(kind);
+        }
+        st.admin.rooms_ready = false;
+        st.admin.rooms_gen += 1;
+    }
+    view::admin(ui, state);
+    load_admin_rooms(state);
+}
+
+fn admin_more(ui: &App, state: &Shared) {
+    let page = state.borrow().admin.page.clone();
+    {
+        let mut st = state.borrow_mut();
+        if page == "users" {
+            if !st.admin.users_ready {
+                return;
+            }
+            st.admin.user_limit += 50;
+            st.admin.users_ready = false;
+            st.admin.users_gen += 1;
+        } else if page == "rooms" {
+            if !st.admin.rooms_ready {
+                return;
+            }
+            st.admin.room_limit += 50;
+            st.admin.rooms_ready = false;
+            st.admin.rooms_gen += 1;
+        } else {
+            return;
+        }
+    }
+    view::admin(ui, state);
+    if page == "users" {
+        load_admin_users(state);
+    } else {
+        load_admin_rooms(state);
+    }
+}
+
+fn refresh_admin_stats(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        if !st.can("view-statistics") {
+            return;
+        }
+        st.admin.refreshing = true;
+        st.admin.stats_failed = false;
+        st.admin.info_gen += 1;
+    }
+    view::admin(ui, state);
+    load_admin_info(state, true);
+}
+
+struct AdminInfoLoaded {
+    gen: u64,
+    refresh: bool,
+    info: Result<Value, String>,
+    stats: Result<Value, String>,
+    instances: Result<Value, String>,
+}
+
+fn load_admin_info(state: &Shared, refresh: bool) {
+    let (gen, can) = {
+        let st = state.borrow();
+        (st.admin.info_gen, st.can("view-statistics"))
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let info = if refresh {
+                Ok(Value::Null)
+            } else {
+                session
+                    .call("getServerInfo", json!([]))
+                    .map_err(|err| err.to_string())
+            };
+            let stats = if can {
+                let params = if refresh { json!([true]) } else { json!([]) };
+                session
+                    .call("getStatistics", params)
+                    .map_err(|err| err.to_string())
+            } else {
+                Ok(Value::Null)
+            };
+            let instances = if can && !refresh {
+                session
+                    .call("instances/get", json!([]))
+                    .map_err(|err| err.to_string())
+            } else {
+                Ok(Value::Null)
+            };
+            AdminInfoLoaded {
+                gen,
+                refresh,
+                info,
+                stats,
+                instances,
+            }
+        },
+        finish_admin_info,
+    );
+}
+
+fn finish_admin_info(ui: &App, state: &Shared, loaded: AdminInfoLoaded) {
+    if state.borrow().admin.info_gen != loaded.gen {
+        return;
+    }
+    let mut error = None;
+    {
+        let mut st = state.borrow_mut();
+        if !loaded.refresh {
+            match loaded.info {
+                Ok(value) => {
+                    st.admin.server_info = value;
+                    st.admin.info_ready = true;
+                }
+                Err(err) => error = Some(err),
+            }
+            match loaded.instances {
+                Ok(Value::Array(list)) => st.admin.instances = list,
+                Ok(_) => {}
+                Err(err) => error = Some(err),
+            }
+        }
+        match loaded.stats {
+            Ok(value) => {
+                if st.can("view-statistics") {
+                    st.admin.stats = value;
+                    st.admin.stats_ready = true;
+                    st.admin.stats_failed = false;
+                }
+                st.admin.refreshing = false;
+            }
+            Err(err) => {
+                st.admin.stats_failed = true;
+                st.admin.refreshing = false;
+                error = Some(err);
+            }
+        }
+    }
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn load_admin_settings(state: &Shared) {
+    if !state.borrow().can("view-privileged-setting") {
+        let mut st = state.borrow_mut();
+        st.admin.settings.clear();
+        st.admin.settings_ready = true;
+        return;
+    }
+    let gen = state.borrow().admin.settings_gen;
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .call("private-settings/get", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_settings,
+    );
+}
+
+fn finish_admin_settings(ui: &App, state: &Shared, loaded: (u64, Result<Value, String>)) {
+    if state.borrow().admin.settings_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(value) => {
+            let mut st = state.borrow_mut();
+            st.admin.settings = value.as_array().cloned().unwrap_or_default();
+            st.admin.settings_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.settings_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn load_admin_users(state: &Shared) {
+    let (filter, limit, gen) = {
+        let st = state.borrow();
+        (
+            st.admin.user_filter.clone(),
+            st.admin.user_limit,
+            st.admin.users_gen,
+        )
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("fullUserData", json!([filter, limit]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_users,
+    );
+}
+
+fn finish_admin_users(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.users_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.users = docs;
+            st.admin.users_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.users_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn load_admin_rooms(state: &Shared) {
+    let (filter, types, limit, gen) = {
+        let st = state.borrow();
+        (
+            st.admin.room_filter.clone(),
+            zocket_protocol::room_subscription_types(&st.admin.room_types),
+            st.admin.room_limit,
+            st.admin.rooms_gen,
+        )
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("adminRooms", json!([filter, types, limit]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_rooms,
+    );
+}
+
+fn finish_admin_rooms(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.rooms_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.rooms = docs;
+            st.admin.rooms_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.rooms_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
 mod screens {
     //! `--screen NAME --snapshot PATH`: drive the window into one of the
     //! docs/screens states, write the rendered frame to PNG, and exit.
@@ -2788,6 +4567,7 @@ mod screens {
             "room-archived" => "archive-2025",
             "login" | "register" | "forgot-password" | "home" => "",
             _ if screen.starts_with("account-") => "",
+            _ if screen.starts_with("admin-") => "",
             _ => "zocket",
         };
         if !room.is_empty() {
@@ -2795,6 +4575,14 @@ mod screens {
         }
         if let Some(page) = screen.strip_prefix("account-") {
             open_account(ui, state, page.to_string());
+        }
+        if let Some(page) = screen.strip_prefix("admin-") {
+            open_admin(ui, state);
+            match page {
+                "users" => admin_go(ui, state, "page".into(), "users".into()),
+                "rooms" => admin_go(ui, state, "page".into(), "rooms".into()),
+                _ => {}
+            }
         }
         if screen == "home" {
             ui.set_room_open(false);
