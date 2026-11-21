@@ -51,6 +51,10 @@ pub struct State {
     pub tokens: Vec<Value>,
     pub loaded: bool,
     pub screen_script: Option<(String, String)>,
+    /// Message the hover menu or reaction picker was opened for.
+    pub target: String,
+    pub editing: Option<String>,
+    pub confirm: Option<(String, String)>,
 }
 
 impl State {
@@ -82,6 +86,9 @@ impl State {
             tokens: Vec::new(),
             loaded: false,
             screen_script: None,
+            target: String::new(),
+            editing: None,
+            confirm: None,
         }
     }
 
@@ -517,6 +524,28 @@ fn wire(ui: &App, state: &Shared) {
             });
         }
     });
+    on!(ui, state, on_message_action, |ui, state, kind, id, x, y| {
+        state.borrow_mut().target = id.to_string();
+        if kind == "menu" {
+            view::open_popover(&ui, state, "message", x, y, true);
+        } else {
+            view::open_popover(&ui, state, "react", x - 300.0, y, false);
+        }
+    });
+    on!(ui, state, on_modal_result, |ui, state, ok| {
+        ui.set_modal_open(false);
+        let Some((kind, id)) = state.borrow_mut().confirm.take() else {
+            return;
+        };
+        if ok && kind == "delete" {
+            message_call(state, "delete", id);
+        }
+    });
+    on!(ui, state, on_cancel_edit, |ui, state| {
+        state.borrow_mut().editing = None;
+        ui.set_editing(false);
+        ui.invoke_clear_composer();
+    });
     on!(ui, state, on_close_flex, |ui, state| {
         state.borrow_mut().flex.clear();
         ui.set_flex_open(false);
@@ -609,6 +638,10 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Store_Last_Message",
     "Message_GroupingPeriod",
     "Language",
+    "Message_AllowEditing",
+    "Message_AllowDeleting",
+    "Message_AllowPinning",
+    "Message_AllowStarring",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -963,6 +996,27 @@ fn send_message(ui: &App, state: &Shared, text: String) {
         return;
     };
     let room_id = state.borrow().selected.clone();
+    let editing = state.borrow_mut().editing.take();
+    if let Some(id) = editing {
+        ui.set_editing(false);
+        background(
+            move || {
+                session
+                    .post_json(
+                        "/api/v1/chat.update",
+                        json!({"roomId": room_id, "msgId": id, "text": text}),
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+            |ui, _state, result| {
+                if let Err(err) = result {
+                    notice(ui, err);
+                }
+            },
+        );
+        return;
+    }
     background(
         move || session.send(&room_id, &text).map_err(|e| e.to_string()),
         |ui, state, result| match result {
@@ -1058,7 +1112,16 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         return;
     }
     if let Some(glyph) = id.strip_prefix("emoji:") {
-        ui.invoke_insert_composer(glyph.into());
+        if kind == "react" {
+            let target = state.borrow().target.clone();
+            react(state, target, view::shortname(glyph));
+        } else {
+            ui.invoke_insert_composer(glyph.into());
+        }
+        return;
+    }
+    if let Some(action) = id.strip_prefix("msg:") {
+        message_menu(ui, state, action);
         return;
     }
     if let Some(action) = id.strip_prefix("flex:") {
@@ -1113,6 +1176,154 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
     }
     view::tools(ui, state);
     view::sidebar(ui, state);
+}
+
+fn react(state: &Shared, id: String, shortname: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let _ = session.post_json(
+            "/api/v1/chat.react",
+            json!({"messageId": id, "emoji": shortname}),
+        );
+    });
+}
+
+/// `RocketChat.MessageAction.getPermaLink`: `<site>/<channel|group|direct>/<name>?msg=<id>`.
+pub fn permalink(state: &State, id: &str) -> String {
+    let Some(room) = state.room() else {
+        return String::new();
+    };
+    let kind = match room.kind.as_str() {
+        "p" => "group",
+        "d" => "direct",
+        _ => "channel",
+    };
+    let name = room
+        .sub
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&room.name);
+    format!("{}/{kind}/{}?msg={id}", state.server, url_encode(name))
+}
+
+fn message_menu(ui: &App, state: &Shared, action: &str) {
+    let id = state.borrow().target.clone();
+    let message = state.borrow().messages.iter().find(|m| m.id == id).cloned();
+    let Some(message) = message else { return };
+    let link = permalink(&state.borrow(), &id);
+    let me = state.borrow().my_username();
+    match action {
+        "reply" => {
+            let mut text = format!("[ ]({link}) ");
+            if message.username != me {
+                text.push_str(&format!("@{} ", message.username));
+            }
+            ui.invoke_set_composer(text.into());
+        }
+        "quote" => ui.invoke_set_composer(format!("[ ]({link}) ").into()),
+        "permalink" | "copy" => {
+            let text = if action == "copy" {
+                message.text.clone()
+            } else {
+                link
+            };
+            let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
+            notice(ui, i18n::t(&state.borrow().lang, "Copied"));
+        }
+        "edit" => {
+            state.borrow_mut().editing = Some(id);
+            ui.set_editing(true);
+            ui.invoke_set_composer(message.text.into());
+        }
+        "delete" => {
+            let lang = state.borrow().lang.clone();
+            state.borrow_mut().confirm = Some(("delete".into(), id));
+            ui.set_modal_title(i18n::t(&lang, "Are_you_sure").into());
+            ui.set_modal_text(i18n::t(&lang, "You_will_not_be_able_to_recover").into());
+            ui.set_modal_icon("modal-warning".into());
+            ui.set_modal_confirm(i18n::t(&lang, "Yes_delete_it").into());
+            ui.set_modal_cancel(i18n::t(&lang, "Cancel").into());
+            ui.set_modal_danger(true);
+            ui.set_modal_open(true);
+        }
+        other => message_call(state, other, id),
+    }
+}
+
+/// The server half of the message menu, as 0.74.3 `MessageAction` calls it.
+fn message_call(state: &Shared, action: &str, id: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let st = state.borrow();
+    let Some(message) = st.messages.iter().find(|m| m.id == id).cloned() else {
+        return;
+    };
+    let rid = st.selected.clone();
+    let uid = message
+        .raw
+        .pointer("/u/_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    drop(st);
+    let action = action.to_string();
+    background(
+        move || {
+            let result = match action.as_str() {
+                "delete" => {
+                    session.post_json("/api/v1/chat.delete", json!({"roomId": rid, "msgId": id}))
+                }
+                "star" => session.post_json("/api/v1/chat.starMessage", json!({"messageId": id})),
+                "unstar" => {
+                    session.post_json("/api/v1/chat.unStarMessage", json!({"messageId": id}))
+                }
+                "pin" => session.post_json("/api/v1/chat.pinMessage", json!({"messageId": id})),
+                "unpin" => session.post_json("/api/v1/chat.unPinMessage", json!({"messageId": id})),
+                "ignore" => session.call(
+                    "ignoreUser",
+                    json!([{"rid": rid, "userId": uid, "ignore": true}]),
+                ),
+                "unread" => session.post_json(
+                    "/api/v1/subscriptions.unread",
+                    json!({"firstUnreadMessage": {"_id": id}}),
+                ),
+                _ => Ok(Value::Null),
+            };
+            let refreshed = session
+                .get_json(&format!("/api/v1/chat.getMessage?msgId={id}"))
+                .ok()
+                .and_then(|body| body.get("message").cloned());
+            (
+                action,
+                id,
+                result.map(|_| ()).map_err(|e| e.to_string()),
+                refreshed,
+            )
+        },
+        |ui, state, (action, id, result, refreshed)| {
+            if let Err(err) = result {
+                notice(ui, err);
+                return;
+            }
+            {
+                let mut st = state.borrow_mut();
+                if action == "delete" {
+                    st.messages.retain(|m| m.id != id);
+                } else if let Some(raw) = refreshed {
+                    if let Some(existing) = st.messages.iter_mut().find(|m| m.id == id) {
+                        *existing = zocket_protocol::message_from_value(&raw);
+                    }
+                }
+            }
+            view::messages(ui, state);
+            if action == "unread" {
+                notice(ui, i18n::t(&state.borrow().lang, "Mark_as_unread"));
+            }
+        },
+    );
 }
 
 fn upload_file(state: &Shared) {
@@ -1606,6 +1817,9 @@ mod screens {
                 if current == 14 {
                     follow_up(&ui, &state, &screen);
                 }
+                if current == 21 && screen.starts_with("act-") {
+                    verify(&state, &screen);
+                }
                 if current == 22 {
                     match ui.window().take_snapshot() {
                         Ok(buffer) => {
@@ -1658,6 +1872,9 @@ mod screens {
         if screen == "home" {
             ui.set_room_open(false);
         }
+        if screen == "act-delete" {
+            send_message(ui, state, "zocket delete probe".into());
+        }
         Ok(())
     }
 
@@ -1668,7 +1885,58 @@ mod screens {
         let count = ui.get_tools().row_count().max(2) as f32;
         let gap = (189.0 - 23.0 * count) / (count - 1.0);
         let tool_x = |index: f32| 67.0 + (23.0 + gap) * index;
+        let last = state
+            .borrow()
+            .messages
+            .last()
+            .map(|m| m.id.clone())
+            .unwrap_or_default();
+        let mine = {
+            let st = state.borrow();
+            let me = st.my_username();
+            st.messages
+                .iter()
+                .rev()
+                .find(|m| m.username == me && m.kind.is_empty())
+                .map(|m| m.id.clone())
+                .unwrap_or_default()
+        };
+        if let Some(action) = screen.strip_prefix("act-") {
+            let target = if matches!(action, "edit" | "delete") {
+                mine
+            } else {
+                last
+            };
+            state.borrow_mut().target = target;
+            match action {
+                "edit" => {
+                    message_menu(ui, state, "edit");
+                    send_message(
+                        ui,
+                        state,
+                        format!("zocket edit check {}", std::process::id()),
+                    );
+                }
+                "delete" => {
+                    message_menu(ui, state, "delete");
+                    ui.invoke_modal_result(true);
+                }
+                "react" => {
+                    let target = state.borrow().target.clone();
+                    react(state, target, ":thumbsup:".into());
+                }
+                other => message_call(state, other, state.borrow().target.clone()),
+            }
+            return;
+        }
         match screen {
+            "message-hover" => ui.set_hover_id(last.into()),
+            "message-menu" => {
+                ui.set_hover_id(last.clone().into());
+                state.borrow_mut().target = last;
+                let width = ui.window().size().width as f32 / ui.window().scale_factor();
+                view::open_popover(ui, state, "message", width - 26.0 - 68.0, 651.0, true);
+            }
             "sidebar-user-menu" => ui.invoke_avatar_clicked(),
             "sidebar-view-mode" => view::open_popover(ui, state, "view", tool_x(2.0), 56.0, false),
             "sidebar-sort" => view::open_popover(ui, state, "sort", tool_x(3.0), 56.0, false),
@@ -1694,6 +1962,61 @@ mod screens {
             _ => {}
         }
         ui.invoke_scroll_to_end();
+    }
+
+    /// Re-reads the target message from the server and prints whether the action landed.
+    fn verify(state: &Shared, screen: &str) {
+        let Some(session) = session(state) else {
+            return;
+        };
+        let (id, uid, me) = {
+            let st = state.borrow();
+            (
+                st.target.clone(),
+                st.me
+                    .get("_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                st.my_username(),
+            )
+        };
+        let message = session
+            .get_json(&format!("/api/v1/chat.getMessage?msgId={id}"))
+            .ok()
+            .and_then(|body| body.get("message").cloned());
+        let ok = match (screen, &message) {
+            ("act-delete", None) => true,
+            ("act-delete", Some(m)) => m.get("t").and_then(|v| v.as_str()) == Some("rm"),
+            (_, None) => false,
+            ("act-star", Some(m)) => m["starred"]
+                .as_array()
+                .map(|l| l.iter().any(|s| s["_id"] == uid))
+                .unwrap_or(false),
+            ("act-unstar", Some(m)) => !m["starred"]
+                .as_array()
+                .map(|l| l.iter().any(|s| s["_id"] == uid))
+                .unwrap_or(false),
+            ("act-pin", Some(m)) => m["pinned"].as_bool().unwrap_or(false),
+            ("act-unpin", Some(m)) => !m["pinned"].as_bool().unwrap_or(false),
+            ("act-edit", Some(m)) => {
+                m["msg"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("zocket edit check")
+                    && m.get("editedAt").is_some()
+            }
+            ("act-react", Some(m)) => m["reactions"][":thumbsup:"]["usernames"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .any(|u| u == &serde_json::Value::String(me.clone()))
+                })
+                .unwrap_or(false),
+            ("act-unread", Some(_)) => true,
+            _ => false,
+        };
+        println!("ACT {} {screen} {id}", if ok { "ok" } else { "fail" });
     }
 
     fn write_png(
