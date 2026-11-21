@@ -13,9 +13,11 @@ mod i18n;
 mod icons;
 mod markdown;
 mod memory;
+mod otr;
 mod prefs;
 mod present;
 mod qr;
+mod record;
 mod scroll;
 mod sound;
 mod taskbar;
@@ -100,6 +102,15 @@ pub struct State {
     pub about_gen: u64,
     /// A security method is already in flight (`2fa:enable` and the code checks).
     pub security_busy: bool,
+    /// OTR sessions keyed by direct room id. Keys stay in this process.
+    pub otr: HashMap<String, zocket_protocol::OtrRoom>,
+    pub audio_child: Option<std::process::Child>,
+    pub audio_path: String,
+    pub audio_started: Option<std::time::Instant>,
+    pub play_child: Option<std::process::Child>,
+    pub play_path: String,
+    pub play_started: Option<std::time::Instant>,
+    pub play_secs: f32,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -201,6 +212,14 @@ impl State {
             menu_url: String::new(),
             about_gen: 0,
             security_busy: false,
+            otr: HashMap::new(),
+            audio_child: None,
+            audio_path: String::new(),
+            audio_started: None,
+            play_child: None,
+            play_path: String::new(),
+            play_started: None,
+            play_secs: 0.0,
         }
     }
 
@@ -675,7 +694,16 @@ fn wire(ui: &App, state: &Shared) {
         view::save_emoji_prefs(state);
     });
     on!(ui, state, on_audio, |ui, state| {
-        notice(&ui, i18n::t(&state.borrow().lang, "Audio_message"));
+        record::start(&ui, state);
+    });
+    on!(ui, state, on_audio_cancel, |ui, state| {
+        record::cancel(&ui, state);
+    });
+    on!(ui, state, on_audio_confirm, |ui, state| {
+        record::confirm(&ui, state);
+    });
+    on!(ui, state, on_play_audio, |ui, state, id, index| {
+        record::toggle(&ui, state, id.to_string(), index);
     });
     on!(ui, state, on_composer_actions, |ui, state, x, y| {
         let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
@@ -758,6 +786,17 @@ fn wire(ui: &App, state: &Shared) {
         let Some((kind, id)) = state.borrow_mut().confirm.take() else {
             return;
         };
+        if kind == "otr-accept" {
+            if ok {
+                otr::accept(&ui, state, &id);
+            } else {
+                otr::decline(&ui, state, &id);
+            }
+            return;
+        }
+        if kind == "otr-info" {
+            return;
+        }
         if !ok {
             return;
         }
@@ -1629,6 +1668,9 @@ fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>) -> 
 }
 
 pub fn open_room(ui: &App, state: &Shared, id: String) {
+    if state.borrow().selected != id {
+        record::cancel(ui, state);
+    }
     {
         let mut st = state.borrow_mut();
         st.selected = id.clone();
@@ -1710,6 +1752,23 @@ fn send_message(ui: &App, state: &Shared, text: String) {
         return;
     };
     let room_id = state.borrow().selected.clone();
+    match otr::seal(state, &room_id, &text) {
+        Ok(Some((id, cipher))) => {
+            background(
+                move || otr::send(&session, &room_id, &id, &cipher),
+                |ui, state, result| match result {
+                    Ok(message) => push_sent(ui, state, message),
+                    Err(err) => notice(ui, err),
+                },
+            );
+            return;
+        }
+        Ok(None) => {}
+        Err(err) => {
+            notice(ui, err);
+            return;
+        }
+    }
     let editing = state.borrow_mut().editing.take();
     if let Some(id) = editing {
         ui.set_editing(false);
@@ -1734,24 +1793,24 @@ fn send_message(ui: &App, state: &Shared, text: String) {
     background(
         move || session.send(&room_id, &text).map_err(|e| e.to_string()),
         |ui, state, result| match result {
-            Ok(message) => {
-                let follow = ui.invoke_is_at_bottom();
-                {
-                    let mut st = state.borrow_mut();
-                    if message.room_id == st.selected
-                        && !st.messages.iter().any(|m| m.id == message.id)
-                    {
-                        st.messages.push(message);
-                    }
-                }
-                view::messages(ui, state);
-                if follow {
-                    schedule_scroll(ui);
-                }
-            }
+            Ok(message) => push_sent(ui, state, message),
             Err(err) => notice(ui, err),
         },
     );
+}
+
+fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
+    let follow = ui.invoke_is_at_bottom();
+    {
+        let mut st = state.borrow_mut();
+        if message.room_id == st.selected && !st.messages.iter().any(|m| m.id == message.id) {
+            st.messages.push(message);
+        }
+    }
+    view::messages(ui, state);
+    if follow {
+        schedule_scroll(ui);
+    }
 }
 
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
@@ -1854,6 +1913,9 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
         "invite" => {
             open_flex(ui, state, "addUsers".into());
         }
+        "otr-start" => otr::start(ui, state),
+        "otr-refresh" => otr::refresh(ui, state),
+        "otr-end" => otr::end(ui, state),
         "edit" => notice(ui, i18n::t(&state.borrow().lang, "Edit")),
         "hide" | "leave" | "delete" => {
             let lang = state.borrow().lang.clone();
@@ -2251,7 +2313,7 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn show_modal(
+pub fn show_modal(
     ui: &App,
     state: &Shared,
     kind: &str,
@@ -2923,12 +2985,14 @@ fn poll(ui: &App, state: &Shared) {
     let mut notices = Vec::new();
     let mut audios = Vec::new();
     let mut subs = Vec::new();
+    let mut otr_events = Vec::new();
     for event in events {
         let mut st = state.borrow_mut();
         match event {
             LiveEvent::RoomsChanged => refresh = true,
             LiveEvent::Notification(notice) => notices.push(notice),
             LiveEvent::Audio(notice) => audios.push(notice),
+            LiveEvent::Otr(event) => otr_events.push(event),
             LiveEvent::Subscription(change) => subs.push(change),
             LiveEvent::Disconnected(_) => {}
             LiveEvent::Message(message) => {
@@ -3035,6 +3099,11 @@ fn poll(ui: &App, state: &Shared) {
     for audio in &audios {
         present::on_audio(ui, state, &audio.room_id);
     }
+    for event in otr_events {
+        otr::on_event(ui, state, event);
+    }
+    otr::tick(ui, state);
+    record::tick(ui, state);
     if refresh {
         background(
             move || session.rooms().ok(),
