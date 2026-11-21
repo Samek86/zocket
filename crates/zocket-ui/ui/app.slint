@@ -20,6 +20,40 @@ export struct FlexRow {
     has-avatar: bool,
 }
 
+// One row of the 0.74.3 members list (membersList.html / memberlist.css).
+export struct MemberRow {
+    name: string,
+    status: string,
+    avatar: AvatarData,
+}
+
+// One upload in uploadedFilesList.html (contextual-bar.css `.attachments`).
+export struct FileRow {
+    name: string,
+    user: string,
+    when: string,
+    // "pdf" | "sheets" | "ppt" | "generic" | "image"
+    kind: string,
+    extension: string,
+    icon: string,
+    thumb: image,
+    has-thumb: bool,
+}
+
+export struct RoomInfoData {
+    direct: bool,
+    archived: bool,
+    name: string,
+    icon: string,
+    avatar: AvatarData,
+    description: string,
+    announcement: string,
+    topic: string,
+    can-edit: bool,
+    can-leave: bool,
+    can-delete: bool,
+}
+
 export struct ServerEntry {
     title: string,
     initials: string,
@@ -288,45 +322,533 @@ component LoginScreen inherits Rectangle {
     }
 }
 
-component FlexPanel inherits Rectangle {
+// contextual-bar.css `.contextual-bar__header`: icon, 16px title, close (a plus rotated 45°).
+component FlexHeader inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    in property <string> note;
-    in property <bool> search;
-    in property <[FlexRow]> rows;
-    in-out property <string> query;
     callback close();
-    callback search-edited(string);
-    width: Theme.flex-width;
-    background: #ffffff;
-    // contextual-bar.css: 64px header with icon, title and a close button.
-    Rectangle {
-        height: 64px;
-        Icon { x: 24px; y: 23px; width: 20px; height: 18px; name: root.icon; tint: Theme.dark; }
-        Text { x: 52px; y: 0; height: 64px; text: root.title; font-size: 16px; color: Theme.dark; vertical-alignment: center; }
-        TouchArea {
-            x: parent.width - 48px;
-            y: 20px;
-            width: 24px;
-            height: 24px;
-            mouse-cursor: pointer;
-            clicked => { root.close(); }
-            Icon { width: 24px; height: 24px; name: "cross"; tint: Theme.dark; }
-        }
-        Rectangle { y: 63px; height: 1px; background: Theme.gray-light; }
+    height: 64px;
+    Icon {
+        x: 20px;
+        y: 21px;
+        width: 22px;
+        height: 22px;
+        name: root.icon;
+        tint: Theme.dark;
     }
+    Text {
+        x: 50px;
+        width: parent.width - 100px;
+        height: 64px;
+        text: root.title;
+        font-size: 16px;
+        color: Theme.dark;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    TouchArea {
+        x: parent.width - 44px;
+        y: 22px;
+        width: 20px;
+        height: 20px;
+        mouse-cursor: pointer;
+        clicked => { root.close(); }
+        Icon {
+            width: 20px;
+            height: 20px;
+            name: "plus";
+            tint: Theme.dark;
+            transform-rotation: 45deg;
+        }
+    }
+}
+
+// Outline action on the room-info footer (`.rc-button--outline.rc-button--icon`).
+component FlexOutline inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> danger;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: 40px;
+    border-width: 2px;
+    border-radius: 2px;
+    border-color: root.danger ? Theme.error : Theme.dark;
+    background: #ffffff;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 4px;
+            Icon {
+                y: 11px;
+                width: 16px;
+                height: 16px;
+                name: root.icon;
+                tint: root.danger ? Theme.error : Theme.dark;
+            }
+            Text {
+                text: root.text;
+                font-size: 14px;
+                color: root.danger ? Theme.error : Theme.dark;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// channelSettingsInfo: 120px avatar, name, description / announcement / topic,
+// then Edit, Hide and Leave, and Delete when the user may delete the room.
+component RoomInfoPanel inherits Rectangle {
+    in property <RoomInfoData> data;
+    callback action(string);
     VerticalLayout {
-        y: 64px;
-        height: root.height - 64px;
-        padding: 24px;
-        spacing: 16px;
+        width: 100%;
+        height: 100%;
+        padding: 0px;
         alignment: start;
-        if root.search: RcInput {
+        Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+                alignment: start;
+                if !root.data.direct: VerticalLayout {
+                    alignment: center;
+                    spacing: 0px;
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        height: 120px;
+                        alignment: center;
+                        Rectangle {
+                            width: 120px;
+                            height: 120px;
+                            Avatar {
+                                width: 120px;
+                                height: 120px;
+                                size: 120px;
+                                data: root.data.avatar;
+                            }
+                            if root.data.archived: Rectangle {
+                                y: 88px;
+                                x: -6px;
+                                width: 132px;
+                                height: 32px;
+                                border-radius: 3px;
+                                background: Theme.primary;
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: T.tr("Room_archived");
+                                    color: #ffffff;
+                                    font-size: 14px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-top: 16px;
+                        alignment: center;
+                        spacing: 4px;
+                        height: 44px;
+                        Icon {
+                            y: 4px;
+                            width: 22px;
+                            height: 18px;
+                            name: root.data.icon;
+                            tint: root.data.archived ? Theme.gray : Theme.dark;
+                        }
+                        Text {
+                            text: root.data.name;
+                            font-size: 22px;
+                            font-weight: 500;
+                            color: root.data.archived ? Theme.gray : Theme.dark;
+                            vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        padding-top: 24px;
+                        spacing: 0px;
+                        alignment: start;
+                        Text { text: T.tr("Description"); font-size: 15px; color: Theme.dark; }
+                        Text {
+                            text: root.data.description;
+                            font-size: 14px;
+                            color: Theme.gray;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    padding-top: root.data.direct ? 8px : 28px;
+                    spacing: 0px;
+                    alignment: start;
+                    Text { text: T.tr("Announcement"); font-size: 15px; color: Theme.dark; }
+                    Text {
+                        text: root.data.announcement;
+                        font-size: 14px;
+                        color: Theme.gray;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    padding-top: 28px;
+                    padding-bottom: 16px;
+                    spacing: 0px;
+                    alignment: start;
+                    Text { text: T.tr("Topic"); font-size: 15px; color: Theme.dark; }
+                    Text {
+                        text: root.data.topic;
+                        font-size: 14px;
+                        color: Theme.gray;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-top: 8px;
+            spacing: 10px;
+            height: 48px;
+            if root.data.can-edit: FlexOutline {
+                text: T.tr("Edit");
+                icon: "edit";
+                danger: false;
+                clicked => { root.action("edit"); }
+            }
+            FlexOutline {
+                text: T.tr("Hide");
+                icon: "eye-off";
+                danger: false;
+                clicked => { root.action("hide"); }
+            }
+            if root.data.can-leave: FlexOutline {
+                text: T.tr("Leave");
+                icon: "sign-out";
+                danger: true;
+                clicked => { root.action("leave"); }
+            }
+        }
+        if root.data.can-delete: Rectangle {
+            height: 48px;
+            background: Theme.error;
+            border-radius: 2px;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.action("delete"); }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Icon { y: 15px; width: 18px; height: 18px; name: "trash"; tint: #ffffff; }
+                    Text {
+                        text: T.tr("Delete");
+                        font-size: 14px;
+                        color: #ffffff;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        Rectangle { height: 4px; }
+    }
+}
+
+// membersList.html: search, the online/all select, the counter, then one row per user.
+component MembersPanel inherits Rectangle {
+    in property <[MemberRow]> members;
+    in property <string> counter;
+    in property <string> filter-label;
+    in property <bool> can-invite;
+    in-out property <string> query;
+    callback query-edited(string);
+    callback toggle-filter();
+    callback invite();
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 10px;
+            height: 40px;
+            RcInput {
+                horizontal-stretch: 1;
+                text <=> root.query;
+                icon: "magnifier";
+                placeholder: T.tr("Search_by_username");
+                edited(text) => { root.query-edited(text); }
+            }
+            Rectangle {
+                width: 140px;
+                height: 40px;
+                border-width: 2px;
+                border-color: Theme.gray-light;
+                border-radius: 2px;
+                Text {
+                    x: 12px;
+                    width: parent.width - 36px;
+                    height: 100%;
+                    text: root.filter-label;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Icon {
+                    x: parent.width - 28px;
+                    y: 12px;
+                    width: 16px;
+                    height: 16px;
+                    name: "arrow-down";
+                    tint: Theme.dark;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggle-filter(); }
+                }
+            }
+        }
+        Text {
+            height: 36px;
+            text: root.counter;
+            font-size: 14px;
+            color: #25292f;
+            vertical-alignment: center;
+        }
+        Rectangle { height: 1px; background: Theme.gray-light; }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 0px;
+                alignment: start;
+                for member in root.members: Rectangle {
+                    height: 52px;
+                    HorizontalLayout {
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+                        alignment: start;
+                        Avatar { size: 36px; data: member.avatar; }
+                        Rectangle {
+                            width: 8px;
+                            height: 36px;
+                            Rectangle {
+                                y: 14px;
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.status-color(member.status);
+                            }
+                        }
+                        Text {
+                            text: member.name;
+                            font-size: 16px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+        if root.can-invite: Rectangle {
+            height: 40px;
+            background: Theme.primary;
+            border-radius: 2px;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.invite(); }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Icon { y: 12px; width: 16px; height: 16px; name: "plus"; tint: #ffffff; }
+                    Text {
+                        text: T.tr("Invite_Users");
+                        font-size: 14px;
+                        color: #ffffff;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// uploadedFilesList.html: a labelled search, then a 50px thumb and the file name.
+component FilesPanel inherits Rectangle {
+    in property <[FileRow]> files;
+    in property <string> empty;
+    in-out property <string> query;
+    callback query-edited(string);
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 12px;
+        alignment: start;
+        Text {
+            text: T.tr("Search_by_file_name");
+            font-size: 14px;
+            color: Theme.dark;
+        }
+        RcInput {
             text <=> root.query;
             icon: "magnifier";
-            placeholder: T.tr("Search");
-            edited(text) => { root.search-edited(text); }
+            placeholder: T.tr("File_name_Placeholder");
+            edited(text) => { root.query-edited(text); }
         }
+        if root.empty != "": Text {
+            text: root.empty;
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.dark;
+            horizontal-alignment: center;
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: list.preferred-height;
+            list := VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+                for file in root.files: HorizontalLayout {
+                    spacing: 8px;
+                    height: 66px;
+                    alignment: start;
+                    Rectangle {
+                        width: 50px;
+                        height: 66px;
+                        Rectangle {
+                            y: 8px;
+                            width: 50px;
+                            height: 50px;
+                            border-radius: 2px;
+                            background: file.kind == "pdf" ? #fb1313 : (file.kind == "sheets" ? #02723b : (file.kind == "ppt" ? #d04728 : #838f9e));
+                            if file.has-thumb: Image {
+                                width: 50px;
+                                height: 50px;
+                                source: file.thumb;
+                                image-fit: cover;
+                            }
+                            if !file.has-thumb: VerticalLayout {
+                                alignment: center;
+                                spacing: 0px;
+                                Icon {
+                                    width: 24px;
+                                    height: 24px;
+                                    name: file.icon;
+                                    tint: #ffffff;
+                                }
+                                Text {
+                                    text: file.extension;
+                                    font-size: 10px;
+                                    color: #ffffff;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 0px;
+                        Text {
+                            text: file.name;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "@" + file.user;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.gray;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: file.when;
+                            font-size: 12px;
+                            color: Theme.gray;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// RocketSearch: the provider hint, the search field, then the same message rows.
+component SearchPanel inherits Rectangle {
+    in property <[Msg]> messages;
+    in property <string> hint;
+    in property <string> empty;
+    in property <bool> searched;
+    in-out property <string> query;
+    callback query-edited(string);
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 12px;
+        alignment: start;
+        if root.hint != "": Text {
+            text: root.hint;
+            font-size: 14px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        RcInput {
+            text <=> root.query;
+            icon: "magnifier";
+            placeholder: T.tr("Search_Messages");
+            edited(text) => { root.query-edited(text); }
+        }
+        if root.searched && root.empty != "": Text {
+            text: root.empty;
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.dark;
+        }
+        MessageList {
+            vertical-stretch: 1;
+            messages: root.messages;
+        }
+    }
+}
+
+// starred, pinned and mentions: the room message template inside the flex tab.
+component MessageFlex inherits Rectangle {
+    in property <[Msg]> messages;
+    in property <string> empty;
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        alignment: start;
+        if root.empty != "": Text {
+            text: root.empty;
+            font-size: 16px;
+            font-weight: 600;
+            color: #7f7f7f;
+            horizontal-alignment: center;
+        }
+        MessageList {
+            vertical-stretch: 1;
+            messages: root.messages;
+        }
+    }
+}
+
+// The panels this PR does not rebuild (shortcuts, notifications, OTR, add users).
+component NotePanel inherits Rectangle {
+    in property <string> note;
+    in property <[FlexRow]> rows;
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 12px;
+        alignment: start;
         if root.note != "": Text {
             text: root.note;
             font-size: 14px;
@@ -339,17 +861,101 @@ component FlexPanel inherits Rectangle {
             rows := VerticalLayout {
                 spacing: 12px;
                 alignment: start;
-                for row in root.rows: HorizontalLayout {
-                    spacing: 8px;
+                for row in root.rows: VerticalLayout {
+                    spacing: 2px;
                     alignment: start;
-                    if row.has-avatar: Avatar { size: 32px; data: row.avatar; }
-                    VerticalLayout {
-                        spacing: 2px;
-                        Text { text: row.title; font-size: 14px; font-weight: 600; color: Theme.dark; wrap: word-wrap; }
-                        if row.detail != "": Text { text: row.detail; font-size: 13px; color: Theme.gray; wrap: word-wrap; }
-                    }
+                    Text { text: row.title; font-size: 14px; font-weight: 600; color: Theme.dark; wrap: word-wrap; }
+                    if row.detail != "": Text { text: row.detail; font-size: 13px; color: Theme.gray; wrap: word-wrap; }
                 }
             }
+        }
+    }
+}
+
+component FlexPanel inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    // "room" | "members" | "files" | "search" | "messages" | "note"
+    in property <string> kind;
+    in property <string> note;
+    in property <string> empty;
+    in property <string> counter;
+    in property <string> filter-label;
+    in property <bool> can-invite;
+    in property <bool> searched;
+    in property <RoomInfoData> info;
+    in property <[MemberRow]> members;
+    in property <[FileRow]> files;
+    in property <[Msg]> messages;
+    in property <[FlexRow]> rows;
+    in-out property <string> query;
+    callback close();
+    callback search-edited(string);
+    callback action(string);
+    callback toggle-filter();
+    width: Theme.flex-width;
+    background: #ffffff;
+    // A soft edge, the same shadow the 0.74.3 bar draws on the message column.
+    drop-shadow-offset-x: -2px;
+    drop-shadow-blur: 3px;
+    drop-shadow-color: #1f232914;
+    FlexHeader {
+        title: root.title;
+        icon: root.icon;
+        close => { root.close(); }
+    }
+    Rectangle {
+        y: 64px;
+        width: 100%;
+        height: root.height - 64px;
+        // contextual-bar.css content padding is `--default-padding` (24px).
+        // Message lists keep the message template's own 24/70 padding, so they
+        // sit flush; the other panels pad 24px.
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note": Rectangle {
+            x: 24px;
+            y: 8px;
+            width: parent.width - 48px;
+            height: parent.height - 24px;
+            if root.kind == "room": RoomInfoPanel {
+                data: root.info;
+                action(id) => { root.action(id); }
+            }
+            if root.kind == "members": MembersPanel {
+                members: root.members;
+                counter: root.counter;
+                filter-label: root.filter-label;
+                can-invite: root.can-invite;
+                query <=> root.query;
+                query-edited(text) => { root.search-edited(text); }
+                toggle-filter => { root.toggle-filter(); }
+                invite => { root.action("invite"); }
+            }
+            if root.kind == "files": FilesPanel {
+                files: root.files;
+                empty: root.empty;
+                query <=> root.query;
+                query-edited(text) => { root.search-edited(text); }
+            }
+            if root.kind == "search": SearchPanel {
+                messages: root.messages;
+                hint: root.note;
+                empty: root.empty;
+                searched: root.searched;
+                query <=> root.query;
+                query-edited(text) => { root.search-edited(text); }
+            }
+            if root.kind == "note": NotePanel {
+                note: root.note;
+                rows: root.rows;
+            }
+        }
+        if root.kind == "messages": MessageFlex {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            messages: root.messages;
+            empty: root.empty;
         }
     }
 }
@@ -415,8 +1021,18 @@ export component App inherits Window {
     in property <string> flex-id;
     in property <string> flex-title;
     in property <string> flex-icon;
+    // "room" | "members" | "files" | "search" | "messages" | "note"
+    in property <string> flex-kind: "note";
     in property <string> flex-note;
-    in property <bool> flex-search;
+    in property <string> flex-empty;
+    in property <string> flex-counter;
+    in property <string> flex-filter-label;
+    in property <bool> flex-can-invite;
+    in property <bool> flex-searched;
+    in property <RoomInfoData> flex-info;
+    in property <[MemberRow]> flex-members;
+    in property <[FileRow]> flex-files;
+    in property <[Msg]> flex-messages;
     in property <[FlexRow]> flex-rows;
     in-out property <string> flex-query;
 
@@ -488,6 +1104,8 @@ export component App inherits Window {
     callback cancel-edit();
     callback close-flex();
     callback flex-search-edited(string);
+    callback flex-action(string);
+    callback flex-filter();
     callback jump-unread();
     callback mark-read();
     callback account-go(string);
@@ -767,12 +1385,23 @@ export component App inherits Window {
             height: parent.height;
             title: root.flex-title;
             icon: root.flex-icon;
+            kind: root.flex-kind;
             note: root.flex-note;
-            search: root.flex-search;
+            empty: root.flex-empty;
+            counter: root.flex-counter;
+            filter-label: root.flex-filter-label;
+            can-invite: root.flex-can-invite;
+            searched: root.flex-searched;
+            info: root.flex-info;
+            members: root.flex-members;
+            files: root.flex-files;
+            messages: root.flex-messages;
             rows: root.flex-rows;
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
+            action(id) => { root.flex-action(id); }
+            toggle-filter => { root.flex-filter(); }
         }
 
         if root.screen == "account" && root.account-page == "preferences": PreferencesPage {
