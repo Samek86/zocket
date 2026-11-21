@@ -1,0 +1,381 @@
+//! Body face for the 0.74.3 web client and the Electron 2.17.11 shell.
+//!
+//! Both set the same CSS stack:
+//! `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu,
+//! Cantarell, 'Helvetica Neue', 'Apple Color Emoji', 'Segoe UI Emoji',
+//! 'Segoe UI Symbol', 'Meiryo UI', Arial, sans-serif`.
+//!
+//! Slint takes one family name and then per-script fallbacks. Latin (and the
+//! line box) comes from the first real face in that stack, which is Segoe UI
+//! on Windows. Japanese is Meiryo UI, then Meiryo, then Yu Gothic UI, then
+//! Noto Sans CJK JP. A CJK face is never the body face: its em box is taller
+//! than Segoe UI and would stretch every row. The composer keeps drawing IME
+//! preedit in the same `TextInput`; only the face used for kana and kanji changes.
+
+use slint::fontique_012::fontique::{self, FallbackKey, FamilyId, Script};
+#[cfg(test)]
+use slint::fontique_012::fontique::{QueryFamily, QueryStatus};
+
+/// Latin families, in the order the 0.74.3 stack resolves on Linux.
+/// `-apple-system` is not in this list: on Linux a fontconfig alias would bind
+/// it to Inter and hide Segoe UI. macOS tries it first via [`LATIN_APPLE`].
+pub const LATIN_LINUX: &[&str] = &[
+    "Segoe UI",
+    "Roboto",
+    "Oxygen",
+    "Ubuntu",
+    "Cantarell",
+    "Helvetica Neue",
+    "Arial",
+    "Noto Sans",
+    "Liberation Sans",
+    "DejaVu Sans",
+];
+
+/// Latin families on macOS. `-apple-system` is the CSS name for the system UI face.
+pub const LATIN_APPLE: &[&str] = &[
+    "-apple-system",
+    "BlinkMacSystemFont",
+    ".AppleSystemUIFont",
+    "Helvetica Neue",
+    "Helvetica",
+    "Segoe UI",
+    "Noto Sans",
+    "Arial",
+];
+
+/// Latin families on Windows. The CSS stack lands on Segoe UI.
+pub const LATIN_WINDOWS: &[&str] = &["Segoe UI", "Arial", "Noto Sans", "Liberation Sans"];
+
+/// Japanese faces. Meiryo UI is the name in the CSS stack (the UI optical size
+/// that sits next to Segoe UI). Meiryo is the same design. Yu Gothic UI is the
+/// Windows 10 face when Meiryo is not installed. Hiragino is the macOS UI gothic.
+/// Noto Sans CJK JP is the free face used on Linux.
+pub const JAPANESE: &[&str] = &[
+    "Meiryo UI",
+    "Meiryo",
+    "Yu Gothic UI",
+    "Yu Gothic",
+    "YuGothic",
+    "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN",
+    "Hiragino Kaku Gothic Pro",
+    "Noto Sans CJK JP",
+    "Noto Sans JP",
+    "Source Han Sans JP",
+    "Source Han Sans",
+    "IPAexGothic",
+    "IPAPGothic",
+    "TakaoPGothic",
+    "VL PGothic",
+];
+
+fn latin_candidates() -> &'static [&'static str] {
+    if cfg!(target_os = "windows") {
+        LATIN_WINDOWS
+    } else if cfg!(target_os = "macos") {
+        LATIN_APPLE
+    } else {
+        LATIN_LINUX
+    }
+}
+
+/// First installed family in `names`. When `Segoe UI` itself is missing,
+/// `segoe_alias` is the fontconfig substitute (Selawik on this machine) and
+/// is tried before Roboto and the rest of the stack.
+pub fn first_latin(
+    names: &[&str],
+    mut present: impl FnMut(&str) -> bool,
+    segoe_alias: Option<&str>,
+) -> Option<String> {
+    for name in names {
+        if present(name) {
+            return Some((*name).to_string());
+        }
+        if *name == "Segoe UI" {
+            if let Some(alias) = segoe_alias {
+                if alias != "Segoe UI" && present(alias) {
+                    return Some(alias.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Installed Japanese families, in [`JAPANESE`] order.
+#[cfg(test)]
+fn japanese_names(mut present: impl FnMut(&str) -> bool) -> Vec<&'static str> {
+    JAPANESE
+        .iter()
+        .copied()
+        .filter(|name| present(name))
+        .collect()
+}
+
+/// Register the body collection and return the Latin family `Theme.font` should use.
+///
+/// `ZOCKET_FONT` overrides the Latin family and still installs the Japanese fallbacks.
+/// Call this before the first Slint component so the fallbacks are in the collection
+/// the window shapes with.
+pub fn install() -> String {
+    let override_font = std::env::var("ZOCKET_FONT")
+        .ok()
+        .filter(|font| !font.is_empty());
+    let mut collection = fontique::Collection::new(fontique::CollectionOptions {
+        shared: false,
+        system_fonts: true,
+    });
+    let latin = override_font.unwrap_or_else(|| {
+        resolve_latin(&mut collection).unwrap_or_else(|| "Noto Sans".to_string())
+    });
+    prefer_japanese(&mut collection);
+    if slint::fontique_012::set_shared_collection(collection).is_err() {
+        let mut live = slint::fontique_012::shared_collection();
+        prefer_japanese(&mut live);
+    }
+    latin
+}
+
+fn resolve_latin(collection: &mut fontique::Collection) -> Option<String> {
+    let alias = segoe_substitute();
+    first_latin(
+        latin_candidates(),
+        |name| collection.family_by_name(name).is_some(),
+        alias.as_deref(),
+    )
+}
+
+fn prefer_japanese(collection: &mut fontique::Collection) {
+    let preferred = installed_ids(collection, JAPANESE);
+    if preferred.is_empty() {
+        return;
+    }
+    let hira = Script::from_bytes(*b"Hira");
+    let kana = Script::from_bytes(*b"Kana");
+    let hani = Script::from_bytes(*b"Hani");
+    let mut keys = vec![
+        FallbackKey::new(hira, None),
+        FallbackKey::new(kana, None),
+        FallbackKey::new(hani, None),
+    ];
+    if let Ok(ja) = fontique::Language::parse("ja") {
+        // Kanji tagged `ja`. The unlocalized Hani list gets the same faces:
+        // the CSS stack does not switch Meiryo UI by `lang`.
+        apply_fallback(collection, FallbackKey::new(hani, Some(&ja)), &preferred);
+    }
+    for key in keys.drain(..) {
+        apply_fallback(collection, key, &preferred);
+    }
+}
+
+fn apply_fallback(collection: &mut fontique::Collection, key: FallbackKey, preferred: &[FamilyId]) {
+    let mut ids = preferred.to_vec();
+    for id in collection.fallback_families(key) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let _ = collection.set_fallbacks(key, ids.into_iter());
+}
+
+fn installed_ids(collection: &mut fontique::Collection, names: &[&str]) -> Vec<FamilyId> {
+    let mut ids = Vec::new();
+    for name in names {
+        if let Some(family) = collection.family_by_name(name) {
+            let id = family.id();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+/// Fontconfig substitute for `Segoe UI` when that family is not installed.
+///
+/// A match that is just the generic sans (the result for an unknown family)
+/// is ignored, so the stack continues at Roboto. Linux only: Windows has
+/// Segoe UI, and macOS resolves `-apple-system` by name.
+fn segoe_substitute() -> Option<String> {
+    if cfg!(not(target_os = "linux")) {
+        return None;
+    }
+    let specific = fc_family("Segoe UI")?;
+    let generic = fc_family("sans-serif")?;
+    if specific.is_empty() || specific == generic || specific == "Segoe UI" {
+        None
+    } else {
+        Some(specific)
+    }
+}
+
+fn fc_family(pattern: &str) -> Option<String> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{family}", pattern])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let name = text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// Family a parley-style query would use for `ch`.
+#[cfg(test)]
+fn face_for(
+    collection: &mut fontique::Collection,
+    primary: &str,
+    script: &[u8; 4],
+    ch: char,
+) -> Option<String> {
+    let mut cache = fontique::SourceCache::default();
+    let mut query = collection.query(&mut cache);
+    query.set_families([QueryFamily::Named(primary)]);
+    query.set_fallbacks(FallbackKey::new(Script::from_bytes(*script), None));
+    let mut chosen = None;
+    query.matches_with(|font| {
+        let present = font
+            .charmap()
+            .and_then(|map| map.map(ch))
+            .is_some_and(|glyph| glyph != 0);
+        if present {
+            chosen = Some(font.family.0);
+            QueryStatus::Stop
+        } else {
+            QueryStatus::Continue
+        }
+    });
+    drop(query);
+    let id = chosen?;
+    collection.family_name(id).map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_latin, japanese_names, LATIN_APPLE, LATIN_LINUX, LATIN_WINDOWS};
+
+    fn has<'a>(names: &'a [&'a str]) -> impl FnMut(&str) -> bool + 'a {
+        move |name| names.contains(&name)
+    }
+
+    #[test]
+    fn segoe_wins_on_windows_when_it_is_installed() {
+        let present = has(&["Segoe UI", "Arial"]);
+        assert_eq!(
+            first_latin(LATIN_WINDOWS, present, None).as_deref(),
+            Some("Segoe UI")
+        );
+    }
+
+    #[test]
+    fn apple_system_font_wins_on_macos() {
+        let present = has(&["-apple-system", "Segoe UI"]);
+        assert_eq!(
+            first_latin(LATIN_APPLE, present, None).as_deref(),
+            Some("-apple-system")
+        );
+    }
+
+    #[test]
+    fn linux_uses_a_segoe_substitute_before_roboto() {
+        let present = has(&["Selawik", "Roboto", "Oxygen", "Noto Sans"]);
+        assert_eq!(
+            first_latin(LATIN_LINUX, present, Some("Selawik")).as_deref(),
+            Some("Selawik")
+        );
+    }
+
+    #[test]
+    fn missing_substitute_continues_down_the_stack() {
+        let present = has(&["Roboto", "Noto Sans"]);
+        assert_eq!(
+            first_latin(LATIN_LINUX, present, Some("Selawik")).as_deref(),
+            Some("Roboto")
+        );
+    }
+
+    #[test]
+    fn an_unknown_family_does_not_count_as_segoe() {
+        let present = has(&["Noto Sans"]);
+        assert_eq!(
+            first_latin(LATIN_LINUX, present, None).as_deref(),
+            Some("Noto Sans")
+        );
+    }
+
+    #[test]
+    fn japanese_order_is_meiryo_then_yu_gothic_then_noto() {
+        let present = has(&[
+            "Meiryo UI",
+            "Meiryo",
+            "Yu Gothic UI",
+            "Hiragino Sans",
+            "Noto Sans CJK JP",
+            "Noto Sans",
+        ]);
+        assert_eq!(
+            japanese_names(present),
+            vec![
+                "Meiryo UI",
+                "Meiryo",
+                "Yu Gothic UI",
+                "Hiragino Sans",
+                "Noto Sans CJK JP",
+            ]
+        );
+    }
+
+    #[test]
+    fn linux_keeps_noto_cjk_jp_when_the_windows_faces_are_missing() {
+        let present = has(&["Noto Sans CJK JP", "Noto Sans"]);
+        assert_eq!(japanese_names(present), vec!["Noto Sans CJK JP"]);
+    }
+
+    #[test]
+    fn this_machine_splits_latin_and_japanese() {
+        let mut collection = slint::fontique_012::fontique::Collection::new(
+            slint::fontique_012::fontique::CollectionOptions {
+                shared: false,
+                system_fonts: true,
+            },
+        );
+        let latin = super::resolve_latin(&mut collection).expect("a Latin face");
+        super::prefer_japanese(&mut collection);
+        let japanese = japanese_names(|name| collection.family_by_name(name).is_some());
+        assert!(
+            !latin.contains("CJK") && latin != "Meiryo" && latin != "Meiryo UI",
+            "body face must stay a Latin UI font, got {latin}"
+        );
+        let latin_a = super::face_for(&mut collection, &latin, b"Latn", 'A').expect("Latin A");
+        let hira = super::face_for(&mut collection, &latin, b"Hira", 'あ').expect("hiragana");
+        let hani = super::face_for(&mut collection, &latin, b"Hani", '漢').expect("kanji");
+        assert_eq!(latin_a, latin, "Latin stays on the body face");
+        assert_ne!(hira, latin, "hiragana must leave {latin}");
+        assert_ne!(hani, latin, "kanji must leave {latin}");
+        assert!(
+            japanese.contains(&hira.as_str()) || hira.contains("CJK") || hira.contains("Meiryo"),
+            "hiragana face {hira} is not in the Japanese list {japanese:?}"
+        );
+        assert_eq!(hira, hani, "kana and kanji share one Japanese face");
+        if collection.family_by_name("Noto Sans CJK JP").is_some()
+            && collection.family_by_name("Meiryo UI").is_none()
+            && collection.family_by_name("Yu Gothic UI").is_none()
+        {
+            assert_eq!(hira, "Noto Sans CJK JP");
+        }
+    }
+}
