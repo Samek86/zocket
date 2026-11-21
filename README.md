@@ -31,7 +31,7 @@ Tauri, WebView, and WebView2 are explicitly not used.
 
 ## Gates
 
-Gate 1 is the Slint spike: a window with a room list, a virtualized Japanese message list, and a composer, measured for RAM and cold start. Login and session against the dev server come after that shell is in place.
+Gate 1 is the Slint spike: a window with a room list, a virtualized Japanese message list, and a composer, measured for RAM and cold start. Gate 2 drops the custom mock and copies the Rocket.Chat 0.74.3 client: native window frame, the 0.74.3 main screen, login, and a live session against the dev server. Redesign comes after that replica.
 
 The rest of the order is in `docs/parity-matrix.md`: room list, history and realtime, send/edit/delete, unread and mentions, files, search, reactions, notifications and tray, user status, then everything else.
 

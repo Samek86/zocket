@@ -1,600 +1,634 @@
-import { AboutSlint, ListView } from "std-widgets.slint";
-import "../fonts/NotoSansJP-VF.ttf";
+// Rocket.Chat 0.74.3 main screen, measured from packages/rocketchat_theme.
+// Native window frame: no custom title bar.
 
-export global Theme {
-    in-out property <bool> dark: false;
-    out property <color> accent: dark ? #6B8AFF : #3C5CE0;
-    out property <color> accent-hover: dark ? #8AA3FF : #2F4CCE;
-    out property <color> accent-subtle: dark ? #243056 : #E8ECFB;
-    out property <color> bg-app: dark ? #0C0E13 : #F6F7F9;
-    out property <color> bg-rail: dark ? #0C0E13 : #151923;
-    out property <color> bg-sidebar: dark ? #14181F : #F3F4F7;
-    out property <color> bg-main: dark ? #191E27 : #FFFFFF;
-    out property <color> bg-hover: dark ? #222834 : #EBEDF2;
-    out property <color> bg-code: dark ? #12161D : #F4F5F8;
-    out property <color> bg-badge: dark ? #2A3140 : #E6E8EE;
-    out property <color> bg-composer: dark ? #1F2530 : #FFFFFF;
-    out property <color> border-default: dark ? #2A3140 : #E3E6ED;
-    out property <color> border-strong: dark ? #3A4252 : #D0D4DC;
-    out property <color> text-primary: dark ? #E8EAEE : #1A1D26;
-    out property <color> text-secondary: dark ? #9AA3B2 : #5C6470;
-    out property <color> text-muted: dark ? #6F7887 : #8A93A1;
-    out property <color> text-inverse: #FFFFFF;
-    out property <color> text-rail: dark ? #8B93A1 : #C5CAD6;
-    out property <color> titlebar: dark ? #0C0E13 : #FFFFFF;
-    out property <color> danger: #C42B1C;
-}
+import { ListView, ScrollView } from "std-widgets.slint";
 
 export struct SideItem {
-    room-id: int,
+    section: bool,
+    id: string,
     label: string,
     kind: string,
     unread: int,
-    mentions: int,
-    initials: string,
-    color: int,
+    alert: bool,
     selected: bool,
+    initials: string,
 }
 
-export struct ChatLine {
+export struct Line {
     sender: string,
-    initials: string,
     body: string,
     time: string,
+    initials: string,
     show-header: bool,
-    color: int,
+    system: bool,
+    date-label: string,
+    unread-bar: bool,
 }
 
-component Avatar inherits Rectangle {
-    in property <string> initials;
-    in property <int> color-index;
-    in property <length> diameter: 32px;
-    width: diameter;
-    height: diameter;
-    border-radius: diameter / 2;
-    background: color-index == 0 ? #E7B3A1 : color-index == 1 ? #A8D5B5 : color-index == 2 ? #B9C6F2 : color-index == 3 ? #F0B7C8 : color-index == 4 ? #C9B6E4 : Theme.accent-subtle;
-    Text {
-        text: initials;
-        font-size: 12px;
-        font-weight: 700;
-        color: Theme.text-primary;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        width: 100%;
-        height: 100%;
-    }
+export struct FlexRow {
+    title: string,
+    detail: string,
 }
 
-component Badge inherits Rectangle {
-    in property <string> label;
-    in property <bool> mention;
-    height: 16px;
-    min-width: 16px;
-    border-radius: 8px;
-    background: mention ? Theme.accent : Theme.bg-badge;
-    HorizontalLayout {
-        padding-left: 5px;
-        padding-right: 5px;
-        alignment: center;
-        Text {
-            text: label;
-            font-size: 11px;
-            font-weight: 700;
-            color: mention ? Theme.text-inverse : Theme.text-secondary;
-            vertical-alignment: center;
+export struct Action {
+    id: string,
+    title: string,
+    icon: string,
+}
+
+component RcIcon inherits Rectangle {
+    in property <string> name;
+    in property <length> glyph: 18px;
+    in property <color> tint: #9ea2a8;
+    width: glyph;
+    height: glyph;
+    if name == "magnifier": Image { source: @image-url("../icons/rc/magnifier.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "globe": Image { source: @image-url("../icons/rc/globe.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "list-alt": Image { source: @image-url("../icons/rc/list-alt.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "sort": Image { source: @image-url("../icons/rc/sort.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "edit-rounded": Image { source: @image-url("../icons/rc/edit-rounded.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "menu": Image { source: @image-url("../icons/rc/menu.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "hashtag": Image { source: @image-url("../icons/rc/hashtag.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "lock": Image { source: @image-url("../icons/rc/lock.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "info-circled": Image { source: @image-url("../icons/rc/info-circled.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "team": Image { source: @image-url("../icons/rc/team.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "user-plus": Image { source: @image-url("../icons/rc/user-plus.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "user": Image { source: @image-url("../icons/rc/user.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "clip": Image { source: @image-url("../icons/rc/clip.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "at": Image { source: @image-url("../icons/rc/at.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "star": Image { source: @image-url("../icons/rc/star.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "keyboard": Image { source: @image-url("../icons/rc/keyboard.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "pin": Image { source: @image-url("../icons/rc/pin.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "bell": Image { source: @image-url("../icons/rc/bell.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "emoji": Image { source: @image-url("../icons/rc/emoji.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "send": Image { source: @image-url("../icons/rc/send.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "plus": Image { source: @image-url("../icons/rc/plus.svg"); width: 100%; height: 100%; colorize: tint; }
+    if name == "cross": Image { source: @image-url("../icons/rc/cross.svg"); width: 100%; height: 100%; colorize: tint; }
+}
+
+component Field inherits Rectangle {
+    in property <string> placeholder;
+    in property <bool> secret: false;
+    in-out property <string> value;
+    callback edited(string);
+    height: 40px;
+    border-width: 2px;
+    border-color: #e1e5e8;
+    border-radius: 2px;
+    background: #ffffff;
+    input := TextInput {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        text: root.value;
+        input-type: root.secret ? InputType.password : InputType.text;
+        font-size: 14px;
+        color: #414852;
+        edited => {
+            root.value = self.text;
+            root.edited(self.text);
         }
     }
-}
-
-component IconButton inherits Rectangle {
-    in property <string> glyph;
-    in property <bool> accent;
-    callback clicked();
-    width: 28px;
-    height: 28px;
-    border-radius: accent ? 14px : 6px;
-    background: accent ? (tap.has-hover ? Theme.accent-hover : Theme.accent) : (tap.has-hover ? Theme.bg-hover : transparent);
-    tap := TouchArea {
-        clicked => { root.clicked(); }
-    }
-    Text {
-        text: glyph;
+    if input.text == "": Text {
+        x: 10px;
+        y: 10px;
+        text: root.placeholder;
         font-size: 14px;
-        color: accent ? Theme.text-inverse : Theme.text-secondary;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        width: 100%;
-        height: 100%;
-    }
-}
-
-component CaptionButton inherits Rectangle {
-    in property <string> glyph;
-    in property <bool> close;
-    callback clicked();
-    width: 46px;
-    height: 36px;
-    background: tap.has-hover ? (close ? Theme.danger : Theme.bg-hover) : transparent;
-    tap := TouchArea {
-        clicked => { root.clicked(); }
-    }
-    Text {
-        text: glyph;
-        font-size: 12px;
-        color: tap.has-hover && close ? Theme.text-inverse : Theme.text-secondary;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        width: 100%;
-        height: 100%;
+        color: #cbced1;
     }
 }
 
 export component App inherits Window {
     title: "zocket";
     icon: @image-url("../icons/zet-app-256.png");
-    no-frame: true;
-    resize-border-width: 5px;
     preferred-width: 1280px;
     preferred-height: 800px;
-    min-width: 880px;
+    min-width: 900px;
     min-height: 560px;
-    background: Theme.bg-app;
+    background: #ffffff;
     default-font-family: "Noto Sans JP";
-    default-font-size: 13px;
-    default-font-weight: 400;
+    default-font-size: 14px;
 
-    in-out property <[SideItem]> side-items;
-    in-out property <[ChatLine]> lines;
-    in-out property <int> selected-id: 0;
-    in-out property <string> header-name: "開発";
-    in-out property <string> header-topic: "スプリント 24 — クライアント刷新";
-    in-out property <string> header-kind: "channel";
-    in-out property <bool> about-open: false;
-    callback submit(string);
-    callback open-room(int);
+    in-out property <bool> logged-in: false;
+    in-out property <string> server-url: "http://127.0.0.1:3000";
+    in-out property <string> username-field;
+    in-out property <string> password-field;
+    in-out property <string> login-error;
+    in property <string> user-name;
+    in property <string> user-handle;
+    in property <string> room-name;
+    in property <string> room-topic;
+    in property <string> room-kind;
+    in property <bool> room-favorite;
+    in property <bool> flex-open;
+    in property <string> flex-title;
+    in property <string> flex-note;
+    in property <bool> flex-search;
+    in-out property <bool> more-open: false;
+    in-out property <bool> menu-open: false;
+    in-out property <bool> search-open: false;
+    in-out property <bool> plus-open: false;
+    in property <bool> view-medium: true;
+    in property <[SideItem]> side-items;
+    in property <[Line]> lines;
+    in property <[FlexRow]> flex-rows;
+    in property <[Action]> bar-actions;
+    in property <[Action]> more-actions;
+    in-out property <string> search-text;
+    in-out property <string> flex-query;
+
+    callback submit-login();
+    callback open-room(string);
+    callback submit-message(string);
+    callback open-flex(string);
+    callback close-flex();
+    callback sidebar-tool(string);
     callback filter-changed(string);
+    callback logout();
+    callback add-server();
     callback copy-message(string, string, string);
     callback copy-all();
-    // shift, composing. Returns 0 confirm-composition, 1 insert-newline, 2 send.
-    callback enter-action(bool, bool) -> int;
+    callback toggle-favorite();
+    callback run-flex-search(string);
+    callback link-button(string);
 
     public function scroll-to-end() {
         message-list.content-y = min(0px, message-list.visible-height - message-list.content-height);
     }
-
     public function scroll-to-top() {
         message-list.content-y = 0px;
     }
-
     public function is-at-bottom() -> bool {
-        if message-list.content-height <= message-list.visible-height + 1px {
-            return true;
-        }
+        if message-list.content-height <= message-list.visible-height + 1px { return true; }
         return message-list.content-y <= message-list.visible-height - message-list.content-height + 24px;
     }
-
     out property <length> message-content-height: message-list.content-height;
     out property <length> message-content-y: message-list.content-y;
     out property <length> message-visible-height: message-list.visible-height;
     out property <string> last-body: lines.length > 0 ? lines[lines.length - 1].body : "";
+    out property <string> composer-text: composer.text;
 
-    init => {
-        composer.focus();
+    callback enter-action(bool, bool) -> int;
+
+    if !root.logged-in: Rectangle {
+        x: 0;
+        y: 0;
+        z: 10;
+        width: 100%;
+        height: 100%;
+        background: #2f343d;
+        VerticalLayout {
+            alignment: center;
+            spacing: 24px;
+            HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../icons/rc-logo.svg");
+                    width: 280px;
+                    height: 51px;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+            Rectangle {
+                width: 520px;
+                background: #ffffff;
+                border-radius: 2px;
+                drop-shadow-blur: 12px;
+                drop-shadow-color: #2f343d1f;
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Field { placeholder: "Server URL"; value <=> root.server-url; }
+                    Field { placeholder: "Email or username"; value <=> root.username-field; }
+                    Field { placeholder: "Password"; secret: true; value <=> root.password-field; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 96px;
+                            height: 36px;
+                            background: #1d74f5;
+                            border-radius: 2px;
+                            TouchArea { clicked => { root.submit-login(); } }
+                            Text { text: "Login"; color: #ffffff; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                        }
+                    }
+                    if root.login-error != "": Text { text: root.login-error; color: #f5455c; font-size: 14px; wrap: word-wrap; }
+                    Rectangle {
+                        height: 24px;
+                        TouchArea { clicked => { root.link-button("register"); } }
+                        Text { text: "Register a new account"; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                    }
+                    Rectangle {
+                        height: 24px;
+                        TouchArea { clicked => { root.link-button("forgot"); } }
+                        Text { text: "Forgot your password?"; color: #2f343d; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                    }
+                    Text {
+                        text: "Powered by Open Source Chat Platform Rocket.Chat";
+                        color: #9ea2a8;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+            }
+        }
     }
 
-    VerticalLayout {
+    HorizontalLayout {
+        visible: root.logged-in;
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
         spacing: 0;
+        alignment: start;
 
         Rectangle {
-            height: 36px;
-            background: Theme.titlebar;
-            HorizontalLayout {
-                padding-left: 12px;
-                spacing: 8px;
+            width: 68px;
+            vertical-stretch: 1;
+            background: #1f2329;
+            VerticalLayout {
+                padding-top: 12px;
+                spacing: 12px;
                 alignment: start;
-                cross-axis-alignment: center;
-                Image {
-                    source: @image-url("../icons/zet-app-256.png");
-                    width: 16px;
-                    height: 16px;
-                }
-                Text {
-                    text: "zocket";
-                    font-size: 16px;
-                    font-weight: 700;
-                    color: Theme.text-primary;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    x: 14px;
+                    background: #1d74f5;
+                    border-radius: 8px;
+                    Text { text: "Z"; color: #ffffff; font-weight: 700; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                    Rectangle { x: -10px; y: 8px; width: 4px; height: 24px; background: #ffffff; border-radius: 2px; }
                 }
                 Rectangle {
-                    horizontal-stretch: 1;
-                    min-width: 0;
-                    WindowMoveArea {}
-                }
-                CaptionButton {
-                    glyph: "–";
-                    clicked => { root.minimized = true; }
-                }
-                CaptionButton {
-                    glyph: root.maximized ? "❐" : "□";
-                    clicked => { root.maximized = !root.maximized; }
-                }
-                CaptionButton {
-                    glyph: "✕";
-                    close: true;
-                    clicked => { root.close(); }
+                    width: 40px;
+                    height: 40px;
+                    x: 14px;
+                    border-radius: 20px;
+                    border-width: 2px;
+                    border-color: #6c727a;
+                    TouchArea { clicked => { root.add-server(); } }
+                    RcIcon { name: "plus"; glyph: 16px; tint: #9ea2a8; x: 12px; y: 12px; }
                 }
             }
         }
 
-        HorizontalLayout {
+        Rectangle {
+            width: 280px;
             vertical-stretch: 1;
-            spacing: 0;
-            alignment: start;
-
-            Rectangle {
-                width: 56px;
-                height: root.height - 36px;
-                background: Theme.bg-rail;
-                VerticalLayout {
-                    padding-top: 12px;
-                    padding-bottom: 12px;
+            background: #2f343d;
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0;
+                HorizontalLayout {
+                    height: 56px;
+                    padding-left: 24px;
+                    padding-right: 16px;
+                    spacing: 8px;
                     alignment: start;
-                    spacing: 8px;
-                    Image {
-                        source: @image-url("../icons/zet-app-256.png");
-                        width: 32px;
-                        height: 32px;
-                        horizontal-alignment: center;
-                    }
-                    TouchArea {
-                        height: 32px;
-                        clicked => { Theme.dark = !Theme.dark; }
-                        Text {
-                            text: Theme.dark ? "☀" : "☾";
-                            color: Theme.text-rail;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                            width: 100%;
-                            height: 100%;
-                        }
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                    TouchArea {
-                        height: 40px;
-                        clicked => { root.about-open = !root.about-open; }
-                        Avatar {
-                            initials: "山";
-                            color-index: 1;
-                            diameter: 32px;
-                            x: (parent.width - self.width) / 2;
-                            y: 4px;
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                width: 244px;
-                height: root.height - 36px;
-                background: Theme.bg-sidebar;
-                VerticalLayout {
-                    width: 100%;
-                    height: 100%;
-                    padding: 12px;
-                    padding-bottom: 8px;
-                    spacing: 8px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        cross-axis-alignment: center;
-                        Text {
-                            text: "アオイ工業";
-                            font-size: 15px;
-                            font-weight: 700;
-                            color: Theme.text-primary;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: "▾";
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                        }
-                    }
+                    cross-axis-alignment: center;
                     Rectangle {
+                        width: 23px;
+                        height: 23px;
+                        background: #1d74f5;
+                        border-radius: 2px;
+                        Text { text: root.user-name == "" ? "?" : root.user-name; font-size: 11px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                        Rectangle { x: 15px; y: 15px; width: 10px; height: 10px; border-radius: 5px; background: #2de0a5; border-width: 2px; border-color: #2f343d; }
+                    }
+                    if !root.search-open: HorizontalLayout {
+                        spacing: 2px;
+                        alignment: end;
+                        horizontal-stretch: 1;
+                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("search"); } RcIcon { name: "magnifier"; x: 5px; y: 5px; } }
+                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("directory"); } RcIcon { name: "globe"; x: 5px; y: 5px; } }
+                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("view"); } RcIcon { name: "list-alt"; x: 5px; y: 5px; } }
+                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("sort"); } RcIcon { name: "sort"; x: 5px; y: 5px; } }
+                        TouchArea { width: 28px; height: 28px; clicked => { root.sidebar-tool("create"); } RcIcon { name: "edit-rounded"; x: 5px; y: 5px; } }
+                        TouchArea { width: 28px; height: 28px; clicked => { root.menu-open = !root.menu-open; } RcIcon { name: "menu"; x: 5px; y: 5px; } }
+                    }
+                    if root.search-open: Rectangle {
+                        horizontal-stretch: 1;
                         height: 32px;
-                        border-radius: 6px;
-                        background: Theme.bg-main;
-                        border-width: 1px;
-                        border-color: Theme.border-default;
+                        background: #1f2329;
+                        border-radius: 2px;
+                        border-width: 2px;
+                        border-color: #414852;
                         HorizontalLayout {
-                            width: 100%;
-                            height: 100%;
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 6px;
                             cross-axis-alignment: center;
-                            Text {
-                                text: "⌕";
-                                color: Theme.text-muted;
-                                font-size: 12px;
-                            }
+                            RcIcon { name: "magnifier"; glyph: 14px; }
                             search := TextInput {
                                 horizontal-stretch: 1;
-                                min-width: 0;
-                                font-size: 12px;
-                                color: Theme.text-primary;
-                                single-line: true;
-                                text: "";
-                                edited => { root.filter-changed(self.text); }
+                                font-size: 14px;
+                                color: #ffffff;
+                                edited => { root.search-text = self.text; root.filter-changed(self.text); }
                             }
-                        }
-                        if search.text == "": Text {
-                            text: "検索";
-                            font-size: 12px;
-                            color: Theme.text-muted;
-                            x: 28px;
-                            y: 6px;
+                            TouchArea { width: 16px; height: 16px; clicked => { root.search-open = false; root.search-text = ""; } RcIcon { name: "plus"; glyph: 14px; tint: #9ea2a8; } }
                         }
                     }
-                    room-list := ListView {
-                        vertical-stretch: 1;
-                        min-height: 0;
-                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                        for item in root.side-items: Rectangle {
-                            width: room-list.visible-width;
-                            height: item.kind == "section" ? 28px : 30px;
-                            border-radius: item.kind == "section" ? 0 : 6px;
-                            background: item.selected ? Theme.accent-subtle : (row-tap.has-hover && item.kind != "section" ? Theme.bg-hover : transparent);
-                            if item.kind == "section": Text {
-                                x: 4px;
-                                y: 0;
-                                height: 100%;
+                }
+                room-list := ListView {
+                    vertical-stretch: 1;
+                    min-height: 0;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    for item in root.side-items: Rectangle {
+                        width: room-list.visible-width;
+                        height: item.section ? 32px : (root.view-medium ? 34px : 24px);
+                        background: item.selected ? #414852 : (item.section ? transparent : (row-tap.has-hover ? #1f2329 : transparent));
+                        if item.section: Text {
+                            x: 24px;
+                            y: 8px;
+                            text: item.label;
+                            font-size: 12px;
+                            color: #9ea2a8;
+                        }
+                        if !item.section: HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 8px;
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            if root.view-medium: Rectangle {
+                                width: 27px;
+                                height: 27px;
+                                background: #1d74f5;
+                                border-radius: 2px;
+                                Text { text: item.initials; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                            }
+                            if item.kind == "c": RcIcon { name: "hashtag"; glyph: 14px; tint: item.alert ? #ffffff : #9ea2a8; }
+                            if item.kind == "p": RcIcon { name: "lock"; glyph: 14px; tint: item.alert ? #ffffff : #9ea2a8; }
+                            if item.kind == "d": Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: #2de0a5;
+                            }
+                            Text {
                                 text: item.label;
-                                font-size: 11px;
-                                color: Theme.text-secondary;
+                                font-size: 14px;
+                                font-weight: item.alert ? 600 : 400;
+                                color: item.alert ? #ffffff : #9ea2a8;
+                                horizontal-stretch: 1;
+                                overflow: elide;
                                 vertical-alignment: center;
                             }
-                            if item.kind != "section": HorizontalLayout {
-                                width: 100%;
-                                height: 100%;
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 8px;
-                                alignment: start;
-                                cross-axis-alignment: center;
-                                if item.kind == "dm": Avatar {
-                                    initials: item.initials;
-                                    color-index: item.color;
-                                    diameter: 24px;
-                                }
-                                if item.kind != "dm": Text {
-                                    text: item.kind == "private" ? "🔒" : "#";
-                                    width: 16px;
+                            if item.unread > 0: Rectangle {
+                                height: 16px;
+                                background: #1d74f5;
+                                border-radius: 2px;
+                                Text {
+                                    text: item.unread;
+                                    color: #ffffff;
                                     font-size: 12px;
-                                    color: item.selected ? Theme.accent : Theme.text-muted;
+                                    font-weight: 700;
                                     horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
-                                Text {
-                                    text: item.label;
-                                    font-size: 12px;
-                                    font-weight: item.unread > 0 ? 700 : 400;
-                                    color: Theme.text-primary;
-                                    horizontal-stretch: 1;
-                                    min-width: 0;
-                                    overflow: elide;
-                                    vertical-alignment: center;
-                                }
-                                if item.mentions > 0: Badge {
-                                    label: "@";
-                                    mention: true;
-                                }
-                                if item.unread > 0: Badge {
-                                    label: item.unread;
-                                    mention: false;
-                                }
                             }
-                            row-tap := TouchArea {
-                                enabled: item.kind != "section";
-                                clicked => { root.open-room(item.room-id); }
-                            }
+                        }
+                        row-tap := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            clicked => { if !item.section { root.open-room(item.id); } }
                         }
                     }
                 }
             }
+        }
 
+        VerticalLayout {
+            width: root.width - 68px - 280px - (root.flex-open ? 400px : 0px);
             Rectangle {
-                width: parent.width - 56px - 244px;
-                height: root.height - 36px;
-                background: Theme.bg-main;
-                VerticalLayout {
-                    width: 100%;
-                    height: 100%;
-                    Rectangle {
-                        height: 52px;
+                height: 60px;
+                background: #ffffff;
+                drop-shadow-blur: 2px;
+                drop-shadow-color: #1f232914;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    TouchArea {
+                        width: 22px;
+                        height: 22px;
+                        clicked => { root.toggle-favorite(); }
+                        RcIcon { name: "star"; glyph: 18px; tint: root.room-favorite ? #f6c502 : #cbced1; }
+                    }
+                    if root.room-kind == "d": Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        background: #1d74f5;
+                        border-radius: 2px;
+                        Text { text: root.room-name == "" ? "" : root.room-name; font-size: 12px; font-weight: 700; color: white; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                    }
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        VerticalLayout {
-                            width: 100%;
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            alignment: center;
-                            HorizontalLayout {
-                                spacing: 6px;
-                                cross-axis-alignment: center;
-                                Text {
-                                    text: root.header-kind == "dm" ? "" : root.header-kind == "private" ? "🔒" : "#";
-                                    color: Theme.text-muted;
-                                    font-size: 15px;
-                                    font-weight: 700;
-                                }
-                                Text {
-                                    text: root.header-name;
-                                    font-size: 15px;
-                                    font-weight: 700;
-                                    color: Theme.text-primary;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                    min-width: 0;
-                                }
-                            }
-                            Text {
-                                text: root.header-topic;
-                                font-size: 12px;
-                                color: Theme.text-secondary;
-                                overflow: elide;
-                            }
+                        min-width: 0;
+                        spacing: 0;
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            cross-axis-alignment: center;
+                            if root.room-kind == "c": RcIcon { name: "hashtag"; glyph: 16px; tint: #2f343d; }
+                            if root.room-kind == "p": RcIcon { name: "lock"; glyph: 16px; tint: #2f343d; }
+                            Text { text: root.room-name; font-size: 16px; color: #2f343d; overflow: elide; }
+                        }
+                        if root.room-topic != "": Text { text: root.room-topic; font-size: 14px; color: #9ea2a8; overflow: elide; }
+                    }
+                    HorizontalLayout {
+                        spacing: 0;
+                        alignment: end;
+                        for action in root.bar-actions: TouchArea {
+                            width: 34px;
+                            height: 34px;
+                            clicked => { root.more-open = false; root.open-flex(action.id); }
+                            RcIcon { name: action.icon; glyph: 18px; x: 8px; y: 8px; tint: root.flex-title == action.title ? #1d74f5 : #9ea2a8; }
+                        }
+                        TouchArea {
+                            width: 34px;
+                            height: 34px;
+                            clicked => { root.more-open = !root.more-open; }
+                            RcIcon { name: "menu"; glyph: 18px; x: 8px; y: 8px; }
                         }
                     }
-
-                    Rectangle {
-                        height: 1px;
-                        horizontal-stretch: 1;
-                        background: Theme.border-default;
-                    }
-
-                    message-list := ListView {
-                        vertical-stretch: 1;
-                        horizontal-stretch: 1;
+                }
+            }
+            message-list := ListView {
+                vertical-stretch: 1;
+                min-height: 0;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                for line in root.lines: Rectangle {
+                    width: message-list.visible-width;
+                    VerticalLayout {
                         width: 100%;
-                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                        for line in root.lines: ContextMenuArea {
-                            width: message-list.visible-width;
+                        spacing: 0;
+                        if line.date-label != "": Text {
+                            text: line.date-label;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: #9ea2a8;
+                            horizontal-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                            height: 36px;
+                        }
+                        if line.unread-bar: Rectangle {
+                            height: 16px;
+                            Rectangle { y: 8px; height: 1px; background: #f5455c; }
+                            Text { text: "unread"; color: #f5455c; font-size: 10px; x: parent.width - 48px; y: 2px; }
+                        }
+                        ContextMenuArea {
                             Menu {
-                                MenuItem {
-                                    title: "Copy message";
-                                    activated => {
-                                        root.copy-message(line.sender, line.time, line.body);
-                                    }
-                                }
-                                MenuItem {
-                                    title: "Copy all text";
-                                    activated => { root.copy-all(); }
-                                }
+                                MenuItem { title: "Copy message"; activated => { root.copy-message(line.sender, line.time, line.body); } }
+                                MenuItem { title: "Copy all text"; activated => { root.copy-all(); } }
                             }
                             HorizontalLayout {
                                 width: 100%;
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: line.show-header ? 16px : 2px;
-                                padding-bottom: 2px;
-                                spacing: 12px;
+                                padding-left: 24px;
+                                padding-right: 50px;
+                                padding-top: line.show-header ? 8px : 0px;
+                                padding-bottom: 4px;
+                                spacing: 10px;
                                 alignment: start;
-                                cross-axis-alignment: start;
-                                if line.show-header: Avatar {
-                                    initials: line.initials;
-                                    color-index: line.color;
-                                    diameter: 32px;
+                                if line.show-header && !line.system: Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    background: #1d74f5;
+                                    border-radius: 2px;
+                                    Text { text: line.initials; color: #ffffff; font-weight: 700; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
                                 }
-                                if !line.show-header: Rectangle {
-                                    width: 32px;
-                                    height: 1px;
-                                }
+                                if !line.show-header || line.system: Rectangle { width: line.system ? 0px : 36px; height: 1px; }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
                                     min-width: 0;
-                                    spacing: 2px;
-                                    if line.show-header: HorizontalLayout {
-                                        spacing: 8px;
+                                    spacing: 0;
+                                    if line.show-header && !line.system: HorizontalLayout {
+                                        spacing: 6px;
                                         alignment: start;
-                                        cross-axis-alignment: center;
-                                        Text {
-                                            text: line.sender;
-                                            font-size: 13px;
-                                            font-weight: 700;
-                                            color: Theme.text-primary;
-                                        }
-                                        Text {
-                                            text: line.time;
-                                            font-size: 11px;
-                                            color: Theme.text-secondary;
-                                        }
+                                        Text { text: line.sender; font-weight: 600; font-size: 14px; color: #2f343d; }
+                                        Text { text: line.time; font-size: 12px; color: #9ea2a8; }
                                     }
-                                    body := TextInput {
+                                    TextInput {
                                         text: line.body;
                                         read-only: true;
                                         single-line: false;
                                         wrap: word-wrap;
                                         width: 100%;
-                                        font-size: 13px;
-                                        color: Theme.text-primary;
-                                        selection-background-color: Theme.accent-subtle;
-                                        selection-foreground-color: Theme.text-primary;
+                                        font-size: 14px;
+                                        color: line.system ? #6c727a : #2f343d;
+                                        font-italic: line.system;
                                     }
                                 }
                             }
                         }
                     }
-
+                }
+            }
+            Rectangle {
+                background: #ffffff;
+                VerticalLayout {
+                    padding: 24px;
+                    padding-top: 8px;
+                    spacing: 0;
                     Rectangle {
-                        background: Theme.bg-main;
-                        horizontal-stretch: 1;
-                        VerticalLayout {
-                            width: 100%;
-                            padding: 16px;
+                        border-width: 2px;
+                        border-color: composer.has-focus ? #1d74f5 : #cbced1;
+                        border-radius: 2px;
+                        min-height: 44px;
+                        HorizontalLayout {
                             padding-top: 8px;
-                            Rectangle {
-                                min-height: 44px;
+                            padding-bottom: 8px;
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            TouchArea {
+                                width: 50px;
+                                height: 24px;
+                                clicked => { composer.text = composer.text + "👍"; }
+                                RcIcon { name: "emoji"; glyph: 20px; tint: #2f343d; x: 15px; y: 2px; }
+                            }
+                            composer := TextInput {
                                 horizontal-stretch: 1;
-                                width: 100%;
-                                border-radius: 8px;
-                                border-width: 1px;
-                                border-color: composer.has-focus ? Theme.accent : Theme.border-strong;
-                                background: Theme.bg-composer;
-                                HorizontalLayout {
-                                    padding: 8px;
-                                    spacing: 4px;
-                                    alignment: start;
-                                    cross-axis-alignment: center;
-                                    IconButton {
-                                        glyph: "📎";
-                                        clicked => { composer.focus(); }
+                                min-width: 0;
+                                font-size: 14px;
+                                color: #414852;
+                                single-line: false;
+                                wrap: word-wrap;
+                                key-pressed(event) => {
+                                    if event.text != "\n" { return accept; }
+                                    if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 1 { return accept; }
+                                    if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 2 {
+                                        root.submit-message(self.text);
+                                        self.text = "";
+                                        return accept;
                                     }
-                                    composer := TextInput {
-                                        horizontal-stretch: 1;
-                                        min-width: 0;
-                                        min-height: 22px;
-                                        font-size: 14px;
-                                        color: Theme.text-primary;
-                                        single-line: false;
-                                        wrap: word-wrap;
-                                        key-pressed(event) => {
-                                            if event.text != Key.Return {
-                                                return reject;
-                                            }
-                                            if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 1 {
-                                                return reject;
-                                            }
-                                            if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 2 {
-                                                root.submit(self.text);
-                                                self.text = "";
-                                            }
-                                            accept
-                                        }
-                                    }
-                                    IconButton {
-                                        glyph: "☺";
-                                        clicked => {
-                                            composer.text = composer.text + "👍";
-                                            composer.focus();
-                                        }
-                                    }
-                                    IconButton {
-                                        glyph: "➤";
-                                        accent: true;
-                                        clicked => {
-                                            if composer.preedit-text != "" {
-                                                return;
-                                            }
-                                            root.submit(composer.text);
-                                            composer.text = "";
-                                            composer.focus();
-                                        }
-                                    }
+                                    reject
                                 }
                             }
+                            if composer.text == "": TouchArea {
+                                width: 50px;
+                                height: 24px;
+                                clicked => { root.plus-open = !root.plus-open; }
+                                RcIcon { name: "plus"; glyph: 18px; tint: #2f343d; x: 16px; y: 3px; }
+                            }
+                            if composer.text != "" && composer.preedit-text == "": TouchArea {
+                                width: 50px;
+                                height: 24px;
+                                clicked => { root.submit-message(composer.text); composer.text = ""; }
+                                RcIcon { name: "send"; glyph: 18px; tint: #1d74f5; x: 16px; y: 3px; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.flex-open: Rectangle {
+            width: 400px;
+            vertical-stretch: 1;
+            background: #ffffff;
+            drop-shadow-blur: 3px;
+            drop-shadow-color: #1f232914;
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding: 24px;
+                spacing: 16px;
+                HorizontalLayout {
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    Text { text: root.flex-title; font-size: 16px; font-weight: 700; color: #2f343d; horizontal-stretch: 1; }
+                    TouchArea { width: 24px; height: 24px; clicked => { root.close-flex(); } RcIcon { name: "cross"; glyph: 16px; tint: #9ea2a8; } }
+                }
+                if root.flex-note != "": Text { text: root.flex-note; color: #6c727a; font-size: 14px; wrap: word-wrap; }
+                if root.flex-search: Rectangle {
+                    height: 36px;
+                    border-width: 2px;
+                    border-color: #e1e5e8;
+                    border-radius: 2px;
+                    flex-input := TextInput {
+                        x: 8px; y: 6px; width: parent.width - 16px;
+                        font-size: 14px;
+                        edited => { root.flex-query = self.text; root.run-flex-search(self.text); }
+                    }
+                    if flex-input.text == "": Text { x: 8px; y: 8px; text: "Search messages"; color: #cbced1; font-size: 14px; }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        for row in root.flex-rows: VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            Text { text: row.title; font-size: 14px; font-weight: 600; color: #2f343d; wrap: word-wrap; }
+                            if row.detail != "": Text { text: row.detail; font-size: 13px; color: #6c727a; wrap: word-wrap; }
                         }
                     }
                 }
@@ -602,48 +636,56 @@ export component App inherits Window {
         }
     }
 
-    if root.about-open: Rectangle {
-        background: #00000088;
-        TouchArea {
-            clicked => { root.about-open = false; }
-        }
-        Rectangle {
-            width: 420px;
-            height: 240px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            background: Theme.bg-main;
-            border-radius: 10px;
-            border-width: 1px;
-            border-color: Theme.border-default;
-            VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
-                alignment: start;
-                Text {
-                    text: "About zocket";
-                    font-size: 15px;
-                    font-weight: 700;
-                    color: Theme.text-primary;
-                }
-                Text {
-                    text: "Internal desktop client. The royalty-free Slint license asks for this credit.";
-                    wrap: word-wrap;
-                    font-size: 13px;
-                    color: Theme.text-secondary;
-                }
-                AboutSlint {}
-                TouchArea {
-                    height: 28px;
-                    clicked => { root.about-open = false; }
-                    Text {
-                        text: "Close";
-                        color: Theme.accent;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                }
+    if root.menu-open: Rectangle {
+        x: 68px + 80px;
+        y: 48px;
+        width: 180px;
+        background: #ffffff;
+        border-radius: 2px;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000033;
+        VerticalLayout {
+            padding: 8px;
+            Text { text: root.user-handle; font-size: 12px; color: #9ea2a8; }
+            Rectangle {
+                height: 32px;
+                TouchArea { clicked => { root.menu-open = false; root.logout(); } }
+                Text { text: "Logout"; font-size: 14px; color: #2f343d; vertical-alignment: center; height: 100%; }
             }
         }
+    }
+    if root.more-open: Rectangle {
+        x: root.width - (root.flex-open ? 400px : 0px) - 220px;
+        y: 52px;
+        width: 200px;
+        background: #ffffff;
+        border-radius: 2px;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000033;
+        VerticalLayout {
+            padding: 8px;
+            spacing: 4px;
+            for action in root.more-actions: HorizontalLayout {
+                height: 32px;
+                spacing: 8px;
+                padding-left: 4px;
+                cross-axis-alignment: center;
+                RcIcon { name: action.icon; glyph: 16px; tint: #2f343d; }
+                Text { text: action.title; font-size: 14px; color: #2f343d; }
+                TouchArea { clicked => { root.more-open = false; root.open-flex(action.id); } }
+            }
+        }
+    }
+    if root.plus-open: Rectangle {
+        x: root.width - (root.flex-open ? 400px : 0px) - 220px;
+        y: root.height - 120px;
+        width: 200px;
+        height: 40px;
+        background: #ffffff;
+        border-radius: 2px;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000033;
+        TouchArea { clicked => { root.plus-open = false; root.link-button("upload"); } }
+        Text { text: "Upload file"; font-size: 14px; color: #2f343d; x: 12px; vertical-alignment: center; height: 100%; }
     }
 }

@@ -1,5 +1,9 @@
 # Slint spike
 
+Gate 2 replaces this mock with a replica of the Rocket.Chat 0.74.3 client. The numbers below are the spike window, not the replica.
+
+
+
 Slint **1.19.0** (crate `slint`, feature `compat-1-18`). The UI crate is `crates/zocket-ui`. Protocol crates are not in this spike.
 
 The window is a fake chat, light theme by default, with a dark theme toggle. It is a no-frame window with a 36px title bar (drag region and caption buttons). The icon is the Z mark (`crates/zocket-ui/icons/zet-app-256.png`, also `zet.svg`). The Windows exe embeds `icons/zocket.ico`.
