@@ -357,6 +357,19 @@ mod tests {
         assert_eq!(t("ja", "Directory"), "ディレクトリ");
         assert_eq!(t("ja", "Create"), "作成");
         assert_eq!(t("en", "Search_Channels"), "Search Channels");
+        assert_eq!(t("ja", "Verify"), "確認します");
+        assert_eq!(
+            t("en", "Disable_two-factor_authentication"),
+            "Disable two-factor authentication"
+        );
+        assert_eq!(
+            tf("en", "You_have_n_codes_remaining", &[("number", "12")]),
+            "You have 12 codes remaining."
+        );
+        assert_eq!(
+            tf("ja", "Scan_QR_code_alternative_s", &[("code", "ABC")]),
+            "QRコードをスキャンできない場合は、代わりに手動でコードを入力することができます: ABC"
+        );
     }
 
     #[test]

@@ -180,9 +180,12 @@ export component RcInput inherits Rectangle {
     in property <bool> secret;
     in property <string> icon;
     in property <bool> read-only;
+    // When set, Enter confirms the field only if the IME has no preedit.
+    in property <bool> submit-on-enter: false;
     in-out property <string> text;
     callback edited(string);
     callback accepted(string);
+    callback submitted(string);
     height: 40px;
     border-width: 2px;
     border-color: field.has-focus ? Theme.primary : Theme.gray-light;
@@ -210,6 +213,16 @@ export component RcInput inherits Rectangle {
         single-line: true;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+        // Enter during a preedit belongs to the IME. Consuming it only when the
+        // field asked to submit keeps the login field's `accepted` path intact.
+        key-pressed(event) => {
+            if root.submit-on-enter && event.text == "\n" && self.preedit-text == "" {
+                root.submitted(self.text);
+                accept
+            } else {
+                reject
+            }
+        }
     }
     if field.text == "" && field.preedit-text == "": Text {
         x: root.left;
@@ -337,6 +350,12 @@ export component Modal inherits Rectangle {
     in property <string> confirm;
     in property <string> cancel;
     in property <bool> danger;
+    // Code prompt used by disable, regenerate and the login TOTP retry.
+    in property <bool> ask: false;
+    in-out property <string> input;
+    in property <string> input-placeholder;
+    // Backup codes, shown so they can be selected. Empty hides the box.
+    in property <string> codes;
     callback result(bool);
     background: #0000007f;
     TouchArea { clicked => { root.result(false); } }
@@ -374,14 +393,50 @@ export component Modal inherits Rectangle {
                 min-height: 60px;
                 vertical-alignment: center;
             }
+            if root.ask: Rectangle {
+                height: 56px;
+                RcInput {
+                    x: 16px;
+                    y: 8px;
+                    width: parent.width - 32px;
+                    text <=> root.input;
+                    placeholder: root.input-placeholder;
+                    submit-on-enter: true;
+                    submitted(_) => { root.result(true); }
+                    init => { self.focus-field(); }
+                }
+            }
+            if root.codes != "": HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 12px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 88px;
+                    border-width: 2px;
+                    border-color: Theme.gray-light;
+                    border-radius: 2px;
+                    TextInput {
+                        x: 8px;
+                        y: 6px;
+                        width: parent.width - 16px;
+                        height: parent.height - 12px;
+                        text: root.codes;
+                        read-only: true;
+                        single-line: false;
+                        font-size: 13px;
+                        color: Theme.dark;
+                    }
+                }
+            }
             Rectangle {
                 height: 60px;
                 background: Theme.gray-lightest;
                 HorizontalLayout {
                     padding: 12px;
                     spacing: 12px;
-                    alignment: space-between;
-                    TouchArea {
+                    alignment: root.cancel == "" ? end : space-between;
+                    if root.cancel != "": TouchArea {
                         width: cancel.preferred-width + 24px;
                         mouse-cursor: pointer;
                         clicked => { root.result(false); }

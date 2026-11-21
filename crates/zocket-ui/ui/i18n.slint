@@ -2,7 +2,12 @@
 export global T {
     in-out property <string> lang: "ja";
     pure callback lookup(string, string) -> string;
+    // lang, key, placeholder name, value. Fills one `__name__` in a 0.74.3 string.
+    pure callback fill(string, string, string, string) -> string;
     pure public function tr(key: string) -> string {
         return root.lookup(key, root.lang);
+    }
+    pure public function tf(key: string, name: string, value: string) -> string {
+        return root.fill(root.lang, key, name, value);
     }
 }
