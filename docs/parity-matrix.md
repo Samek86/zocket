@@ -48,7 +48,7 @@ zocket status is `todo` until a later gate lands the feature. Threads and discus
 | E2E encryption | `packages/rocketchat-e2e` methods and REST `e2e.*`. Key requests on `stream-notify-room` / `e2ekeyRequest`. | todo | 11 |
 | WebRTC calls | `stream-notify-room` and `stream-notify-user` event `webrtc` (`packages/rocketchat-webrtc/client/WebRTCClass.js`). | todo | 11 |
 | Livechat agent console | Methods and publications under `livechat:*`. Separate from ordinary rooms (`t: 'l'`). | todo | 11 |
-| Admin (users, rooms, settings, integrations) | Methods such as `saveSettings`, `insertOrUpdateUser`, `getStatistics`, `sendInvitationEmail`. REST `/api/v1` admin routes mirror many of them. The web admin UI uses the methods. | todo | 11 |
+| Admin (users, rooms, settings, integrations) | Methods such as `saveSettings`, `insertOrUpdateUser`, `getStatistics`, `sendInvitationEmail`. The Info page calls `getStatistics` and `instances/get` (`packages/rocketchat-ui-admin/client/adminInfo.js`). Users subscribe to `fullUserData` (`adminUsers.js`). Rooms subscribe to `adminRooms` (`adminRooms.js`). The settings group list is the `private-settings` cached collection (`private-settings/get` in `adminFlex.js`). REST `/api/v1` admin routes mirror many of them. The web admin UI uses the methods. | partial. Administration opens the 0.74.3 flex. Info calls `getStatistics` (refresh passes `true`), `instances/get`, and `getServerInfo` for the bundled `RocketChat.Info` the page reads. Users and rooms use those publications, with the same search, type filter and 50-row window. Setting groups come from `private-settings/get` and filter on the translated label. A group opens as a read-only list of its settings. Invite, user edit, room edit and `saveSettings` are not built. | 11 |
 
 ## Screen and element replica
 
@@ -99,7 +99,7 @@ Regenerate: `node tools/screens/official.mjs`, `python3 tools/screens/compare.py
 | `account-profile` | close | 1.54% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `account-security` | partial | 23.38% | centered 649px column with the disabled, QR and enabled states. The checked-in diff is still the old text-only page. A direct `/account/security` load in 0.74.3 leaves the room sidebar up because that template does not call `SideNav.openFlex`; opening Security from My Account keeps the account nav |
 | `account-tokens` | close | 1.41% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
-| `admin-info` | todo | 36.18% | Administration not built |
+| `admin-info` | partial | 36.18% | Info, users, rooms and the settings group list are on screen. The checked-in diff is still the old empty page; it was not regenerated here |
 | `composer-actions` | close | 7.03% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `create-channel` | partial | 14.50% | form is the 0.74.3 create page (private, read-only, broadcast, name, invites). The checked-in diff is still the old notice |
 | `directory` | partial | 14.64% | channels and users via `browseChannels`, with search and sort. The checked-in diff is still the old notice |

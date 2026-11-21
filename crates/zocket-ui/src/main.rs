@@ -111,6 +111,38 @@ pub struct State {
     pub play_path: String,
     pub play_started: Option<std::time::Instant>,
     pub play_secs: f32,
+    pub admin: AdminView,
+}
+
+/// Administration (`adminFlex`, Info, Users, Rooms, settings groups).
+pub struct AdminView {
+    pub page: String,
+    pub group: String,
+    pub stats: Value,
+    pub server_info: Value,
+    pub instances: Vec<Value>,
+    pub stats_ready: bool,
+    pub stats_failed: bool,
+    pub refreshing: bool,
+    pub info_ready: bool,
+    pub users: Vec<Value>,
+    pub user_filter: String,
+    pub user_limit: i64,
+    pub users_ready: bool,
+    pub users_gen: u64,
+    pub rooms: Vec<Value>,
+    pub room_filter: String,
+    /// Checked room-type boxes. Empty means the subscription asks for c, d and p
+    /// and the table does not filter further, as `adminRooms.js` does.
+    pub room_types: Vec<String>,
+    pub room_limit: i64,
+    pub rooms_ready: bool,
+    pub rooms_gen: u64,
+    pub settings: Vec<Value>,
+    pub settings_filter: String,
+    pub settings_ready: bool,
+    pub info_gen: u64,
+    pub settings_gen: u64,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -135,6 +167,38 @@ pub struct CreateView {
     pub busy: bool,
     pub name_gen: u64,
     pub user_gen: u64,
+}
+
+impl AdminView {
+    fn new() -> Self {
+        Self {
+            page: "info".into(),
+            group: String::new(),
+            stats: Value::Null,
+            server_info: Value::Null,
+            instances: Vec::new(),
+            stats_ready: false,
+            stats_failed: false,
+            refreshing: false,
+            info_ready: false,
+            users: Vec::new(),
+            user_filter: String::new(),
+            user_limit: 50,
+            users_ready: false,
+            users_gen: 0,
+            rooms: Vec::new(),
+            room_filter: String::new(),
+            room_types: Vec::new(),
+            room_limit: 50,
+            rooms_ready: false,
+            rooms_gen: 0,
+            settings: Vec::new(),
+            settings_filter: String::new(),
+            settings_ready: false,
+            info_gen: 0,
+            settings_gen: 0,
+        }
+    }
 }
 
 impl State {
@@ -220,6 +284,7 @@ impl State {
             play_path: String::new(),
             play_started: None,
             play_secs: 0.0,
+            admin: AdminView::new(),
         }
     }
 
@@ -977,6 +1042,32 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_directory_query_edited, |ui, state, text| {
         directory_query(&ui, state, text.to_string());
+    });
+    on!(ui, state, on_admin_go, |ui, state, kind, id| {
+        admin_go(&ui, state, kind.to_string(), id.to_string());
+    });
+    on!(ui, state, on_admin_close, |ui, state| {
+        let _ = state;
+        ui.set_screen("main".into());
+    });
+    on!(ui, state, on_admin_refresh, |ui, state| {
+        refresh_admin_stats(&ui, state);
+    });
+    on!(ui, state, on_admin_query_edited, |ui, state, text| {
+        admin_query(&ui, state, text.to_string());
+    });
+    on!(ui, state, on_admin_settings_edited, |ui, state, text| {
+        state.borrow_mut().admin.settings_filter = text.to_string();
+        view::admin(&ui, state);
+    });
+    on!(ui, state, on_admin_load_more, |ui, state| {
+        admin_more(&ui, state);
+    });
+    on!(ui, state, on_admin_room_type, |ui, state, kind| {
+        admin_room_type(&ui, state, kind.to_string());
+    });
+    on!(ui, state, on_admin_docs, |_ui, _state| {
+        let _ = opener::open(view::oplog_docs_url());
     });
     on!(ui, state, on_create_cancel, |ui, state| {
         let _ = state;
@@ -2078,7 +2169,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         "unread-on-top" => toggle("sidebarShowUnread", false),
         "computer" => upload_file(state),
         "video-message" => notice(ui, i18n::t(&state.borrow().lang, "Video_message")),
-        "administration" => notice(ui, i18n::t(&state.borrow().lang, "Administration")),
+        "administration" => open_admin(ui, state),
         _ => {}
     }
     view::tools(ui, state);
@@ -3755,6 +3846,420 @@ fn finish_open_room(ui: &App, state: &Shared, result: Result<(String, Vec<Room>)
     }
 }
 
+fn open_admin(ui: &App, state: &Shared) {
+    ui.set_popover_open(false);
+    ui.set_emoji_open(false);
+    {
+        let mut st = state.borrow_mut();
+        st.admin.page = "info".into();
+        st.admin.group.clear();
+        st.admin.stats = Value::Null;
+        st.admin.server_info = Value::Null;
+        st.admin.instances.clear();
+        st.admin.stats_ready = false;
+        st.admin.stats_failed = false;
+        st.admin.refreshing = false;
+        st.admin.info_ready = false;
+        st.admin.settings.clear();
+        st.admin.settings_filter.clear();
+        st.admin.settings_ready = false;
+        st.admin.info_gen += 1;
+        st.admin.settings_gen += 1;
+    }
+    ui.set_admin_query(String::new().into());
+    ui.set_admin_settings_query(String::new().into());
+    ui.set_screen("admin".into());
+    view::admin(ui, state);
+    load_admin_info(state, false);
+    load_admin_settings(state);
+}
+
+fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
+    let reload = {
+        let mut st = state.borrow_mut();
+        match kind.as_str() {
+            "group" => {
+                st.admin.page = "group".into();
+                st.admin.group = id;
+                None
+            }
+            "page" if id == "users" => {
+                st.admin.page = "users".into();
+                st.admin.user_filter.clear();
+                st.admin.user_limit = 50;
+                st.admin.users_ready = false;
+                st.admin.users_gen += 1;
+                Some("users")
+            }
+            "page" if id == "rooms" => {
+                st.admin.page = "rooms".into();
+                st.admin.room_filter.clear();
+                st.admin.room_types.clear();
+                st.admin.room_limit = 50;
+                st.admin.rooms_ready = false;
+                st.admin.rooms_gen += 1;
+                Some("rooms")
+            }
+            "page" => {
+                st.admin.page = id;
+                None
+            }
+            _ => None,
+        }
+    };
+    if reload.is_some() {
+        ui.set_admin_query(String::new().into());
+    }
+    view::admin(ui, state);
+    match reload {
+        Some("users") => load_admin_users(state),
+        Some("rooms") => load_admin_rooms(state),
+        _ => {}
+    }
+}
+
+fn admin_query(ui: &App, state: &Shared, text: String) {
+    let page = state.borrow().admin.page.clone();
+    let gen = {
+        let mut st = state.borrow_mut();
+        if page == "users" {
+            st.admin.user_filter = text;
+            st.admin.users_ready = false;
+            st.admin.users_gen += 1;
+            st.admin.users_gen
+        } else if page == "rooms" {
+            st.admin.room_filter = text;
+            st.admin.rooms_ready = false;
+            st.admin.rooms_gen += 1;
+            st.admin.rooms_gen
+        } else {
+            return;
+        }
+    };
+    view::admin(ui, state);
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+        if weak.upgrade().is_none() {
+            return;
+        }
+        let current = {
+            let st = shared.borrow();
+            if page == "users" {
+                st.admin.users_gen
+            } else {
+                st.admin.rooms_gen
+            }
+        };
+        if current != gen {
+            return;
+        }
+        if page == "users" {
+            load_admin_users(&shared);
+        } else {
+            load_admin_rooms(&shared);
+        }
+    });
+}
+
+fn admin_room_type(ui: &App, state: &Shared, kind: String) {
+    if !matches!(kind.as_str(), "c" | "d" | "p") {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        if let Some(index) = st.admin.room_types.iter().position(|item| item == &kind) {
+            st.admin.room_types.remove(index);
+        } else {
+            st.admin.room_types.push(kind);
+        }
+        st.admin.rooms_ready = false;
+        st.admin.rooms_gen += 1;
+    }
+    view::admin(ui, state);
+    load_admin_rooms(state);
+}
+
+fn admin_more(ui: &App, state: &Shared) {
+    let page = state.borrow().admin.page.clone();
+    {
+        let mut st = state.borrow_mut();
+        if page == "users" {
+            if !st.admin.users_ready {
+                return;
+            }
+            st.admin.user_limit += 50;
+            st.admin.users_ready = false;
+            st.admin.users_gen += 1;
+        } else if page == "rooms" {
+            if !st.admin.rooms_ready {
+                return;
+            }
+            st.admin.room_limit += 50;
+            st.admin.rooms_ready = false;
+            st.admin.rooms_gen += 1;
+        } else {
+            return;
+        }
+    }
+    view::admin(ui, state);
+    if page == "users" {
+        load_admin_users(state);
+    } else {
+        load_admin_rooms(state);
+    }
+}
+
+fn refresh_admin_stats(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        if !st.can("view-statistics") {
+            return;
+        }
+        st.admin.refreshing = true;
+        st.admin.stats_failed = false;
+        st.admin.info_gen += 1;
+    }
+    view::admin(ui, state);
+    load_admin_info(state, true);
+}
+
+struct AdminInfoLoaded {
+    gen: u64,
+    refresh: bool,
+    info: Result<Value, String>,
+    stats: Result<Value, String>,
+    instances: Result<Value, String>,
+}
+
+fn load_admin_info(state: &Shared, refresh: bool) {
+    let (gen, can) = {
+        let st = state.borrow();
+        (st.admin.info_gen, st.can("view-statistics"))
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let info = if refresh {
+                Ok(Value::Null)
+            } else {
+                session
+                    .call("getServerInfo", json!([]))
+                    .map_err(|err| err.to_string())
+            };
+            let stats = if can {
+                let params = if refresh { json!([true]) } else { json!([]) };
+                session
+                    .call("getStatistics", params)
+                    .map_err(|err| err.to_string())
+            } else {
+                Ok(Value::Null)
+            };
+            let instances = if can && !refresh {
+                session
+                    .call("instances/get", json!([]))
+                    .map_err(|err| err.to_string())
+            } else {
+                Ok(Value::Null)
+            };
+            AdminInfoLoaded {
+                gen,
+                refresh,
+                info,
+                stats,
+                instances,
+            }
+        },
+        finish_admin_info,
+    );
+}
+
+fn finish_admin_info(ui: &App, state: &Shared, loaded: AdminInfoLoaded) {
+    if state.borrow().admin.info_gen != loaded.gen {
+        return;
+    }
+    let mut error = None;
+    {
+        let mut st = state.borrow_mut();
+        if !loaded.refresh {
+            match loaded.info {
+                Ok(value) => {
+                    st.admin.server_info = value;
+                    st.admin.info_ready = true;
+                }
+                Err(err) => error = Some(err),
+            }
+            match loaded.instances {
+                Ok(Value::Array(list)) => st.admin.instances = list,
+                Ok(_) => {}
+                Err(err) => error = Some(err),
+            }
+        }
+        match loaded.stats {
+            Ok(value) => {
+                if st.can("view-statistics") {
+                    st.admin.stats = value;
+                    st.admin.stats_ready = true;
+                    st.admin.stats_failed = false;
+                }
+                st.admin.refreshing = false;
+            }
+            Err(err) => {
+                st.admin.stats_failed = true;
+                st.admin.refreshing = false;
+                error = Some(err);
+            }
+        }
+    }
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn load_admin_settings(state: &Shared) {
+    if !state.borrow().can("view-privileged-setting") {
+        let mut st = state.borrow_mut();
+        st.admin.settings.clear();
+        st.admin.settings_ready = true;
+        return;
+    }
+    let gen = state.borrow().admin.settings_gen;
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .call("private-settings/get", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_settings,
+    );
+}
+
+fn finish_admin_settings(ui: &App, state: &Shared, loaded: (u64, Result<Value, String>)) {
+    if state.borrow().admin.settings_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(value) => {
+            let mut st = state.borrow_mut();
+            st.admin.settings = value.as_array().cloned().unwrap_or_default();
+            st.admin.settings_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.settings_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn load_admin_users(state: &Shared) {
+    let (filter, limit, gen) = {
+        let st = state.borrow();
+        (
+            st.admin.user_filter.clone(),
+            st.admin.user_limit,
+            st.admin.users_gen,
+        )
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("fullUserData", json!([filter, limit]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_users,
+    );
+}
+
+fn finish_admin_users(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.users_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.users = docs;
+            st.admin.users_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.users_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn load_admin_rooms(state: &Shared) {
+    let (filter, types, limit, gen) = {
+        let st = state.borrow();
+        (
+            st.admin.room_filter.clone(),
+            zocket_protocol::room_subscription_types(&st.admin.room_types),
+            st.admin.room_limit,
+            st.admin.rooms_gen,
+        )
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("adminRooms", json!([filter, types, limit]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_rooms,
+    );
+}
+
+fn finish_admin_rooms(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.rooms_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.rooms = docs;
+            st.admin.rooms_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.rooms_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
 mod screens {
     //! `--screen NAME --snapshot PATH`: drive the window into one of the
     //! docs/screens states, write the rendered frame to PNG, and exit.
@@ -3839,6 +4344,7 @@ mod screens {
             "room-archived" => "archive-2025",
             "login" | "register" | "forgot-password" | "home" => "",
             _ if screen.starts_with("account-") => "",
+            _ if screen.starts_with("admin-") => "",
             _ => "zocket",
         };
         if !room.is_empty() {
@@ -3846,6 +4352,14 @@ mod screens {
         }
         if let Some(page) = screen.strip_prefix("account-") {
             open_account(ui, state, page.to_string());
+        }
+        if let Some(page) = screen.strip_prefix("admin-") {
+            open_admin(ui, state);
+            match page {
+                "users" => admin_go(ui, state, "page".into(), "users".into()),
+                "rooms" => admin_go(ui, state, "page".into(), "rooms".into()),
+                _ => {}
+            }
         }
         if screen == "home" {
             ui.set_room_open(false);

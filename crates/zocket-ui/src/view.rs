@@ -6,14 +6,18 @@ use std::collections::HashSet;
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
-use zocket_protocol::{header_actions, sidebar as group, Rc0743Session, Room, Session};
+use zocket_protocol::{
+    admin_rooms, admin_users, group_settings, header_actions, info_model, setting_groups,
+    sidebar as group, InfoLine, Rc0743Session, Room, Session,
+};
 
 use crate::i18n::{self, t, tf};
 use crate::{
-    avatar, background, emoji, flow, markdown, model, prefs, App, Attachment, DirectoryRow,
-    EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece,
-    NotifyRow, PopItem, ProfileData, Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry,
-    Shared, TokenRow, ToolButton, UserChip,
+    avatar, background, emoji, flow, markdown, model, prefs, AdminLine, AdminNavItem, AdminRoomRow,
+    AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow,
+    FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData,
+    Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
+    UserChip,
 };
 
 thread_local! {
@@ -1994,6 +1998,373 @@ pub fn tokens(ui: &App, state: &Shared) {
             })
             .collect(),
     ));
+}
+
+const OPLOG_DOCS: &str = "https://rocket.chat/docs/installation/manual-installation/multiple-instances-to-improve-performance/#running-multiple-instances-per-host-to-improve-performance";
+
+pub fn oplog_docs_url() -> &'static str {
+    OPLOG_DOCS
+}
+
+/// Paints the administration nav and the open page. Search text stays in the
+/// Slint fields so a Japanese preedit is not rewritten.
+pub fn admin(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    let page = st.admin.page.as_str();
+    let show_settings = st.can("view-privileged-setting");
+    let mut pages = Vec::new();
+    pages.push(nav_page(
+        "info",
+        "info-circled",
+        t(lang, "Info"),
+        page == "info",
+    ));
+    if st.can("view-room-administration") {
+        pages.push(nav_page(
+            "rooms",
+            "hashtag",
+            t(lang, "Rooms"),
+            page == "rooms",
+        ));
+    }
+    if st.can("view-user-administration") {
+        pages.push(nav_page("users", "team", t(lang, "Users"), page == "users"));
+    }
+    let groups = if show_settings && st.admin.settings_ready {
+        setting_groups(&st.admin.settings, &st.admin.settings_filter, |key| {
+            t(lang, key)
+        })
+        .into_iter()
+        .map(|group| AdminNavItem {
+            id: group.id.clone().into(),
+            kind: "group".into(),
+            icon: SharedString::default(),
+            label: t(lang, &group.label_key).into(),
+            selected: page == "group" && st.admin.group == group.id,
+        })
+        .collect()
+    } else {
+        Vec::new()
+    };
+    ui.set_admin_nav(model(pages));
+    ui.set_admin_groups(model(groups));
+    ui.set_admin_show_settings(show_settings);
+    ui.set_admin_page(page.into());
+    ui.set_admin_room_channels(st.admin.room_types.iter().any(|kind| kind == "c"));
+    ui.set_admin_room_direct(st.admin.room_types.iter().any(|kind| kind == "d"));
+    ui.set_admin_room_groups(st.admin.room_types.iter().any(|kind| kind == "p"));
+
+    let unauthorized = match page {
+        "rooms" => !st.can("view-room-administration"),
+        "users" => !st.can("view-user-administration"),
+        "group" => !show_settings,
+        _ => false,
+    };
+    ui.set_admin_unauthorized(unauthorized);
+    ui.set_admin_unauthorized_text(t(lang, "You_are_not_authorized_to_view_this_page").into());
+
+    let (title, description) = match page {
+        "rooms" => (t(lang, "Rooms"), String::new()),
+        "users" => (t(lang, "Users"), String::new()),
+        "group" => group_heading(lang, &st),
+        _ => (t(lang, "Info"), String::new()),
+    };
+    ui.set_admin_title(title.into());
+    ui.set_admin_description(description.into());
+
+    let can_stats = st.can("view-statistics");
+    let stats = if st.admin.stats_ready {
+        st.admin.stats.clone()
+    } else {
+        Value::Null
+    };
+    let server_info = if st.admin.info_ready {
+        st.admin.server_info.clone()
+    } else {
+        Value::Null
+    };
+    let info = info_model(
+        &stats,
+        &server_info,
+        &st.admin.instances,
+        can_stats && st.admin.stats_ready,
+    );
+    ui.set_admin_warning(page == "info" && info.oplog_warning);
+    ui.set_admin_warning_text(warning_text(lang).into());
+    ui.set_admin_warning_link(t(lang, "Click_here_for_more_info").into());
+    ui.set_admin_can_refresh(page == "info" && can_stats && st.admin.stats_ready);
+    ui.set_admin_lines(model(
+        if page == "info" && (st.admin.info_ready || st.admin.stats_ready) {
+            info_lines(lang, &info.lines)
+        } else {
+            Vec::new()
+        },
+    ));
+
+    let (users, users_more) = admin_users(
+        &st.admin.users,
+        &st.admin.user_filter,
+        st.admin.user_limit as usize,
+    );
+    ui.set_admin_users(model(if page == "users" {
+        users.iter().map(|user| user_row(&st, lang, user)).collect()
+    } else {
+        Vec::new()
+    }));
+    let (rooms, rooms_more) = admin_rooms(
+        &st.admin.rooms,
+        &st.admin.room_filter,
+        &st.admin.room_types,
+        st.admin.room_limit as usize,
+    );
+    ui.set_admin_rooms(model(if page == "rooms" {
+        rooms.iter().map(|room| room_row(lang, room)).collect()
+    } else {
+        Vec::new()
+    }));
+    ui.set_admin_settings(model(if page == "group" {
+        setting_rows(lang, &st)
+    } else {
+        Vec::new()
+    }));
+
+    let (count, more, loading) = match page {
+        "users" => (
+            shown(lang, users.len()),
+            users_more && st.admin.users_ready,
+            !st.admin.users_ready,
+        ),
+        "rooms" => (
+            shown(lang, rooms.len()),
+            rooms_more && st.admin.rooms_ready,
+            !st.admin.rooms_ready,
+        ),
+        "info" => (
+            String::new(),
+            false,
+            st.admin.refreshing || (can_stats && !st.admin.stats_ready && !st.admin.stats_failed),
+        ),
+        "group" => (
+            String::new(),
+            false,
+            show_settings && !st.admin.settings_ready,
+        ),
+        _ => (String::new(), false, false),
+    };
+    ui.set_admin_count(if loading { String::new() } else { count }.into());
+    ui.set_admin_more(more && !unauthorized);
+    ui.set_admin_loading(loading && !unauthorized);
+}
+
+fn nav_page(id: &str, icon: &str, label: String, selected: bool) -> AdminNavItem {
+    AdminNavItem {
+        id: id.into(),
+        kind: "page".into(),
+        icon: icon.into(),
+        label: label.into(),
+        selected,
+    }
+}
+
+fn shown(lang: &str, count: usize) -> String {
+    i18n::plain(&tf(
+        lang,
+        "Showing_results",
+        &[("count", &count.to_string())],
+    ))
+}
+
+fn warning_text(lang: &str) -> String {
+    let key = "Error_RocketChat_requires_oplog_tailing_when_running_in_multiple_instances";
+    let value = t(lang, key);
+    if value != key {
+        return i18n::plain(&value);
+    }
+    if lang == "ja" {
+        "複数のインスタンスで動かすには oplog tailing が必要です。".into()
+    } else {
+        "Rocket.Chat requires oplog tailing when it runs as more than one instance.".into()
+    }
+}
+
+fn info_lines(lang: &str, lines: &[InfoLine]) -> Vec<AdminLine> {
+    let mut out = Vec::new();
+    let mut section = "";
+    for line in lines {
+        if line.section != section {
+            section = line.section;
+            out.push(AdminLine {
+                kind: "head".into(),
+                label: t(lang, line.section).into(),
+                value: SharedString::default(),
+            });
+        }
+        let label = line
+            .label
+            .iter()
+            .map(|key| t(lang, key))
+            .collect::<Vec<_>>()
+            .join(" > ");
+        let value = if line.duration {
+            duration_text(lang, &line.value)
+        } else if line.date {
+            let formatted = i18n::date_time(lang, &line.value);
+            if formatted.is_empty() {
+                line.value.clone()
+            } else {
+                formatted
+            }
+        } else if line.value_key {
+            t(lang, &line.value)
+        } else {
+            line.value.clone()
+        };
+        out.push(AdminLine {
+            kind: "row".into(),
+            label: label.into(),
+            value: value.into(),
+        });
+    }
+    out
+}
+
+fn duration_text(lang: &str, raw: &str) -> String {
+    let Ok(seconds) = raw.parse::<f64>() else {
+        return String::new();
+    };
+    zocket_protocol::duration_parts(seconds)
+        .into_iter()
+        .map(|(count, key)| format!("{count} {}", t(lang, key)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn user_row(state: &crate::State, lang: &str, user: &zocket_protocol::AdminUser) -> AdminUserRow {
+    let status = if user.status.is_empty() {
+        "offline"
+    } else {
+        user.status.as_str()
+    };
+    AdminUserRow {
+        name: if user.name.is_empty() {
+            user.username.clone()
+        } else {
+            user.name.clone()
+        }
+        .into(),
+        username: user.username.clone().into(),
+        email: user.email.clone().into(),
+        roles: user.roles.clone().into(),
+        status: status.into(),
+        status_label: status_label(lang, status).into(),
+        active: user.active,
+        avatar: avatar_for(state, &user.username),
+    }
+}
+
+fn status_label(lang: &str, status: &str) -> String {
+    let key = match status {
+        "online" | "away" | "busy" => status,
+        "offline" => "Offline",
+        other => other,
+    };
+    t(lang, key)
+}
+
+fn room_row(lang: &str, room: &zocket_protocol::AdminRoom) -> AdminRoomRow {
+    AdminRoomRow {
+        name: room.name.clone().into(),
+        kind: t(lang, &room.type_key).into(),
+        users: room.users.to_string().into(),
+        messages: room.messages.to_string().into(),
+        default: t(lang, if room.default { "True" } else { "False" }).into(),
+    }
+}
+
+fn group_heading(lang: &str, state: &crate::State) -> (String, String) {
+    let doc = state
+        .admin
+        .settings
+        .iter()
+        .find(|doc| text(doc, "/_id") == state.admin.group && text(doc, "/type") == "group");
+    let label_key = doc
+        .map(|doc| {
+            let label = text(doc, "/i18nLabel");
+            if label.is_empty() {
+                text(doc, "/_id")
+            } else {
+                label
+            }
+        })
+        .unwrap_or_else(|| state.admin.group.clone());
+    let description = doc
+        .map(|doc| text(doc, "/i18nDescription"))
+        .filter(|key| !key.is_empty())
+        .map(|key| {
+            let value = t(lang, &key);
+            if value == key {
+                String::new()
+            } else {
+                i18n::plain(&value)
+            }
+        })
+        .unwrap_or_default();
+    (t(lang, &label_key), description)
+}
+
+fn setting_rows(lang: &str, state: &crate::State) -> Vec<AdminSettingRow> {
+    let lines = group_settings(&state.admin.settings, &state.admin.group, &state.server);
+    let mut seen = String::new();
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut heading = String::new();
+            if line.section != seen {
+                seen.clone_from(&line.section);
+                if !line.section.is_empty() {
+                    heading = if line.section_literal {
+                        line.section.clone()
+                    } else {
+                        t(lang, &line.section)
+                    };
+                }
+            }
+            let value = if line.secret {
+                if line.value.is_empty() {
+                    String::new()
+                } else {
+                    "••••••••".into()
+                }
+            } else if line.value_key {
+                t(lang, &line.value)
+            } else {
+                line.value.clone()
+            };
+            let (swatch, has_swatch) = hex_color(&line.swatch);
+            AdminSettingRow {
+                heading: heading.into(),
+                label: t(lang, &line.label_key).into(),
+                value: value.into(),
+                swatch,
+                has_swatch,
+            }
+        })
+        .collect()
+}
+
+fn hex_color(text: &str) -> (slint::Color, bool) {
+    let hex = text.trim_start_matches('#');
+    if hex.len() != 6 {
+        return (slint::Color::from_rgb_u8(0, 0, 0), false);
+    }
+    let Ok(value) = u32::from_str_radix(hex, 16) else {
+        return (slint::Color::from_rgb_u8(0, 0, 0), false);
+    };
+    (
+        slint::Color::from_rgb_u8((value >> 16) as u8, (value >> 8) as u8, value as u8),
+        true,
+    )
 }
 
 type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
