@@ -4,10 +4,15 @@
 
 mod client;
 mod ddp;
+mod directory;
 mod group;
 
 pub use client::Rc0743Session;
 pub use ddp::{message_from_value, parse_frame, parse_publication, ts_string, LiveEvent, PubEvent};
+pub use directory::{
+    browse_channels_params, channel_name, create_room_params, directory_path, parse_browse_page,
+    BrowsePage, BrowseQuery, ChannelName,
+};
 pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
 
 use std::fmt;

@@ -1,0 +1,585 @@
+// Create Channel (`createChannel.html`, opened from `/create-channel` as a
+// full-page form) and Directory (`directory.html`: channels and users).
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { Icon, Avatar, AvatarData, RcInput, RcSwitch } from "widgets.slint";
+
+export struct DirectoryRow {
+    key: string,
+    title: string,
+    username: string,
+    users: string,
+    last: string,
+    created: string,
+    topic: string,
+    icon: string,
+    avatar: AvatarData,
+    archived: bool,
+}
+
+export struct UserChip {
+    username: string,
+    name: string,
+    avatar: AvatarData,
+}
+
+component SwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    height: max(44px, column.preferred-height);
+    RcSwitch {
+        y: 2px;
+        checked <=> root.checked;
+        enabled: root.enabled;
+        toggled(on) => { root.toggled(on); }
+    }
+    column := VerticalLayout {
+        x: 48px;
+        width: parent.width - 48px;
+        spacing: 2px;
+        alignment: start;
+        Text {
+            text: root.title;
+            font-size: 16px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.description;
+            font-size: 14px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component SortLabel inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <string> direction;
+    callback sort();
+    height: 32px;
+    HorizontalLayout {
+        width: parent.width;
+        spacing: 4px;
+        alignment: start;
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: root.active ? Theme.dark : Theme.gray;
+            vertical-alignment: center;
+        }
+        if root.active: Icon {
+            y: 8px;
+            width: 14px;
+            height: 14px;
+            name: root.direction == "asc" ? "sort-up" : "sort-down";
+            tint: Theme.gray;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.sort(); }
+    }
+}
+
+component DirRow inherits Rectangle {
+    in property <DirectoryRow> data;
+    in property <bool> channels;
+    in property <bool> show-last;
+    callback open(string);
+    height: 48px;
+    background: touch.has-hover ? Theme.gray-lightest : transparent;
+    HorizontalLayout {
+        width: parent.width;
+        padding-left: 8px;
+        padding-right: 16px;
+        spacing: 12px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 8px;
+            horizontal-stretch: 3;
+            alignment: center;
+            Avatar { width: 28px; height: 28px; size: 28px; data: root.data.avatar; }
+            if root.data.icon != "": Icon {
+                y: 6px;
+                width: 16px;
+                height: 16px;
+                name: root.data.icon;
+                tint: root.data.archived ? Theme.gray : Theme.dark;
+            }
+            Text {
+                text: root.data.title;
+                font-size: 14px;
+                font-weight: 600;
+                color: root.data.archived ? Theme.gray : Theme.darkest;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if root.channels: Text {
+            width: 72px;
+            text: root.data.users;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+        if !root.channels: Text {
+            horizontal-stretch: 2;
+            text: root.data.username;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.channels && root.show-last: Text {
+            width: 128px;
+            text: root.data.last;
+            font-size: 14px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 128px;
+            text: root.data.created;
+            font-size: 14px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.channels: Text {
+            horizontal-stretch: 2;
+            text: root.data.topic;
+            font-size: 14px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(root.data.key); }
+    }
+}
+
+export component DirectoryPage inherits Rectangle {
+    in property <string> kind: "channels";
+    in property <[DirectoryRow]> rows;
+    in property <string> sort-by;
+    in property <string> sort-direction;
+    in property <bool> show-last: true;
+    in property <bool> loading;
+    in property <bool> has-more;
+    in property <string> empty;
+    in-out property <string> query;
+    callback query-edited(string);
+    callback tab(string);
+    callback sort(string);
+    callback open(string);
+    callback more();
+    background: #ffffff;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-top: 20px;
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 0px;
+        alignment: start;
+        Text {
+            height: 36px;
+            text: T.tr("Directory");
+            font-size: 22px;
+            color: Theme.darkest;
+            vertical-alignment: center;
+        }
+        Rectangle { height: 8px; }
+        HorizontalLayout {
+            height: 40px;
+            spacing: 28px;
+            alignment: start;
+            Rectangle {
+                width: ch.preferred-width;
+                ch := Text {
+                    text: T.tr("Channels");
+                    font-size: 15px;
+                    color: root.kind == "channels" ? Theme.primary : Theme.dark;
+                    vertical-alignment: center;
+                }
+                if root.kind == "channels": Rectangle {
+                    y: parent.height - 2px;
+                    height: 2px;
+                    background: Theme.primary;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.tab("channels"); }
+                }
+            }
+            Rectangle {
+                width: us.preferred-width;
+                us := Text {
+                    text: T.tr("Users");
+                    font-size: 15px;
+                    color: root.kind == "users" ? Theme.primary : Theme.dark;
+                    vertical-alignment: center;
+                }
+                if root.kind == "users": Rectangle {
+                    y: parent.height - 2px;
+                    height: 2px;
+                    background: Theme.primary;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.tab("users"); }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.gray-light;
+        }
+        Rectangle { height: 16px; }
+        RcInput {
+            height: 40px;
+            icon: "magnifier";
+            text <=> root.query;
+            placeholder: root.kind == "channels" ? T.tr("Search_Channels") : T.tr("Search_Users");
+            edited(text) => { root.query-edited(text); }
+        }
+        Rectangle { height: 12px; }
+        // Column titles share the row's padding so the labels sit over the values.
+        HorizontalLayout {
+            width: parent.width;
+            height: 32px;
+            padding-left: 8px;
+            padding-right: 16px;
+            spacing: 12px;
+            alignment: center;
+            SortLabel {
+                horizontal-stretch: 3;
+                text: T.tr("Name");
+                active: root.sort-by == "name";
+                direction: root.sort-direction;
+                sort => { root.sort("name"); }
+            }
+            if root.kind == "channels": SortLabel {
+                width: 72px;
+                text: T.tr("Users");
+                active: root.sort-by == "usersCount";
+                direction: root.sort-direction;
+                sort => { root.sort("usersCount"); }
+            }
+            if root.kind == "users": SortLabel {
+                horizontal-stretch: 2;
+                text: T.tr("Username");
+                active: root.sort-by == "username";
+                direction: root.sort-direction;
+                sort => { root.sort("username"); }
+            }
+            if root.kind == "channels" && root.show-last: Text {
+                width: 128px;
+                text: T.tr("Last_Message");
+                font-size: 13px;
+                color: Theme.gray;
+                vertical-alignment: center;
+            }
+            SortLabel {
+                width: 128px;
+                text: T.tr("Created_at");
+                active: root.sort-by == "createdAt";
+                direction: root.sort-direction;
+                sort => { root.sort("createdAt"); }
+            }
+            if root.kind == "channels": Text {
+                horizontal-stretch: 2;
+                text: T.tr("Topic");
+                font-size: 13px;
+                color: Theme.gray;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle { height: 1px; background: Theme.gray-light; }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: list.preferred-height + 8px;
+            list := VerticalLayout {
+                alignment: start;
+                width: parent.width;
+                if root.empty != "": Text {
+                    height: 48px;
+                    text: root.empty;
+                    font-size: 14px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+                for row in root.rows: DirRow {
+                    data: row;
+                    channels: root.kind == "channels";
+                    show-last: root.show-last;
+                    open(key) => { root.open(key); }
+                }
+                if root.loading: Text {
+                    height: 40px;
+                    text: "…";
+                    font-size: 14px;
+                    color: Theme.gray;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.has-more && !root.loading: TouchArea {
+                    height: 40px;
+                    mouse-cursor: pointer;
+                    clicked => { root.more(); }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: T.tr("Load_more");
+                        font-size: 14px;
+                        color: Theme.primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CreateChannelPage inherits Rectangle {
+    in-out property <bool> private: true;
+    in-out property <bool> read-only: false;
+    in-out property <bool> broadcast: false;
+    in-out property <bool> encrypted: false;
+    in property <bool> can-toggle-private: true;
+    in property <bool> show-encrypted: false;
+    in-out property <string> name;
+    in-out property <string> user-query;
+    in property <string> error;
+    in property <string> hint;
+    in property <bool> can-create: false;
+    in property <bool> busy: false;
+    in property <[UserChip]> members;
+    in property <[UserChip]> suggestions;
+    callback cancel();
+    callback toggle-private(bool);
+    callback toggle-broadcast(bool);
+    callback name-edited(string);
+    callback user-edited(string);
+    callback pick-user(string);
+    callback remove-user(string);
+    callback submit();
+    background: #ffffff;
+
+    Flickable {
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        content-height: form.preferred-height + 48px;
+        form := VerticalLayout {
+            x: 40px;
+            y: 28px;
+            width: min(720px, parent.width - 180px);
+            spacing: 0px;
+            alignment: start;
+            Text {
+                text: T.tr("Create_A_New_Channel");
+                font-size: 22px;
+                font-weight: 600;
+                color: Theme.darkest;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 6px; }
+            Text {
+                text: T.tr("Channels_are_where_your_team_communicate");
+                font-size: 14px;
+                color: Theme.gray;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 28px; }
+            SwitchRow {
+                checked <=> root.private;
+                enabled: root.can-toggle-private;
+                title: root.private ? T.tr("Private_Channel") : T.tr("Public_Channel");
+                description: root.private ? T.tr("Just_invited_people_can_access_this_channel") : T.tr("Everyone_can_access_this_channel");
+                toggled(on) => { root.toggle-private(on); }
+            }
+            Rectangle { height: 22px; }
+            SwitchRow {
+                checked <=> root.read-only;
+                enabled: !root.broadcast;
+                title: T.tr("Read_only_channel");
+                description: root.read-only ? T.tr("Only_authorized_users_can_write_new_messages") : T.tr("All_users_in_the_channel_can_write_new_messages");
+            }
+            Rectangle { height: 22px; }
+            if root.show-encrypted: VerticalLayout {
+                spacing: 0px;
+                SwitchRow {
+                    checked <=> root.encrypted;
+                    enabled: root.private && !root.broadcast;
+                    title: T.tr("Encrypted");
+                    description: T.tr("Encrypted_channel_Description");
+                }
+                Rectangle { height: 22px; }
+            }
+            SwitchRow {
+                checked <=> root.broadcast;
+                title: T.tr("Broadcast_channel");
+                description: T.tr("Broadcast_channel_Description");
+                toggled(on) => { root.toggle-broadcast(on); }
+            }
+            Rectangle { height: 28px; }
+            Text {
+                text: T.tr("Channel_name");
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.dark;
+            }
+            Rectangle { height: 8px; }
+            name-input := RcInput {
+                icon: root.private ? "lock" : "hashtag";
+                placeholder: T.tr("Channel_Name_Placeholder");
+                text <=> root.name;
+                edited(text) => { root.name-edited(text); }
+            }
+            if root.error != "": Text {
+                text: root.error;
+                font-size: 13px;
+                color: Theme.error;
+                wrap: word-wrap;
+            }
+            if root.hint != "": Text {
+                text: root.hint;
+                font-size: 13px;
+                color: Theme.gray;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 22px; }
+            Text {
+                text: T.tr("Invite_Users");
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.dark;
+            }
+            Rectangle { height: 8px; }
+            if root.members.length > 0: VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+                for member in root.members: Rectangle {
+                    height: 32px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        Avatar { width: 24px; height: 24px; size: 24px; data: member.avatar; }
+                        Text {
+                            text: member.username;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { width: 8px; }
+                        TouchArea {
+                            width: 20px;
+                            mouse-cursor: pointer;
+                            clicked => { root.remove-user(member.username); }
+                            Icon { y: 8px; width: 12px; height: 12px; name: "cross"; tint: Theme.gray; }
+                        }
+                    }
+                }
+                Rectangle { height: 8px; }
+            }
+            RcInput {
+                icon: "at";
+                placeholder: T.tr("Username_Placeholder");
+                text <=> root.user-query;
+                edited(text) => { root.user-edited(text); }
+            }
+            if root.suggestions.length > 0: VerticalLayout {
+                spacing: 0px;
+                alignment: start;
+                Rectangle { height: 4px; }
+                for user in root.suggestions: Rectangle {
+                    height: 40px;
+                    background: pick.has-hover ? Theme.gray-lightest : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 8px;
+                        alignment: center;
+                        Avatar { width: 28px; height: 28px; size: 28px; data: user.avatar; }
+                        Text {
+                            text: user.name != "" ? user.name : user.username;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "@" + user.username;
+                            font-size: 13px;
+                            color: Theme.gray;
+                            vertical-alignment: center;
+                        }
+                    }
+                    pick := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick-user(user.username); }
+                    }
+                }
+            }
+            Rectangle { height: 28px; }
+            Rectangle {
+                width: max(88px, create-label.preferred-width + 32px);
+                height: 40px;
+                border-radius: 2px;
+                background: root.can-create ? (create-touch.has-hover ? Theme.primary-light : Theme.primary) : Theme.gray-light;
+                create-label := Text {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("Create");
+                    font-size: 14px;
+                    color: root.can-create ? #ffffff : Theme.gray;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                create-touch := TouchArea {
+                    enabled: root.can-create && !root.busy;
+                    mouse-cursor: root.can-create ? pointer : default;
+                    clicked => { root.submit(); }
+                }
+            }
+            Rectangle { height: 40px; }
+        }
+    }
+
+    // Drawn after the scroller so the control stays clickable. fullModal.html
+    // puts Cancel at the top right of the create page.
+    TouchArea {
+        x: parent.width - self.width - 28px;
+        y: 22px;
+        width: cancel-label.preferred-width + 24px;
+        height: 28px;
+        mouse-cursor: pointer;
+        clicked => { root.cancel(); }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: center;
+            cancel-label := Text {
+                text: T.tr("Cancel");
+                font-size: 14px;
+                color: Theme.gray;
+                vertical-alignment: center;
+            }
+            Icon { y: 6px; width: 14px; height: 14px; name: "cross"; tint: Theme.gray; }
+        }
+    }
+
+    init => {
+        name-input.focus-field();
+    }
+}

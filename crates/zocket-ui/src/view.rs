@@ -3,15 +3,17 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use chrono::{DateTime, SecondsFormat};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{header_actions, sidebar as group, Rc0743Session, Room, Session};
 
 use crate::i18n::{self, t, tf};
 use crate::{
-    avatar, background, emoji, flow, markdown, model, prefs, App, Attachment, EmojiCell, EmojiTab,
-    FileRow, FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece, PopItem, ProfileData,
-    Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
+    avatar, background, emoji, flow, markdown, model, prefs, App, Attachment, DirectoryRow,
+    EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece,
+    PopItem, ProfileData, Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared,
+    TokenRow, ToolButton, UserChip,
 };
 
 thread_local! {
@@ -1525,6 +1527,120 @@ pub fn profile(ui: &App, state: &Shared) {
     ui.set_profile_dirty(false);
 }
 
+/// Meteor EJSON dates (`{"$date": millis}` or an ISO string) as RFC3339.
+fn ejson_time(value: Option<&Value>) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => millis_iso(number.as_i64()),
+        Value::Object(obj) => match obj.get("$date") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) => millis_iso(number.as_i64()),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+fn millis_iso(millis: Option<i64>) -> String {
+    millis
+        .and_then(DateTime::from_timestamp_millis)
+        .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .unwrap_or_default()
+}
+
+pub fn directory(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    let channels = st.directory.kind != "users";
+    let rows: Vec<DirectoryRow> = st
+        .directory
+        .rows
+        .iter()
+        .map(|row| {
+            if channels {
+                let name = text(row, "/name");
+                DirectoryRow {
+                    key: name.clone().into(),
+                    title: name.clone().into(),
+                    username: SharedString::default(),
+                    users: row
+                        .get("usersCount")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0)
+                        .to_string()
+                        .into(),
+                    last: i18n::time_ago(lang, &ejson_time(row.pointer("/lastMessage/ts"))).into(),
+                    created: i18n::time_ago(lang, &ejson_time(row.get("ts"))).into(),
+                    topic: text(row, "/topic").into(),
+                    icon: "hashtag".into(),
+                    avatar: avatar_for(&st, &avatar::room_key(&name)),
+                    archived: row
+                        .get("archived")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                }
+            } else {
+                let username = text(row, "/username");
+                let name = text(row, "/name");
+                DirectoryRow {
+                    key: username.clone().into(),
+                    title: if name.is_empty() {
+                        username.clone()
+                    } else {
+                        name
+                    }
+                    .into(),
+                    username: username.clone().into(),
+                    users: SharedString::default(),
+                    last: SharedString::default(),
+                    created: i18n::time_ago(lang, &ejson_time(row.get("createdAt"))).into(),
+                    topic: SharedString::default(),
+                    icon: SharedString::default(),
+                    avatar: avatar_for(&st, &username),
+                    archived: false,
+                }
+            }
+        })
+        .collect();
+    let empty = if !st.directory.loading && rows.is_empty() && !st.directory.query.is_empty() {
+        format!("{} {}", t(lang, "No_results_found_for"), st.directory.query)
+    } else {
+        String::new()
+    };
+    let more = (st.directory.rows.len() as i64) < st.directory.total;
+    ui.set_directory_kind(st.directory.kind.clone().into());
+    ui.set_directory_rows(model(rows));
+    ui.set_directory_sort(st.directory.sort.clone().into());
+    ui.set_directory_direction(st.directory.direction.clone().into());
+    ui.set_directory_last(st.setting_bool("Store_Last_Message", true));
+    ui.set_directory_loading(st.directory.loading);
+    ui.set_directory_more(more);
+    ui.set_directory_empty(empty.into());
+}
+
+pub fn create_form(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    ui.set_create_members(model(user_chips(&st, &st.create.members)));
+    ui.set_create_suggestions(model(user_chips(&st, &st.create.suggestions)));
+}
+
+fn user_chips(state: &crate::State, users: &[Value]) -> Vec<UserChip> {
+    users
+        .iter()
+        .map(|user| {
+            let username = text(user, "/username");
+            UserChip {
+                username: username.clone().into(),
+                name: text(user, "/name").into(),
+                avatar: avatar_for(state, &username),
+            }
+        })
+        .collect()
+}
+
 pub fn tokens(ui: &App, state: &Shared) {
     let st = state.borrow();
     ui.set_tokens(model(
@@ -1559,6 +1675,25 @@ pub fn fetch_avatars(state: &Shared) {
         }
         for message in &st.messages {
             keys.insert(message.username.clone());
+        }
+        for row in &st.directory.rows {
+            if st.directory.kind == "users" {
+                let username = text(row, "/username");
+                if !username.is_empty() {
+                    keys.insert(username);
+                }
+            } else {
+                let name = text(row, "/name");
+                if !name.is_empty() {
+                    keys.insert(avatar::room_key(&name));
+                }
+            }
+        }
+        for user in st.create.members.iter().chain(st.create.suggestions.iter()) {
+            let username = text(user, "/username");
+            if !username.is_empty() {
+                keys.insert(username);
+            }
         }
     }
     let wanted: Vec<String> = {
@@ -1601,6 +1736,11 @@ pub fn fetch_avatars(state: &Shared) {
             messages(ui, state);
             me(ui, state);
             header(ui, state);
+            match ui.get_screen().as_str() {
+                "directory" => directory(ui, state),
+                "create" => create_form(ui, state),
+                _ => {}
+            }
         },
     );
 }
