@@ -160,6 +160,18 @@ pub fn day(lang: &str, ts: &str) -> String {
     }
 }
 
+/// moment `LLL`: `YYYY年M月D日Ah時m分` in ja, `MMMM D, YYYY h:mm A` in en.
+pub fn date_time(lang: &str, ts: &str) -> String {
+    if local(ts).is_none() {
+        return String::new();
+    }
+    if lang == "ja" {
+        format!("{}{}", day(lang, ts), time(lang, ts))
+    } else {
+        format!("{} {}", day(lang, ts), time(lang, ts))
+    }
+}
+
 /// Blaze strings sometimes wrap a value in `<strong>` or `<em>`.
 pub fn plain(text: &str) -> String {
     text.replace("<strong>", "")
@@ -314,7 +326,7 @@ pub fn notice(id: &str, lang: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{shell, t, tf, time, time_ago};
+    use super::{date_time, shell, t, tf, time, time_ago};
 
     #[test]
     fn electron_shell_strings_match_21711() {
@@ -398,6 +410,19 @@ mod tests {
         assert!(text.contains("2020"), "{text}");
         let japanese = time_ago("ja", "2020-01-02T15:00:00.000Z");
         assert!(japanese.contains("2020"), "{japanese}");
+    }
+
+    #[test]
+    fn moment_lll_joins_the_date_and_the_clock() {
+        std::env::set_var("TZ", "UTC");
+        assert_eq!(
+            date_time("en", "2026-11-20T15:21:00.000Z"),
+            "November 20, 2026 3:21 PM"
+        );
+        assert_eq!(
+            date_time("ja", "2026-11-20T15:21:00.000Z"),
+            "2026年11月20日午後3時21分"
+        );
     }
 
     #[test]

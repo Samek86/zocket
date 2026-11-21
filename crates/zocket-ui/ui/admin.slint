@@ -1,0 +1,677 @@
+// Administration in the 0.74.3 web client: the `adminFlex` nav
+// (packages/rocketchat-ui-admin/client/adminFlex.html) and the Info, Users,
+// Rooms and settings-group pages. The layout is the same information with a
+// quieter list than the original tables.
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { Icon, Avatar, AvatarData, RcButton, RcInput } from "widgets.slint";
+
+export struct AdminNavItem {
+    id: string,
+    // "page" or "group"
+    kind: string,
+    icon: string,
+    label: string,
+    selected: bool,
+}
+
+export struct AdminLine {
+    // "head" or "row"
+    kind: string,
+    label: string,
+    value: string,
+}
+
+export struct AdminUserRow {
+    name: string,
+    username: string,
+    email: string,
+    roles: string,
+    status: string,
+    status-label: string,
+    active: bool,
+    avatar: AvatarData,
+}
+
+export struct AdminRoomRow {
+    name: string,
+    kind: string,
+    users: string,
+    messages: string,
+    default: string,
+}
+
+export struct AdminSettingRow {
+    heading: string,
+    label: string,
+    value: string,
+    swatch: color,
+    has-swatch: bool,
+}
+
+component NavRow inherits Rectangle {
+    in property <AdminNavItem> data;
+    callback go(string, string);
+    height: 34px;
+    background: root.data.selected ? Theme.gray-light : (touch.has-hover ? #e8e9eb : transparent);
+    if root.data.icon != "": Icon {
+        x: 22px;
+        y: 9px;
+        width: 18px;
+        height: 16px;
+        name: root.data.icon;
+        tint: Theme.dark;
+    }
+    Text {
+        x: root.data.icon == "" ? 24px : 48px;
+        width: parent.width - self.x - 12px;
+        height: 100%;
+        text: root.data.label;
+        font-size: 14px;
+        color: Theme.dark;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.go(root.data.kind, root.data.id); }
+    }
+}
+
+export component AdminNav inherits Rectangle {
+    in property <[AdminNavItem]> pages;
+    in property <[AdminNavItem]> groups;
+    in property <bool> show-settings;
+    in-out property <string> settings-query;
+    callback go(string, string);
+    callback close();
+    callback settings-edited(string);
+    width: Theme.sidebar-width;
+    background: Theme.gray-lightest;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-top: 16px;
+        spacing: 0;
+        alignment: start;
+        Rectangle {
+            height: 40px;
+            Text {
+                x: 24px;
+                width: 210px;
+                height: 100%;
+                text: T.tr("Administration");
+                font-size: 16px;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                x: 234px;
+                y: 8px;
+                width: 24px;
+                height: 24px;
+                mouse-cursor: pointer;
+                clicked => { root.close(); }
+                Icon {
+                    y: 3px;
+                    width: 23px;
+                    height: 18px;
+                    name: "cross";
+                    tint: Theme.text;
+                }
+            }
+        }
+        for item in root.pages: NavRow {
+            data: item;
+            go(kind, id) => { root.go(kind, id); }
+        }
+        if root.show-settings: Rectangle {
+            height: 36px;
+            Text {
+                x: 24px;
+                width: parent.width - 36px;
+                height: 100%;
+                text: T.tr("Settings");
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.gray;
+                vertical-alignment: center;
+            }
+        }
+        if root.show-settings: Rectangle {
+            height: 52px;
+            RcInput {
+                x: 16px;
+                y: 4px;
+                width: parent.width - 32px;
+                icon: "magnifier";
+                placeholder: T.tr("Search");
+                text <=> root.settings-query;
+                edited(text) => { root.settings-edited(text); }
+            }
+        }
+        if root.show-settings: Flickable {
+            vertical-stretch: 1;
+            content-height: group-list.preferred-height;
+            group-list := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                for item in root.groups: NavRow {
+                    data: item;
+                    go(kind, id) => { root.go(kind, id); }
+                }
+            }
+        }
+    }
+}
+
+component Check inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback toggled();
+    width: row.preferred-width;
+    height: 28px;
+    row := HorizontalLayout {
+        spacing: 8px;
+        alignment: center;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 2px;
+            border-width: 1px;
+            border-color: root.checked ? Theme.primary : Theme.gray-medium;
+            background: root.checked ? Theme.primary : #ffffff;
+            if root.checked: Icon {
+                x: 2px;
+                y: 2px;
+                width: 12px;
+                height: 12px;
+                name: "check";
+                tint: #ffffff;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+component SectionHead inherits Rectangle {
+    in property <string> text;
+    height: 40px;
+    Text {
+        y: 12px;
+        height: 24px;
+        text: root.text;
+        font-size: 16px;
+        font-weight: 600;
+        color: Theme.darkest;
+        vertical-alignment: center;
+    }
+}
+
+component KeyValue inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: max(36px, value-text.preferred-height + 14px);
+    Text {
+        width: 240px;
+        height: 100%;
+        text: root.label;
+        font-size: 13px;
+        color: Theme.gray;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    value-text := Text {
+        x: 248px;
+        width: parent.width - 248px;
+        text: root.value;
+        font-size: 14px;
+        color: Theme.darkest;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: 100%;
+        background: Theme.gray-lightest;
+    }
+}
+
+component UserRow inherits Rectangle {
+    in property <AdminUserRow> data;
+    height: 48px;
+    background: touch.has-hover ? Theme.gray-lightest : transparent;
+    property <color> ink: root.data.active ? Theme.darkest : Theme.gray;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 10px;
+        alignment: center;
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            Avatar {
+                width: 28px;
+                height: 28px;
+                size: 28px;
+                data: root.data.avatar;
+            }
+            Rectangle {
+                x: 20px;
+                y: 20px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.status-color(root.data.status);
+                border-width: 1px;
+                border-color: #ffffff;
+            }
+        }
+        Text {
+            horizontal-stretch: 2;
+            text: root.data.name;
+            font-size: 14px;
+            font-weight: 600;
+            color: root.ink;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 2;
+            text: root.data.username;
+            font-size: 14px;
+            color: root.data.active ? Theme.dark : Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 3;
+            text: root.data.email;
+            font-size: 14px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 2;
+            text: root.data.roles;
+            font-size: 13px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 72px;
+            text: root.data.status-label;
+            font-size: 13px;
+            color: root.data.active ? Theme.dark : Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {}
+}
+
+component RoomRow inherits Rectangle {
+    in property <AdminRoomRow> data;
+    height: 44px;
+    background: touch.has-hover ? Theme.gray-lightest : transparent;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 12px;
+        alignment: center;
+        Text {
+            horizontal-stretch: 3;
+            text: root.data.name;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.darkest;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 150px;
+            text: root.data.kind;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 64px;
+            text: root.data.users;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 64px;
+            text: root.data.messages;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+        Text {
+            width: 72px;
+            text: root.data.default;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {}
+}
+
+component ColumnHead inherits Rectangle {
+    in property <bool> users;
+    height: 28px;
+    HorizontalLayout {
+        padding-left: root.users ? 42px : 4px;
+        padding-right: 8px;
+        spacing: root.users ? 10px : 12px;
+        alignment: center;
+        Text {
+            horizontal-stretch: root.users ? 2 : 3;
+            text: T.tr("Name");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if root.users: Text {
+            horizontal-stretch: 2;
+            text: T.tr("Username");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if root.users: Text {
+            horizontal-stretch: 3;
+            text: T.tr("Email");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if root.users: Text {
+            horizontal-stretch: 2;
+            text: T.tr("Role");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if root.users: Text {
+            width: 72px;
+            text: T.tr("Status");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if !root.users: Text {
+            width: 150px;
+            text: T.tr("Type");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if !root.users: Text {
+            width: 64px;
+            text: T.tr("Users");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if !root.users: Text {
+            width: 64px;
+            text: T.tr("Msgs");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if !root.users: Text {
+            width: 72px;
+            text: T.tr("Default");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component SettingRow inherits Rectangle {
+    in property <AdminSettingRow> data;
+    VerticalLayout {
+        alignment: start;
+        spacing: 2px;
+        if root.data.heading != "": Text {
+            height: 32px;
+            text: root.data.heading;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.gray;
+            vertical-alignment: bottom;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Text {
+                horizontal-stretch: 1;
+                text: root.data.label;
+                font-size: 14px;
+                color: Theme.darkest;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                width: 280px;
+                spacing: 8px;
+                alignment: center;
+                if root.data.has-swatch: Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 2px;
+                    border-width: 1px;
+                    border-color: Theme.gray-light;
+                    background: root.data.swatch;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.data.value;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Rectangle { height: 8px; }
+    }
+}
+
+export component AdminPage inherits Rectangle {
+    in property <string> page;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> loading;
+    in property <bool> can-refresh;
+    in property <bool> warning;
+    in property <string> warning-text;
+    in property <string> warning-link;
+    in property <[AdminLine]> lines;
+    in property <[AdminUserRow]> users;
+    in property <[AdminRoomRow]> rooms;
+    in property <[AdminSettingRow]> settings;
+    in property <string> count;
+    in property <bool> has-more;
+    in property <bool> unauthorized;
+    in property <string> unauthorized-text;
+    in-out property <string> query;
+    in property <bool> room-channels;
+    in property <bool> room-direct;
+    in property <bool> room-groups;
+    callback query-edited(string);
+    callback refresh();
+    callback more();
+    callback room-type(string);
+    callback docs();
+    background: #ffffff;
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-top: 20px;
+        padding-left: 28px;
+        padding-right: 28px;
+        padding-bottom: 16px;
+        spacing: 0;
+        alignment: start;
+        HorizontalLayout {
+            height: 40px;
+            spacing: 12px;
+            alignment: center;
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                font-size: 22px;
+                color: Theme.darkest;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.can-refresh: RcButton {
+                text: T.tr("Refresh");
+                clicked => { root.refresh(); }
+            }
+        }
+        if root.description != "": Text {
+            text: root.description;
+            font-size: 14px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+        if root.unauthorized: Text {
+            height: 48px;
+            text: root.unauthorized-text;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if !root.unauthorized && root.page == "info" && root.warning: Rectangle {
+            height: warn.preferred-height + 24px;
+            background: #fff6f7;
+            border-width: 1px;
+            border-color: Theme.error;
+            border-radius: 2px;
+            warn := VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                Text {
+                    text: root.warning-text;
+                    font-size: 14px;
+                    color: Theme.error;
+                    wrap: word-wrap;
+                }
+                if root.warning-link != "": Text {
+                    text: root.warning-link;
+                    font-size: 14px;
+                    color: Theme.link;
+                }
+            }
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => { root.docs(); }
+            }
+        }
+        if !root.unauthorized && (root.page == "users" || root.page == "rooms"): Rectangle {
+            height: 12px;
+        }
+        if !root.unauthorized && (root.page == "users" || root.page == "rooms"): RcInput {
+            icon: "magnifier";
+            placeholder: T.tr("Search");
+            text <=> root.query;
+            edited(text) => { root.query-edited(text); }
+        }
+        if !root.unauthorized && root.page == "rooms": Rectangle {
+            height: 8px;
+        }
+        if !root.unauthorized && root.page == "rooms": HorizontalLayout {
+            height: 32px;
+            spacing: 20px;
+            alignment: start;
+            Check {
+                text: T.tr("Channels");
+                checked: root.room-channels;
+                toggled => { root.room-type("c"); }
+            }
+            Check {
+                text: T.tr("Direct_Messages");
+                checked: root.room-direct;
+                toggled => { root.room-type("d"); }
+            }
+            Check {
+                text: T.tr("Private_Groups");
+                checked: root.room-groups;
+                toggled => { root.room-type("p"); }
+            }
+        }
+        if !root.unauthorized && root.count != "": Text {
+            height: 28px;
+            text: root.count;
+            font-size: 13px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if !root.unauthorized && (root.page == "users" || root.page == "rooms"): ColumnHead {
+            users: root.page == "users";
+        }
+        if !root.unauthorized: Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height + 12px;
+            body := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                if root.loading: Text {
+                    height: 36px;
+                    text: T.tr("Loading...");
+                    font-size: 14px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+                for line in root.lines: VerticalLayout {
+                    if line.kind == "head": SectionHead { text: line.label; }
+                    if line.kind == "row": KeyValue { label: line.label; value: line.value; }
+                }
+                for user in root.users: UserRow { data: user; }
+                for room in root.rooms: RoomRow { data: room; }
+                for setting in root.settings: SettingRow { data: setting; }
+                if root.has-more && !root.loading: TouchArea {
+                    height: 40px;
+                    mouse-cursor: pointer;
+                    clicked => { root.more(); }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: T.tr("Load_more");
+                        font-size: 14px;
+                        color: Theme.primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
