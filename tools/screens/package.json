@@ -1,0 +1,9 @@
+{
+  "name": "zocket-screens",
+  "private": true,
+  "type": "module",
+  "description": "Captures the official Rocket.Chat 0.74.3 web UI for docs/screens",
+  "dependencies": {
+    "playwright-core": "1.49.1"
+  }
+}
