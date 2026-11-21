@@ -6,6 +6,7 @@ mod client;
 mod ddp;
 mod directory;
 mod group;
+mod host;
 mod notify;
 
 pub use client::Rc0743Session;
@@ -15,11 +16,16 @@ pub use directory::{
     BrowsePage, BrowseQuery, ChannelName,
 };
 pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
+pub use host::{
+    add_host, host_title, info_request, retry_url, server_initials, validate_server, AddedHost,
+    HostFailure, InfoRequest,
+};
 pub use notify::{
-    apply_subscription, audio_notice, desktop_notice, desktop_plan, effective_duration,
-    message_sound, notification_call, play_audio, should_play_new_room, strip_tags,
-    subscription_change, tray_summary, tray_tooltip, AudioNotice, DesktopNotice, DesktopPlan,
-    NotificationCall, SubscriptionChange, TrayMark, TraySummary,
+    apply_subscription, audio_notice, close_action, desktop_notice, desktop_plan,
+    effective_duration, message_sound, notification_call, play_audio, should_play_new_room,
+    strip_tags, subscription_change, tray_menu, tray_summary, tray_tooltip, AudioNotice,
+    CloseAction, DesktopNotice, DesktopPlan, NotificationCall, SubscriptionChange, TrayMark,
+    TraySummary,
 };
 
 use std::fmt;

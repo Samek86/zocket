@@ -249,6 +249,44 @@ pub fn apply_subscription(room: &mut Room, doc: &Value) {
     }
 }
 
+/// Electron 2.17.11 `src/scripts/tray.js` menu: Show or Hide, then Quit.
+/// `hidden` is `!isMainWindowVisible`.
+pub fn tray_menu(hidden: bool, japanese: bool) -> (&'static str, &'static str) {
+    let show = if hidden {
+        if japanese {
+            "表示"
+        } else {
+            "Show"
+        }
+    } else if japanese {
+        "隠す"
+    } else {
+        "Hide"
+    };
+    let quit = if japanese { "終了" } else { "Quit" };
+    (show, quit)
+}
+
+/// What the window-close path does in `mainWindow.js` once the tray exists.
+/// A visible tray sets `hideOnClose`. Without it, Windows minimizes and
+/// Linux quits. macOS hides either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseAction {
+    Hide,
+    Minimize,
+    Quit,
+}
+
+pub fn close_action(tray_visible: bool, os: &str) -> CloseAction {
+    if tray_visible || os == "macos" {
+        CloseAction::Hide
+    } else if os == "windows" {
+        CloseAction::Minimize
+    } else {
+        CloseAction::Quit
+    }
+}
+
 /// Electron 2.17.11 `src/scripts/tray.js` tooltip, including the grammar of
 /// the English string (`a unread`).
 pub fn tray_tooltip(app: &str, summary: &TraySummary, japanese: bool) -> String {
@@ -594,6 +632,15 @@ mod tests {
             ),
             "zocket: no unread message"
         );
+        assert_eq!(tray_menu(true, false), ("Show", "Quit"));
+        assert_eq!(tray_menu(false, false), ("Hide", "Quit"));
+        assert_eq!(tray_menu(true, true), ("表示", "終了"));
+        assert_eq!(tray_menu(false, true), ("隠す", "終了"));
+        assert_eq!(close_action(true, "linux"), CloseAction::Hide);
+        assert_eq!(close_action(false, "linux"), CloseAction::Quit);
+        assert_eq!(close_action(false, "windows"), CloseAction::Minimize);
+        assert_eq!(close_action(true, "windows"), CloseAction::Hide);
+        assert_eq!(close_action(false, "macos"), CloseAction::Hide);
     }
 
     #[test]

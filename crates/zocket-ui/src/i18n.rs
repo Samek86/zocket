@@ -168,6 +168,130 @@ pub fn plain(text: &str) -> String {
         .replace("</em>", "")
 }
 
+/// Rocket.Chat.Electron 2.17.11 `src/i18n/lang/{en,ja}.i18n.json` strings for the
+/// add-server page, the About dialog and the server context menu.
+/// `None` means the key belongs to the web client table.
+pub fn shell(lang: &str, key: &str) -> Option<String> {
+    let ja = lang == "ja";
+    let text = match key {
+        "shell.prompt" => {
+            if ja {
+                "サーバーのURLを入力してください"
+            } else {
+                "Enter your server URL"
+            }
+        }
+        "shell.connect" => {
+            if ja {
+                "接続"
+            } else {
+                "Connect"
+            }
+        }
+        "shell.validating" => {
+            if ja {
+                "検証中..."
+            } else {
+                "Validating..."
+            }
+        }
+        "shell.invalid" => {
+            if ja {
+                "無効なURL"
+            } else {
+                "Invalid url"
+            }
+        }
+        "shell.invalid-host" => {
+            if ja {
+                "そのURLで有効なサーバーは見つかりません"
+            } else {
+                "No valid server found at the URL"
+            }
+        }
+        "shell.timeout" => {
+            if ja {
+                "再接続がタイムアウトしました"
+            } else {
+                "Timeout trying to connect"
+            }
+        }
+        "shell.auth" => {
+            if ja {
+                "認証が必要です。username:password@host を試してみてください。"
+            } else {
+                "Auth needed, try username:password@host"
+            }
+        }
+        "shell.offline" => {
+            if ja {
+                "インターネット接続を確認してください!"
+            } else {
+                "Check your Internet connection!"
+            }
+        }
+        "shell.version" => {
+            if ja {
+                "バージョン"
+            } else {
+                "Version"
+            }
+        }
+        "shell.check-updates" => {
+            if ja {
+                "アップデートを確認"
+            } else {
+                "Check for Updates"
+            }
+        }
+        "shell.check-on-start" => {
+            if ja {
+                "起動時に更新を確認"
+            } else {
+                "Check for Updates on Start"
+            }
+        }
+        "shell.no-updates" => {
+            if ja {
+                "利用可能な更新はありません。"
+            } else {
+                "No updates are available."
+            }
+        }
+        "shell.copyright" => {
+            let year = Local::now().year();
+            return Some(if ja {
+                format!("著作権 © {year}, zocket")
+            } else {
+                format!("Copyright © {year}, zocket")
+            });
+        }
+        "shell.reload-server" => {
+            if ja {
+                "サーバーを再読み込み"
+            } else {
+                "Reload server"
+            }
+        }
+        "shell.remove-server" => {
+            if ja {
+                "サーバーを削除"
+            } else {
+                "Remove server"
+            }
+        }
+        "shell.open-devtools" => {
+            if ja {
+                "開発ツールを開く"
+            } else {
+                "Open DevTools"
+            }
+        }
+        _ => return None,
+    };
+    Some(text.to_string())
+}
+
 /// Notices for desktop menu items that have nothing to drive in a native client.
 pub fn notice(id: &str, lang: &str) -> String {
     let ja = lang == "ja";
@@ -190,7 +314,35 @@ pub fn notice(id: &str, lang: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{t, tf, time, time_ago};
+    use super::{shell, t, tf, time, time_ago};
+
+    #[test]
+    fn electron_shell_strings_match_21711() {
+        assert_eq!(
+            shell("ja", "shell.prompt").unwrap(),
+            "サーバーのURLを入力してください"
+        );
+        assert_eq!(shell("en", "shell.connect").unwrap(), "Connect");
+        assert_eq!(shell("ja", "shell.connect").unwrap(), "接続");
+        assert_eq!(shell("en", "shell.invalid").unwrap(), "Invalid url");
+        assert_eq!(shell("ja", "shell.validating").unwrap(), "検証中...");
+        assert_eq!(
+            shell("en", "shell.no-updates").unwrap(),
+            "No updates are available."
+        );
+        assert_eq!(
+            shell("ja", "shell.no-updates").unwrap(),
+            "利用可能な更新はありません。"
+        );
+        assert_eq!(
+            shell("ja", "shell.remove-server").unwrap(),
+            "サーバーを削除"
+        );
+        assert!(shell("en", "shell.copyright")
+            .unwrap()
+            .starts_with("Copyright © "));
+        assert!(shell("ja", "Channels").is_none());
+    }
 
     #[test]
     fn japanese_strings_match_0743() {
