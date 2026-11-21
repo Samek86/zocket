@@ -63,6 +63,7 @@
  "Created_at": "Created at",
  "Current_Status": "Current Status",
  "Custom": "Custom",
+ "No_custom_emoji": "No custom emoji",
  "CustomSoundsFilesystem": "Custom Sounds Filesystem",
  "DB_Migration": "Database Migration",
  "DB_Migration_Date": "Database Migration Date",
