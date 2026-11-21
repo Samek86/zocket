@@ -2,6 +2,7 @@
 // Native window frame: no custom title bar.
 
 import { ListView, ScrollView } from "std-widgets.slint";
+import { Icon } from "icons.slint";
 
 export struct SideItem {
     section: bool,
@@ -36,40 +37,10 @@ export struct Action {
     icon: string,
 }
 
-component RcIcon inherits Rectangle {
-    in property <string> name;
+component RcIcon inherits Icon {
     in property <length> glyph: 18px;
-    in property <color> tint: #9ea2a8;
     width: glyph;
     height: glyph;
-    if name == "magnifier": Image { source: @image-url("../icons/rc/magnifier.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "globe": Image { source: @image-url("../icons/rc/globe.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "list-alt": Image { source: @image-url("../icons/rc/list-alt.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "sort": Image { source: @image-url("../icons/rc/sort.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "edit-rounded": Image { source: @image-url("../icons/rc/edit-rounded.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "menu": Image { source: @image-url("../icons/rc/menu.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "hashtag": Image { source: @image-url("../icons/rc/hashtag.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "lock": Image { source: @image-url("../icons/rc/lock.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "info-circled": Image { source: @image-url("../icons/rc/info-circled.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "team": Image { source: @image-url("../icons/rc/team.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "user-plus": Image { source: @image-url("../icons/rc/user-plus.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "user": Image { source: @image-url("../icons/rc/user.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "clip": Image { source: @image-url("../icons/rc/clip.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "at": Image { source: @image-url("../icons/rc/at.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "star": Image { source: @image-url("../icons/rc/star.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "keyboard": Image { source: @image-url("../icons/rc/keyboard.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "pin": Image { source: @image-url("../icons/rc/pin.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "bell": Image { source: @image-url("../icons/rc/bell.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "emoji": Image { source: @image-url("../icons/rc/emoji.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "send": Image { source: @image-url("../icons/rc/send.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "plus": Image { source: @image-url("../icons/rc/plus.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "cross": Image { source: @image-url("../icons/rc/cross.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "bold": Image { source: @image-url("../icons/rc/bold.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "italic": Image { source: @image-url("../icons/rc/italic.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "strike": Image { source: @image-url("../icons/rc/strike.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "code": Image { source: @image-url("../icons/rc/code.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "quote": Image { source: @image-url("../icons/rc/quote.svg"); width: 100%; height: 100%; colorize: tint; }
-    if name == "mic": Image { source: @image-url("../icons/rc/mic.svg"); width: 100%; height: 100%; colorize: tint; }
 }
 
 component Field inherits Rectangle {
@@ -819,4 +790,11 @@ export component App inherits Window {
         TouchArea { clicked => { root.plus-open = false; root.link-button("upload"); } }
         Text { text: "Upload file"; font-size: 14px; color: #2f343d; x: 12px; vertical-alignment: center; height: 100%; }
     }
+}
+
+// One icon on white, for `zocket-ui --render-icons` and the icon tests.
+export component IconProbe inherits Window {
+    in property <string> name;
+    background: #ffffff;
+    Icon { name: root.name; tint: #2f343d; width: root.width; height: root.height; }
 }

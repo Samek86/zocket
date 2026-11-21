@@ -6081,8 +6081,12 @@ name = "zocket-ui"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "png",
+ "resvg",
  "slint",
  "slint-build",
+ "tiny-skia-path 0.12.0",
+ "usvg",
  "winres",
  "zocket-protocol",
 ]
