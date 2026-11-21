@@ -6,6 +6,12 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icon, Avatar, AvatarData } from "widgets.slint";
 
+// Result of inserting into the composer at the caret. `caret` is a UTF-8 byte offset.
+export struct CaretEdit {
+    text: string,
+    caret: int,
+}
+
 export struct Reaction {
     // `:shortcode:` sent back to `chat.react`.
     name: string,
@@ -110,6 +116,8 @@ export struct Msg {
     edited: bool,
     attachments: [Attachment],
     reactions: [Reaction],
+    // "" | "otr" | "ack". The key sits on the name line; ack is green.
+    otr: string,
 }
 
 export struct HeaderAction {
@@ -128,6 +136,8 @@ export struct RoomHeaderData {
     favorite: bool,
     avatar: AvatarData,
     announcement: string,
+    // Green key while an OTR session is established (`otr.css` `.otr-icon`).
+    otr: bool,
 }
 
 export component RoomHeader inherits Rectangle {
@@ -175,6 +185,13 @@ export component RoomHeader inherits Rectangle {
         height: 20px;
         spacing: 0;
         alignment: start;
+        if root.data.otr: Icon {
+            y: 2px;
+            width: 16px;
+            height: 14px;
+            name: "key";
+            tint: #008000;
+        }
         if !root.direct: Icon {
             y: 2px;
             width: 20px;
@@ -279,6 +296,9 @@ component RoleTag inherits Rectangle {
 component AttachmentView inherits Rectangle {
     in property <Attachment> data;
     callback open-file();
+    callback play();
+    in property <bool> playing;
+    in property <float> progress;
     min-height: column.preferred-height;
     Rectangle {
         x: 0;
@@ -364,6 +384,48 @@ component AttachmentView inherits Rectangle {
                 tint: Theme.text;
             }
         }
+        if root.data.kind == "audio": Rectangle {
+            height: 36px;
+            border-radius: 4px;
+            background: #f4f5f7;
+            TouchArea {
+                width: 36px;
+                mouse-cursor: pointer;
+                clicked => { root.play(); }
+                Icon {
+                    x: 10px;
+                    y: 10px;
+                    width: 16px;
+                    height: 16px;
+                    name: root.playing ? "pause" : "play";
+                    tint: Theme.dark;
+                }
+            }
+            Rectangle {
+                x: 40px;
+                y: 16px;
+                width: parent.width - 96px;
+                height: 4px;
+                border-radius: 2px;
+                background: #d8dde3;
+                Rectangle {
+                    width: (parent.width) * root.progress;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.primary;
+                }
+            }
+            Text {
+                x: parent.width - 48px;
+                width: 44px;
+                height: 36px;
+                text: root.data.text == "" ? "0:00" : root.data.text;
+                font-size: 12px;
+                color: Theme.gray;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
         if root.data.kind == "image": Rectangle {
             width: root.data.image-width;
             height: root.data.image-height;
@@ -389,24 +451,33 @@ component MessageView inherits Rectangle {
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
+    callback play-audio(string, int);
     callback react(string, string);
+    in property <string> playing-id;
+    in property <float> play-progress;
     // Action id, message id, and the window position of the button for the popover.
     callback action(string, string, length, length);
     in property <string> start-label;
+    in property <string> more-label;
+    in property <string> loading-label;
     in property <bool> force-hover;
+    callback load-more();
     // `li.start`: the list's 21px top padding, then the 14px line.
+    // `li.load-more`: the 0.74.3 history row (padding 1rem, a label while loading).
     property <bool> is-start: root.msg.id == "__start";
+    property <bool> is-more: root.msg.id == "__more" || root.msg.id == "__loading";
+    property <bool> is-banner: root.is-start || root.is-more;
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
-    property <bool> show-avatar: !root.msg.sequential && !root.is-start;
+    property <bool> show-avatar: !root.msg.sequential && !root.is-banner;
     // `.message` text starts at x=70: 24px gutter + 36px avatar + 10px gap, and stops 50px from the right.
     property <length> text-width: max(0px, root.width - 120px);
     property <length> row-pad: root.msg.sequential ? 4px : 8px;
     width: root.list-width;
     // The date band is `top-gap` once. The row under it is the avatar slot beside the text,
     // measured at `text-width`, so wrapped lines and the avatar are inside the height.
-    height: root.is-start ? 35px : root.top-gap + content.preferred-height;
+    height: root.is-start ? 35px : (root.is-more ? 42px : root.top-gap + content.preferred-height);
     out property <length> avatar-top: root.show-avatar ? content.y + root.row-pad : -1px;
-    out property <length> header-top: root.msg.sequential || root.is-start ? -1px : content.y + root.row-pad;
+    out property <length> header-top: root.msg.sequential || root.is-banner ? -1px : content.y + root.row-pad;
     out property <length> text-col-width: column.width;
     out property <length> text-col-height: column.preferred-height;
     if root.is-start: Text {
@@ -416,6 +487,15 @@ component MessageView inherits Rectangle {
         text: root.start-label;
         font-size: 14px;
         color: Theme.text-light;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.is-more: Text {
+        width: 100%;
+        height: 42px;
+        text: root.msg.id == "__loading" ? root.loading-label : root.more-label;
+        font-size: 14px;
+        color: root.msg.id == "__loading" ? Theme.gray : Theme.primary;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -456,11 +536,11 @@ component MessageView inherits Rectangle {
         color: Theme.error;
     }
     hover := TouchArea {
-        enabled: !root.is-start;
+        enabled: !root.is-banner;
         y: root.top-gap;
         width: 100%;
         height: content.preferred-height;
-        if (hover.has-hover || root.force-hover) && !root.is-start: Rectangle {
+        if (hover.has-hover || root.force-hover) && !root.is-banner: Rectangle {
             x: 0px;
             y: 0px;
             width: 100%;
@@ -482,7 +562,7 @@ component MessageView inherits Rectangle {
         // The touch area is already at `top-gap`. A second offset here placed the
         // text below the avatar, and the row height did not include that gap.
         content := HorizontalLayout {
-            visible: !root.is-start;
+            visible: !root.is-banner;
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -500,7 +580,7 @@ component MessageView inherits Rectangle {
                 size: 36px;
                 data: root.msg.avatar;
             }
-            if !root.show-avatar && !root.is-start: Rectangle {
+            if !root.show-avatar && !root.is-banner: Rectangle {
                 width: 36px;
                 height: 0px;
                 vertical-stretch: 0;
@@ -514,6 +594,13 @@ component MessageView inherits Rectangle {
                 height: 21px;
                 spacing: 0;
                 alignment: start;
+                if root.msg.otr != "": Icon {
+                    y: 3px;
+                    width: 16px;
+                    height: 14px;
+                    name: "key";
+                    tint: root.msg.otr == "ack" ? #008000 : Theme.text-light;
+                }
                 Text {
                     text: root.msg.name;
                     font-size: 14px;
@@ -576,7 +663,10 @@ component MessageView inherits Rectangle {
                 padding-top: 4px;
                 AttachmentView {
                     data: attachment;
+                    playing: root.playing-id == root.msg.id + ":" + index;
+                    progress: root.playing-id == root.msg.id + ":" + index ? root.play-progress : 0;
                     open-file => { root.open-attachment(root.msg.id, index); }
+                    play => { root.play-audio(root.msg.id, index); }
                 }
             }
             if root.msg.reactions.length > 0: HorizontalLayout {
@@ -617,7 +707,7 @@ component MessageView inherits Rectangle {
             }
         }
         // `.message-actions`: add-reaction and the menu, 7px from the right edge.
-        if (hover.has-hover || root.force-hover) && !root.is-start && !root.msg.system: Rectangle {
+        if (hover.has-hover || root.force-hover) && !root.is-banner && !root.msg.system: Rectangle {
             x: root.width - 53px;
             y: 2px;
             width: 46px;
@@ -638,45 +728,105 @@ component MessageView inherits Rectangle {
             }
         }
     }
+    if root.msg.id == "__more": TouchArea {
+        width: 100%;
+        height: 42px;
+        mouse-cursor: pointer;
+        clicked => { root.load-more(); }
+    }
 }
 
 
 export component MessageList inherits Rectangle {
     in property <[Msg]> messages;
     in property <string> start-label;
+    in property <string> more-label;
+    in property <string> loading-label;
     in property <string> hover-id;
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
+    callback play-audio(string, int);
     callback react(string, string);
+    in property <string> playing-id;
+    in property <float> play-progress;
     callback load-more();
+    // previous content-y, content-y, visible height, content height
+    callback scrolled(length, length, length, length);
     callback action(string, string, length, length);
     out property <length> content-height: list.content-height;
     out property <length> content-y: list.content-y;
     out property <length> visible-height: list.height;
+    out property <bool> at-bottom: list.content-height <= list.height + 1px || list.content-y <= list.height - list.content-height + 24px;
+    // True after opening a room or jumping to the latest messages, so the
+    // jump control stays hidden until the user scrolls up.
+    property <bool> pin-bottom: true;
+    out property <bool> show-jump: !root.at-bottom && !root.pin-bottom;
+    // Anchor captured before older messages are inserted above the viewport.
+    property <bool> hold-scroll: false;
+    property <length> hold-y: 0px;
+    property <length> hold-height: 0px;
     public function scroll-to-end() {
+        root.hold-scroll = false;
+        root.pin-bottom = true;
         list.content-y = min(0px, list.height - list.content-height);
     }
     public function scroll-to-top() {
         list.content-y = 0px;
     }
     public function is-at-bottom() -> bool {
-        if list.content-height <= list.height + 1px {
-            return true;
+        return root.at-bottom;
+    }
+    public function hold-position() {
+        root.hold-y = list.content-y;
+        root.hold-height = list.content-height;
+        root.hold-scroll = true;
+    }
+    public function apply-hold() {
+        if !root.hold-scroll || list.content-height == root.hold-height {
+            return;
         }
-        return list.content-y <= list.height - list.content-height + 24px;
+        // Same shift as `scroll::after_prepend`: content-y minus the height added above.
+        list.content-y = max(min(0px, list.height - list.content-height), min(0px, root.hold-y - (list.content-height - root.hold-height)));
+    }
+    public function release-hold() {
+        root.apply-hold();
+        root.hold-scroll = false;
     }
     list := ListView {
         width: 100%;
         height: 100%;
+        property <bool> watch-scroll: false;
+        property <length> previous-y: 0px;
+        changed content-y => {
+            if self.watch-scroll {
+                if root.pin-bottom && self.content-y > self.previous-y + 0.5px && !root.at-bottom {
+                    root.pin-bottom = false;
+                }
+                root.scrolled(self.previous-y, self.content-y, self.height, self.content-height);
+            }
+            self.previous-y = self.content-y;
+            self.watch-scroll = true;
+        }
+        changed content-height => {
+            if root.hold-scroll {
+                root.apply-hold();
+            }
+        }
         for msg in root.messages: MessageView {
             msg: msg;
             start-label: root.start-label;
+            more-label: root.more-label;
+            loading-label: root.loading-label;
             force-hover: msg.id == root.hover-id;
             list-width: list.visible-width;
             copy-message(m) => { root.copy-message(m); }
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
+            load-more => { root.load-more(); }
+            playing-id: root.playing-id;
+            play-progress: root.play-progress;
+            play-audio(id, index) => { root.play-audio(id, index); }
             react(id, emoji) => { root.react(id, emoji); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
         }
@@ -696,13 +846,38 @@ export component Composer inherits Rectangle {
     // Window position of the emoji icon, where 0.74.3 anchors the picker.
     callback emoji(length, length);
     callback audio();
+    callback audio-cancel();
+    callback audio-confirm();
+    in property <string> audio-phase;
+    in property <string> audio-time: "00:00";
+    in property <bool> audio-enabled: true;
+    in property <bool> otr;
+    property <bool> show-mic: root.audio-enabled && field.text == "" && root.audio-phase == "";
+    property <bool> show-send: field.text != "" && root.audio-phase == "";
+    property <length> tools: root.audio-phase == "recording" ? 200px : ((root.show-mic || root.show-send || root.audio-phase == "uploading") ? 102px : 52px);
+    property <length> otr-pad: root.otr && root.audio-phase != "recording" ? 22px : 0px;
     callback actions(length, length);
     callback format(string);
+    // `text` is the committed field, `cursor` its caret in UTF-8 bytes.
+    // Returns the field with `chunk` inserted there. Not called while a
+    // preedit is open.
+    callback splice(string, int, string) -> CaretEdit;
     public function focus-input() {
         field.focus();
     }
     public function insert(value: string) {
-        field.text = field.text + value;
+        // A live preedit owns the caret. Rewriting `text` would drop the
+        // composition. The emoji picker moves focus to its search field
+        // first, which ends the preedit, so a pick still lands here.
+        if field.preedit-text != "" {
+            return;
+        }
+        let edited = root.splice(field.text, field.cursor-position-byte-offset, value);
+        field.text = edited.text;
+        field.set-selection-offsets(edited.caret, edited.caret);
+        // Focus was on the picker (or a toolbar button). Take it back so the
+        // IME opens at the new caret instead of the old one.
+        field.clear-focus();
         field.focus();
     }
     public function clear() {
@@ -767,7 +942,7 @@ export component Composer inherits Rectangle {
         field := TextInput {
             x: 52px;
             y: 14px;
-            width: box.width - 52px - 102px;
+            width: box.width - 52px - root.tools - root.otr-pad;
             font-size: 14px;
             color: Theme.text;
             single-line: false;
@@ -794,7 +969,15 @@ export component Composer inherits Rectangle {
             color: Theme.gray-medium;
             vertical-alignment: center;
         }
-        if field.text == "": TouchArea {
+        if root.otr && root.audio-phase != "recording": Icon {
+            x: box.width - root.tools - 20px;
+            y: 16px;
+            width: 16px;
+            height: 14px;
+            name: "key";
+            tint: #008000;
+        }
+        if root.show-mic: TouchArea {
             x: box.width - 102px;
             y: 14px;
             width: 50px;
@@ -810,7 +993,42 @@ export component Composer inherits Rectangle {
                 tint: Theme.text;
             }
         }
-        if field.text != "": TouchArea {
+        if root.audio-phase == "recording": TouchArea {
+            x: box.width - 200px;
+            y: 12px;
+            width: 28px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.audio-cancel(); }
+            Icon { x: 4px; y: 2px; width: 20px; height: 20px; name: "circle-cross"; tint: #d60000; }
+        }
+        if root.audio-phase == "recording": Text {
+            x: box.width - 168px;
+            y: 14px;
+            width: 64px;
+            text: "• " + root.audio-time;
+            font-size: 14px;
+            color: #d60000;
+            vertical-alignment: center;
+        }
+        if root.audio-phase == "recording": TouchArea {
+            x: box.width - 102px;
+            y: 12px;
+            width: 28px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.audio-confirm(); }
+            Icon { x: 4px; y: 2px; width: 20px; height: 20px; name: "circle-check"; tint: #d60000; }
+        }
+        if root.audio-phase == "uploading": Icon {
+            x: box.width - 80px;
+            y: 14px;
+            width: 20px;
+            height: 20px;
+            name: "loading";
+            tint: Theme.gray;
+        }
+        if root.show-send: TouchArea {
             x: box.width - 102px;
             y: 14px;
             width: 50px;

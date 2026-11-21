@@ -74,6 +74,7 @@ fn message(
         edited: false,
         attachments: model(Vec::new()),
         reactions: model(Vec::new()),
+        otr: "".into(),
     }
 }
 
