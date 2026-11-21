@@ -6,6 +6,8 @@
 //! after the start of a line or whitespace, and only when the user is in
 //! `message.mentions`; `@all` and `@here` always). Emoji shortcodes and
 //! unicode sequences follow emojione, including the "emoji only" 44px size.
+//! Custom emoji from `listEmojiCustom` use the same image size; an alias
+//! draws the canonical image.
 
 use crate::emoji;
 use crate::markdown::{self, Mentions};
@@ -31,6 +33,8 @@ struct Span {
     col: u8,
     row: u8,
     big: bool,
+    /// Canonical custom emoji name. Empty for an atlas glyph.
+    custom: String,
 }
 
 impl Span {
@@ -47,7 +51,14 @@ impl Span {
             col: 0,
             row: 0,
             big: false,
+            custom: String::new(),
         }
+    }
+
+    fn custom(name: String) -> Self {
+        let mut span = Self::emoji(0, 0);
+        span.custom = name;
+        span
     }
 
     fn emoji(col: u8, row: u8) -> Self {
@@ -63,6 +74,7 @@ impl Span {
             col,
             row,
             big: false,
+            custom: String::new(),
         }
     }
 
@@ -79,6 +91,7 @@ impl Span {
             col: 0,
             row: 0,
             big: false,
+            custom: String::new(),
         }
     }
 
@@ -95,6 +108,7 @@ impl Span {
             col: 0,
             row: 0,
             big: false,
+            custom: String::new(),
         }
     }
 }
@@ -131,6 +145,8 @@ pub struct Piece {
     pub col: i32,
     pub row: i32,
     pub big: bool,
+    /// Canonical custom emoji name. Empty for an atlas glyph.
+    pub custom: String,
 }
 
 pub struct Line {
@@ -314,17 +330,16 @@ fn parse_line(line: &str, mentions: &Mentions, mode: &Mode) -> Vec<Span> {
         if c == ':' && mode.emoji {
             if let Some(end) = chars[i + 1..].iter().position(|ch| *ch == ':') {
                 let name: String = chars[i + 1..i + 1 + end].iter().collect();
-                if !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+'))
-                {
-                    if let Some((col, row)) = emoji::glyph(&name) {
-                        flush(&mut plain, &mut out);
-                        out.push(Span::emoji(col, row));
-                        i += end + 2;
-                        continue;
-                    }
+                // Custom names may be any language. `shortcode` only matches an
+                // atlas glyph or a name returned by `listEmojiCustom`.
+                if let Some(found) = emoji::shortcode(&name) {
+                    flush(&mut plain, &mut out);
+                    out.push(match found {
+                        emoji::Shortcode::Standard { col, row } => Span::emoji(col, row),
+                        emoji::Shortcode::Custom { name } => Span::custom(name),
+                    });
+                    i += end + 2;
+                    continue;
                 }
             }
         }
@@ -595,6 +610,7 @@ fn finish_line(spans: &[Span]) -> Line {
             col: i32::from(span.col),
             row: i32::from(span.row),
             big: span.big,
+            custom: span.custom.clone(),
         });
     }
     Line { pieces, big }
@@ -664,25 +680,28 @@ fn ascii_width(ch: char, bold: bool) -> f32 {
     f32::from(table[code]) / 100.0
 }
 
-// Noto Sans 14px advances, in hundredths of a pixel. 0..31 are zero.
+// Segoe UI 14px advances, in hundredths of a pixel (Selawik is metric-compatible
+// and is what fontconfig serves for Segoe UI here). Wide characters stay one em
+// (14px), which is the advance Meiryo UI and Noto Sans CJK JP use at this size.
+// 0..31 and DEL are zero.
 const REGULAR: [u16; 128] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    364, 377, 571, 904, 801, 1163, 1025, 315, 420, 420, 771, 801, 375, 451, 375, 521, 801, 801,
-    801, 801, 801, 801, 801, 801, 801, 801, 375, 375, 801, 801, 801, 608, 1259, 895, 910, 885,
-    1022, 778, 727, 1019, 1037, 475, 382, 867, 734, 1270, 1064, 1093, 847, 1093, 871, 769, 778,
-    1023, 840, 1302, 820, 792, 801, 461, 521, 461, 801, 622, 393, 785, 861, 672, 861, 790, 482,
-    861, 865, 361, 361, 748, 361, 1309, 865, 847, 861, 861, 578, 671, 505, 865, 711, 1100, 741,
-    714, 658, 532, 771, 532, 801, 0,
+    383, 398, 549, 827, 755, 1146, 1120, 322, 422, 422, 584, 958, 304, 560, 304, 546, 755, 755,
+    755, 755, 755, 755, 755, 755, 755, 755, 304, 304, 958, 958, 958, 628, 1337, 903, 803, 867, 982,
+    708, 684, 960, 994, 373, 500, 812, 659, 1257, 1047, 1055, 784, 1055, 837, 744, 733, 962, 870,
+    1308, 826, 774, 798, 422, 530, 422, 958, 581, 375, 712, 823, 647, 824, 732, 438, 824, 792, 339,
+    339, 696, 339, 1206, 792, 820, 823, 824, 487, 594, 474, 792, 671, 1012, 643, 677, 633, 422,
+    335, 422, 958, 0,
 ];
 
 const BOLD: [u16; 128] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    364, 395, 671, 904, 801, 1263, 1050, 372, 475, 475, 759, 801, 399, 448, 393, 581, 801, 801,
-    801, 801, 801, 801, 801, 801, 801, 801, 393, 399, 801, 801, 801, 668, 1257, 969, 931, 899,
-    1025, 784, 769, 1014, 1071, 545, 463, 930, 783, 1320, 1138, 1107, 869, 1107, 918, 771, 808,
-    1058, 910, 1354, 938, 876, 811, 463, 581, 463, 801, 575, 511, 839, 885, 722, 885, 836, 542,
-    885, 910, 419, 417, 868, 417, 1365, 910, 875, 885, 885, 626, 703, 608, 910, 799, 1198, 809,
-    799, 690, 552, 771, 552, 801, 0,
+    386, 458, 690, 829, 805, 1214, 1189, 410, 517, 517, 637, 990, 379, 566, 379, 621, 805, 805,
+    805, 805, 805, 805, 805, 805, 805, 805, 379, 379, 990, 990, 990, 613, 1336, 984, 898, 874,
+    1032, 745, 728, 995, 1073, 444, 623, 908, 716, 1340, 1106, 1062, 860, 1062, 914, 785, 820,
+    1012, 934, 1407, 917, 850, 850, 517, 610, 517, 990, 581, 440, 753, 868, 672, 867, 757, 537,
+    867, 843, 398, 398, 783, 398, 1282, 847, 856, 868, 867, 557, 616, 545, 847, 759, 1116, 773,
+    753, 671, 517, 457, 517, 990, 0,
 ];
 
 #[cfg(test)]
@@ -755,5 +774,54 @@ mod tests {
     fn mention_inside_bold_is_not_a_chip() {
         let names = [("admin".to_string(), "Local Admin".to_string())];
         assert!(layout("*@admin*", &mentions(&names, true), 400.0).is_none());
+    }
+
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let _ = crate::emoji::set_custom(Vec::new());
+        }
+    }
+
+    #[test]
+    fn custom_shortcode_and_alias_share_one_image() {
+        let _reset = Reset;
+        crate::emoji::set_custom(vec![zocket_protocol::CustomEmoji {
+            name: "party_parrot".into(),
+            aliases: vec!["parrot".into()],
+            extension: "gif".into(),
+        }]);
+        let lines = layout(":party_parrot: :parrot: done", &mentions(&[], false), 800.0).unwrap();
+        let shown: Vec<_> = lines[0]
+            .pieces
+            .iter()
+            .filter(|piece| piece.kind == "emoji")
+            .collect();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].custom, "party_parrot");
+        assert!(!shown[0].big);
+        assert_eq!(shown[1].custom, "party_parrot");
+        let only = layout(":parrot:", &mentions(&[], false), 400.0).unwrap();
+        assert!(only[0].big);
+        assert!(layout(":not-a-custom:", &mentions(&[], false), 400.0).is_none());
+    }
+
+    #[test]
+    fn japanese_custom_emoji_stays_inline() {
+        let _reset = Reset;
+        crate::emoji::set_custom(vec![zocket_protocol::CustomEmoji {
+            name: "にこ".into(),
+            aliases: vec![],
+            extension: "png".into(),
+        }]);
+        let lines = layout("こんにちは :にこ: です", &mentions(&[], false), 800.0).unwrap();
+        assert_eq!(lines.len(), 1);
+        let emoji = lines[0]
+            .pieces
+            .iter()
+            .find(|piece| piece.kind == "emoji")
+            .expect("custom emoji");
+        assert_eq!(emoji.custom, "にこ");
+        assert!(lines[0].pieces.iter().any(|piece| piece.kind == "text"));
     }
 }
