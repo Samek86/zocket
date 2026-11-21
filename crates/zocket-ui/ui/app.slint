@@ -1,0 +1,649 @@
+import { AboutSlint, ListView } from "std-widgets.slint";
+import "../fonts/NotoSansJP-VF.ttf";
+
+export global Theme {
+    in-out property <bool> dark: false;
+    out property <color> accent: dark ? #6B8AFF : #3C5CE0;
+    out property <color> accent-hover: dark ? #8AA3FF : #2F4CCE;
+    out property <color> accent-subtle: dark ? #243056 : #E8ECFB;
+    out property <color> bg-app: dark ? #0C0E13 : #F6F7F9;
+    out property <color> bg-rail: dark ? #0C0E13 : #151923;
+    out property <color> bg-sidebar: dark ? #14181F : #F3F4F7;
+    out property <color> bg-main: dark ? #191E27 : #FFFFFF;
+    out property <color> bg-hover: dark ? #222834 : #EBEDF2;
+    out property <color> bg-code: dark ? #12161D : #F4F5F8;
+    out property <color> bg-badge: dark ? #2A3140 : #E6E8EE;
+    out property <color> bg-composer: dark ? #1F2530 : #FFFFFF;
+    out property <color> border-default: dark ? #2A3140 : #E3E6ED;
+    out property <color> border-strong: dark ? #3A4252 : #D0D4DC;
+    out property <color> text-primary: dark ? #E8EAEE : #1A1D26;
+    out property <color> text-secondary: dark ? #9AA3B2 : #5C6470;
+    out property <color> text-muted: dark ? #6F7887 : #8A93A1;
+    out property <color> text-inverse: #FFFFFF;
+    out property <color> text-rail: dark ? #8B93A1 : #C5CAD6;
+    out property <color> titlebar: dark ? #0C0E13 : #FFFFFF;
+    out property <color> danger: #C42B1C;
+}
+
+export struct SideItem {
+    room-id: int,
+    label: string,
+    kind: string,
+    unread: int,
+    mentions: int,
+    initials: string,
+    color: int,
+    selected: bool,
+}
+
+export struct ChatLine {
+    sender: string,
+    initials: string,
+    body: string,
+    time: string,
+    show-header: bool,
+    color: int,
+}
+
+component Avatar inherits Rectangle {
+    in property <string> initials;
+    in property <int> color-index;
+    in property <length> diameter: 32px;
+    width: diameter;
+    height: diameter;
+    border-radius: diameter / 2;
+    background: color-index == 0 ? #E7B3A1 : color-index == 1 ? #A8D5B5 : color-index == 2 ? #B9C6F2 : color-index == 3 ? #F0B7C8 : color-index == 4 ? #C9B6E4 : Theme.accent-subtle;
+    Text {
+        text: initials;
+        font-size: 12px;
+        font-weight: 700;
+        color: Theme.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+}
+
+component Badge inherits Rectangle {
+    in property <string> label;
+    in property <bool> mention;
+    height: 16px;
+    min-width: 16px;
+    border-radius: 8px;
+    background: mention ? Theme.accent : Theme.bg-badge;
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        alignment: center;
+        Text {
+            text: label;
+            font-size: 11px;
+            font-weight: 700;
+            color: mention ? Theme.text-inverse : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> accent;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: accent ? 14px : 6px;
+    background: accent ? (tap.has-hover ? Theme.accent-hover : Theme.accent) : (tap.has-hover ? Theme.bg-hover : transparent);
+    tap := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: glyph;
+        font-size: 14px;
+        color: accent ? Theme.text-inverse : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+}
+
+component CaptionButton inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> close;
+    callback clicked();
+    width: 46px;
+    height: 36px;
+    background: tap.has-hover ? (close ? Theme.danger : Theme.bg-hover) : transparent;
+    tap := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: glyph;
+        font-size: 12px;
+        color: tap.has-hover && close ? Theme.text-inverse : Theme.text-secondary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+}
+
+export component App inherits Window {
+    title: "zocket";
+    icon: @image-url("../icons/zet-app-256.png");
+    no-frame: true;
+    resize-border-width: 5px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 880px;
+    min-height: 560px;
+    background: Theme.bg-app;
+    default-font-family: "Noto Sans JP";
+    default-font-size: 13px;
+    default-font-weight: 400;
+
+    in-out property <[SideItem]> side-items;
+    in-out property <[ChatLine]> lines;
+    in-out property <int> selected-id: 0;
+    in-out property <string> header-name: "開発";
+    in-out property <string> header-topic: "スプリント 24 — クライアント刷新";
+    in-out property <string> header-kind: "channel";
+    in-out property <bool> about-open: false;
+    callback submit(string);
+    callback open-room(int);
+    callback filter-changed(string);
+    callback copy-message(string, string, string);
+    callback copy-all();
+    // shift, composing. Returns 0 confirm-composition, 1 insert-newline, 2 send.
+    callback enter-action(bool, bool) -> int;
+
+    public function scroll-to-end() {
+        message-list.content-y = min(0px, message-list.visible-height - message-list.content-height);
+    }
+
+    public function scroll-to-top() {
+        message-list.content-y = 0px;
+    }
+
+    public function is-at-bottom() -> bool {
+        if message-list.content-height <= message-list.visible-height + 1px {
+            return true;
+        }
+        return message-list.content-y <= message-list.visible-height - message-list.content-height + 24px;
+    }
+
+    out property <length> message-content-height: message-list.content-height;
+    out property <length> message-content-y: message-list.content-y;
+    out property <length> message-visible-height: message-list.visible-height;
+    out property <string> last-body: lines.length > 0 ? lines[lines.length - 1].body : "";
+
+    init => {
+        composer.focus();
+    }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        spacing: 0;
+
+        Rectangle {
+            height: 36px;
+            background: Theme.titlebar;
+            HorizontalLayout {
+                padding-left: 12px;
+                spacing: 8px;
+                alignment: start;
+                cross-axis-alignment: center;
+                Image {
+                    source: @image-url("../icons/zet-app-256.png");
+                    width: 16px;
+                    height: 16px;
+                }
+                Text {
+                    text: "zocket";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    WindowMoveArea {}
+                }
+                CaptionButton {
+                    glyph: "–";
+                    clicked => { root.minimized = true; }
+                }
+                CaptionButton {
+                    glyph: root.maximized ? "❐" : "□";
+                    clicked => { root.maximized = !root.maximized; }
+                }
+                CaptionButton {
+                    glyph: "✕";
+                    close: true;
+                    clicked => { root.close(); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0;
+            alignment: start;
+
+            Rectangle {
+                width: 56px;
+                height: root.height - 36px;
+                background: Theme.bg-rail;
+                VerticalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    alignment: start;
+                    spacing: 8px;
+                    Image {
+                        source: @image-url("../icons/zet-app-256.png");
+                        width: 32px;
+                        height: 32px;
+                        horizontal-alignment: center;
+                    }
+                    TouchArea {
+                        height: 32px;
+                        clicked => { Theme.dark = !Theme.dark; }
+                        Text {
+                            text: Theme.dark ? "☀" : "☾";
+                            color: Theme.text-rail;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            width: 100%;
+                            height: 100%;
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    TouchArea {
+                        height: 40px;
+                        clicked => { root.about-open = !root.about-open; }
+                        Avatar {
+                            initials: "山";
+                            color-index: 1;
+                            diameter: 32px;
+                            x: (parent.width - self.width) / 2;
+                            y: 4px;
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 244px;
+                height: root.height - 36px;
+                background: Theme.bg-sidebar;
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    padding: 12px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "アオイ工業";
+                            font-size: 15px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "▾";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                        }
+                    }
+                    Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: Theme.bg-main;
+                        border-width: 1px;
+                        border-color: Theme.border-default;
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "⌕";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                            }
+                            search := TextInput {
+                                horizontal-stretch: 1;
+                                min-width: 0;
+                                font-size: 12px;
+                                color: Theme.text-primary;
+                                single-line: true;
+                                text: "";
+                                edited => { root.filter-changed(self.text); }
+                            }
+                        }
+                        if search.text == "": Text {
+                            text: "検索";
+                            font-size: 12px;
+                            color: Theme.text-muted;
+                            x: 28px;
+                            y: 6px;
+                        }
+                    }
+                    room-list := ListView {
+                        vertical-stretch: 1;
+                        min-height: 0;
+                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                        for item in root.side-items: Rectangle {
+                            width: room-list.visible-width;
+                            height: item.kind == "section" ? 28px : 30px;
+                            border-radius: item.kind == "section" ? 0 : 6px;
+                            background: item.selected ? Theme.accent-subtle : (row-tap.has-hover && item.kind != "section" ? Theme.bg-hover : transparent);
+                            if item.kind == "section": Text {
+                                x: 4px;
+                                y: 0;
+                                height: 100%;
+                                text: item.label;
+                                font-size: 11px;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+                            if item.kind != "section": HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 8px;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                if item.kind == "dm": Avatar {
+                                    initials: item.initials;
+                                    color-index: item.color;
+                                    diameter: 24px;
+                                }
+                                if item.kind != "dm": Text {
+                                    text: item.kind == "private" ? "🔒" : "#";
+                                    width: 16px;
+                                    font-size: 12px;
+                                    color: item.selected ? Theme.accent : Theme.text-muted;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: item.label;
+                                    font-size: 12px;
+                                    font-weight: item.unread > 0 ? 700 : 400;
+                                    color: Theme.text-primary;
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                if item.mentions > 0: Badge {
+                                    label: "@";
+                                    mention: true;
+                                }
+                                if item.unread > 0: Badge {
+                                    label: item.unread;
+                                    mention: false;
+                                }
+                            }
+                            row-tap := TouchArea {
+                                enabled: item.kind != "section";
+                                clicked => { root.open-room(item.room-id); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width - 56px - 244px;
+                height: root.height - 36px;
+                background: Theme.bg-main;
+                VerticalLayout {
+                    width: 100%;
+                    height: 100%;
+                    Rectangle {
+                        height: 52px;
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            width: 100%;
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Text {
+                                    text: root.header-kind == "dm" ? "" : root.header-kind == "private" ? "🔒" : "#";
+                                    color: Theme.text-muted;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: root.header-name;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    color: Theme.text-primary;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
+                                }
+                            }
+                            Text {
+                                text: root.header-topic;
+                                font-size: 12px;
+                                color: Theme.text-secondary;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        horizontal-stretch: 1;
+                        background: Theme.border-default;
+                    }
+
+                    message-list := ListView {
+                        vertical-stretch: 1;
+                        horizontal-stretch: 1;
+                        width: 100%;
+                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                        for line in root.lines: ContextMenuArea {
+                            width: message-list.visible-width;
+                            Menu {
+                                MenuItem {
+                                    title: "Copy message";
+                                    activated => {
+                                        root.copy-message(line.sender, line.time, line.body);
+                                    }
+                                }
+                                MenuItem {
+                                    title: "Copy all text";
+                                    activated => { root.copy-all(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                width: 100%;
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: line.show-header ? 16px : 2px;
+                                padding-bottom: 2px;
+                                spacing: 12px;
+                                alignment: start;
+                                cross-axis-alignment: start;
+                                if line.show-header: Avatar {
+                                    initials: line.initials;
+                                    color-index: line.color;
+                                    diameter: 32px;
+                                }
+                                if !line.show-header: Rectangle {
+                                    width: 32px;
+                                    height: 1px;
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0;
+                                    spacing: 2px;
+                                    if line.show-header: HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        cross-axis-alignment: center;
+                                        Text {
+                                            text: line.sender;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                        }
+                                        Text {
+                                            text: line.time;
+                                            font-size: 11px;
+                                            color: Theme.text-secondary;
+                                        }
+                                    }
+                                    body := TextInput {
+                                        text: line.body;
+                                        read-only: true;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        width: 100%;
+                                        font-size: 13px;
+                                        color: Theme.text-primary;
+                                        selection-background-color: Theme.accent-subtle;
+                                        selection-foreground-color: Theme.text-primary;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        background: Theme.bg-main;
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            width: 100%;
+                            padding: 16px;
+                            padding-top: 8px;
+                            Rectangle {
+                                min-height: 44px;
+                                horizontal-stretch: 1;
+                                width: 100%;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: composer.has-focus ? Theme.accent : Theme.border-strong;
+                                background: Theme.bg-composer;
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    spacing: 4px;
+                                    alignment: start;
+                                    cross-axis-alignment: center;
+                                    IconButton {
+                                        glyph: "📎";
+                                        clicked => { composer.focus(); }
+                                    }
+                                    composer := TextInput {
+                                        horizontal-stretch: 1;
+                                        min-width: 0;
+                                        min-height: 22px;
+                                        font-size: 14px;
+                                        color: Theme.text-primary;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        key-pressed(event) => {
+                                            if event.text != Key.Return {
+                                                return reject;
+                                            }
+                                            if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 1 {
+                                                return reject;
+                                            }
+                                            if root.enter-action(event.modifiers.shift, self.preedit-text != "") == 2 {
+                                                root.submit(self.text);
+                                                self.text = "";
+                                            }
+                                            accept
+                                        }
+                                    }
+                                    IconButton {
+                                        glyph: "☺";
+                                        clicked => {
+                                            composer.text = composer.text + "👍";
+                                            composer.focus();
+                                        }
+                                    }
+                                    IconButton {
+                                        glyph: "➤";
+                                        accent: true;
+                                        clicked => {
+                                            if composer.preedit-text != "" {
+                                                return;
+                                            }
+                                            root.submit(composer.text);
+                                            composer.text = "";
+                                            composer.focus();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.about-open: Rectangle {
+        background: #00000088;
+        TouchArea {
+            clicked => { root.about-open = false; }
+        }
+        Rectangle {
+            width: 420px;
+            height: 240px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.bg-main;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.border-default;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                Text {
+                    text: "About zocket";
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                }
+                Text {
+                    text: "Internal desktop client. The royalty-free Slint license asks for this credit.";
+                    wrap: word-wrap;
+                    font-size: 13px;
+                    color: Theme.text-secondary;
+                }
+                AboutSlint {}
+                TouchArea {
+                    height: 28px;
+                    clicked => { root.about-open = false; }
+                    Text {
+                        text: "Close";
+                        color: Theme.accent;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}

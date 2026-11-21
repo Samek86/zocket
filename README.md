@@ -35,6 +35,8 @@ Gate 1 is the Slint spike: a window with a room list, a virtualized Japanese mes
 
 The rest of the order is in `docs/parity-matrix.md`: room list, history and realtime, send/edit/delete, unread and mentions, files, search, reactions, notifications and tray, user status, then everything else.
 
+The Slint spike (window, font, measurements, Windows build) is written up in `docs/spike-slint.md`.
+
 ## Dev server
 
 Rocket.Chat 0.74.3 and MongoDB 4.0 (replica set) live in `dev/`. From a machine with Docker Compose v2:
