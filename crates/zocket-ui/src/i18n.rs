@@ -112,6 +112,23 @@ pub fn time(lang: &str, ts: &str) -> String {
     }
 }
 
+/// `helpers.timeAgo`: today is moment `LT`, yesterday is `yesterday`, older is the
+/// same calendar date the message list uses (`LL`).
+pub fn time_ago(lang: &str, ts: &str) -> String {
+    let Some(when) = local(ts) else {
+        return String::new();
+    };
+    let today = Local::now().date_naive();
+    let day_only = when.date_naive();
+    if day_only == today {
+        time(lang, ts)
+    } else if today.pred_opt() == Some(day_only) {
+        t(lang, "yesterday")
+    } else {
+        day(lang, ts)
+    }
+}
+
 /// moment `LL`: `YYYY年M月D日` in ja, `MMMM D, YYYY` in en.
 pub fn day(lang: &str, ts: &str) -> String {
     let Some(time) = local(ts) else {
@@ -143,6 +160,14 @@ pub fn day(lang: &str, ts: &str) -> String {
     }
 }
 
+/// Blaze strings sometimes wrap a value in `<strong>` or `<em>`.
+pub fn plain(text: &str) -> String {
+    text.replace("<strong>", "")
+        .replace("</strong>", "")
+        .replace("<em>", "")
+        .replace("</em>", "")
+}
+
 /// Notices for desktop menu items that have nothing to drive in a native client.
 pub fn notice(id: &str, lang: &str) -> String {
     let ja = lang == "ja";
@@ -165,7 +190,7 @@ pub fn notice(id: &str, lang: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{t, tf, time};
+    use super::{t, tf, time, time_ago};
 
     #[test]
     fn japanese_strings_match_0743() {
@@ -176,6 +201,10 @@ mod tests {
         assert_eq!(t("ja", "Message"), "メッセージ");
         assert_eq!(t("ja", "My_Account"), "マイアカウント");
         assert_eq!(t("en", "My_Account"), "My Account");
+        assert_eq!(t("ja", "Private_Channel"), "プライベートグループ");
+        assert_eq!(t("ja", "Directory"), "ディレクトリ");
+        assert_eq!(t("ja", "Create"), "作成");
+        assert_eq!(t("en", "Search_Channels"), "Search Channels");
     }
 
     #[test]
@@ -196,6 +225,14 @@ mod tests {
             ),
             "3 件の新しいメッセージが 午前6時10分 以降に投稿されています"
         );
+    }
+
+    #[test]
+    fn directory_dates_keep_the_year_for_older_rows() {
+        let text = time_ago("en", "2020-01-02T15:00:00.000Z");
+        assert!(text.contains("2020"), "{text}");
+        let japanese = time_ago("ja", "2020-01-02T15:00:00.000Z");
+        assert!(japanese.contains("2020"), "{japanese}");
     }
 
     #[test]

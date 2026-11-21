@@ -21,7 +21,8 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    connect, ChatMessage, HeaderContext, LiveEvent, Rc0743Session, Room, Session, SidebarOptions,
+    connect, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, LiveEvent, Rc0743Session, Room,
+    Session, SidebarOptions,
 };
 
 slint::include_modules!();
@@ -73,6 +74,32 @@ pub struct State {
     pub emoji_query: String,
     pub emoji_loaded: bool,
     pub body_width: f32,
+    pub directory: DirectoryView,
+    pub create: CreateView,
+}
+
+/// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
+pub struct DirectoryView {
+    pub kind: String,
+    pub query: String,
+    pub sort: String,
+    pub direction: String,
+    pub page: i64,
+    pub total: i64,
+    pub rows: Vec<Value>,
+    pub loading: bool,
+    pub gen: u64,
+}
+
+/// Create-channel form. The text fields live on the Slint side so IME preedit
+/// is not rewritten; this holds the invite list and the `roomNameExists` result.
+pub struct CreateView {
+    pub members: Vec<Value>,
+    pub suggestions: Vec<Value>,
+    pub exists: Option<bool>,
+    pub busy: bool,
+    pub name_gen: u64,
+    pub user_gen: u64,
 }
 
 impl State {
@@ -120,6 +147,25 @@ impl State {
             emoji_query: String::new(),
             emoji_loaded: false,
             body_width: 0.0,
+            directory: DirectoryView {
+                kind: "channels".into(),
+                query: String::new(),
+                sort: "usersCount".into(),
+                direction: "desc".into(),
+                page: 0,
+                total: 0,
+                rows: Vec::new(),
+                loading: false,
+                gen: 0,
+            },
+            create: CreateView {
+                members: Vec::new(),
+                suggestions: Vec::new(),
+                exists: None,
+                busy: false,
+                name_gen: 0,
+                user_gen: 0,
+            },
         }
     }
 
@@ -128,6 +174,14 @@ impl State {
             .get(key)
             .and_then(|v| v.as_bool())
             .unwrap_or(default)
+    }
+
+    pub fn setting_str(&self, key: &str, default: &str) -> String {
+        self.settings
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or(default)
+            .to_string()
     }
 
     pub fn pref(&self, key: &str) -> Option<&Value> {
@@ -430,8 +484,8 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_tool, |ui, state, id, x| {
         match id.as_str() {
             "search" => ui.set_searching(true),
-            "directory" => notice(&ui, i18n::t(&state.borrow().lang, "Directory")),
-            "create" => notice(&ui, i18n::t(&state.borrow().lang, "Create_A_New_Channel")),
+            "directory" => open_directory(&ui, state),
+            "create" => open_create(&ui, state),
             other => view::open_popover(&ui, state, other, x, 56.0, false),
         }
     });
@@ -703,6 +757,53 @@ fn wire(ui: &App, state: &Shared) {
             .unwrap_or_default();
         ui.invoke_insert_composer(text.into());
     });
+    on!(ui, state, on_directory_tab, |ui, state, kind| {
+        directory_tab(&ui, state, kind.to_string());
+    });
+    on!(ui, state, on_directory_sort_by, |ui, state, field| {
+        directory_sort(&ui, state, field.to_string());
+    });
+    on!(ui, state, on_directory_open, |ui, state, key| {
+        directory_open(&ui, state, key.to_string());
+    });
+    on!(ui, state, on_directory_load_more, |ui, state| {
+        directory_more(&ui, state);
+    });
+    on!(ui, state, on_directory_query_edited, |ui, state, text| {
+        directory_query(&ui, state, text.to_string());
+    });
+    on!(ui, state, on_create_cancel, |ui, state| {
+        let _ = state;
+        ui.set_screen("main".into());
+    });
+    on!(ui, state, on_create_toggle_private, |ui, state, on| {
+        let _ = state;
+        if !on {
+            ui.set_create_encrypted(false);
+        }
+    });
+    on!(ui, state, on_create_toggle_broadcast, |ui, state, on| {
+        let _ = state;
+        if on {
+            ui.set_create_read_only(true);
+            ui.set_create_encrypted(false);
+        }
+    });
+    on!(ui, state, on_create_name_edited, |ui, state, text| {
+        create_name_edited(&ui, state, text.to_string());
+    });
+    on!(ui, state, on_create_user_edited, |ui, state, text| {
+        create_user_edited(&ui, state, text.to_string());
+    });
+    on!(ui, state, on_create_pick, |ui, state, username| {
+        create_pick(&ui, state, username.to_string());
+    });
+    on!(ui, state, on_create_remove, |ui, state, username| {
+        create_remove(&ui, state, username.to_string());
+    });
+    on!(ui, state, on_create_submit, |ui, state| {
+        create_submit(&ui, state);
+    });
 }
 
 struct Loaded {
@@ -725,6 +826,10 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Message_AllowDeleting",
     "Message_AllowPinning",
     "Message_AllowStarring",
+    "UTF8_Names_Validation",
+    "UI_Allow_room_names_with_special_chars",
+    "Accounts_Directory_DefaultView",
+    "E2E_Enable",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -1986,6 +2091,619 @@ pub fn schedule_scroll(ui: &App) {
     });
 }
 
+fn channel_rule(state: &Shared) -> (bool, String) {
+    let st = state.borrow();
+    (
+        st.setting_bool("UI_Allow_room_names_with_special_chars", false),
+        st.setting_str("UTF8_Names_Validation", "[0-9a-zA-Z-_.]+"),
+    )
+}
+
+fn refresh_create_flags(ui: &App, state: &Shared) {
+    let (allow, rule) = channel_rule(state);
+    let raw = ui.get_create_name().to_string();
+    let parsed = zocket_protocol::channel_name(&raw, allow, &rule);
+    let (lang, exists, busy) = {
+        let st = state.borrow();
+        (st.lang.clone(), st.create.exists, st.create.busy)
+    };
+    let error = if !parsed.valid {
+        i18n::plain(&i18n::tf(
+            &lang,
+            "Invalid_room_name",
+            &[("name", raw.trim())],
+        ))
+    } else if exists == Some(true) {
+        i18n::t(&lang, "Channel_already_exist_static")
+    } else {
+        String::new()
+    };
+    let hint = if !allow && parsed.valid && !parsed.value.is_empty() && parsed.value != raw {
+        parsed.value.clone()
+    } else {
+        String::new()
+    };
+    let named = if allow {
+        !raw.trim().is_empty()
+    } else {
+        !parsed.value.is_empty()
+    };
+    ui.set_create_error(error.into());
+    ui.set_create_hint(hint.into());
+    ui.set_create_busy(busy);
+    ui.set_create_enabled(parsed.valid && named && exists == Some(false) && !busy);
+}
+
+fn open_create(ui: &App, state: &Shared) {
+    ui.set_popover_open(false);
+    ui.set_emoji_open(false);
+    let (can_private, can_public, encrypted) = {
+        let st = state.borrow();
+        (
+            st.can("create-p"),
+            st.can("create-c"),
+            st.setting_bool("E2E_Enable", false),
+        )
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.create.members.clear();
+        st.create.suggestions.clear();
+        st.create.exists = None;
+        st.create.busy = false;
+        st.create.name_gen += 1;
+        st.create.user_gen += 1;
+    }
+    ui.set_create_private(can_private);
+    ui.set_create_can_toggle(can_private && can_public);
+    ui.set_create_read_only(false);
+    ui.set_create_broadcast(false);
+    ui.set_create_encrypted(false);
+    ui.set_create_show_encrypted(encrypted);
+    ui.set_create_name("".into());
+    ui.set_create_user_query("".into());
+    ui.set_create_error("".into());
+    ui.set_create_hint("".into());
+    ui.set_create_enabled(false);
+    ui.set_create_busy(false);
+    ui.set_screen("create".into());
+    view::create_form(ui, state);
+}
+
+struct NameStatus {
+    gen: u64,
+    exists: Result<bool, String>,
+}
+
+fn create_name_edited(ui: &App, state: &Shared, text: String) {
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.create.exists = None;
+        st.create.name_gen += 1;
+        st.create.name_gen
+    };
+    refresh_create_flags(ui, state);
+    let (allow, rule) = channel_rule(state);
+    let parsed = zocket_protocol::channel_name(&text, allow, &rule);
+    let name = if allow {
+        text.trim().to_string()
+    } else {
+        parsed.value
+    };
+    if !parsed.valid || name.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(1000), move || {
+        if weak.upgrade().is_none() || shared.borrow().create.name_gen != gen {
+            return;
+        }
+        background(
+            move || NameStatus {
+                gen,
+                exists: session
+                    .room_name_exists(&name)
+                    .map_err(|err| err.to_string()),
+            },
+            finish_name_check,
+        );
+    });
+}
+
+fn finish_name_check(ui: &App, state: &Shared, status: NameStatus) {
+    if state.borrow().create.name_gen != status.gen {
+        return;
+    }
+    match status.exists {
+        Ok(exists) => state.borrow_mut().create.exists = Some(exists),
+        Err(err) => {
+            state.borrow_mut().create.exists = None;
+            notice(ui, err);
+        }
+    }
+    refresh_create_flags(ui, state);
+}
+
+struct UserSuggest {
+    gen: u64,
+    users: Result<Vec<Value>, String>,
+}
+
+fn create_user_edited(ui: &App, state: &Shared, text: String) {
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.create.user_gen += 1;
+        if text.trim().is_empty() {
+            st.create.suggestions.clear();
+        }
+        st.create.user_gen
+    };
+    if text.trim().is_empty() {
+        view::create_form(ui, state);
+        return;
+    }
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+        if weak.upgrade().is_none() || shared.borrow().create.user_gen != gen {
+            return;
+        }
+        let Some(session) = session(&shared) else {
+            return;
+        };
+        let exceptions = {
+            let st = shared.borrow();
+            let mut names = vec![st.my_username()];
+            names.extend(st.create.members.iter().filter_map(|user| {
+                user.get("username")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            }));
+            names
+        };
+        let term = text;
+        background(
+            move || UserSuggest {
+                gen,
+                users: session
+                    .user_autocomplete(&term, &exceptions)
+                    .map_err(|err| err.to_string()),
+            },
+            finish_suggest,
+        );
+    });
+}
+
+fn finish_suggest(ui: &App, state: &Shared, suggest: UserSuggest) {
+    if state.borrow().create.user_gen != suggest.gen {
+        return;
+    }
+    match suggest.users {
+        Ok(users) => state.borrow_mut().create.suggestions = users,
+        Err(err) => {
+            state.borrow_mut().create.suggestions.clear();
+            notice(ui, err);
+        }
+    }
+    view::create_form(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn create_pick(ui: &App, state: &Shared, username: String) {
+    let chosen = state
+        .borrow()
+        .create
+        .suggestions
+        .iter()
+        .find(|user| user.get("username").and_then(|v| v.as_str()) == Some(username.as_str()))
+        .cloned();
+    let Some(user) = chosen else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        let already = st.create.members.iter().any(|member| {
+            member.get("username").and_then(|v| v.as_str()) == Some(username.as_str())
+        });
+        if !already {
+            st.create.members.push(user);
+        }
+        st.create.suggestions.clear();
+        st.create.user_gen += 1;
+    }
+    ui.set_create_user_query("".into());
+    view::create_form(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn create_remove(ui: &App, state: &Shared, username: String) {
+    state.borrow_mut().create.members.retain(|member| {
+        member.get("username").and_then(|v| v.as_str()) != Some(username.as_str())
+    });
+    view::create_form(ui, state);
+}
+
+struct CreatedRoom {
+    result: Result<Value, String>,
+    rooms: Option<Vec<Room>>,
+}
+
+fn create_submit(ui: &App, state: &Shared) {
+    refresh_create_flags(ui, state);
+    if !ui.get_create_enabled() || state.borrow().create.busy {
+        return;
+    }
+    let (allow, rule) = channel_rule(state);
+    let raw = ui.get_create_name().to_string();
+    let parsed = zocket_protocol::channel_name(&raw, allow, &rule);
+    let name = if allow {
+        raw.trim().to_string()
+    } else {
+        parsed.value
+    };
+    if name.is_empty() || !parsed.valid {
+        return;
+    }
+    let private = ui.get_create_private();
+    let broadcast = ui.get_create_broadcast();
+    let read_only = broadcast || ui.get_create_read_only();
+    let encrypted = ui.get_create_encrypted() && private && !broadcast;
+    let members: Vec<String> = state
+        .borrow()
+        .create
+        .members
+        .iter()
+        .filter_map(|member| {
+            member
+                .get("username")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .collect();
+    let Some(session) = session(state) else {
+        return;
+    };
+    state.borrow_mut().create.busy = true;
+    refresh_create_flags(ui, state);
+    background(
+        move || CreatedRoom {
+            result: session
+                .create_room(private, &name, &members, read_only, broadcast, encrypted)
+                .map_err(|err| err.to_string()),
+            rooms: session.rooms().ok(),
+        },
+        finish_create,
+    );
+}
+
+fn finish_create(ui: &App, state: &Shared, created: CreatedRoom) {
+    state.borrow_mut().create.busy = false;
+    let value = match created.result {
+        Ok(value) => value,
+        Err(err) => {
+            let lang = state.borrow().lang.clone();
+            let lower = err.to_lowercase();
+            let text = if lower.contains("exist") {
+                state.borrow_mut().create.exists = Some(true);
+                i18n::t(&lang, "Channel_already_exist_static")
+            } else if lower.contains("valid") || lower.contains("invalid") {
+                i18n::plain(&i18n::tf(
+                    &lang,
+                    "Invalid_room_name",
+                    &[("name", &ui.get_create_name())],
+                ))
+            } else {
+                err
+            };
+            ui.set_create_error(text.into());
+            ui.set_create_enabled(false);
+            ui.set_create_busy(false);
+            return;
+        }
+    };
+    if let Some(rooms) = created.rooms {
+        state.borrow_mut().rooms = rooms;
+    }
+    let rid = value
+        .get("rid")
+        .or_else(|| value.get("_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let name = value
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    view::sidebar(ui, state);
+    let id = state
+        .borrow()
+        .rooms
+        .iter()
+        .find(|room| room.id == rid || (!name.is_empty() && room.name == name))
+        .map(|room| room.id.clone());
+    if let Some(id) = id {
+        open_room(ui, state, id);
+    } else {
+        ui.set_screen("main".into());
+        ui.set_create_busy(false);
+    }
+}
+
+fn open_directory(ui: &App, state: &Shared) {
+    ui.set_popover_open(false);
+    ui.set_emoji_open(false);
+    let default = state
+        .borrow()
+        .setting_str("Accounts_Directory_DefaultView", "channels");
+    let kind = if default == "users" {
+        "users"
+    } else {
+        "channels"
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.directory.kind = kind.into();
+        st.directory.query.clear();
+        st.directory.sort = if kind == "users" {
+            "name".into()
+        } else {
+            "usersCount".into()
+        };
+        st.directory.direction = if kind == "users" {
+            "asc".into()
+        } else {
+            "desc".into()
+        };
+        st.directory.page = 0;
+        st.directory.total = 0;
+        st.directory.rows.clear();
+        st.directory.loading = true;
+        st.directory.gen += 1;
+    }
+    ui.set_directory_query("".into());
+    ui.set_screen("directory".into());
+    view::directory(ui, state);
+    load_directory(state, false);
+}
+
+fn directory_tab(ui: &App, state: &Shared, kind: String) {
+    if kind != "channels" && kind != "users" {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.directory.kind = kind.clone();
+        st.directory.query.clear();
+        if kind == "users" {
+            st.directory.sort = "name".into();
+            st.directory.direction = "asc".into();
+        } else {
+            st.directory.sort = "usersCount".into();
+            st.directory.direction = "desc".into();
+        }
+        st.directory.page = 0;
+        st.directory.total = 0;
+        st.directory.rows.clear();
+        st.directory.loading = true;
+        st.directory.gen += 1;
+    }
+    ui.set_directory_query("".into());
+    view::directory(ui, state);
+    load_directory(state, false);
+}
+
+fn directory_sort(ui: &App, state: &Shared, field: String) {
+    {
+        let mut st = state.borrow_mut();
+        if st.directory.sort == field {
+            st.directory.direction = if st.directory.direction == "asc" {
+                "desc".into()
+            } else {
+                "asc".into()
+            };
+        } else {
+            st.directory.sort = field;
+            st.directory.direction = "asc".into();
+        }
+        st.directory.page = 0;
+        st.directory.rows.clear();
+        st.directory.loading = true;
+        st.directory.gen += 1;
+    }
+    view::directory(ui, state);
+    load_directory(state, false);
+}
+
+fn directory_query(ui: &App, state: &Shared, text: String) {
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.directory.query = text;
+        st.directory.direction = "asc".into();
+        st.directory.page = 0;
+        st.directory.rows.clear();
+        st.directory.total = 0;
+        st.directory.loading = true;
+        st.directory.gen += 1;
+        st.directory.gen
+    };
+    view::directory(ui, state);
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+        if weak.upgrade().is_none() || shared.borrow().directory.gen != gen {
+            return;
+        }
+        load_directory(&shared, false);
+    });
+}
+
+fn directory_more(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        if st.directory.loading || st.directory.rows.len() as i64 >= st.directory.total {
+            return;
+        }
+        st.directory.page += 1;
+        st.directory.loading = true;
+        st.directory.gen += 1;
+    }
+    view::directory(ui, state);
+    load_directory(state, true);
+}
+
+struct DirectoryLoaded {
+    gen: u64,
+    append: bool,
+    page: Result<BrowsePage, String>,
+}
+
+fn load_directory(state: &Shared, append: bool) {
+    let (query, gen) = {
+        let st = state.borrow();
+        (
+            BrowseQuery {
+                text: st.directory.query.clone(),
+                kind: st.directory.kind.clone(),
+                sort_by: st.directory.sort.clone(),
+                sort_direction: st.directory.direction.clone(),
+                page: st.directory.page,
+                limit: 50,
+            },
+            st.directory.gen,
+        )
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || DirectoryLoaded {
+            gen,
+            append,
+            page: session
+                .browse_channels(&query)
+                .map_err(|err| err.to_string()),
+        },
+        finish_directory,
+    );
+}
+
+fn finish_directory(ui: &App, state: &Shared, loaded: DirectoryLoaded) {
+    if state.borrow().directory.gen != loaded.gen {
+        return;
+    }
+    let error = match loaded.page {
+        Ok(page) => {
+            let mut st = state.borrow_mut();
+            st.directory.loading = false;
+            st.directory.total = page.total;
+            if loaded.append {
+                st.directory.rows.extend(page.results);
+            } else {
+                st.directory.rows = page.results;
+            }
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().directory.loading = false;
+            Some(err)
+        }
+    };
+    view::directory(ui, state);
+    view::fetch_avatars(state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn directory_open(ui: &App, state: &Shared, key: String) {
+    if state.borrow().directory.kind == "users" {
+        open_person(ui, state, key);
+    } else {
+        open_listed_channel(ui, state, key);
+    }
+}
+
+fn open_listed_channel(ui: &App, state: &Shared, name: String) {
+    let existing = state.borrow().rooms.iter().find_map(|room| {
+        let same = room.kind == "c"
+            && (room.name == name
+                || room.sub.get("name").and_then(|v| v.as_str()) == Some(name.as_str())
+                || room.sub.get("fname").and_then(|v| v.as_str()) == Some(name.as_str()));
+        same.then(|| room.id.clone())
+    });
+    if let Some(id) = existing {
+        open_room(ui, state, id);
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let room = session
+                .room_by_type_and_name("c", &name)
+                .map_err(|err| err.to_string())?;
+            let rid = room
+                .get("_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if rid.is_empty() {
+                return Err("Invalid room".to_string());
+            }
+            session.join_room(&rid).map_err(|err| err.to_string())?;
+            let rooms = session.rooms().map_err(|err| err.to_string())?;
+            Ok((rid, rooms))
+        },
+        finish_open_room,
+    );
+}
+
+fn open_person(ui: &App, state: &Shared, username: String) {
+    let existing = state.borrow().rooms.iter().find_map(|room| {
+        (room.kind == "d"
+            && room.sub.get("name").and_then(|v| v.as_str()) == Some(username.as_str()))
+        .then(|| room.id.clone())
+    });
+    if let Some(id) = existing {
+        open_room(ui, state, id);
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let rid = session
+                .create_direct_message(&username)
+                .map_err(|err| err.to_string())?;
+            let rooms = session.rooms().map_err(|err| err.to_string())?;
+            Ok((rid, rooms))
+        },
+        finish_open_room,
+    );
+}
+
+fn finish_open_room(ui: &App, state: &Shared, result: Result<(String, Vec<Room>), String>) {
+    match result {
+        Ok((rid, rooms)) => {
+            state.borrow_mut().rooms = rooms;
+            view::sidebar(ui, state);
+            if state.borrow().rooms.iter().any(|room| room.id == rid) {
+                open_room(ui, state, rid);
+            } else {
+                notice(ui, i18n::t(&state.borrow().lang, "No_results_found"));
+            }
+        }
+        Err(err) => notice(ui, err),
+    }
+}
+
 mod screens {
     //! `--screen NAME --snapshot PATH`: drive the window into one of the
     //! docs/screens states, write the rendered frame to PNG, and exit.
@@ -2172,6 +2890,8 @@ mod screens {
             "flex-notifications" => flex("push-notifications"),
             "flex-user-info" => flex("user-info"),
             "flex-otr" => flex("otr"),
+            "directory" => open_directory(ui, state),
+            "create-channel" => open_create(ui, state),
             _ => {}
         }
         ui.invoke_scroll_to_end();
