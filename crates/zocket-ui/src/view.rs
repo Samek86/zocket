@@ -36,13 +36,8 @@ pub fn set_favicon(ui: &App, state: &Shared, favicon: Option<slint::Image>) {
 pub fn servers(ui: &App, state: &Shared) {
     let st = state.borrow();
     let favicon = FAVICON.with(|cell| cell.borrow().clone());
-    let host = st
-        .server
-        .split("://")
-        .nth(1)
-        .unwrap_or(&st.server)
-        .to_string();
-    // Rocket.Chat.Electron 2.17.11 badges the server with the web client's mention count.
+    // Rocket.Chat.Electron 2.17.11 badges each server with that webview's mention count.
+    // One signed-in session can only badge its own server.
     let unread: i32 = st
         .rooms
         .iter()
@@ -53,20 +48,62 @@ pub fn servers(ui: &App, state: &Shared) {
                 .unwrap_or(0) as i32
         })
         .sum();
-    ui.set_servers(model(vec![ServerEntry {
-        title: host.clone().into(),
-        initials: host
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(2)
-            .collect::<String>()
-            .to_uppercase()
-            .into(),
-        has_favicon: favicon.is_some(),
-        favicon: favicon.unwrap_or_default(),
-        unread: if st.loaded { unread } else { 0 },
-        active: true,
-    }]));
+    let mut records: Vec<(String, String)> = st
+        .hosts
+        .hosts
+        .iter()
+        .map(|host| (host.url.clone(), host.title.clone()))
+        .collect();
+    if records.is_empty() && !st.server.is_empty() {
+        records.push((st.server.clone(), st.server.clone()));
+    }
+    let active = st.hosts.active.clone();
+    let signed_in = st.server.clone();
+    let loaded = st.loaded;
+    drop(st);
+    let entries: Vec<ServerEntry> = records
+        .iter()
+        .map(|(url, title)| {
+            let on = url == &active;
+            let mine = loaded && url == &signed_in;
+            ServerEntry {
+                title: title.clone().into(),
+                initials: zocket_protocol::server_initials(title, url).into(),
+                has_favicon: mine && favicon.is_some(),
+                favicon: if mine {
+                    favicon.clone().unwrap_or_default()
+                } else {
+                    slint::Image::default()
+                },
+                unread: if mine { unread } else { 0 },
+                active: on,
+            }
+        })
+        .collect();
+    let slot = |index: usize| {
+        entries
+            .get(index)
+            .map(|entry| entry.title.clone())
+            .unwrap_or_default()
+    };
+    let on = |index: usize| entries.get(index).is_some_and(|entry| entry.active);
+    ui.set_slot0(slot(0));
+    ui.set_slot0_on(on(0));
+    ui.set_slot1(slot(1));
+    ui.set_slot1_on(on(1));
+    ui.set_slot2(slot(2));
+    ui.set_slot2_on(on(2));
+    ui.set_slot3(slot(3));
+    ui.set_slot3_on(on(3));
+    ui.set_slot4(slot(4));
+    ui.set_slot4_on(on(4));
+    ui.set_slot5(slot(5));
+    ui.set_slot5_on(on(5));
+    ui.set_slot6(slot(6));
+    ui.set_slot6_on(on(6));
+    ui.set_slot7(slot(7));
+    ui.set_slot7_on(on(7));
+    ui.set_servers(model(entries));
 }
 
 fn avatar_for(state: &crate::State, key: &str) -> crate::AvatarData {
@@ -1508,6 +1545,29 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
     let st = state.borrow();
     let lang = st.lang.as_str();
     let items: Vec<PopItem> = match kind {
+        "server" => vec![
+            item(
+                "item",
+                "server-reload",
+                i18n::shell(lang, "shell.reload-server").unwrap_or_default(),
+                "reload",
+                false,
+            ),
+            item(
+                "item",
+                "server-remove",
+                i18n::shell(lang, "shell.remove-server").unwrap_or_default(),
+                "trash",
+                false,
+            ),
+            item(
+                "item",
+                "server-devtools",
+                i18n::shell(lang, "shell.open-devtools").unwrap_or_default(),
+                "code",
+                false,
+            ),
+        ],
         "user" => vec![
             title(t(lang, "User")),
             status_item("status:online", t(lang, "online"), (0x2d, 0xe0, 0xa5)),
