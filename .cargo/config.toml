@@ -1,0 +1,3 @@
+# MSVC gives the main thread a 1 MB stack; the build script overflows it while compiling app.slint.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:16777216"]
