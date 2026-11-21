@@ -1,13 +1,14 @@
 //! Rocket.Chat 0.74.3 client. The web UI talks DDP. This crate uses the REST
 //! wrappers for login, the room list, and send, DDP `loadHistory` for the
-//! open room, and a DDP websocket for `stream-room-messages` and
-//! `stream-notify-user`.
+//! open room, DDP `listEmojiCustom` for custom emoji, and a DDP websocket
+//! for `stream-room-messages` and `stream-notify-user`.
 
 mod admin;
 mod audio;
 mod client;
 mod ddp;
 mod directory;
+mod emoji;
 mod group;
 mod history;
 mod host;
@@ -31,6 +32,9 @@ pub use ddp::{message_from_value, parse_frame, parse_publication, ts_string, Liv
 pub use directory::{
     browse_channels_params, channel_name, create_room_params, directory_path, parse_browse_page,
     BrowsePage, BrowseQuery, ChannelName,
+};
+pub use emoji::{
+    emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
 };
 pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
 pub use history::{prepend_unique, HistoryPage, HISTORY_LIMIT};
