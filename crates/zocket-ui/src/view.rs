@@ -1040,7 +1040,8 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
             title(t(lang, "Add_files_from")),
             item("item", "computer", t(lang, "Computer"), "computer", false),
         ],
-        "emoji" => EMOJI
+        "message" => message_items(&st),
+        "emoji" | "react" => EMOJI
             .iter()
             .map(|glyph| {
                 item(
@@ -1067,6 +1068,85 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
     ui.set_popover_y(y);
     ui.set_popover_right(right);
     ui.set_popover_open(true);
+}
+
+/// 0.74.3 `MessageAction` buttons for the message the menu was opened on, in
+/// their `order`, filtered by ownership, permissions and the Message_Allow* settings.
+fn message_items(st: &crate::State) -> Vec<PopItem> {
+    let lang = st.lang.as_str();
+    let Some(message) = st.messages.iter().find(|m| m.id == st.target) else {
+        return Vec::new();
+    };
+    let me = st.my_username();
+    let mine = message.username == me;
+    let uid = text(&st.me, "/_id");
+    let starred = message
+        .raw
+        .get("starred")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().any(|s| text(s, "/_id") == uid))
+        .unwrap_or(false);
+    let pinned = message
+        .raw
+        .get("pinned")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let mut items = vec![item(
+        "item",
+        "msg:reply",
+        t(lang, "Reply"),
+        "message",
+        false,
+    )];
+    if st.setting_bool("Message_AllowEditing", true) && (mine || st.can("edit-message")) {
+        items.push(item("item", "msg:edit", t(lang, "Edit"), "edit", false));
+    }
+    items.push(item(
+        "item",
+        "msg:permalink",
+        t(lang, "Permalink"),
+        "permalink",
+        false,
+    ));
+    items.push(item("item", "msg:copy", t(lang, "Copy"), "copy", false));
+    items.push(item("item", "msg:quote", t(lang, "Quote"), "quote", false));
+    if st.setting_bool("Message_AllowStarring", true) {
+        items.push(if starred {
+            item(
+                "item",
+                "msg:unstar",
+                t(lang, "Unstar_Message"),
+                "star",
+                false,
+            )
+        } else {
+            item("item", "msg:star", t(lang, "Star_Message"), "star", false)
+        });
+    }
+    if st.setting_bool("Message_AllowPinning", true) && st.can("pin-message") {
+        items.push(if pinned {
+            item("item", "msg:unpin", t(lang, "Unpin_Message"), "pin", false)
+        } else {
+            item("item", "msg:pin", t(lang, "Pin_Message"), "pin", false)
+        });
+    }
+    if !mine {
+        items.push(item("item", "msg:ignore", t(lang, "Ignore"), "ban", false));
+        items.push(item(
+            "item",
+            "msg:unread",
+            t(lang, "Mark_as_unread"),
+            "flag",
+            false,
+        ));
+    }
+    if (mine && st.setting_bool("Message_AllowDeleting", true)) || st.can("delete-message") {
+        items.push(divider());
+        let mut delete = item("item", "msg:delete", t(lang, "Delete"), "trash", false);
+        delete.tint = slint::Color::from_rgb_u8(0xf5, 0x45, 0x5c);
+        items.push(delete);
+    }
+    items
 }
 
 fn merged_prefs(st: &crate::State) -> Map<String, Value> {

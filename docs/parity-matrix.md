@@ -118,8 +118,8 @@ Regenerate: `node tools/screens/official.mjs`, `python3 tools/screens/compare.py
 | `header-kebab-direct` | close | 1.76% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `home` | close | 1.87% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `login` | close | 0.91% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
-| `message-hover` | partial | 6.69% | no hover action bar |
-| `message-menu` | partial | 7.10% | no message menu (reply/edit/permalink/…) |
+| `message-hover` | close | 14.86% | hover bar (add reaction, menu) as 0.74.3; diff is message state left by the action checks |
+| `message-menu` | close | 15.35% | items, order, permissions and red delete as 0.74.3; target message differs (own vs other user's) |
 | `register` | close | 1.14% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `room-archived` | close | 1.46% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
 | `room-channel` | close | 6.68% | layout, sizes, icons and colors follow the 0.74.3 DOM; fonts and anti-aliasing differ |
