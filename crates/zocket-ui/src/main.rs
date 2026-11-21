@@ -1,8 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod avatar;
+mod badge;
 mod compose;
 mod copy;
+mod desktop;
 mod emoji;
 mod flow;
 mod i18n;
@@ -10,7 +12,10 @@ mod icons;
 mod markdown;
 mod memory;
 mod prefs;
+mod present;
 mod scroll;
+mod sound;
+mod taskbar;
 mod view;
 
 use std::cell::RefCell;
@@ -76,6 +81,11 @@ pub struct State {
     pub body_width: f32,
     pub directory: DirectoryView,
     pub create: CreateView,
+    pub alerts: Option<view::RoomAlerts>,
+    pub alerts_saved: Option<view::RoomAlerts>,
+    pub toast_room: String,
+    pub toast_gen: u64,
+    pub rung: HashSet<String>,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -166,6 +176,11 @@ impl State {
                 name_gen: 0,
                 user_gen: 0,
             },
+            alerts: None,
+            alerts_saved: None,
+            toast_room: String::new(),
+            toast_gen: 0,
+            rung: HashSet::new(),
         }
     }
 
@@ -282,6 +297,14 @@ fn main() -> Result<(), slint::PlatformError> {
     let pass = value("--pass").unwrap_or_default();
 
     let ui = App::new()?;
+    let tray = ZocketTray::new()?;
+    present::install(&ui, tray);
+    ui.window().on_close_requested(|| {
+        // A visible tray keeps the event loop alive after the window hides.
+        // Closing the window quits, which is what the 2.17.11 Close item does.
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
     let lang = i18n::os_language().to_string();
     ui.global::<T>()
         .on_lookup(|key, lang| i18n::t(&lang, &key).into());
@@ -717,13 +740,47 @@ fn wire(ui: &App, state: &Shared) {
         view::open_popover(&ui, state, &format!("pref:{key}"), x, y, false);
     });
     on!(ui, state, on_pref_pressed, |ui, state, key| {
+        if key.as_str() == "desktopNotificationsTest" {
+            present::show_test(&ui, state);
+            return;
+        }
         let lang = state.borrow().lang.clone();
         let text = match key.as_str() {
-            "desktopNotificationsTest" => i18n::t(&lang, "Desktop_Notification_Test"),
             "exportMyData" => i18n::t(&lang, "Export_My_Data"),
             _ => i18n::t(&lang, "Download_My_Data"),
         };
         notice(&ui, text);
+    });
+    on!(ui, state, on_tray_visibility, |_ui, _state, shown| {
+        present::set_visible(shown);
+    });
+    on!(ui, state, on_toast_open_room, |ui, state| {
+        present::open_toast(&ui, state);
+    });
+    on!(ui, state, on_toast_dismiss, |ui, _state| {
+        ui.set_toast_open(false);
+    });
+    on!(ui, state, on_notify_toggle, |ui, state, id| {
+        view::toggle_alert(state, &id);
+        view::paint_alerts(&ui, state);
+    });
+    on!(ui, state, on_notify_pick, |ui, state, id| {
+        let width = ui.window().size().width as f32 / ui.window().scale_factor();
+        view::open_popover(
+            &ui,
+            state,
+            &format!("notify:{id}"),
+            width - 280.0,
+            180.0,
+            true,
+        );
+    });
+    on!(ui, state, on_notify_save, |ui, state| {
+        save_alerts(&ui, state);
+    });
+    on!(ui, state, on_notify_cancel, |ui, state| {
+        state.borrow_mut().flex.clear();
+        ui.set_flex_open(false);
     });
     on!(ui, state, on_save_preferences, |ui, state| {
         save_preferences(&ui, state);
@@ -1193,6 +1250,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         return;
     };
     session.watch(&id);
+    present::clear_room_sound(state, &id);
     let known: HashSet<String> = state.borrow().user_roles.keys().cloned().collect();
     background(
         move || fetch_room(&session, &room, &known),
@@ -1421,6 +1479,44 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             .pref_edits
             .insert(key.clone(), prefs::typed(&key, &id));
         view::preferences(ui, state);
+        if matches!(
+            key.as_str(),
+            "newMessageNotification" | "newRoomNotification"
+        ) && id != "none"
+        {
+            let volume = state
+                .borrow()
+                .pref("notificationsSoundVolume")
+                .and_then(|value| value.as_i64())
+                .unwrap_or(100)
+                .clamp(0, 100) as u8;
+            sound::play(&id, volume);
+        }
+        return;
+    }
+    if let Some(field) = kind.strip_prefix("notify:") {
+        let field = field.to_string();
+        view::set_alert_field(state, &field, &id);
+        view::paint_alerts(ui, state);
+        if field == "audioNotificationValue" && id != "none" {
+            let (kind, volume) = {
+                let st = state.borrow();
+                let kind = if id == "0" {
+                    st.pref_str("newMessageNotification", "chime")
+                } else {
+                    id.clone()
+                };
+                let volume = st
+                    .pref("notificationsSoundVolume")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or(100)
+                    .clamp(0, 100) as u8;
+                (kind, volume)
+            };
+            if kind != "none" {
+                sound::play(&kind, volume);
+            }
+        }
         return;
     }
     if let Some(value) = id.strip_prefix("status:") {
@@ -1752,6 +1848,142 @@ fn open_account(ui: &App, state: &Shared, page: String) {
     }
 }
 
+fn save_alerts(_ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (room_id, current, saved) = {
+        let st = state.borrow();
+        match (&st.alerts, &st.alerts_saved) {
+            (Some(current), Some(saved)) if current != saved => {
+                (current.room_id.clone(), current.clone(), saved.clone())
+            }
+            _ => return,
+        }
+    };
+    let mut calls: Vec<(&'static str, Value)> = Vec::new();
+    let mut push = |field: &str, value: &str| {
+        if let Some((method, call)) = zocket_protocol::notification_call(field, value) {
+            let params = match call {
+                zocket_protocol::NotificationCall::Settings(text) => {
+                    json!([room_id.clone(), field, text])
+                }
+                zocket_protocol::NotificationCall::Duration(seconds) => {
+                    json!([room_id.clone(), seconds])
+                }
+                zocket_protocol::NotificationCall::Audio(stored) => {
+                    json!([room_id.clone(), stored])
+                }
+            };
+            calls.push((method, params));
+        }
+    };
+    if current.enabled != saved.enabled {
+        push(
+            "disableNotifications",
+            if current.enabled { "0" } else { "1" },
+        );
+    }
+    if current.mute_group != saved.mute_group {
+        push(
+            "muteGroupMentions",
+            if current.mute_group { "1" } else { "0" },
+        );
+    }
+    if current.show_counter != saved.show_counter {
+        push(
+            "hideUnreadStatus",
+            if current.show_counter { "0" } else { "1" },
+        );
+    }
+    if current.desktop != saved.desktop {
+        push("desktopNotifications", &current.desktop);
+    }
+    if current.audio != saved.audio {
+        push("audioNotifications", &current.audio);
+    }
+    if current.mobile != saved.mobile {
+        push("mobilePushNotifications", &current.mobile);
+    }
+    if current.email != saved.email {
+        push("emailNotifications", &current.email);
+    }
+    if current.duration != saved.duration {
+        push("desktopNotificationDuration", &current.duration.to_string());
+    }
+    if current.sound != saved.sound {
+        push("audioNotificationValue", &current.sound);
+    }
+    if calls.is_empty() {
+        return;
+    }
+    background(
+        move || {
+            for (method, params) in calls {
+                session
+                    .call(method, params)
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(())
+        },
+        |ui, state, result: Result<(), String>| {
+            let lang = state.borrow().lang.clone();
+            match result {
+                Ok(()) => {
+                    let alerts = state.borrow().alerts.clone();
+                    if let Some(alerts) = alerts {
+                        if let Some(room) = state
+                            .borrow_mut()
+                            .rooms
+                            .iter_mut()
+                            .find(|room| room.id == alerts.room_id)
+                        {
+                            if let Some(sub) = room.sub.as_object_mut() {
+                                sub.insert("disableNotifications".into(), json!(!alerts.enabled));
+                                sub.insert("muteGroupMentions".into(), json!(alerts.mute_group));
+                                sub.insert("hideUnreadStatus".into(), json!(!alerts.show_counter));
+                                sub.insert(
+                                    "desktopNotifications".into(),
+                                    json!(alerts.desktop.clone()),
+                                );
+                                sub.insert(
+                                    "audioNotifications".into(),
+                                    json!(alerts.audio.clone()),
+                                );
+                                sub.insert(
+                                    "mobilePushNotifications".into(),
+                                    json!(alerts.mobile.clone()),
+                                );
+                                sub.insert(
+                                    "emailNotifications".into(),
+                                    json!(alerts.email.clone()),
+                                );
+                                sub.insert(
+                                    "desktopNotificationDuration".into(),
+                                    json!(alerts.duration),
+                                );
+                                sub.insert(
+                                    "audioNotificationValue".into(),
+                                    if alerts.sound == "0" {
+                                        json!(0)
+                                    } else {
+                                        json!(alerts.sound.clone())
+                                    },
+                                );
+                            }
+                        }
+                        state.borrow_mut().alerts_saved = Some(alerts);
+                    }
+                    view::paint_alerts(ui, state);
+                    view::sidebar(ui, state);
+                    notice(ui, i18n::t(&lang, "Preferences_saved"));
+                }
+                Err(err) => notice(ui, err),
+            }
+        },
+    );
+}
+
 fn save_preferences(ui: &App, state: &Shared) {
     let Some(session) = session(state) else {
         return;
@@ -2019,11 +2251,18 @@ fn poll(ui: &App, state: &Shared) {
     let mut refresh = false;
     let mut changed = false;
     let mut typing = false;
+    let mut sidebar_dirty = false;
+    let mut notices = Vec::new();
+    let mut audios = Vec::new();
+    let mut subs = Vec::new();
     for event in events {
         let mut st = state.borrow_mut();
         match event {
             LiveEvent::RoomsChanged => refresh = true,
-            LiveEvent::Notification(_) | LiveEvent::Disconnected(_) => {}
+            LiveEvent::Notification(notice) => notices.push(notice),
+            LiveEvent::Audio(notice) => audios.push(notice),
+            LiveEvent::Subscription(change) => subs.push(change),
+            LiveEvent::Disconnected(_) => {}
             LiveEvent::Message(message) => {
                 if message.room_id == st.selected {
                     if let Some(existing) = st.messages.iter_mut().find(|m| m.id == message.id) {
@@ -2052,6 +2291,81 @@ fn poll(ui: &App, state: &Shared) {
                 }
             }
         }
+    }
+    let mut read_open = false;
+    for change in subs {
+        if change.action == "removed" {
+            if !change.room_id.is_empty() {
+                state
+                    .borrow_mut()
+                    .rooms
+                    .retain(|room| room.id != change.room_id);
+                sidebar_dirty = true;
+            }
+            continue;
+        }
+        if change.room_id.is_empty() {
+            refresh = true;
+            continue;
+        }
+        let applied = {
+            let mut st = state.borrow_mut();
+            let selected = st.selected.clone();
+            st.rooms
+                .iter_mut()
+                .find(|room| room.id == change.room_id)
+                .map(|room| {
+                    zocket_protocol::apply_subscription(room, &change.doc);
+                    let name = room
+                        .sub
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let has_ls = room
+                        .sub
+                        .get("ls")
+                        .is_some_and(|value| !zocket_protocol::ts_string(Some(value)).is_empty());
+                    (name, has_ls, room.alert, room.unread, room.id == selected)
+                })
+        };
+        match applied {
+            None => refresh = true,
+            Some((name, has_ls, alert, unread, selected)) => {
+                sidebar_dirty = true;
+                present::maybe_new_room(ui, state, &change.room_id, &name, has_ls, alert);
+                if selected && present::window_focused(ui) && (alert || unread > 0) {
+                    read_open = true;
+                }
+            }
+        }
+    }
+    if read_open {
+        let id = state.borrow().selected.clone();
+        session.mark_read(&id);
+        if let Some(room) = state
+            .borrow_mut()
+            .rooms
+            .iter_mut()
+            .find(|room| room.id == id)
+        {
+            room.unread = 0;
+            room.alert = false;
+            if let Some(sub) = room.sub.as_object_mut() {
+                sub.insert("unread".into(), json!(0));
+                sub.insert("alert".into(), json!(false));
+            }
+        }
+        sidebar_dirty = true;
+    }
+    if sidebar_dirty {
+        view::sidebar(ui, state);
+    }
+    for notice in &notices {
+        present::on_desktop(ui, state, notice);
+    }
+    for audio in &audios {
+        present::on_audio(ui, state, &audio.room_id);
     }
     if refresh {
         background(

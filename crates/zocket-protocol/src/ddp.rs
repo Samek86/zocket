@@ -1,17 +1,27 @@
 use serde_json::Value;
 
+use crate::notify::{
+    audio_notice, desktop_notice, subscription_change, AudioNotice, DesktopNotice,
+    SubscriptionChange,
+};
 use crate::ChatMessage;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveEvent {
     Message(ChatMessage),
+    /// `stream-notify-user` `<uid>/rooms-changed`. The room document changed.
     RoomsChanged,
     /// `stream-notify-room` `<rid>/typing`: room id, username, typing or stopped.
     Typing(String, String, bool),
     /// `stream-notify-room` `<rid>/deleteMessage`: room id, message id.
     Deleted(String, String),
-    /// `stream-notify-user` `<uid>/notification` payload.
-    Notification(Value),
+    /// `stream-notify-user` `<uid>/notification`.
+    Notification(DesktopNotice),
+    /// `stream-notify-user` `<uid>/audioNotification`.
+    Audio(AudioNotice),
+    /// `stream-notify-user` `<uid>/subscriptions-changed`, including unread,
+    /// alert and userMentions on the subscription document.
+    Subscription(SubscriptionChange),
     Disconnected(String),
 }
 
@@ -38,13 +48,17 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
         let message = args?.first()?;
         return Some(LiveEvent::Message(message_from_value(message)));
     }
-    if collection == "stream-notify-user"
-        && (event.ends_with("/subscriptions-changed") || event.ends_with("/rooms-changed"))
-    {
+    if collection == "stream-notify-user" && event.ends_with("/rooms-changed") {
         return Some(LiveEvent::RoomsChanged);
     }
+    if collection == "stream-notify-user" && event.ends_with("/subscriptions-changed") {
+        return Some(LiveEvent::Subscription(subscription_change(args?)?));
+    }
     if collection == "stream-notify-user" && event.ends_with("/notification") {
-        return Some(LiveEvent::Notification(args?.first()?.clone()));
+        return Some(LiveEvent::Notification(desktop_notice(args?.first()?)?));
+    }
+    if collection == "stream-notify-user" && event.ends_with("/audioNotification") {
+        return Some(LiveEvent::Audio(audio_notice(args?.first()?)?));
     }
     if collection == "stream-notify-room" {
         let (room, kind) = event.split_once('/')?;
@@ -252,8 +266,37 @@ mod tests {
     }
 
     #[test]
-    fn subscription_change_is_a_room_refresh() {
-        let frame = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/subscriptions-changed","args":["changed",{}]}}"#;
-        assert_eq!(parse_frame(frame), Some(LiveEvent::RoomsChanged));
+    fn subscription_change_keeps_unread_alert_and_mentions() {
+        let frame = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/subscriptions-changed","args":["updated",{"rid":"R1","unread":4,"alert":true,"userMentions":2}]}}"#;
+        match parse_frame(frame) {
+            Some(LiveEvent::Subscription(change)) => {
+                assert_eq!(change.action, "updated");
+                assert_eq!(change.room_id, "R1");
+                assert_eq!(change.doc["unread"], 4);
+                assert_eq!(change.doc["userMentions"], 2);
+                assert_eq!(change.doc["alert"], true);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn notification_and_audio_frames() {
+        let desktop = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/notification","args":[{"title":"sato","text":"hello","duration":2,"payload":{"_id":"m1","rid":"R1","sender":{"username":"sato"},"type":"d","name":"sato"}}]}}"#;
+        match parse_frame(desktop) {
+            Some(LiveEvent::Notification(notice)) => {
+                assert_eq!(notice.title, "sato");
+                assert_eq!(notice.room_id, "R1");
+                assert_eq!(notice.duration, Some(2));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let audio = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/audioNotification","args":[{"payload":{"_id":"m1","rid":"R1","sender":{"username":"sato"},"type":"c","name":"general"}}]}}"#;
+        match parse_frame(audio) {
+            Some(LiveEvent::Audio(notice)) => assert_eq!(notice.room_name, "general"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let rooms = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/rooms-changed","args":["updated",{}]}}"#;
+        assert_eq!(parse_frame(rooms), Some(LiveEvent::RoomsChanged));
     }
 }
