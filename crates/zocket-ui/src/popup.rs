@@ -677,9 +677,9 @@ fn emoji_image(row: &Suggestion) -> slint::Image {
         return slint::Image::default();
     }
     if row.custom {
-        crate::emoji::custom_image(&row.emoji_name)
+        crate::emoji::custom_image_at(&row.emoji_name, 22, 1.0)
     } else {
-        crate::emoji::cell_image(i32::from(row.emoji_col), i32::from(row.emoji_row))
+        crate::emoji::cell_image_at(i32::from(row.emoji_col), i32::from(row.emoji_row), 22, 1.0)
     }
 }
 
