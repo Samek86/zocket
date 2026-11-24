@@ -16,6 +16,8 @@ pub enum LiveEvent {
     Typing(String, String, bool),
     /// `stream-notify-room` `<rid>/deleteMessage`: room id, message id.
     Deleted(String, String),
+    /// `stream-notify-room` `<rid>/deleteMessageBulk` from `cleanRoomHistory`.
+    DeletedBulk(BulkDelete),
     /// `stream-notify-user` `<uid>/notification`.
     Notification(DesktopNotice),
     /// `stream-notify-user` `<uid>/audioNotification`.
@@ -80,8 +82,79 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
             let id = args.first()?.get("_id")?.as_str()?.to_string();
             return Some(LiveEvent::Deleted(room.to_string(), id));
         }
+        if kind == "deleteMessageBulk" {
+            return Some(LiveEvent::DeletedBulk(parse_bulk_delete(
+                room,
+                args.first()?,
+            )?));
+        }
     }
     None
+}
+
+/// `deleteMessageBulk` arguments: a timestamp window, optional pinned skip, optional usernames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkDelete {
+    pub room_id: String,
+    pub oldest_ms: Option<i64>,
+    pub oldest_inclusive: bool,
+    pub latest_ms: Option<i64>,
+    pub latest_inclusive: bool,
+    pub exclude_pinned: bool,
+    pub users: Vec<String>,
+}
+
+fn parse_bulk_delete(room: &str, body: &Value) -> Option<BulkDelete> {
+    let ts = body.get("ts")?;
+    let (oldest_ms, oldest_inclusive) = bound(ts, "$gte", "$gt")?;
+    let (latest_ms, latest_inclusive) = bound(ts, "$lte", "$lt")?;
+    if oldest_ms.is_none() && latest_ms.is_none() {
+        return None;
+    }
+    let users = body
+        .get("users")
+        .and_then(|value| value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(BulkDelete {
+        room_id: room.to_string(),
+        oldest_ms,
+        oldest_inclusive,
+        latest_ms,
+        latest_inclusive,
+        exclude_pinned: body
+            .get("excludePinned")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+        users,
+    })
+}
+
+/// One side of the `ts` query. `($gte, $gt)` or `($lte, $lt)`.
+fn bound(ts: &Value, inclusive_key: &str, exclusive_key: &str) -> Option<(Option<i64>, bool)> {
+    if let Some(value) = ts.get(inclusive_key) {
+        return json_millis(value).map(|ms| (Some(ms), true));
+    }
+    if let Some(value) = ts.get(exclusive_key) {
+        return json_millis(value).map(|ms| (Some(ms), false));
+    }
+    Some((None, true))
+}
+
+fn json_millis(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => iso_millis(text),
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|n| n as i64)),
+        Value::Object(obj) => obj.get("$date").and_then(json_millis),
+        _ => None,
+    }
 }
 
 pub fn message_from_value(value: &Value) -> ChatMessage {
@@ -121,6 +194,110 @@ pub fn message_from_value(value: &Value) -> ChatMessage {
             .to_string(),
         raw: value.clone(),
     }
+}
+
+/// `Meteor.call('updateMessage', { _id, rid, msg })`.
+pub fn update_message_params(id: &str, room_id: &str, msg: &str) -> Value {
+    serde_json::json!([{ "_id": id, "rid": room_id, "msg": msg }])
+}
+
+/// `Meteor.call('deleteMessage', { _id })`.
+pub fn delete_message_params(id: &str) -> Value {
+    serde_json::json!([{ "_id": id }])
+}
+
+/// Insert `message`, or replace the row with the same `_id`. True when it was new.
+pub fn upsert_message(list: &mut Vec<ChatMessage>, message: ChatMessage) -> bool {
+    if let Some(existing) = list.iter_mut().find(|item| item.id == message.id) {
+        *existing = message;
+        false
+    } else {
+        list.push(message);
+        true
+    }
+}
+
+/// Drop one message. True when a row was removed.
+pub fn remove_message(list: &mut Vec<ChatMessage>, id: &str) -> bool {
+    let before = list.len();
+    list.retain(|message| message.id != id);
+    list.len() != before
+}
+
+/// Drop rows `cleanRoomHistory` would. Returns the ids that left the list.
+pub fn remove_bulk(list: &mut Vec<ChatMessage>, bulk: &BulkDelete) -> Vec<String> {
+    let mut removed = Vec::new();
+    list.retain(|message| {
+        if bulk_matches(message, bulk) {
+            removed.push(message.id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    removed
+}
+
+fn bulk_matches(message: &ChatMessage, bulk: &BulkDelete) -> bool {
+    if !message.room_id.is_empty() && message.room_id != bulk.room_id {
+        return false;
+    }
+    if bulk.exclude_pinned
+        && message
+            .raw
+            .get("pinned")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    {
+        return false;
+    }
+    if !bulk.users.is_empty() && !bulk.users.iter().any(|user| user == &message.username) {
+        return false;
+    }
+    let Some(ts) = iso_millis(&message.ts) else {
+        return false;
+    };
+    if let Some(oldest) = bulk.oldest_ms {
+        let before = if bulk.oldest_inclusive {
+            ts < oldest
+        } else {
+            ts <= oldest
+        };
+        if before {
+            return false;
+        }
+    }
+    if let Some(latest) = bulk.latest_ms {
+        let after = if bulk.latest_inclusive {
+            ts > latest
+        } else {
+            ts >= latest
+        };
+        if after {
+            return false;
+        }
+    }
+    true
+}
+
+/// Stamp a local edit the way `RocketChat.updateMessage` does, until the stream copy arrives.
+pub fn apply_local_edit(
+    message: &mut ChatMessage,
+    text: &str,
+    editor_id: &str,
+    editor_username: &str,
+    edited_at: &str,
+) {
+    message.text = text.to_string();
+    let Some(obj) = message.raw.as_object_mut() else {
+        return;
+    };
+    obj.insert("msg".into(), serde_json::json!(text));
+    obj.insert("editedAt".into(), serde_json::json!(edited_at));
+    obj.insert(
+        "editedBy".into(),
+        serde_json::json!({ "_id": editor_id, "username": editor_username }),
+    );
 }
 
 pub fn ts_string(value: Option<&Value>) -> String {
@@ -214,6 +391,13 @@ fn iso_to_ejson(text: &str) -> Option<Value> {
     let secs = days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
     let ms = secs * 1_000 + i64::from(millis) - offset;
     Some(serde_json::json!({ "$date": ms }))
+}
+
+/// Milliseconds since the Unix epoch for an ISO-8601 timestamp.
+pub fn iso_millis(text: &str) -> Option<i64> {
+    iso_to_ejson(text)?
+        .get("$date")
+        .and_then(|value| value.as_i64())
 }
 
 fn zone_offset_ms(rest: &str) -> Option<i64> {
@@ -405,6 +589,85 @@ mod tests {
         assert_eq!(
             parse_frame(deleted),
             Some(LiveEvent::Deleted("R1".into(), "m9".into()))
+        );
+    }
+
+    #[test]
+    fn an_edit_replaces_the_same_message_and_keeps_edited_at() {
+        let frame = r#"{"msg":"changed","collection":"stream-room-messages","fields":{"eventName":"ROOM","args":[{"_id":"m1","rid":"ROOM","msg":"changed","editedAt":"2026-11-19T04:00:00.000Z","editedBy":{"_id":"u","username":"alice"},"u":{"_id":"u","username":"alice"},"ts":"2026-11-19T03:21:05.000Z"}]}}"#;
+        let Some(LiveEvent::Message(edited)) = parse_frame(frame) else {
+            panic!("expected a message");
+        };
+        assert_eq!(edited.text, "changed");
+        assert!(edited.raw.get("editedAt").is_some());
+        let original = super::message_from_value(&serde_json::json!({
+            "_id": "m1",
+            "rid": "ROOM",
+            "msg": "old",
+            "u": {"username": "alice"},
+            "ts": "2026-11-19T03:21:05.000Z"
+        }));
+        let mut list = vec![original];
+        assert!(!super::upsert_message(&mut list, edited));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].text, "changed");
+        assert_eq!(
+            list[0]
+                .raw
+                .pointer("/editedBy/username")
+                .and_then(|v| v.as_str()),
+            Some("alice")
+        );
+        super::apply_local_edit(
+            &mut list[0],
+            "local",
+            "u",
+            "alice",
+            "2026-11-19T04:01:00.000Z",
+        );
+        assert_eq!(list[0].text, "local");
+        assert!(list[0].raw.get("editedAt").is_some());
+    }
+
+    #[test]
+    fn delete_message_bulk_skips_pinned_rows_and_other_users() {
+        let frame = r#"{"msg":"changed","collection":"stream-notify-room","fields":{"eventName":"R1/deleteMessageBulk","args":[{"rid":"R1","excludePinned":true,"ts":{"$gte":{"$date":1700000000000},"$lte":{"$date":1700003600000}},"users":["alice"]}]}}"#;
+        let Some(LiveEvent::DeletedBulk(bulk)) = parse_frame(frame) else {
+            panic!("expected a bulk delete");
+        };
+        assert_eq!(bulk.room_id, "R1");
+        assert!(bulk.exclude_pinned);
+        assert_eq!(bulk.users, vec!["alice".to_string()]);
+        let row = |id: &str, user: &str, ts: &str, pinned: bool| {
+            super::message_from_value(&serde_json::json!({
+                "_id": id,
+                "rid": "R1",
+                "msg": "x",
+                "u": {"username": user},
+                "ts": ts,
+                "pinned": pinned
+            }))
+        };
+        let mut list = vec![
+            row("keep-early", "alice", "2023-11-14T22:13:19.000Z", false),
+            row("drop", "alice", "2023-11-14T22:13:20.000Z", false),
+            row("pinned", "alice", "2023-11-14T22:20:00.000Z", true),
+            row("bob", "bob", "2023-11-14T22:20:00.000Z", false),
+            row("other-room", "alice", "2023-11-14T22:20:00.000Z", false),
+        ];
+        list[4].room_id = "R2".into();
+        let removed = super::remove_bulk(&mut list, &bulk);
+        assert_eq!(removed, vec!["drop".to_string()]);
+        let ids: Vec<_> = list.iter().map(|message| message.id.as_str()).collect();
+        assert_eq!(ids, vec!["keep-early", "pinned", "bob", "other-room"]);
+        assert!(super::remove_message(&mut list, "bob"));
+        assert_eq!(
+            super::delete_message_params("m9"),
+            serde_json::json!([{"_id": "m9"}])
+        );
+        assert_eq!(
+            super::update_message_params("m1", "R1", "hello"),
+            serde_json::json!([{"_id": "m1", "rid": "R1", "msg": "hello"}])
         );
     }
 
