@@ -44,9 +44,9 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    prepend_unique, AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HistoryPage,
-    HostFailure, LiveEvent, Rc0743Session, Room, Session, SidebarOptions, SlashCommand,
-    SlashMessage, HISTORY_LIMIT,
+    is_own_typing, prepend_unique, shown_name, AddedHost, BrowsePage, BrowseQuery, ChatMessage,
+    ComposerTyping, HeaderContext, HistoryPage, HostFailure, LiveEvent, Rc0743Session, Room,
+    Session, SidebarOptions, SlashCommand, SlashMessage, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -97,6 +97,10 @@ pub struct State {
     pub avatars: HashMap<String, Option<slint::Image>>,
     pub images: HashMap<String, Option<slint::Image>>,
     pub typing: Vec<String>,
+    /// Outbound `MsgTyping` for the open room's composer.
+    pub typing_out: ComposerTyping,
+    /// Programmatic composer writes in progress. Those are not keyups.
+    pub composer_hold: u32,
     pub unread_bar: String,
     pub tokens: Vec<Value>,
     pub loaded: bool,
@@ -289,6 +293,8 @@ impl State {
             avatars: HashMap::new(),
             images: HashMap::new(),
             typing: Vec::new(),
+            typing_out: ComposerTyping::default(),
+            composer_hold: 0,
             unread_bar: String::new(),
             tokens: Vec::new(),
             loaded: false,
@@ -401,6 +407,15 @@ impl State {
             .to_string()
     }
 
+    /// `user.name`. Empty when the account has none (`UI_Use_Real_Name` still sends it).
+    pub fn my_real_name(&self) -> String {
+        self.me
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.contains(permission)
     }
@@ -457,6 +472,75 @@ pub fn background<R: Send + 'static>(
 
 pub fn session(state: &Shared) -> Option<Arc<Rc0743Session>> {
     state.borrow().session.clone()
+}
+
+/// Holds `composer_hold` across a programmatic composer write.
+///
+/// Edit load, emoji insert, reply, and the formatting buttons set the field
+/// without a `keyup`. 0.74.3 only publishes typing from `keyup`.
+#[must_use = "dropping the guard immediately releases composer_hold"]
+pub struct ComposerHold<'a> {
+    state: &'a Shared,
+}
+
+impl Drop for ComposerHold<'_> {
+    fn drop(&mut self) {
+        let mut st = self.state.borrow_mut();
+        st.composer_hold = st.composer_hold.saturating_sub(1);
+    }
+}
+
+pub fn hold_composer(state: &Shared) -> ComposerHold<'_> {
+    state.borrow_mut().composer_hold += 1;
+    ComposerHold { state }
+}
+
+fn typing_shown(state: &Shared) -> String {
+    let st = state.borrow();
+    shown_name(
+        st.setting_bool("UI_Use_Real_Name", false),
+        &st.my_username(),
+        &st.my_real_name(),
+    )
+}
+
+fn publish_typing(state: &Shared, notices: Vec<zocket_protocol::TypingNotice>) {
+    if notices.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let shown = typing_shown(state);
+    for notice in notices {
+        session.notify_typing(&notice.room_id, &shown, notice.typing);
+    }
+}
+
+fn note_composer(state: &Shared, text: &str, composing: bool) {
+    let (room, quiet) = {
+        let st = state.borrow();
+        (st.selected.clone(), st.composer_hold > 0)
+    };
+    let notices = state.borrow_mut().typing_out.edited(
+        std::time::Instant::now(),
+        &room,
+        text,
+        composing,
+        quiet,
+    );
+    publish_typing(state, notices);
+}
+
+fn stop_typing_now(state: &Shared) {
+    let room = state.borrow().selected.clone();
+    let notices = state.borrow_mut().typing_out.stop(&room);
+    publish_typing(state, notices);
+}
+
+fn leave_typing(state: &Shared, room_id: &str) {
+    let notices = state.borrow_mut().typing_out.leave_room(room_id);
+    publish_typing(state, notices);
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -857,6 +941,7 @@ fn wire(ui: &App, state: &Shared) {
         on_composer_edited,
         |ui, state, text, caret, composing| {
             popup::edited(&ui, state, text.to_string(), caret, composing);
+            note_composer(state, text.as_str(), composing);
         }
     );
     on!(ui, state, on_popup_pick, |ui, state, index| {
@@ -1059,7 +1144,6 @@ fn wire(ui: &App, state: &Shared) {
         );
     });
     on!(ui, state, on_format, |ui, state, id| {
-        let _ = state;
         let marker = match id.as_str() {
             "bold" => "**",
             "italic" => "__",
@@ -1067,6 +1151,7 @@ fn wire(ui: &App, state: &Shared) {
             "code" => "``",
             _ => "\n```\n\n```",
         };
+        let _hold = hold_composer(state);
         ui.invoke_insert_composer(marker.into());
     });
     ui.on_copy_message(|msg| {
@@ -2209,6 +2294,8 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     }
     if state.borrow().selected != id {
         record::cancel(ui, state);
+        let previous = state.borrow().selected.clone();
+        leave_typing(state, &previous);
     }
     popup::close(ui, state);
     if state.borrow().editing.is_some() {
@@ -2506,6 +2593,7 @@ fn leave_edit(ui: &App, state: &Shared) {
         std::mem::take(&mut st.edit_saved)
     };
     ui.set_editing(false);
+    let _hold = hold_composer(state);
     if saved.is_empty() {
         ui.invoke_clear_composer();
     } else {
@@ -2527,6 +2615,7 @@ fn escape_edit(ui: &App, state: &Shared) {
             .unwrap_or_default()
     };
     if editmsg::escape_restores(&current, &original) {
+        let _hold = hold_composer(state);
         show_composer(ui, &original, true);
         return;
     }
@@ -2569,6 +2658,7 @@ fn begin_edit(ui: &App, state: &Shared, id: &str, caret_at_end: bool) {
         st.editing = Some(id.to_string());
     }
     ui.set_editing(true);
+    let _hold = hold_composer(state);
     show_composer(ui, &body, caret_at_end);
 }
 
@@ -2616,14 +2706,18 @@ fn submit_edit(ui: &App, state: &Shared, text: String) {
     if text.trim().is_empty() {
         if description {
             leave_edit(ui, state);
+            stop_typing_now(state);
             update_message(ui, state, id, room_id, String::new(), previous, true);
         } else {
+            let _hold = hold_composer(state);
             show_composer(ui, &previous, true);
             ask_delete(ui, state, &id);
         }
         return;
     }
     leave_edit(ui, state);
+    // `chatMessages.update` calls `stopTyping` after the edit leaves the field.
+    stop_typing_now(state);
     update_message(ui, state, id, room_id, text, previous, description);
 }
 
@@ -2749,7 +2843,15 @@ fn send_message(ui: &App, state: &Shared, text: String) {
         return;
     }
     let text = text.trim_end().to_string();
-    ui.invoke_clear_composer();
+    if !text.trim().is_empty() {
+        let room = state.borrow().selected.clone();
+        let notices = state.borrow_mut().typing_out.send(&room);
+        publish_typing(state, notices);
+    }
+    {
+        let _hold = hold_composer(state);
+        ui.invoke_clear_composer();
+    }
     if text.trim().is_empty() {
         return;
     }
@@ -3253,12 +3355,12 @@ fn on_room_action(ui: &App, state: &Shared, result: Result<(), String>) {
         return;
     }
     let room_id = state.borrow().selected.clone();
+    leave_typing(state, &room_id);
     state.borrow_mut().flex.clear();
     ui.set_flex_open(false);
     state.borrow_mut().selected.clear();
     state.borrow_mut().messages.clear();
     ui.set_room_open(false);
-    let _ = room_id;
     reload(ui, state);
 }
 
@@ -3507,9 +3609,13 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
             if message.username != me {
                 text.push_str(&format!("@{} ", message.username));
             }
+            let _hold = hold_composer(state);
             ui.invoke_set_composer(text.into());
         }
-        "quote" => ui.invoke_set_composer(format!("[ ]({link}) ").into()),
+        "quote" => {
+            let _hold = hold_composer(state);
+            ui.invoke_set_composer(format!("[ ]({link}) ").into());
+        }
         "permalink" | "copy" => {
             let text = if action == "copy" {
                 message.text.clone()
@@ -4737,6 +4843,12 @@ fn poll(ui: &App, state: &Shared) {
     let Some(session) = session(state) else {
         return;
     };
+    // Idle `stop` fires with no keyup. 0.74.3 does not also emit on window close.
+    let notices = state
+        .borrow_mut()
+        .typing_out
+        .tick(std::time::Instant::now());
+    publish_typing(state, notices);
     let events = session.poll();
     if events.is_empty() {
         return;
@@ -4837,7 +4949,12 @@ fn poll(ui: &App, state: &Shared) {
                 }
             }
             LiveEvent::Typing(room, user, on) => {
-                if room == st.selected && user != st.my_username() {
+                let mine = shown_name(
+                    st.setting_bool("UI_Use_Real_Name", false),
+                    &st.my_username(),
+                    &st.my_real_name(),
+                );
+                if room == st.selected && !is_own_typing(&mine, &user) {
                     st.typing.retain(|u| u != &user);
                     if on {
                         st.typing.push(user);
