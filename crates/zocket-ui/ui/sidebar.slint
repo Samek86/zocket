@@ -3,7 +3,7 @@
 // rooms-list.css at tag 0.74.3 (checked against the DOM of the dev server).
 
 import { Theme } from "theme.slint";
-import { Icon, Avatar, AvatarData, Badge } from "widgets.slint";
+import { Icon, Avatar, AvatarData, Badge, InputFocus } from "widgets.slint";
 
 export struct RoomRow {
     section: bool,
@@ -196,6 +196,17 @@ export component Sidebar inherits Rectangle {
             single-line: true;
             edited => { root.search-edited(self.text); }
             init => { self.focus(); }
+            property <bool> tracked: false;
+            changed has-focus => {
+                if self.has-focus && !tracked {
+                    tracked = true;
+                    InputFocus.field(true);
+                }
+                if !self.has-focus && tracked {
+                    tracked = false;
+                    InputFocus.field(false);
+                }
+            }
         }
         if search.text == "" && search.preedit-text == "": Text {
             x: 36px;

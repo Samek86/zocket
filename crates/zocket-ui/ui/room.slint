@@ -4,7 +4,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Icon, Avatar, AvatarData } from "widgets.slint";
+import { Icon, Avatar, AvatarData, InputFocus } from "widgets.slint";
 
 // Result of inserting into the composer at the caret. `caret` is a UTF-8 byte offset.
 export struct CaretEdit {
@@ -321,6 +321,7 @@ component RoleTag inherits Rectangle {
 component AttachmentView inherits Rectangle {
     in property <Attachment> data;
     callback open-file();
+    callback save-file();
     callback play();
     in property <bool> playing;
     in property <float> progress;
@@ -417,7 +418,7 @@ component AttachmentView inherits Rectangle {
                 }
                 TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.open-file(); }
+                    clicked => { root.save-file(); }
                 }
             }
             Icon {
@@ -496,6 +497,7 @@ component MessageView inherits Rectangle {
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
+    callback save-attachment(string, int);
     callback play-audio(string, int);
     callback react(string, string);
     in property <string> playing-id;
@@ -749,6 +751,7 @@ component MessageView inherits Rectangle {
                     playing: root.playing-id == root.msg.id + ":" + index;
                     progress: root.playing-id == root.msg.id + ":" + index ? root.play-progress : 0;
                     open-file => { root.open-attachment(root.msg.id, index); }
+                    save-file => { root.save-attachment(root.msg.id, index); }
                     play => { root.play-audio(root.msg.id, index); }
                 }
             }
@@ -830,6 +833,7 @@ export component MessageList inherits Rectangle {
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
+    callback save-attachment(string, int);
     callback play-audio(string, int);
     callback react(string, string);
     in property <string> playing-id;
@@ -908,6 +912,7 @@ export component MessageList inherits Rectangle {
             copy-message(m) => { root.copy-message(m); }
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
+            save-attachment(id, index) => { root.save-attachment(id, index); }
             load-more => { root.load-more(); }
             playing-id: root.playing-id;
             play-progress: root.play-progress;
@@ -915,6 +920,27 @@ export component MessageList inherits Rectangle {
             react(id, emoji) => { root.react(id, emoji); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
             user-clicked(id) => { root.user-clicked(id); }
+        }
+    }
+    // The room list and the flex-tab lists share this. A thin thumb appears
+    // once the rows are taller than the viewport, the same idea as the picker.
+    if list.content-height > list.height + 1px: Rectangle {
+        x: parent.width - 8px;
+        y: 2px;
+        width: 4px;
+        height: max(0px, parent.height - 4px);
+        border-radius: 2px;
+        background: #00000014;
+        Rectangle {
+            width: 4px;
+            border-radius: 2px;
+            background: #9aa0a6;
+            property <length> thumb: max(24px, parent.height * (list.height / list.content-height));
+            property <length> travel: max(0px, parent.height - self.height);
+            property <length> span: max(1px, list.content-height - list.height);
+            property <float> ratio: -list.content-y / span;
+            y: travel * Math.max(0, Math.min(1, ratio));
+            height: thumb;
         }
     }
 }
@@ -969,6 +995,8 @@ export component Composer inherits Rectangle {
     // Returns the field with `chunk` inserted there. Not called while a
     // preedit is open.
     callback splice(string, int, string) -> CaretEdit;
+    // 1 when an image paste was taken. 0 leaves Ctrl+V to the field.
+    callback paste-request() -> int;
     public function focus-input() {
         field.focus();
     }
@@ -1073,11 +1101,19 @@ export component Composer inherits Rectangle {
             changed preedit-text => {
                 root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
             }
+            changed has-focus => {
+                InputFocus.composer = self.has-focus;
+            }
             key-pressed(event) => {
                 // A live preedit owns Enter, arrows and Tab. Confirming a
                 // candidate must not insert a mention or send the message.
                 if self.preedit-text != "" {
                     return reject;
+                }
+                if event.modifiers.control && (event.text == "v" || event.text == "V" || event.text == "\u{16}") {
+                    if root.paste-request() == 1 {
+                        return accept;
+                    }
                 }
                 let action = root.composer-key(event.text, event.modifiers.shift, false);
                 if action == 2 {
@@ -1418,5 +1454,234 @@ export component PopupShot inherits Window {
     }
     public function show-draft(value: string) {
         composer.show-draft(value);
+    }
+}
+
+// PhotoSwipe overlay from 0.74.3 (`photoswipe.js`): dark scrim, the image,
+// close, and prev/next when more than one image is in the room. Zoom and a
+// download control sit with the close mark.
+export component Lightbox inherits FocusScope {
+    in property <image> image;
+    in property <length> image-x;
+    in property <length> image-y;
+    in property <length> image-w;
+    in property <length> image-h;
+    in property <bool> show-nav;
+    in property <string> title;
+    callback close();
+    callback prev();
+    callback next();
+    callback zoom-in();
+    callback zoom-out();
+    callback zoom-reset();
+    callback download();
+    // delta-y, cursor x, cursor y in the window.
+    callback wheel(length, length, length);
+    callback drag(length, length);
+    init => { root.focus(); }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000cc;
+    }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.close();
+            return accept;
+        }
+        if event.text == Key.LeftArrow && root.show-nav {
+            root.prev();
+            return accept;
+        }
+        if event.text == Key.RightArrow && root.show-nav {
+            root.next();
+            return accept;
+        }
+        if event.text == "+" || event.text == "=" {
+            root.zoom-in();
+            return accept;
+        }
+        if event.text == "-" {
+            root.zoom-out();
+            return accept;
+        }
+        if event.text == "0" {
+            root.zoom-reset();
+            return accept;
+        }
+        reject
+    }
+    TouchArea {
+        scroll-event(event) => {
+            root.wheel(event.delta-y, self.mouse-x, self.mouse-y);
+            accept
+        }
+        clicked => { root.close(); }
+    }
+    Image {
+        x: root.image-x;
+        y: root.image-y;
+        width: max(1px, root.image-w);
+        height: max(1px, root.image-h);
+        source: root.image;
+        image-fit: contain;
+        image-rendering: smooth;
+    }
+    image-touch := TouchArea {
+        x: root.image-x;
+        y: root.image-y;
+        width: max(1px, root.image-w);
+        height: max(1px, root.image-h);
+        property <length> drag-x;
+        property <length> drag-y;
+        mouse-cursor: pointer;
+        double-clicked => { root.zoom-reset(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.drag-x = self.mouse-x;
+                self.drag-y = self.mouse-y;
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.drag(self.mouse-x - self.drag-x, self.mouse-y - self.drag-y);
+                self.drag-x = self.mouse-x;
+                self.drag-y = self.mouse-y;
+            }
+        }
+        scroll-event(event) => {
+            root.wheel(event.delta-y, root.image-x + self.mouse-x, root.image-y + self.mouse-y);
+            accept
+        }
+    }
+    if root.show-nav: TouchArea {
+        x: 12px;
+        y: (parent.height - 48px) / 2;
+        width: 48px;
+        height: 48px;
+        mouse-cursor: pointer;
+        clicked => { root.prev(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "‹";
+            font-size: 36px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.show-nav: TouchArea {
+        x: parent.width - 60px;
+        y: (parent.height - 48px) / 2;
+        width: 48px;
+        height: 48px;
+        mouse-cursor: pointer;
+        clicked => { root.next(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "›";
+            font-size: 36px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    // Top-right controls: download, zoom out, zoom in, close. PhotoSwipe puts
+    // close at the corner; the others sit beside it.
+    TouchArea {
+        x: parent.width - 176px;
+        y: 12px;
+        width: 36px;
+        height: 36px;
+        mouse-cursor: pointer;
+        clicked => { root.download(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "↓";
+            font-size: 20px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        x: parent.width - 136px;
+        y: 12px;
+        width: 36px;
+        height: 36px;
+        mouse-cursor: pointer;
+        clicked => { root.zoom-out(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "−";
+            font-size: 22px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        x: parent.width - 96px;
+        y: 12px;
+        width: 36px;
+        height: 36px;
+        mouse-cursor: pointer;
+        clicked => { root.zoom-in(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "+";
+            font-size: 22px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        x: parent.width - 48px;
+        y: 12px;
+        width: 36px;
+        height: 36px;
+        mouse-cursor: pointer;
+        clicked => { root.close(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "×";
+            font-size: 26px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.title != "": Text {
+        x: 16px;
+        y: parent.height - 36px;
+        width: parent.width - 32px;
+        text: root.title;
+        font-size: 13px;
+        color: #ffffff;
+        overflow: elide;
+    }
+}
+
+export component LightboxShot inherits Window {
+    in property <image> shot;
+    width: 800px;
+    height: 600px;
+    Lightbox {
+        width: 100%;
+        height: 100%;
+        image: root.shot;
+        image-x: 160px;
+        image-y: 80px;
+        image-w: 480px;
+        image-h: 360px;
+        show-nav: true;
+        title: "photo.png";
     }
 }

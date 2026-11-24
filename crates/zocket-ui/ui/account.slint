@@ -4,7 +4,7 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Icon, Avatar, AvatarData, RcButton, RcInput, RcSwitch, RcRadio, RcSelect } from "widgets.slint";
+import { Icon, Avatar, AvatarData, InputFocus, RcButton, RcInput, RcSwitch, RcRadio, RcSelect } from "widgets.slint";
 
 export component AccountNav inherits Rectangle {
     in property <string> page;
@@ -211,6 +211,17 @@ component PrefLine inherits Rectangle {
                 font-size: 14px;
                 color: Theme.dark-medium;
                 edited => { root.changed(root.data.key, self.text); }
+                property <bool> tracked: false;
+                changed has-focus => {
+                    if self.has-focus && !tracked {
+                        tracked = true;
+                        InputFocus.field(true);
+                    }
+                    if !self.has-focus && tracked {
+                        tracked = false;
+                        InputFocus.field(false);
+                    }
+                }
             }
         }
         if root.data.kind == "button": RcButton {

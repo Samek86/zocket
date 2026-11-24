@@ -7,6 +7,24 @@ import { Icon } from "icons.slint";
 
 export { Icon }
 
+// How many plain text fields are focused, and whether the composer is.
+// Menu shortcuts must not steal Ctrl+V from a field that is already focused.
+export global InputFocus {
+    in-out property <int> text-fields: 0;
+    in-out property <bool> composer: false;
+    public function field(on: bool) {
+        if on {
+            root.text-fields += 1;
+        } else {
+            root.text-fields = Math.max(0, root.text-fields - 1);
+        }
+    }
+    public function reset() {
+        root.text-fields = 0;
+        root.composer = false;
+    }
+}
+
 export struct AvatarData {
     color: color,
     letter: string,
@@ -205,6 +223,7 @@ export component RcInput inherits Rectangle {
         name: root.icon;
         tint: Theme.dark;
     }
+    property <bool> tracked: false;
     field := TextInput {
         x: root.left;
         width: parent.width - root.left - 16px;
@@ -218,6 +237,16 @@ export component RcInput inherits Rectangle {
         single-line: true;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+        changed has-focus => {
+            if self.has-focus && !root.tracked {
+                root.tracked = true;
+                InputFocus.field(true);
+            }
+            if !self.has-focus && root.tracked {
+                root.tracked = false;
+                InputFocus.field(false);
+            }
+        }
         // Enter during a preedit belongs to the IME. Consuming it only when the
         // field asked to submit keeps the login field's `accepted` path intact.
         key-pressed(event) => {
@@ -431,6 +460,17 @@ export component Modal inherits Rectangle {
                         single-line: false;
                         font-size: 13px;
                         color: Theme.dark;
+                        property <bool> tracked: false;
+                        changed has-focus => {
+                            if self.has-focus && !tracked {
+                                tracked = true;
+                                InputFocus.field(true);
+                            }
+                            if !self.has-focus && tracked {
+                                tracked = false;
+                                InputFocus.field(false);
+                            }
+                        }
                     }
                 }
             }
