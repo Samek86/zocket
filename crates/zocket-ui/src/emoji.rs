@@ -1,8 +1,9 @@
 //! Emojione 2.2.7, the set Rocket.Chat 0.74.3 draws.
 //!
-//! `emoji/atlas.png` is the official sprite scaled to the 22px display size
-//! from `emojiPicker.css` (`.emoji` / `.emojione`). Cells are decoded from
-//! that atlas the first time they are shown. Artwork is CC BY 4.0
+//! `emoji/atlas.png` keeps the official 65px sprite cells. The web client
+//! displays them at 22px (44px for an emoji-only line) by scaling that
+//! source. zocket does the same at draw time: one Lanczos3 resample to the
+//! physical pixel size, cached per cell and size. Artwork is CC BY 4.0
 //! (EmojiOne); see `emoji/LICENSE-emojione.txt`. Category icons are the
 //! fontello glyphs shipped in the 0.74.3 theme.
 
@@ -19,7 +20,36 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 const ATLAS: &[u8] = include_bytes!("../emoji/atlas.png");
 const INDEX: &[u8] = include_bytes!("../emoji/index.bin");
 
-pub const TILE: u32 = 22;
+/// Logical size of `.emoji` in emojiPicker.css.
+pub const DISPLAY_PX: u32 = 22;
+/// Logical size of `.emoji.big` (an emoji-only message).
+pub const JUMBO_PX: u32 = 44;
+
+/// Source cell edge stored in the atlas index (`u16 tile`).
+pub fn source_tile() -> u32 {
+    u16::from_le_bytes([INDEX[4], INDEX[5]]) as u32
+}
+
+/// Physical pixels for a logical size at the window scale. Scale 1 keeps 22 and 44.
+pub fn physical_px(logical: u32, scale: f32) -> u32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    ((logical as f32) * scale).round().max(1.0) as u32
+}
+
+/// Lanczos3 resample. Callers pass the exact size the image will be drawn at
+/// so neither renderer has to scale it again.
+pub fn scale_rgba(src: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let width = width.max(1);
+    let height = height.max(1);
+    if src.width() == width && src.height() == height {
+        return src.clone();
+    }
+    image::imageops::resize(src, width, height, image::imageops::FilterType::Lanczos3)
+}
 
 struct Name {
     text: String,
@@ -128,48 +158,56 @@ fn atlas() -> &'static RgbaImage {
 }
 
 thread_local! {
-    static CELLS: RefCell<Vec<Option<Image>>> = const { RefCell::new(Vec::new()) };
+    static CELLS: RefCell<HashMap<(u8, u8, u32), Image>> = RefCell::new(HashMap::new());
 }
 
-/// The 22px emojione cell. Cached for the rest of the process; the atlas
-/// itself stays the only full-sheet decode.
-pub fn cell_image(col: i32, row: i32) -> Image {
-    if col < 0 || row < 0 {
+/// One Lanczos3 scale from the 65px source to `logical` × `scale` pixels.
+/// `logical` is 22, 44 (jumbo), or 16 (a reaction).
+pub fn cell_image_at(col: i32, row: i32, logical: u32, scale: f32) -> Image {
+    if col < 0 || row < 0 || col > u8::MAX as i32 || row > u8::MAX as i32 {
         return Image::default();
     }
-    let key = (row as usize) * 43 + col as usize;
+    let px = physical_px(logical, scale);
+    let key = (col as u8, row as u8, px);
     CELLS.with(|cells| {
         let mut cells = cells.borrow_mut();
-        if key >= cells.len() {
-            cells.resize(key + 1, None);
-        }
-        if let Some(image) = &cells[key] {
+        if let Some(image) = cells.get(&key) {
             return image.clone();
         }
-        let image = crop(col as u32, row as u32);
-        cells[key] = Some(image.clone());
+        let Some(image) = scaled_cell(col as u32, row as u32, px) else {
+            return Image::default();
+        };
+        cells.insert(key, image.clone());
         image
     })
 }
 
-fn crop(col: u32, row: u32) -> Image {
-    let sheet = atlas();
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(TILE, TILE);
-    let x0 = col * TILE;
-    let y0 = row * TILE;
-    let slice = buffer.make_mut_slice();
-    for y in 0..TILE {
-        for x in 0..TILE {
-            let pixel = sheet.get_pixel(x0 + x, y0 + y);
-            slice[(y * TILE + x) as usize] = Rgba8Pixel {
-                r: pixel[0],
-                g: pixel[1],
-                b: pixel[2],
-                a: pixel[3],
-            };
-        }
+fn crop_source(col: u32, row: u32) -> Option<RgbaImage> {
+    let tile = source_tile();
+    if tile == 0 {
+        return None;
     }
-    Image::from_rgba8(buffer)
+    let sheet = atlas();
+    let x0 = col.checked_mul(tile)?;
+    let y0 = row.checked_mul(tile)?;
+    if x0 + tile > sheet.width() || y0 + tile > sheet.height() {
+        return None;
+    }
+    Some(image::imageops::crop_imm(sheet, x0, y0, tile, tile).to_image())
+}
+
+fn scaled_cell(col: u32, row: u32, px: u32) -> Option<Image> {
+    let cell = crop_source(col, row)?;
+    Some(image_from_rgba(&scale_rgba(&cell, px, px)))
+}
+
+fn image_from_rgba(image: &RgbaImage) -> Image {
+    let (width, height) = image.dimensions();
+    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+        image.as_raw(),
+        width,
+        height,
+    ))
 }
 
 fn normalize(name: &str) -> &str {
@@ -488,8 +526,8 @@ impl CustomIndex {
 
 thread_local! {
     static CUSTOM: RefCell<CustomIndex> = RefCell::new(CustomIndex::empty());
-    static CUSTOM_IMAGES: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
-    static CUSTOM_TILES: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    static CUSTOM_SOURCES: RefCell<HashMap<String, RgbaImage>> = RefCell::new(HashMap::new());
+    static CUSTOM_SCALED: RefCell<HashMap<(String, u32), Image>> = RefCell::new(HashMap::new());
 }
 
 /// What the picker already has, so a later `listEmojiCustom` can skip files
@@ -519,8 +557,12 @@ pub fn set_custom(list: Vec<CustomEmoji>) -> bool {
                 .map(|emoji| emoji.name.clone())
                 .collect::<HashSet<_>>()
         });
-        CUSTOM_IMAGES.with(|images| images.borrow_mut().retain(|name, _| names.contains(name)));
-        CUSTOM_TILES.with(|tiles| tiles.borrow_mut().retain(|name, _| names.contains(name)));
+        CUSTOM_SOURCES.with(|images| images.borrow_mut().retain(|name, _| names.contains(name)));
+        CUSTOM_SCALED.with(|tiles| {
+            tiles
+                .borrow_mut()
+                .retain(|(name, _), _| names.contains(name))
+        });
     }
     changed
 }
@@ -528,7 +570,7 @@ pub fn set_custom(list: Vec<CustomEmoji>) -> bool {
 pub fn custom_slots() -> Vec<CustomSlot> {
     CUSTOM.with(|slot| {
         let slot = slot.borrow();
-        CUSTOM_IMAGES.with(|images| {
+        CUSTOM_SOURCES.with(|images| {
             let images = images.borrow();
             slot.entries
                 .iter()
@@ -607,28 +649,47 @@ fn custom_search(term: &str) -> Vec<Cell> {
     })
 }
 
-/// The decoded custom emoji, or a quiet tile until `GET /emoji-custom/…` returns.
-pub fn custom_image(name: &str) -> Image {
-    if let Some(image) = CUSTOM_IMAGES.with(|images| images.borrow().get(name).cloned()) {
+/// Same Lanczos path as an atlas cell, from the decoded custom image.
+pub fn custom_image_at(name: &str, logical: u32, scale: f32) -> Image {
+    let px = physical_px(logical, scale);
+    let key = (name.to_string(), px);
+    if let Some(image) = CUSTOM_SCALED.with(|tiles| tiles.borrow().get(&key).cloned()) {
         return image;
     }
-    CUSTOM_TILES.with(|tiles| {
-        if let Some(image) = tiles.borrow().get(name) {
-            return image.clone();
-        }
-        let image = paint_tile(name);
-        tiles.borrow_mut().insert(name.to_string(), image.clone());
-        image
-    })
-}
-
-pub fn set_custom_image(name: &str, image: Image) {
-    CUSTOM_IMAGES.with(|images| {
-        images.borrow_mut().insert(name.to_string(), image);
+    let image = CUSTOM_SOURCES.with(|sources| {
+        sources.borrow().get(name).map(|src| {
+            let long = src.width().max(src.height()).max(1);
+            let width = ((src.width() as f32) * px as f32 / long as f32)
+                .round()
+                .max(1.0) as u32;
+            let height = ((src.height() as f32) * px as f32 / long as f32)
+                .round()
+                .max(1.0) as u32;
+            image_from_rgba(&scale_rgba(src, width, height))
+        })
     });
+    let image = image.unwrap_or_else(|| paint_tile(name, px));
+    CUSTOM_SCALED.with(|tiles| tiles.borrow_mut().insert(key, image.clone()));
+    image
 }
 
-fn paint_tile(name: &str) -> Image {
+pub fn set_custom_pixels(name: &str, pixels: SharedPixelBuffer<Rgba8Pixel>) {
+    let width = pixels.width();
+    let height = pixels.height();
+    if width == 0 || height == 0 {
+        return;
+    }
+    let image = RgbaImage::from_raw(width, height, pixels.as_bytes().to_vec());
+    let Some(image) = image else {
+        return;
+    };
+    CUSTOM_SOURCES.with(|sources| {
+        sources.borrow_mut().insert(name.to_string(), image);
+    });
+    CUSTOM_SCALED.with(|tiles| tiles.borrow_mut().retain(|(cached, _), _| cached != name));
+}
+
+fn paint_tile(name: &str, px: u32) -> Image {
     let palette: [[u8; 3]; 6] = [
         [0xE8, 0xF1, 0xFE],
         [0xFE, 0xF3, 0xE2],
@@ -643,7 +704,7 @@ fn paint_tile(name: &str) -> Image {
         hash = hash.wrapping_mul(16777619);
     }
     let rgb = palette[(hash as usize) % palette.len()];
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(TILE, TILE);
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(px.max(1), px.max(1));
     for pixel in buffer.make_mut_slice() {
         *pixel = Rgba8Pixel {
             r: rgb[0],
@@ -655,9 +716,9 @@ fn paint_tile(name: &str) -> Image {
     Image::from_rgba8(buffer)
 }
 
-/// First frame of a custom emoji file, scaled so the long side is at most 64px
-/// (the message "emoji only" size is 44). SVG placeholders from the file route
-/// stay on the tile.
+/// First frame of a custom emoji file. Huge sources are Lanczos-scaled so the
+/// long side is 256px; the draw path scales that to 22 or 44. SVG placeholders
+/// stay on the colored tile.
 pub fn decode_custom(
     content_type: &str,
     bytes: &[u8],
@@ -670,15 +731,16 @@ pub fn decode_custom(
     if width == 0 || height == 0 {
         return None;
     }
-    let image = if width > 64 || height > 64 {
-        let scale = 64.0 / width.max(height) as f32;
+    let rgba = image.into_rgba8();
+    let long = width.max(height);
+    let rgba = if long > 256 {
+        let scale = 256.0 / long as f32;
         let next_w = ((width as f32) * scale).round().max(1.0) as u32;
         let next_h = ((height as f32) * scale).round().max(1.0) as u32;
-        image.resize(next_w, next_h, image::imageops::FilterType::Triangle)
+        scale_rgba(&rgba, next_w, next_h)
     } else {
-        image
+        rgba
     };
-    let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     Some(slint::SharedPixelBuffer::clone_from_slice(
         rgba.as_raw(),
@@ -779,10 +841,52 @@ mod tests {
 
     #[test]
     fn decode_scales_large_png_and_skips_svg() {
-        let bytes = png(80, 40);
+        let bytes = png(400, 200);
         let decoded = decode_custom("image/png", &bytes).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (64, 32));
+        assert_eq!((decoded.width(), decoded.height()), (256, 128));
+        let small = decode_custom("image/png", &png(80, 40)).unwrap();
+        assert_eq!((small.width(), small.height()), (80, 40));
         assert!(decode_custom("image/svg+xml", b"<svg></svg>").is_none());
+    }
+
+    #[test]
+    fn jumbo_scales_the_source_tile_with_lanczos_not_nearest() {
+        use super::{cell_image_at, crop_source, scale_rgba, source_tile, JUMBO_PX};
+        assert!(
+            source_tile() >= 64,
+            "atlas tile is the downsampled 22px sheet ({})",
+            source_tile()
+        );
+        let (col, row) = glyph("thumbsup").unwrap();
+        let src = crop_source(u32::from(col), u32::from(row)).expect("thumbsup cell");
+        assert_eq!(src.width(), source_tile());
+        assert_eq!(src.height(), source_tile());
+        let lanczos = scale_rgba(&src, JUMBO_PX, JUMBO_PX);
+        let small = image::imageops::resize(&src, 22, 22, image::imageops::FilterType::Nearest);
+        let nearest = image::imageops::resize(
+            &small,
+            JUMBO_PX,
+            JUMBO_PX,
+            image::imageops::FilterType::Nearest,
+        );
+        let mut diff = 0u64;
+        for (left, right) in lanczos.pixels().zip(nearest.pixels()) {
+            for channel in 0..4 {
+                diff +=
+                    (i32::from(left[channel]) - i32::from(right[channel])).unsigned_abs() as u64;
+            }
+        }
+        assert!(
+            diff > 1000,
+            "44px jumbo matched a nearest upsample of the 22px tile (diff {diff})"
+        );
+        let shown = cell_image_at(i32::from(col), i32::from(row), JUMBO_PX, 1.0);
+        assert_eq!(
+            (shown.size().width, shown.size().height),
+            (JUMBO_PX, JUMBO_PX)
+        );
+        let hidpi = cell_image_at(i32::from(col), i32::from(row), JUMBO_PX, 2.0);
+        assert_eq!((hidpi.size().width, hidpi.size().height), (88, 88));
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
