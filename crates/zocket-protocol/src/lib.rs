@@ -44,8 +44,8 @@ pub use group::{
 };
 pub use history::{prepend_unique, HistoryPage, HISTORY_LIMIT};
 pub use host::{
-    add_host, host_title, info_request, retry_url, server_initials, validate_server, AddedHost,
-    HostFailure, InfoRequest,
+    add_host, host_title, info_request, retry_url, server_initials, server_monogram,
+    validate_server, AddedHost, HostFailure, InfoRequest,
 };
 pub use notify::{
     apply_subscription, audio_notice, close_action, desktop_notice, desktop_plan,
