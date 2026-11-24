@@ -7,7 +7,8 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{
-    avatar, emoji, i18n, DirectoryRow, DirectoryShot, EmojiCell, EmojiShot, EmojiTab, Theme, T,
+    avatar, emoji, i18n, DirectoryRow, DirectoryShot, EmojiCell, EmojiShot, EmojiTab, LightboxShot,
+    Msg, SearchShot, ServerEntry, ServerRailShot, Theme, T,
 };
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -675,4 +676,148 @@ fn popup_row(
         icon: String::new().into(),
         image: slint::Image::default(),
     }
+}
+
+fn wire_search(ui: &SearchShot) {
+    let font = crate::fonts::install();
+    ui.global::<Theme>().set_font(font.into());
+    ui.global::<T>()
+        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<T>().set_lang("ja".into());
+}
+
+fn wire_servers(ui: &ServerRailShot) {
+    let font = crate::fonts::install();
+    ui.global::<Theme>().set_font(font.into());
+    ui.global::<T>()
+        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<T>().set_lang("ja".into());
+}
+
+fn wire_lightbox(ui: &LightboxShot) {
+    let font = crate::fonts::install();
+    ui.global::<Theme>().set_font(font.into());
+    ui.global::<T>()
+        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<T>().set_lang("ja".into());
+}
+
+fn fake_message(id: &str, name: &str, day: &str, text: &str) -> Msg {
+    Msg {
+        id: id.into(),
+        name: name.into(),
+        username: name.to_ascii_lowercase().into(),
+        time: "午後4時55分 (UTC +9)".into(),
+        day: day.into(),
+        plain: text.into(),
+        body: slint::StyledText::from_plain_text(text),
+        avatar: avatar::data(name, None),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn search_results_use_the_panel_not_a_sliver() {
+    let window = crate::offscreen::software_window();
+    let ui = SearchShot::new().expect("search shot");
+    wire_search(&ui);
+    let rows = [
+        ("m1", "Alice", "2026年10月23日", "おはようございます"),
+        ("m2", "Bob", "", "了解です"),
+        ("m3", "Alice", "", "資料を見ました"),
+        ("m4", "Bob", "", "ありがとう"),
+        ("m5", "Alice", "", "次は午後に話しましょう"),
+        ("m6", "Bob", "", "はい"),
+        ("m7", "Alice", "", "ファイルも確認しました"),
+        ("m8", "Bob", "", "受け取りました"),
+    ]
+    .into_iter()
+    .map(|(id, name, day, text)| fake_message(id, name, day, text))
+    .collect();
+    ui.set_messages(model(rows));
+    let image = draw(&window, &ui, 400, 560);
+    let list_h = ui.get_list_height();
+    let content_h = ui.get_content_height();
+    let panel_h = ui.get_panel_height();
+    assert!(
+        list_h > 240.0,
+        "search list is only {list_h}px tall (panel {panel_h}, content {content_h})"
+    );
+    assert!(
+        content_h > list_h + 8.0,
+        "list {list_h} did not scroll inside content {content_h}"
+    );
+    image
+        .save("/workspace/zocket-picker-img-search.png")
+        .expect("search shot");
+}
+
+#[test]
+fn server_rail_draws_a_logo_a_monogram_and_no_shortcut_at_rest() {
+    let window = crate::offscreen::software_window();
+    let ui = ServerRailShot::new().expect("server shot");
+    wire_servers(&ui);
+    let mut pixels = vec![0u8; 64 * 64 * 4];
+    for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = index % 64;
+        let y = index / 64;
+        if x > 8 && x < 56 && y > 8 && y < 56 {
+            pixel.copy_from_slice(&[29, 116, 245, 255]);
+        } else {
+            pixel.copy_from_slice(&[57, 64, 73, 255]);
+        }
+    }
+    let logo =
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&pixels, 64, 64));
+    ui.set_servers(model(vec![
+        ServerEntry {
+            title: "Files".into(),
+            initials: String::new().into(),
+            favicon: logo,
+            has_favicon: true,
+            unread: 0,
+            active: true,
+            shortcut: String::new().into(),
+        },
+        ServerEntry {
+            title: "Example".into(),
+            initials: "E".into(),
+            favicon: slint::Image::default(),
+            has_favicon: false,
+            unread: 2,
+            active: false,
+            shortcut: String::new().into(),
+        },
+    ]));
+    let image = draw(&window, &ui, 280, 240);
+    image
+        .save("/workspace/zocket-picker-img-servers.png")
+        .expect("server shot");
+    let blue = image.get_pixel(30, 40).0;
+    assert!(blue[2] > 150 && blue[0] < 120, "logo missing at {blue:?}");
+}
+
+#[test]
+fn lightbox_draws_the_image_on_a_dark_overlay() {
+    let window = crate::offscreen::software_window();
+    let ui = LightboxShot::new().expect("lightbox shot");
+    wire_lightbox(&ui);
+    let mut pixels = vec![0u8; 32 * 24 * 4];
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.copy_from_slice(&[220, 40, 40, 255]);
+    }
+    ui.set_shot(slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::clone_from_slice(&pixels, 32, 24),
+    ));
+    let image = draw(&window, &ui, 800, 600);
+    image
+        .save("/workspace/zocket-picker-img-lightbox.png")
+        .expect("lightbox shot");
+    let overlay = image.get_pixel(8, 8).0;
+    assert!(
+        overlay[0] < 80 && overlay[1] < 80 && overlay[2] < 80,
+        "overlay {overlay:?}"
+    );
+    let photo = image.get_pixel(400, 260).0;
+    assert!(photo[0] > 150, "image {photo:?}");
 }

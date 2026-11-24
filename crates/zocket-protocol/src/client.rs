@@ -116,6 +116,59 @@ fn text(value: &Value, key: &str) -> String {
         .to_string()
 }
 
+/// `data.userId` / `data.authToken` / `data.me` from a successful login or resume.
+pub fn auth_from_login(server: &str, fallback_user: &str, body: &Value) -> Result<Auth, Error> {
+    if body.get("status").and_then(|v| v.as_str()) != Some("success") {
+        let message = body
+            .get("error")
+            .and_then(|v| v.as_str())
+            .or_else(|| body.get("message").and_then(|v| v.as_str()))
+            .unwrap_or("login failed");
+        return Err(Error::Message(message.to_string()));
+    }
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    let me = data.get("me").cloned().unwrap_or(Value::Null);
+    let username = me
+        .get("username")
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(fallback_user)
+        .to_string();
+    let auth = Auth {
+        server: server.to_string(),
+        user_id: text(&data, "userId"),
+        token: text(&data, "authToken"),
+        username: username.clone(),
+        name: me
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&username)
+            .to_string(),
+    };
+    if auth.token.is_empty() || auth.user_id.is_empty() {
+        return Err(Error::Message("login response had no resume token".into()));
+    }
+    Ok(auth)
+}
+
+fn spawn_session(http: reqwest::blocking::Client, auth: Auth) -> Result<Rc0743Session, Error> {
+    let (commands_tx, commands_rx) = mpsc::channel();
+    let (events_tx, events_rx) = mpsc::channel();
+    let ddp_auth = auth.clone();
+    std::thread::Builder::new()
+        .name("zocket-ddp".into())
+        .spawn(move || ddp_thread(ddp_auth, commands_rx, events_tx))
+        .map_err(|err| Error::Message(err.to_string()))?;
+    Ok(Rc0743Session {
+        http,
+        auth,
+        commands: Mutex::new(commands_tx),
+        events: Mutex::new(events_rx),
+        next_call: std::sync::atomic::AtomicU64::new(1),
+    })
+}
+
 impl Rc0743Session {
     pub fn login(server: &str, username: &str, password: &str) -> Result<Self, Error> {
         Self::login_with(server, username, password, None)
@@ -137,43 +190,27 @@ impl Rc0743Session {
             .send()
             .map_err(|err| Error::Message(err.to_string()))?;
         let body = read_json(response)?;
-        if body.get("status").and_then(|v| v.as_str()) != Some("success") {
-            return Err(Error::Message(body.to_string()));
+        let auth = auth_from_login(&server, username, &body)?;
+        spawn_session(http, auth)
+    }
+
+    /// Resume a stored session. `POST /api/v1/login` with `{resume: token}` is the
+    /// 0.74.3 REST form of Meteor's resume login. The DDP thread then sends
+    /// `{resume: token}` as well. An expired token is an error and is not retried.
+    pub fn resume(server: &str, token: &str) -> Result<Self, Error> {
+        let server = normalize(server)?;
+        if token.is_empty() {
+            return Err(Error::Message("missing resume token".into()));
         }
-        let data = body.get("data").cloned().unwrap_or(Value::Null);
-        let me = data.get("me").cloned().unwrap_or(Value::Null);
-        let auth = Auth {
-            server: server.clone(),
-            user_id: text(&data, "userId"),
-            token: text(&data, "authToken"),
-            username: me
-                .get("username")
-                .and_then(|v| v.as_str())
-                .unwrap_or(username)
-                .to_string(),
-            name: me
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or(username)
-                .to_string(),
-        };
-        if auth.token.is_empty() || auth.user_id.is_empty() {
-            return Err(Error::Message("login response had no resume token".into()));
-        }
-        let (commands_tx, commands_rx) = mpsc::channel();
-        let (events_tx, events_rx) = mpsc::channel();
-        let ddp_auth = auth.clone();
-        std::thread::Builder::new()
-            .name("zocket-ddp".into())
-            .spawn(move || ddp_thread(ddp_auth, commands_rx, events_tx))
+        let http = http_client()?;
+        let response = http
+            .post(format!("{server}/api/v1/login"))
+            .json(&json!({ "resume": token }))
+            .send()
             .map_err(|err| Error::Message(err.to_string()))?;
-        Ok(Self {
-            http,
-            auth,
-            commands: Mutex::new(commands_tx),
-            events: Mutex::new(events_rx),
-            next_call: std::sync::atomic::AtomicU64::new(1),
-        })
+        let body = read_json(response)?;
+        let auth = auth_from_login(&server, "", &body)?;
+        spawn_session(http, auth)
     }
 
     fn send_command(&self, command: Command) {
@@ -998,8 +1035,9 @@ pub fn ws_url(server: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_result, ws_url};
+    use super::{auth_from_login, parse_result, ws_url};
     use crate::{connect, Session};
+    use serde_json::json;
 
     #[test]
     fn websocket_url_uses_the_0743_path() {
@@ -1011,6 +1049,33 @@ mod tests {
             ws_url("https://chat.example").unwrap(),
             "wss://chat.example/websocket"
         );
+    }
+
+    #[test]
+    fn resume_login_body_keeps_the_rotated_token() {
+        let body = json!({
+            "status": "success",
+            "data": {
+                "userId": "user-1",
+                "authToken": "rotated-token",
+                "me": { "username": "alice", "name": "Alice" }
+            }
+        });
+        let auth = auth_from_login("https://chat.example.com", "alice", &body).unwrap();
+        assert_eq!(auth.server, "https://chat.example.com");
+        assert_eq!(auth.user_id, "user-1");
+        assert_eq!(auth.token, "rotated-token");
+        assert_eq!(auth.username, "alice");
+        assert_eq!(auth.name, "Alice");
+    }
+
+    #[test]
+    fn rejected_resume_body_is_an_error() {
+        let body = json!({ "status": "error", "error": "Your session has expired" });
+        let err = auth_from_login("https://chat.example.com", "alice", &body).unwrap_err();
+        let crate::Error::Message(text) = err;
+        assert_eq!(text, "Your session has expired");
+        assert!(!text.contains("authToken"));
     }
 
     #[test]

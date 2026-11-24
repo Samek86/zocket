@@ -108,22 +108,47 @@ pub fn add_host(host_url: &str) -> AddedHost {
 
 /// `sidebar.js` initials: hostname in place of the URL, then two alphanumeric words.
 pub fn server_initials(title: &str, url: &str) -> String {
-    let host = Url::parse(url)
-        .ok()
-        .and_then(|parsed| parsed.host_str().map(str::to_string))
-        .unwrap_or_default();
-    let source = if host.is_empty() {
-        title.to_string()
-    } else {
-        title.replacen(url, &host, 1)
-    };
-    source
+    source_for_initials(title, url)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .take(2)
         .filter_map(|word| word.chars().next())
         .map(|c| c.to_ascii_uppercase())
         .collect()
+}
+
+/// One or two letters for the server rail when no logo loaded.
+/// Digits and URL noise (`http`, `www`) are skipped, so an IP is not drawn as "10".
+pub fn server_monogram(title: &str, url: &str) -> String {
+    let source = source_for_initials(title, url);
+    let letters: String = source
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .filter(|word| !matches!(word.to_ascii_lowercase().as_str(), "http" | "https" | "www"))
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if !letters.is_empty() {
+        return letters;
+    }
+    source
+        .chars()
+        .find(|c| c.is_ascii_alphabetic())
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "•".into())
+}
+
+fn source_for_initials(title: &str, url: &str) -> String {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .unwrap_or_default();
+    if host.is_empty() {
+        title.to_string()
+    } else {
+        title.replacen(url, &host, 1)
+    }
 }
 
 /// `setHostTitle`: a bare "Rocket.Chat" title gains the URL, except on open.rocket.chat.
@@ -246,7 +271,7 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::{
         add_host, host_title, info_request, input_is_final, retry_url, server_initials,
-        validate_server, HostFailure,
+        server_monogram, validate_server, HostFailure,
     };
     use std::time::Duration;
 
@@ -296,6 +321,28 @@ mod tests {
         assert_eq!(server_initials(&host.title, &host.url), "CE");
         assert_eq!(
             server_initials("Rocket.Chat - https://chat.example", "https://chat.example"),
+            "RC"
+        );
+    }
+
+    #[test]
+    fn monogram_is_letters_not_an_ip_fragment() {
+        assert_eq!(
+            server_monogram("Rocket.Chat - https://chat.example", "https://chat.example"),
+            "RC"
+        );
+        assert_eq!(
+            server_monogram("https://chat.example.com", "https://chat.example.com"),
+            "CE"
+        );
+        let ip = server_monogram("http://10.1.2.3", "http://10.1.2.3");
+        assert!(
+            !ip.chars().any(|c| c.is_ascii_digit()),
+            "ip monogram was {ip}"
+        );
+        assert!(ip.chars().count() <= 2);
+        assert_eq!(
+            server_monogram("Rocket.Chat - http://10.0.0.1:3000", "http://10.0.0.1:3000"),
             "RC"
         );
     }

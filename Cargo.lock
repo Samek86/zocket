@@ -6863,7 +6863,9 @@ dependencies = [
 name = "zocket-ui"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "arboard",
+ "base64 0.22.1",
  "chrono",
  "emojis",
  "image",
@@ -6871,6 +6873,7 @@ dependencies = [
  "opener",
  "png",
  "qrcode",
+ "rand 0.8.8",
  "raw-window-handle",
  "resvg",
  "rfd",
