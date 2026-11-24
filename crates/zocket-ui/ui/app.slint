@@ -9,12 +9,12 @@ import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit } from "room.slint";
-import { EmojiPicker, EmojiCell, EmojiTab } from "emoji-picker.slint";
+import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
-import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip } from "pages.slint";
+import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe }
 
 export struct FlexRow {
     title: string,
@@ -37,8 +37,28 @@ export struct NotifyRow {
 // One row of the 0.74.3 members list (membersList.html / memberlist.css).
 export struct MemberRow {
     name: string,
+    username: string,
     status: string,
     avatar: AvatarData,
+}
+
+// userInfo.html: avatar, name, status, the direct-message action, then the
+// fields getFullUserData actually returned.
+export struct UserInfoData {
+    loading: bool,
+    name: string,
+    username: string,
+    status: string,
+    status-label: string,
+    avatar: AvatarData,
+    roles: string,
+    email: string,
+    phone: string,
+    created: string,
+    last-login: string,
+    timezone: string,
+    reason: string,
+    can-dm: bool,
 }
 
 // One upload in uploadedFilesList.html (contextual-bar.css `.attachments`).
@@ -860,6 +880,102 @@ component RoomInfoPanel inherits Rectangle {
     }
 }
 
+component UserDetail inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    visible: root.value != "";
+    spacing: 2px;
+    Text { text: root.label; font-size: 12px; color: Theme.gray; }
+    Text { text: root.value; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+}
+
+// userInfo.html. The direct-message action is `Conversation`.
+component UserInfoPanel inherits Rectangle {
+    in property <UserInfoData> data;
+    callback direct();
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            alignment: start;
+            spacing: 12px;
+            if root.data.loading: Text {
+                text: "…";
+                font-size: 14px;
+                color: Theme.gray;
+                horizontal-alignment: center;
+            }
+            if !root.data.loading: VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Avatar { width: 48px; height: 48px; size: 48px; data: root.data.avatar; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Rectangle {
+                                width: 10px;
+                                height: 22px;
+                                Rectangle {
+                                    y: 7px;
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: Theme.status-color(root.data.status);
+                                }
+                            }
+                            Text {
+                                text: root.data.name;
+                                font-size: 16px;
+                                font-weight: 700;
+                                color: Theme.darkest;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                        if root.data.username != "": Text {
+                            text: "@" + root.data.username;
+                            font-size: 14px;
+                            color: Theme.gray;
+                        }
+                        Text {
+                            text: root.data.status-label;
+                            font-size: 13px;
+                            color: Theme.dark;
+                        }
+                    }
+                }
+                if root.data.can-dm: HorizontalLayout {
+                    alignment: start;
+                    FlexOutline {
+                        text: T.tr("Conversation");
+                        icon: "message";
+                        danger: false;
+                        clicked => { root.direct(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    UserDetail { label: "Roles"; value: root.data.roles; }
+                    UserDetail { label: "Email address"; value: root.data.email; }
+                    UserDetail { label: "Phone number"; value: root.data.phone; }
+                    UserDetail { label: T.tr("Created_at"); value: root.data.created; }
+                    UserDetail { label: T.tr("Last_login"); value: root.data.last-login; }
+                    UserDetail { label: "Timezone"; value: root.data.timezone; }
+                    UserDetail { label: T.tr("Reason_To_Join"); value: root.data.reason; }
+                }
+            }
+        }
+    }
+}
+
 // membersList.html: search, the online/all select, the counter, then one row per user.
 component MembersPanel inherits Rectangle {
     in property <[MemberRow]> members;
@@ -870,6 +986,7 @@ component MembersPanel inherits Rectangle {
     callback query-edited(string);
     callback toggle-filter();
     callback invite();
+    callback open-user(string);
     VerticalLayout {
         width: 100%;
         height: 100%;
@@ -931,6 +1048,10 @@ component MembersPanel inherits Rectangle {
                 alignment: start;
                 for member in root.members: Rectangle {
                     height: 52px;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-user(member.username); }
+                    }
                     HorizontalLayout {
                         padding-top: 8px;
                         padding-bottom: 8px;
@@ -1091,6 +1212,7 @@ component SearchPanel inherits Rectangle {
     in property <bool> searched;
     in-out property <string> query;
     callback query-edited(string);
+    callback user-clicked(string);
     VerticalLayout {
         width: 100%;
         height: 100%;
@@ -1117,6 +1239,7 @@ component SearchPanel inherits Rectangle {
         MessageList {
             vertical-stretch: 1;
             messages: root.messages;
+            user-clicked(id) => { root.user-clicked(id); }
         }
     }
 }
@@ -1125,6 +1248,7 @@ component SearchPanel inherits Rectangle {
 component MessageFlex inherits Rectangle {
     in property <[Msg]> messages;
     in property <string> empty;
+    callback user-clicked(string);
     VerticalLayout {
         width: 100%;
         height: 100%;
@@ -1139,6 +1263,7 @@ component MessageFlex inherits Rectangle {
         MessageList {
             vertical-stretch: 1;
             messages: root.messages;
+            user-clicked(id) => { root.user-clicked(id); }
         }
     }
 }
@@ -1334,8 +1459,9 @@ component NotificationsPanel inherits Rectangle {
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user"
     in property <string> kind;
+    in property <UserInfoData> user;
     in property <string> otr-phase;
     in property <string> note;
     in property <string> empty;
@@ -1359,6 +1485,9 @@ component FlexPanel inherits Rectangle {
     callback notify-pick(string);
     callback notify-save();
     callback notify-cancel();
+    callback open-user(string);
+    callback message-user(string);
+    callback direct-message();
     width: Theme.flex-width;
     background: #ffffff;
     // A soft edge, the same shadow the 0.74.3 bar draws on the message column.
@@ -1377,7 +1506,7 @@ component FlexPanel inherits Rectangle {
         // contextual-bar.css content padding is `--default-padding` (24px).
         // Message lists keep the message template's own 24/70 padding, so they
         // sit flush; the other panels pad 24px.
-        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr": Rectangle {
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "user": Rectangle {
             x: 24px;
             y: 8px;
             width: parent.width - 48px;
@@ -1395,6 +1524,11 @@ component FlexPanel inherits Rectangle {
                 query-edited(text) => { root.search-edited(text); }
                 toggle-filter => { root.toggle-filter(); }
                 invite => { root.action("invite"); }
+                open-user(username) => { root.open-user(username); }
+            }
+            if root.kind == "user": UserInfoPanel {
+                data: root.user;
+                direct => { root.direct-message(); }
             }
             if root.kind == "files": FilesPanel {
                 files: root.files;
@@ -1405,6 +1539,7 @@ component FlexPanel inherits Rectangle {
             if root.kind == "search": SearchPanel {
                 messages: root.messages;
                 hint: root.note;
+                user-clicked(id) => { root.message-user(id); }
                 empty: root.empty;
                 searched: root.searched;
                 query <=> root.query;
@@ -1438,6 +1573,7 @@ component FlexPanel inherits Rectangle {
             height: parent.height;
             messages: root.messages;
             empty: root.empty;
+            user-clicked(id) => { root.message-user(id); }
         }
     }
 }
@@ -1550,6 +1686,7 @@ export component App inherits Window {
     in property <bool> flex-searched;
     in property <RoomInfoData> flex-info;
     in property <[MemberRow]> flex-members;
+    in property <UserInfoData> user-info;
     in property <[FileRow]> flex-files;
     in property <[Msg]> flex-messages;
     in property <[FlexRow]> flex-rows;
@@ -1671,6 +1808,9 @@ export component App inherits Window {
     callback open-attachment(string, int);
     callback react(string, string);
     callback message-action(string, string, length, length);
+    callback message-user(string);
+    callback member-user(string);
+    callback direct-message();
     callback modal-result(bool);
     callback cancel-edit();
     callback close-flex();
@@ -1971,6 +2111,7 @@ export component App inherits Window {
                 load-more => { root.history-load-more(); }
                 scrolled(previous, y, visible, content) => { root.history-scrolled(previous, y, visible, content); }
                 action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
+                user-clicked(id) => { root.message-user(id); }
             }
             // `.jump-recent`: shown while the latest messages are off screen.
             if list.show-jump && !root.history-unseen: Rectangle {
@@ -2138,6 +2279,7 @@ export component App inherits Window {
             searched: root.flex-searched;
             info: root.flex-info;
             members: root.flex-members;
+            user: root.user-info;
             files: root.flex-files;
             messages: root.flex-messages;
             rows: root.flex-rows;
@@ -2152,6 +2294,9 @@ export component App inherits Window {
             notify-pick(id) => { root.notify-pick(id); }
             notify-save => { root.notify-save(); }
             notify-cancel => { root.notify-cancel(); }
+            open-user(username) => { root.member-user(username); }
+            message-user(id) => { root.message-user(id); }
+            direct-message => { root.direct-message(); }
         }
 
         if root.screen == "account" && root.account-page == "preferences": PreferencesPage {
