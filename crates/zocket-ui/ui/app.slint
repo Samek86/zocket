@@ -8,13 +8,13 @@ import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot }
 
 export struct FlexRow {
     title: string,
@@ -43,7 +43,8 @@ export struct MemberRow {
 }
 
 // userInfo.html: avatar, name, status, the direct-message action, then the
-// fields getFullUserData actually returned.
+// fields getFullUserData actually returned. `view-all` is userDetailShowAll
+// (channels and groups, not a direct room).
 export struct UserInfoData {
     loading: bool,
     name: string,
@@ -59,6 +60,7 @@ export struct UserInfoData {
     timezone: string,
     reason: string,
     can-dm: bool,
+    view-all: bool,
 }
 
 // One upload in uploadedFilesList.html (contextual-bar.css `.attachments`).
@@ -676,12 +678,14 @@ component FlexHeader inherits Rectangle {
         height: 20px;
         mouse-cursor: pointer;
         clicked => { root.close(); }
-        Icon {
+        Text {
             width: 20px;
             height: 20px;
-            name: "plus";
-            tint: Theme.dark;
-            transform-rotation: 45deg;
+            text: "×";
+            font-size: 22px;
+            color: Theme.dark;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
@@ -884,96 +888,203 @@ component UserDetail inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
     visible: root.value != "";
-    spacing: 2px;
-    Text { text: root.label; font-size: 12px; color: Theme.gray; }
-    Text { text: root.value; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+    spacing: 4px;
+    Text { text: root.label; font-size: 10px; color: Theme.gray; }
+    Text { text: root.value; font-size: 16px; color: Theme.dark; wrap: word-wrap; }
 }
 
-// userInfo.html. The direct-message action is `Conversation`.
+// userInfo.html, top to bottom: centered 120px avatar, name, @username,
+// status, Conversation, the #f7f8fa details card, then View all pinned
+// to the bottom. `expanded` reveals the fields the card can collapse.
 component UserInfoPanel inherits Rectangle {
     in property <UserInfoData> data;
     callback direct();
+    in-out property <bool> expanded: false;
+    property <string> user-key: root.data.username;
+    changed user-key => { root.expanded = false; }
+    width: 100%;
+    height: 100%;
+    out property <length> avatar-y: face.absolute-position.y - root.absolute-position.y;
+    out property <length> button-y: root.data.view-all ? footer.absolute-position.y - root.absolute-position.y : -1px;
+    property <length> footer-h: root.data.view-all ? 64px : 0px;
+
     Flickable {
-        width: 100%;
-        height: 100%;
+        x: 12px;
+        y: 0px;
+        width: parent.width - 24px;
+        height: parent.height - root.footer-h;
         content-height: body.preferred-height;
         body := VerticalLayout {
-            alignment: start;
-            spacing: 12px;
-            if root.data.loading: Text {
-                text: "…";
-                font-size: 14px;
-                color: Theme.gray;
-                horizontal-alignment: center;
-            }
-            if !root.data.loading: VerticalLayout {
                 alignment: start;
-                spacing: 12px;
-                HorizontalLayout {
-                    spacing: 12px;
+                spacing: 0px;
+                padding-top: 8px;
+                if root.data.loading: Text {
+                    text: "…";
+                    font-size: 14px;
+                    color: Theme.gray;
+                    horizontal-alignment: center;
+                }
+                VerticalLayout {
+                    visible: !root.data.loading;
                     alignment: start;
-                    Avatar { width: 48px; height: 48px; size: 48px; data: root.data.avatar; }
-                    VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
                         alignment: center;
-                        spacing: 2px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: start;
-                            Rectangle {
-                                width: 10px;
-                                height: 22px;
-                                Rectangle {
-                                    y: 7px;
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: 4px;
-                                    background: Theme.status-color(root.data.status);
-                                }
-                            }
-                            Text {
-                                text: root.data.name;
-                                font-size: 16px;
-                                font-weight: 700;
-                                color: Theme.darkest;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
+                        height: 128px;
+                        face := Avatar {
+                            width: 120px;
+                            height: 120px;
+                            size: 120px;
+                            data: root.data.avatar;
                         }
-                        if root.data.username != "": Text {
-                            text: "@" + root.data.username;
-                            font-size: 14px;
-                            color: Theme.gray;
+                    }
+                    Text {
+                        text: root.data.name;
+                        font-size: 20px;
+                        font-weight: 400;
+                        color: Theme.dark;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.data.username != "": Text {
+                        text: "@" + root.data.username;
+                        font-size: 13px;
+                        color: Theme.gray;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        height: 24px;
+                        spacing: 6px;
+                        padding-top: 4px;
+                        Rectangle {
+                            width: 8px;
+                            height: 24px;
+                            Rectangle {
+                                y: 8px;
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.status-color(root.data.status);
+                            }
                         }
                         Text {
                             text: root.data.status-label;
                             font-size: 13px;
-                            color: Theme.dark;
+                            color: Theme.gray;
+                            vertical-alignment: center;
                         }
                     }
-                }
-                if root.data.can-dm: HorizontalLayout {
-                    alignment: start;
-                    FlexOutline {
-                        text: T.tr("Conversation");
-                        icon: "message";
-                        danger: false;
-                        clicked => { root.direct(); }
+                    if root.data.can-dm: HorizontalLayout {
+                        alignment: center;
+                        height: 40px;
+                        padding-top: 8px;
+                        Rectangle {
+                            width: talk.preferred-width;
+                            height: 32px;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.direct(); }
+                            }
+                            talk := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: center;
+                                height: 32px;
+                                Icon {
+                                    y: 8px;
+                                    width: 16px;
+                                    height: 16px;
+                                    name: "message";
+                                    tint: Theme.dark;
+                                }
+                                Text {
+                                    text: T.tr("Conversation");
+                                    font-size: 14px;
+                                    color: Theme.dark;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                     }
-                }
-                VerticalLayout {
-                    alignment: start;
-                    spacing: 10px;
-                    UserDetail { label: "Roles"; value: root.data.roles; }
-                    UserDetail { label: "Email address"; value: root.data.email; }
-                    UserDetail { label: "Phone number"; value: root.data.phone; }
-                    UserDetail { label: T.tr("Created_at"); value: root.data.created; }
-                    UserDetail { label: T.tr("Last_login"); value: root.data.last-login; }
-                    UserDetail { label: "Timezone"; value: root.data.timezone; }
-                    UserDetail { label: T.tr("Reason_To_Join"); value: root.data.reason; }
+                    Rectangle { height: 16px; }
+                    Rectangle {
+                        background: #f7f8fa;
+                        border-radius: 2px;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 16px;
+                            alignment: start;
+                            UserDetail { label: "Roles"; value: root.data.roles; }
+                            if root.expanded: UserDetail { label: "Email address"; value: root.data.email; }
+                            if root.expanded: UserDetail { label: "Phone number"; value: root.data.phone; }
+                            if root.expanded: UserDetail { label: T.tr("Created_at"); value: root.data.created; }
+                            if root.expanded: UserDetail { label: T.tr("Last_login"); value: root.data.last-login; }
+                            if root.expanded: UserDetail { label: T.tr("Reason_To_Join"); value: root.data.reason; }
+                            UserDetail { label: "Timezone"; value: root.data.timezone; }
+                        }
+                    }
+                    Rectangle { height: 12px; }
                 }
             }
+    }
+    footer := Rectangle {
+        visible: root.data.view-all;
+        x: 12px;
+        y: parent.height - 52px;
+        width: parent.width - 24px;
+        height: 40px;
+        border-width: 2px;
+        border-radius: 2px;
+        border-color: Theme.dark;
+        background: #ffffff;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.expanded = !root.expanded; }
+        }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: T.tr("View_All");
+            font-size: 14px;
+            color: Theme.dark;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
+}
+
+// Headless user-info tab. The header is the same FlexHeader the flex tab uses.
+export component UserInfoShot inherits Window {
+    in property <UserInfoData> data;
+    in property <string> heading;
+    width: 400px;
+    height: 720px;
+    background: #ffffff;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    head := FlexHeader {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        title: root.heading;
+        icon: "user";
+    }
+    Rectangle {
+        y: 64px;
+        width: 100%;
+        height: parent.height - 64px;
+        clip: true;
+        panel := UserInfoPanel {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            data: root.data;
+        }
+    }
+    out property <length> header-y: head.y;
+    out property <length> avatar-y: panel.avatar-y;
+    out property <length> button-y: panel.button-y;
 }
 
 // membersList.html: search, the online/all select, the counter, then one row per user.
@@ -1494,7 +1605,12 @@ component FlexPanel inherits Rectangle {
     drop-shadow-offset-x: -2px;
     drop-shadow-blur: 3px;
     drop-shadow-color: #1f232914;
+    // y is explicit: an unset y is centered in the panel (that put this
+    // header near the middle, under the timezone line).
     FlexHeader {
+        x: 0px;
+        y: 0px;
+        width: 100%;
         title: root.title;
         icon: root.icon;
         close => { root.close(); }
@@ -1503,10 +1619,19 @@ component FlexPanel inherits Rectangle {
         y: 64px;
         width: 100%;
         height: root.height - 64px;
+        clip: true;
         // contextual-bar.css content padding is `--default-padding` (24px).
         // Message lists keep the message template's own 24/70 padding, so they
         // sit flush; the other panels pad 24px.
-        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "user": Rectangle {
+        if root.kind == "user": UserInfoPanel {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            data: root.user;
+            direct => { root.direct-message(); }
+        }
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr": Rectangle {
             x: 24px;
             y: 8px;
             width: parent.width - 48px;
@@ -1525,10 +1650,6 @@ component FlexPanel inherits Rectangle {
                 toggle-filter => { root.toggle-filter(); }
                 invite => { root.action("invite"); }
                 open-user(username) => { root.open-user(username); }
-            }
-            if root.kind == "user": UserInfoPanel {
-                data: root.user;
-                direct => { root.direct-message(); }
             }
             if root.kind == "files": FilesPanel {
                 files: root.files;
@@ -1780,7 +1901,13 @@ export component App inherits Window {
     callback header-action(string, length);
     callback popover-picked(string);
     callback submit-message(string);
-    callback composer-key(bool, bool, bool) -> int;
+    callback composer-key(string, bool, bool) -> int;
+    callback composer-edited(string, int, bool);
+    callback popup-pick(int);
+    callback popup-hover(int);
+    in property <bool> popup-open: false;
+    in property <string> popup-title;
+    in property <[PopupRow]> popup-rows;
     callback splice-composer(string, int, string) -> CaretEdit;
     callback emoji(length, length);
     in-out property <bool> emoji-open;
@@ -1906,6 +2033,9 @@ export component App inherits Window {
     }
     public function set-composer(text: string) {
         composer.set-text(text);
+    }
+    public function replace-composer(text: string, caret: int) {
+        composer.replace-text(text, caret);
     }
     public function scroll-to-end() {
         list.scroll-to-end();
@@ -2251,8 +2381,14 @@ export component App inherits Window {
                 audio-phase: root.audio-phase;
                 audio-time: root.audio-time;
                 audio-enabled: root.audio-enabled;
+                popup-open: root.popup-open;
+                popup-title: root.popup-title;
+                popup-rows: root.popup-rows;
                 cancel-edit => { root.cancel-edit(); }
-                composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
+                composer-key(key, shift, composing) => { return root.composer-key(key, shift, composing); }
+                composer-edited(text, caret, composing) => { root.composer-edited(text, caret, composing); }
+                popup-pick(index) => { root.popup-pick(index); }
+                popup-hover(index) => { root.popup-hover(index); }
                 splice(text, cursor, chunk) => { return root.splice-composer(text, cursor, chunk); }
                 submit(text) => { root.submit-message(text); }
                 emoji(x, y) => { root.emoji(x, y); }
