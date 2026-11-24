@@ -42,9 +42,18 @@ export struct MemberRow {
     avatar: AvatarData,
 }
 
-// userInfo.html: avatar, name, status, the direct-message action, then the
-// fields getFullUserData actually returned. `view-all` is userDetailShowAll
-// (channels and groups, not a direct room).
+// One row from userActions.js (icon + label). `alert` is the red modifier
+// (Block, Remove from room).
+export struct UserAction {
+    id: string,
+    icon: string,
+    label: string,
+    alert: bool,
+}
+
+// userInfo.html: avatar, name, status, the action row, then the fields
+// getFullUserData returned. `view-all` is userDetailShowAll (channels and
+// groups, not a direct room): the outlined button returns to the member list.
 export struct UserInfoData {
     loading: bool,
     name: string,
@@ -52,14 +61,14 @@ export struct UserInfoData {
     status: string,
     status-label: string,
     avatar: AvatarData,
-    roles: string,
+    roles: [string],
     email: string,
     phone: string,
     created: string,
     last-login: string,
     timezone: string,
     reason: string,
-    can-dm: bool,
+    actions: [UserAction],
     view-all: bool,
 }
 
@@ -139,6 +148,7 @@ component ServerStrip inherits Rectangle {
                 height: 42px;
                 source: server.favicon;
                 image-fit: contain;
+                image-rendering: smooth;
             }
             if !server.has-favicon: Text {
                 width: 42px;
@@ -894,18 +904,24 @@ component UserDetail inherits VerticalLayout {
 }
 
 // userInfo.html, top to bottom: centered 120px avatar, name, @username,
-// status, Conversation, the #f7f8fa details card, then View all pinned
-// to the bottom. `expanded` reveals the fields the card can collapse.
+// status, the action row, the #f7f8fa details card (content height, fields
+// top-aligned), then View all pinned to the bottom when the room shows it.
 component UserInfoPanel inherits Rectangle {
     in property <UserInfoData> data;
-    callback direct();
-    in-out property <bool> expanded: false;
+    callback user-action(string);
+    callback view-all();
+    in-out property <bool> more-open: false;
     property <string> user-key: root.data.username;
-    changed user-key => { root.expanded = false; }
+    changed user-key => { root.more-open = false; }
     width: 100%;
     height: 100%;
     out property <length> avatar-y: face.absolute-position.y - root.absolute-position.y;
     out property <length> button-y: root.data.view-all ? footer.absolute-position.y - root.absolute-position.y : -1px;
+    out property <length> card-h: card.height;
+    out property <length> card-body-h: details.preferred-height;
+    out property <length> roles-in-card: roles-label.absolute-position.y - card.absolute-position.y;
+    out property <string> first-action: root.data.actions.length > 0 ? root.data.actions[0].id : "";
+    out property <int> action-count: root.data.actions.length;
     property <length> footer-h: root.data.view-all ? 64px : 0px;
 
     Flickable {
@@ -975,52 +991,106 @@ component UserInfoPanel inherits Rectangle {
                             vertical-alignment: center;
                         }
                     }
-                    if root.data.can-dm: HorizontalLayout {
+                    action-row := HorizontalLayout {
+                        visible: root.data.actions.length > 0;
                         alignment: center;
+                        spacing: 16px;
                         height: 40px;
                         padding-top: 8px;
-                        Rectangle {
-                            width: talk.preferred-width;
-                            height: 32px;
+                        for action[index] in root.data.actions: Rectangle {
+                            visible: index < 2;
+                            vertical-stretch: 0;
+                            horizontal-stretch: 0;
+                            width: act.preferred-width;
+                            height: 28px;
                             TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.direct(); }
+                                clicked => { root.user-action(action.id); }
                             }
-                            talk := HorizontalLayout {
+                            act := HorizontalLayout {
                                 spacing: 6px;
                                 alignment: center;
-                                height: 32px;
+                                height: 28px;
                                 Icon {
-                                    y: 8px;
-                                    width: 16px;
-                                    height: 16px;
-                                    name: "message";
-                                    tint: Theme.dark;
+                                    y: 4px;
+                                    width: 20px;
+                                    height: 20px;
+                                    name: action.icon;
+                                    tint: action.alert ? Theme.error : Theme.dark;
                                 }
                                 Text {
-                                    text: T.tr("Conversation");
+                                    text: action.label;
                                     font-size: 14px;
-                                    color: Theme.dark;
+                                    color: action.alert ? Theme.error : Theme.dark;
                                     vertical-alignment: center;
                                 }
                             }
                         }
+                        if root.data.actions.length > 2: Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            vertical-stretch: 0;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.more-open = !root.more-open; }
+                            }
+                            Icon {
+                                x: 4px;
+                                y: 4px;
+                                width: 20px;
+                                height: 20px;
+                                name: "menu";
+                                tint: Theme.dark;
+                            }
+                        }
                     }
                     Rectangle { height: 16px; }
-                    Rectangle {
+                    // Content height only. A stretch here filled the flex tab
+                    // and left Roles / Timezone at the bottom of a tall grey card.
+                    card := Rectangle {
+                        vertical-stretch: 0;
                         background: #f7f8fa;
                         border-radius: 2px;
-                        VerticalLayout {
+                        details := VerticalLayout {
                             padding: 16px;
                             spacing: 16px;
                             alignment: start;
-                            UserDetail { label: "Roles"; value: root.data.roles; }
-                            if root.expanded: UserDetail { label: "Email address"; value: root.data.email; }
-                            if root.expanded: UserDetail { label: "Phone number"; value: root.data.phone; }
-                            if root.expanded: UserDetail { label: T.tr("Created_at"); value: root.data.created; }
-                            if root.expanded: UserDetail { label: T.tr("Last_login"); value: root.data.last-login; }
-                            if root.expanded: UserDetail { label: T.tr("Reason_To_Join"); value: root.data.reason; }
-                            UserDetail { label: "Timezone"; value: root.data.timezone; }
+                            role-block := VerticalLayout {
+                                visible: root.data.roles.length > 0;
+                                vertical-stretch: 0;
+                                alignment: start;
+                                spacing: 4px;
+                                roles-label := Text {
+                                    text: "Roles";
+                                    font-size: 10px;
+                                    color: Theme.gray;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 4px;
+                                    for role in root.data.roles: Rectangle {
+                                        vertical-stretch: 0;
+                                        horizontal-stretch: 0;
+                                        height: chip.preferred-height + 8px;
+                                        width: chip.preferred-width + 16px;
+                                        background: #e0e0e0;
+                                        border-radius: 2px;
+                                        chip := Text {
+                                            x: 8px;
+                                            y: 4px;
+                                            text: role;
+                                            font-size: 12px;
+                                            color: Theme.dark;
+                                        }
+                                    }
+                                }
+                            }
+                            if root.data.email != "": UserDetail { label: "Email address"; value: root.data.email; }
+                            if root.data.phone != "": UserDetail { label: "Phone number"; value: root.data.phone; }
+                            if root.data.created != "": UserDetail { label: T.tr("Created_at"); value: root.data.created; }
+                            if root.data.last-login != "": UserDetail { label: T.tr("Last_login"); value: root.data.last-login; }
+                            if root.data.reason != "": UserDetail { label: T.tr("Reason_To_Join"); value: root.data.reason; }
+                            if root.data.timezone != "": UserDetail { label: "Timezone"; value: root.data.timezone; }
                         }
                     }
                     Rectangle { height: 12px; }
@@ -1039,7 +1109,7 @@ component UserInfoPanel inherits Rectangle {
         background: #ffffff;
         TouchArea {
             mouse-cursor: pointer;
-            clicked => { root.expanded = !root.expanded; }
+            clicked => { root.view-all(); }
         }
         Text {
             width: 100%;
@@ -1049,6 +1119,50 @@ component UserInfoPanel inherits Rectangle {
             color: Theme.dark;
             horizontal-alignment: center;
             vertical-alignment: center;
+        }
+    }
+    if root.more-open && root.data.actions.length > 2: Rectangle {
+        x: (parent.width - menu.preferred-width) / 2;
+        y: action-row.absolute-position.y - root.absolute-position.y + action-row.height;
+        width: menu.preferred-width;
+        height: menu.preferred-height;
+        background: #ffffff;
+        border-radius: 2px;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #00000029;
+        menu := VerticalLayout {
+            alignment: start;
+            for action[index] in root.data.actions: Rectangle {
+                visible: index >= 2;
+                height: 32px;
+                width: more-row.preferred-width + 16px;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.more-open = false;
+                        root.user-action(action.id);
+                    }
+                }
+                more-row := HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: start;
+                    Icon {
+                        y: 6px;
+                        width: 18px;
+                        height: 18px;
+                        name: action.icon;
+                        tint: action.alert ? Theme.error : Theme.dark;
+                    }
+                    Text {
+                        text: action.label;
+                        font-size: 14px;
+                        color: action.alert ? Theme.error : Theme.dark;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
     }
 }
@@ -1085,6 +1199,11 @@ export component UserInfoShot inherits Window {
     out property <length> header-y: head.y;
     out property <length> avatar-y: panel.avatar-y;
     out property <length> button-y: panel.button-y;
+    out property <length> card-h: panel.card-h;
+    out property <length> card-body-h: panel.card-body-h;
+    out property <length> roles-in-card: panel.roles-in-card;
+    out property <string> first-action: panel.first-action;
+    out property <int> action-count: panel.action-count;
 }
 
 // membersList.html: search, the online/all select, the counter, then one row per user.
@@ -1267,6 +1386,7 @@ component FilesPanel inherits Rectangle {
                                 height: 50px;
                                 source: file.thumb;
                                 image-fit: cover;
+                                image-rendering: smooth;
                             }
                             if !file.has-thumb: VerticalLayout {
                                 alignment: center;
@@ -1599,6 +1719,8 @@ component FlexPanel inherits Rectangle {
     callback open-user(string);
     callback message-user(string);
     callback direct-message();
+    callback user-action(string);
+    callback view-all();
     width: Theme.flex-width;
     background: #ffffff;
     // A soft edge, the same shadow the 0.74.3 bar draws on the message column.
@@ -1629,7 +1751,8 @@ component FlexPanel inherits Rectangle {
             width: 100%;
             height: 100%;
             data: root.user;
-            direct => { root.direct-message(); }
+            user-action(id) => { root.user-action(id); }
+            view-all => { root.view-all(); }
         }
         if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr": Rectangle {
             x: 24px;
@@ -1938,6 +2061,8 @@ export component App inherits Window {
     callback message-user(string);
     callback member-user(string);
     callback direct-message();
+    callback user-action(string);
+    callback view-all();
     callback modal-result(bool);
     callback cancel-edit();
     callback close-flex();
@@ -2433,6 +2558,8 @@ export component App inherits Window {
             open-user(username) => { root.member-user(username); }
             message-user(id) => { root.message-user(id); }
             direct-message => { root.direct-message(); }
+            user-action(id) => { root.user-action(id); }
+            view-all => { root.view-all(); }
         }
 
         if root.screen == "account" && root.account-page == "preferences": PreferencesPage {
@@ -2585,11 +2712,12 @@ export component App inherits Window {
         tones-open: root.emoji-tones;
         empty-label: root.emoji-empty;
         picked(name) => { root.emoji-picked(name); }
-        dismissed => { root.emoji-open = false; }
+        dismissed => { root.emoji-open = false; root.emoji-tones = false; }
         search-edited(text) => { root.emoji-search(text); }
         category(index) => { root.emoji-category(index); }
         toggle-tones => { root.emoji-toggle-tones(); }
         tone-picked(tone) => { root.emoji-tone-picked(tone); }
+        close-tones => { root.emoji-tones = false; }
     }
 
     if root.popover-open: Popover {

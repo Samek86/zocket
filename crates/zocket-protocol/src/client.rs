@@ -353,6 +353,58 @@ impl Rc0743Session {
             .ok_or_else(|| Error::Message("users.info returned no user".into()))
     }
 
+    /// DDP `blockUser` / `unblockUser`. `blocked` is the other user's id.
+    pub fn set_block(&self, room_id: &str, blocked: &str, block: bool) -> Result<Value, Error> {
+        let method = if block { "blockUser" } else { "unblockUser" };
+        self.call(method, json!([{"rid": room_id, "blocked": blocked}]))
+    }
+
+    /// DDP `muteUserInRoom` / `unmuteUserInRoom`.
+    pub fn set_mute(&self, room_id: &str, username: &str, mute: bool) -> Result<Value, Error> {
+        let method = if mute {
+            "muteUserInRoom"
+        } else {
+            "unmuteUserInRoom"
+        };
+        self.call(method, json!([{"rid": room_id, "username": username}]))
+    }
+
+    /// DDP `ignoreUser`. `ignore` false is Unignore.
+    pub fn set_ignore(&self, room_id: &str, user_id: &str, ignore: bool) -> Result<Value, Error> {
+        self.call(
+            "ignoreUser",
+            json!([{"rid": room_id, "userId": user_id, "ignore": ignore}]),
+        )
+    }
+
+    /// DDP `removeUserFromRoom`.
+    pub fn remove_user(&self, room_id: &str, username: &str) -> Result<Value, Error> {
+        self.call(
+            "removeUserFromRoom",
+            json!([{"rid": room_id, "username": username}]),
+        )
+    }
+
+    /// DDP `addRoomOwner` / `removeRoomOwner` and the leader and moderator twins.
+    pub fn set_room_role(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        role: &str,
+        add: bool,
+    ) -> Result<Value, Error> {
+        let method = match (role, add) {
+            ("owner", true) => "addRoomOwner",
+            ("owner", false) => "removeRoomOwner",
+            ("leader", true) => "addRoomLeader",
+            ("leader", false) => "removeRoomLeader",
+            ("moderator", true) => "addRoomModerator",
+            ("moderator", false) => "removeRoomModerator",
+            _ => return Err(Error::Message("unknown room role".into())),
+        };
+        self.call(method, json!([room_id, user_id]))
+    }
+
     /// DDP `createDirectMessage`. Directory opens a user with this, then the DM.
     pub fn create_direct_message(&self, username: &str) -> Result<String, Error> {
         let body = self.call("createDirectMessage", json!([username]))?;

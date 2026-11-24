@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build the emojione 2.2.7 atlas zocket draws at the 0.74.3 display size.
+"""Build the emojione 2.2.7 atlas zocket scales at draw time.
 
 Rocket.Chat 0.74.3 renders `emojione:emojione@2.2.6` through
-`packages/rocketchat-emoji-emojione/client/sprites.css` (a 43x43 sheet,
-22px cells). This script crops that sheet, scales each cell to 22px, and
-writes:
+`packages/rocketchat-emoji-emojione/client/sprites.css` (a 43x43 sheet of
+65px cells, displayed at 22px / 44px jumbo). The browser scales the 65px
+cell with a smooth filter. This script keeps each cell at that 65px source
+size so zocket can Lanczos-scale to the physical pixel size. It writes:
 
     crates/zocket-ui/emoji/atlas.png
     crates/zocket-ui/emoji/index.bin
@@ -42,7 +43,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "crates" / "zocket-ui" / "emoji"
-TILE = 22
+# Source cell. Draw time scales this to 22px, 44px jumbo, or 22px * DPI.
+TILE = 65
 CELL = 65
 GRID = 43
 
@@ -158,7 +160,10 @@ def main() -> None:
         x = min(col * CELL, sheet.width - 1)
         y = min(row * CELL, sheet.height - 1)
         cell = sheet.crop((x, y, min(x + CELL, sheet.width), min(y + CELL, sheet.height)))
-        cell = cell.resize((TILE, TILE), Image.Resampling.LANCZOS)
+        if cell.size != (TILE, TILE):
+            fitted = Image.new("RGBA", (TILE, TILE), (0, 0, 0, 0))
+            fitted.paste(cell, (0, 0))
+            cell = fitted
         atlas.paste(cell, (col * TILE, row * TILE))
         placed[fname] = (col, row)
 
@@ -242,7 +247,7 @@ def main() -> None:
 
     OUT.mkdir(parents=True, exist_ok=True)
     atlas_path = OUT / "atlas.png"
-    atlas.save(atlas_path, optimize=True)
+    atlas.save(atlas_path, optimize=True, compress_level=9)
     print("atlas", atlas_path.stat().st_size, atlas.size)
 
     buf = bytearray()
