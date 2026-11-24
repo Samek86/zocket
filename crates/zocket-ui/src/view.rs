@@ -532,10 +532,16 @@ pub fn messages(ui: &App, state: &Shared) {
             use_real_name: real,
             pattern,
         };
+        let column = text_column(ui);
         let flowed = system_body
             .is_none()
-            .then(|| flow::layout(&shown, &mention_ctx, text_column(ui)))
+            .then(|| flow::layout(&shown, &mention_ctx, column))
             .flatten();
+        let flow_height = flowed
+            .as_ref()
+            .map(|lines| flow::height(lines))
+            .unwrap_or(0.0);
+        let attachment_rows = attachments(&st, message, &mention_ctx, column);
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
@@ -574,12 +580,13 @@ pub fn messages(ui: &App, state: &Shared) {
             plain: plain.into(),
             flow: flowed.is_some(),
             lines: model(message_lines(flowed.unwrap_or_default())),
+            flow_height,
             system,
             sequential,
             day: if new_day { day.into() } else { "".into() },
             first_unread,
             edited: message.raw.get("editedAt").is_some(),
-            attachments: model(attachments(&st, message)),
+            attachments: model(attachment_rows),
             reactions: model(reactions(message, &me)),
             otr: otr_mark.into(),
         });
@@ -595,7 +602,12 @@ fn strip_em(template: &str) -> String {
     template.replace("<em>", "").replace("</em>", "")
 }
 
-fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec<Attachment> {
+fn attachments(
+    st: &crate::State,
+    message: &zocket_protocol::ChatMessage,
+    mention_ctx: &markdown::Mentions,
+    column: f32,
+) -> Vec<Attachment> {
     let lang = st.lang.as_str();
     message
         .raw
@@ -656,6 +668,13 @@ fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec
                 }
             } else {
                 let author = text(a, "/author_name");
+                let quote = text(a, "/text");
+                let quote_width = (column - 15.0).max(40.0);
+                let flowed = flow::layout(&quote, mention_ctx, quote_width);
+                let flow_height = flowed
+                    .as_ref()
+                    .map(|lines| flow::height(lines))
+                    .unwrap_or(0.0);
                 Attachment {
                     kind: "quote".into(),
                     author: author.clone().into(),
@@ -665,7 +684,10 @@ fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec
                         .map(|ts| i18n::time(lang, &zocket_protocol::ts_string(Some(ts))))
                         .unwrap_or_default()
                         .into(),
-                    text: text(a, "/text").into(),
+                    text: quote.into(),
+                    flow: flowed.is_some(),
+                    lines: model(message_lines(flowed.unwrap_or_default())),
+                    flow_height,
                     ..Default::default()
                 }
             }
@@ -705,6 +727,8 @@ fn message_lines(lines: Vec<flow::Line>) -> Vec<MsgLine> {
         .into_iter()
         .map(|line| MsgLine {
             big: line.big,
+            y: line.y,
+            h: line.h,
             pieces: model(
                 line.pieces
                     .into_iter()
@@ -1641,6 +1665,10 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             .is_none()
             .then(|| flow::layout(&shown, &mention_ctx, column))
             .flatten();
+        let flow_height = flowed
+            .as_ref()
+            .map(|lines| flow::height(lines))
+            .unwrap_or(0.0);
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
@@ -1666,6 +1694,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             plain: plain.into(),
             flow: flowed.is_some(),
             lines: model(message_lines(flowed.unwrap_or_default())),
+            flow_height,
             system: system_body.is_some(),
             sequential: false,
             day: if new_day { day.into() } else { "".into() },
@@ -2571,6 +2600,11 @@ pub fn fetch_avatars(state: &Shared) {
                 keys.insert(username);
             }
         }
+        for row in &st.popup.rows {
+            if !row.system && !row.username.is_empty() {
+                keys.insert(row.username.clone());
+            }
+        }
     }
     let wanted: Vec<String> = {
         let mut st = state.borrow_mut();
@@ -2610,6 +2644,7 @@ pub fn fetch_avatars(state: &Shared) {
             }
             sidebar(ui, state);
             messages(ui, state);
+            crate::popup::paint(ui, state);
             me(ui, state);
             header(ui, state);
             match ui.get_screen().as_str() {

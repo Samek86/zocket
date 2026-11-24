@@ -152,6 +152,20 @@ pub struct Piece {
 pub struct Line {
     pub pieces: Vec<Piece>,
     pub big: bool,
+    /// Top of this line inside the message body, in logical pixels.
+    pub y: f32,
+    /// Reserved line box. The next line starts at `y + h`.
+    pub h: f32,
+}
+
+/// Body line box. The chip is 18px tall and sits 3px from the top of the line
+/// (`room.slint`), so the box is taller than the pill and the next line cannot
+/// start on it. An emoji-only line keeps the 44px image plus padding.
+pub const TEXT_LINE: f32 = 24.0;
+pub const EMOJI_LINE: f32 = 48.0;
+
+pub fn height(lines: &[Line]) -> f32 {
+    lines.last().map(|line| line.y + line.h).unwrap_or(0.0)
 }
 
 /// `None` when the message has no chip and no emoji, so the caller keeps the
@@ -177,7 +191,17 @@ pub fn layout(text: &str, mentions: &Mentions, width: f32) -> Option<Vec<Line>> 
             }
         }
     }
-    Some(wrap(&spans, width.max(40.0)))
+    Some(place(wrap(&spans, width.max(40.0))))
+}
+
+fn place(mut lines: Vec<Line>) -> Vec<Line> {
+    let mut y = 0.0;
+    for line in &mut lines {
+        line.h = if line.big { EMOJI_LINE } else { TEXT_LINE };
+        line.y = y;
+        y += line.h;
+    }
+    lines
 }
 
 fn parse_message(text: &str, mentions: &Mentions) -> Vec<Span> {
@@ -613,7 +637,12 @@ fn finish_line(spans: &[Span]) -> Line {
             custom: span.custom.clone(),
         });
     }
-    Line { pieces, big }
+    Line {
+        pieces,
+        big,
+        y: 0.0,
+        h: 0.0,
+    }
 }
 
 fn styled(span: &Span) -> String {
@@ -640,7 +669,10 @@ fn measure(span: &Span) -> f32 {
     match span.kind {
         Kind::Emoji if span.big => 48.2,
         Kind::Emoji => 26.2,
-        Kind::Mention => text_width(&span.text, true, false) + 8.0,
+        // The chip is the bold label plus 8px of padding. The extra 4px is slack
+        // so a face slightly wider than the Segoe table wraps the next word
+        // before that word is drawn on top of the pill.
+        Kind::Mention => text_width(&span.text, true, false) + 12.0,
         Kind::Text => text_width(&span.text, span.bold, span.code),
         Kind::Break => 0.0,
     }
@@ -823,5 +855,95 @@ mod tests {
             .expect("custom emoji");
         assert_eq!(emoji.custom, "にこ");
         assert!(lines[0].pieces.iter().any(|piece| piece.kind == "text"));
+    }
+
+    fn stacked(lines: &[super::Line]) {
+        let mut y = 0.0;
+        for line in lines {
+            assert!(
+                (line.y - y).abs() < 0.01,
+                "line box y {} overlaps the previous bottom {y}",
+                line.y
+            );
+            assert!(line.h >= super::TEXT_LINE - 0.01);
+            y += line.h;
+        }
+        assert!((super::height(lines) - y).abs() < 0.01);
+    }
+
+    #[test]
+    fn all_stays_inline_and_the_next_line_starts_below_the_chip() {
+        let text = format!("@all {}", "word ".repeat(40));
+        let lines = layout(&text, &mentions(&[], false), 180.0).unwrap();
+        assert!(lines.len() > 1);
+        assert_eq!(lines[0].pieces[0].kind, "mention");
+        assert_eq!(lines[0].pieces[0].text, "@all");
+        assert_eq!(lines[0].pieces[0].mention, "all");
+        assert!(lines[0].pieces.len() > 1, "the chip shares the first line");
+        stacked(&lines);
+    }
+
+    #[test]
+    fn leading_user_chip_does_not_share_its_box_with_the_next_line() {
+        let names = [("alice".to_string(), "Alice".to_string())];
+        let text = format!("@alice {}", "next ".repeat(30));
+        let lines = layout(&text, &mentions(&names, true), 160.0).unwrap();
+        assert_eq!(lines[0].pieces[0].text, "Alice");
+        assert_eq!(lines[0].pieces[0].mention, "user");
+        assert!(lines.len() > 1);
+        assert!((lines[1].y - (lines[0].y + lines[0].h)).abs() < 0.01);
+        stacked(&lines);
+    }
+
+    #[test]
+    fn narrow_column_wraps_the_chip_as_a_unit() {
+        let names = [("alice".to_string(), "Alice".to_string())];
+        let lines = layout("@alice hello", &mentions(&names, true), 60.0).unwrap();
+        assert_eq!(lines[0].pieces[0].kind, "mention");
+        assert!(lines[0]
+            .pieces
+            .iter()
+            .all(|piece| !piece.text.contains("hello")));
+        assert!(lines
+            .iter()
+            .skip(1)
+            .any(|line| { line.pieces.iter().any(|piece| piece.text.contains("hello")) }));
+        stacked(&lines);
+    }
+
+    #[test]
+    fn real_name_setting_chooses_the_chip_label() {
+        let names = [("alice".to_string(), "Alice".to_string())];
+        let shown = layout("@alice hi", &mentions(&names, false), 400.0).unwrap();
+        assert_eq!(shown[0].pieces[0].text, "@alice");
+        assert_eq!(shown[0].pieces[0].mention, "user");
+        let real = layout("@alice hi", &mentions(&names, true), 400.0).unwrap();
+        assert_eq!(real[0].pieces[0].text, "Alice");
+    }
+
+    #[test]
+    fn own_all_and_user_kinds_stay_distinct() {
+        let names = [
+            ("alice".to_string(), "Alice".to_string()),
+            ("admin".to_string(), "Local Admin".to_string()),
+        ];
+        let lines = layout("@admin @alice @all @here", &mentions(&names, true), 800.0).unwrap();
+        let kinds: Vec<_> = lines[0]
+            .pieces
+            .iter()
+            .filter(|piece| piece.kind == "mention")
+            .map(|piece| (piece.text.as_str(), piece.mention))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("Local Admin", "me"),
+                ("Alice", "user"),
+                ("@all", "all"),
+                ("@here", "all"),
+            ]
+        );
+        assert_eq!(lines.len(), 1);
+        stacked(&lines);
     }
 }

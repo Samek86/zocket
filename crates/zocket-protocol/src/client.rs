@@ -330,6 +330,21 @@ impl Rc0743Session {
         )
     }
 
+    /// DDP `spotlight` for the message `@` popup: other users, excluding the
+    /// ones already listed. `messagePopupConfig.js` passes `{ users: true }`.
+    pub fn spotlight_users(
+        &self,
+        text: &str,
+        exclude: &[String],
+        room_id: &str,
+    ) -> Result<Vec<crate::SpotlightUser>, Error> {
+        let body = self.call(
+            "spotlight",
+            crate::spotlight_user_params(text, exclude, room_id),
+        )?;
+        Ok(crate::parse_spotlight_users(&body))
+    }
+
     /// REST `users.info`. The 0.74.3 user-info tab loads the same document
     /// through the `fullUserData` publication (`getFullUserData`).
     pub fn user_info(&self, user_id: &str, username: &str) -> Result<UserProfile, Error> {
