@@ -1,12 +1,17 @@
-//! `@` completion for the composer, matching the 0.74.3 message popup.
+//! Composer completion for the 0.74.3 message popup.
 //!
 //! `messagePopup.js` opens when the text before the caret matches
-//! `(?:^| |\n)@\S*$`. People already seen in the room come first (at most
-//! five). A non-empty filter that still has fewer than five asks `spotlight`
-//! for other users. `all` and `here` follow, when the filter matches the
-//! username. Enter, Tab, or a click replaces the partial token with
-//! `@username ` and a trailing space. Keys are ignored while an IME preedit
-//! is open, so confirming a candidate cannot insert a mention.
+//! `(?:^| |\n)(trigger)\S*$`. `@` lists people, `#` lists channels, and `:`
+//! lists emoji. Enter, Tab, or a click replaces the partial token. Keys are
+//! ignored while an IME preedit is open, so confirming a candidate cannot
+//! insert a completion or send the message.
+//!
+//! `@` puts people already seen in the room first (at most five). A non-empty
+//! filter that still has fewer than five asks `spotlight` for other users.
+//! `all` and `here` follow when the filter matches. `#` lists subscribed
+//! channels and private groups (`t` of `c` or `p`), newest `ls` first, at
+//! most five, then `spotlight` with `{ rooms: true }` when the user can
+//! `view-outside-room`. `:` lists emoji shortcodes after two characters.
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -34,11 +39,24 @@ pub enum KeyEffect {
     Close,
 }
 
-/// Whether the caret is inside an `@` token, and what to show.
+/// Which composer token is under the caret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PopupKind {
+    #[default]
+    People,
+    Channels,
+    Emoji,
+}
+
+/// Whether the caret is inside a completion token, and what to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PopupDecision {
     Closed,
-    Open { filter: String, start: usize },
+    Open {
+        kind: PopupKind,
+        filter: String,
+        start: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,12 +66,29 @@ pub struct Person {
     pub status: String,
 }
 
+/// A subscribed channel or a room returned by `spotlight`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    /// `c` or `p`.
+    pub kind: String,
+    /// Subscription `ls`, newest first. Empty for a spotlight row.
+    pub seen: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Suggestion {
     pub username: String,
     pub name: String,
     pub status: String,
     pub system: bool,
+    pub kind: PopupKind,
+    pub icon: String,
+    pub emoji_name: String,
+    pub emoji_col: u8,
+    pub emoji_row: u8,
+    pub custom: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -63,14 +98,17 @@ pub struct Popup {
     pub caret: i32,
     pub filter: String,
     pub selected: usize,
+    pub kind: PopupKind,
     pub rows: Vec<Suggestion>,
     pub others: Vec<Person>,
+    pub rooms: Vec<Channel>,
     pub gen: u64,
     /// Filter already sent to `spotlight`, so a caret move does not ask again.
     pub queried: String,
 }
 
 struct Token {
+    kind: PopupKind,
     start: usize,
     filter: String,
 }
@@ -81,7 +119,11 @@ pub fn decide(composing: bool, text: &str, caret: i32) -> PopupDecision {
         return PopupDecision::Closed;
     }
     match token_before_caret(text, caret) {
+        Some(token) if token.kind == PopupKind::Emoji && token.filter.chars().count() < 2 => {
+            PopupDecision::Closed
+        }
         Some(token) => PopupDecision::Open {
+            kind: token.kind,
             filter: token.filter,
             start: token.start,
         },
@@ -141,15 +183,7 @@ pub fn suggestions(filter: &str, members: &[Person], others: &[Person]) -> Vec<S
             }
         }
     }
-    let mut rows: Vec<Suggestion> = users
-        .into_iter()
-        .map(|person| Suggestion {
-            username: person.username,
-            name: person.name,
-            status: person.status,
-            system: false,
-        })
-        .collect();
+    let mut rows: Vec<Suggestion> = users.into_iter().map(person_row).collect();
     if username_matches("all", filter) {
         rows.push(system_row("all"));
     }
@@ -159,10 +193,98 @@ pub fn suggestions(filter: &str, members: &[Person], others: &[Person]) -> Vec<S
     rows
 }
 
-pub fn insert_completion(text: &str, caret: i32, username: &str) -> Option<(String, i32)> {
+/// Subscribed channels and private groups, in list order.
+///
+/// The popup matches the subscription `name` (the `#mention` token). A
+/// display `fname` is not what 0.74.3 inserts.
+pub fn subscribed_channels(rooms: &[zocket_protocol::Room]) -> Vec<Channel> {
+    rooms
+        .iter()
+        .filter_map(|room| {
+            if room.kind != "c" && room.kind != "p" {
+                return None;
+            }
+            let name = room
+                .sub
+                .get("name")
+                .and_then(|value| value.as_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(room.name.as_str());
+            if name.is_empty() {
+                return None;
+            }
+            Some(Channel {
+                id: room.id.clone(),
+                name: name.to_string(),
+                kind: room.kind.clone(),
+                seen: zocket_protocol::ts_string(room.sub.get("ls")),
+            })
+        })
+        .collect()
+}
+
+/// Local rows first (`ls` descending, at most five), then rooms `spotlight`
+/// has not already listed. An empty filter does not add the spotlight rows:
+/// `getFilter` only calls the server when the filter is non-empty.
+pub fn channel_suggestions(filter: &str, local: &[Channel], extra: &[Channel]) -> Vec<Channel> {
+    let mut rows: Vec<Channel> = local
+        .iter()
+        .filter(|room| room_kind(room) && name_has(&room.name, filter))
+        .cloned()
+        .collect();
+    rows.sort_by(|left, right| {
+        right
+            .seen
+            .cmp(&left.seen)
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    rows.truncate(5);
+    if !filter.trim().is_empty() && rows.len() < 5 {
+        for room in extra {
+            if rows.len() == 5 {
+                break;
+            }
+            if !room_kind(room) || room.name.is_empty() {
+                continue;
+            }
+            let known = rows
+                .iter()
+                .any(|have| (!room.id.is_empty() && have.id == room.id) || have.name == room.name);
+            if known {
+                continue;
+            }
+            rows.push(room.clone());
+        }
+    }
+    rows
+}
+
+fn room_kind(room: &Channel) -> bool {
+    room.kind == "c" || room.kind == "p"
+}
+
+fn name_has(name: &str, filter: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    name.to_lowercase().contains(&filter.to_lowercase())
+}
+
+pub fn insert_completion(
+    text: &str,
+    caret: i32,
+    kind: PopupKind,
+    value: &str,
+) -> Option<(String, i32)> {
     let caret_at = caret_boundary(text, caret);
     let token = token_before_caret(text, caret)?;
-    let addition = format!("@{username} ");
+    let addition = match kind {
+        PopupKind::People => format!("@{value} "),
+        PopupKind::Channels => format!("#{value} "),
+        // Emoji `getValue` already returns `:shortcode:`. The prefix is empty.
+        PopupKind::Emoji => format!("{value} "),
+    };
     let mut out = String::with_capacity(text.len() + addition.len());
     out.push_str(&text[..token.start]);
     out.push_str(&addition);
@@ -202,12 +324,43 @@ pub fn room_posters(
     out
 }
 
+fn person_row(person: Person) -> Suggestion {
+    Suggestion {
+        username: person.username,
+        name: person.name,
+        status: person.status,
+        kind: PopupKind::People,
+        ..Suggestion::default()
+    }
+}
+
 fn system_row(username: &str) -> Suggestion {
     Suggestion {
         username: username.to_string(),
-        name: String::new(),
-        status: String::new(),
         system: true,
+        kind: PopupKind::People,
+        ..Suggestion::default()
+    }
+}
+
+fn channel_row(room: &Channel) -> Suggestion {
+    Suggestion {
+        username: room.name.clone(),
+        kind: PopupKind::Channels,
+        icon: if room.kind == "p" { "lock" } else { "hashtag" }.to_string(),
+        ..Suggestion::default()
+    }
+}
+
+fn emoji_row(hit: &crate::emoji::PopupEmoji) -> Suggestion {
+    Suggestion {
+        username: hit.id.clone(),
+        kind: PopupKind::Emoji,
+        emoji_name: hit.name.clone(),
+        emoji_col: hit.col,
+        emoji_row: hit.row,
+        custom: hit.custom,
+        ..Suggestion::default()
     }
 }
 
@@ -250,11 +403,19 @@ fn token_before_caret(text: &str, caret: i32) -> Option<Token> {
         }
     }
     let word = &prefix[word_at..];
-    let filter = word.strip_prefix('@')?;
+    let (kind, filter) = if let Some(filter) = word.strip_prefix('@') {
+        (PopupKind::People, filter)
+    } else if let Some(filter) = word.strip_prefix('#') {
+        (PopupKind::Channels, filter)
+    } else {
+        let filter = word.strip_prefix(':')?;
+        (PopupKind::Emoji, filter)
+    };
     if filter.chars().any(char::is_whitespace) {
         return None;
     }
     Some(Token {
+        kind,
         start: word_at,
         filter: filter.to_string(),
     })
@@ -277,14 +438,19 @@ fn caret_boundary(text: &str, caret: i32) -> usize {
 
 pub fn edited(ui: &crate::App, state: &crate::Shared, text: String, caret: i32, composing: bool) {
     let decision = decide(composing, &text, caret);
-    let (members, room_id) = {
+    let (members, channels, room_id, outside, emoji_on, recent) = {
         let st = state.borrow();
         (
             room_posters(&st.messages, &st.my_username(), &st.presence),
+            subscribed_channels(&st.rooms),
             st.selected.clone(),
+            st.can("view-outside-room"),
+            st.pref_bool("useEmojis", true),
+            st.emoji_recent.clone(),
         )
     };
-    let mut launch: Option<(u64, String, Vec<String>, String)> = None;
+    let mut users: Option<(u64, String, Vec<String>, String)> = None;
+    let mut rooms: Option<(u64, String, String)> = None;
     {
         let mut st = state.borrow_mut();
         st.popup.text = text;
@@ -296,37 +462,69 @@ pub fn edited(ui: &crate::App, state: &crate::Shared, text: String, caret: i32, 
                 st.popup.rows.clear();
                 st.popup.queried.clear();
             }
-            PopupDecision::Open { filter, .. } => {
-                if st.popup.filter != filter {
+            PopupDecision::Open { kind, filter, .. } => {
+                if st.popup.kind != kind || st.popup.filter != filter {
+                    // Drop a spotlight reply that belonged to the previous token.
+                    st.popup.gen = st.popup.gen.wrapping_add(1);
+                    st.popup.kind = kind;
                     st.popup.filter = filter.clone();
                     st.popup.selected = 0;
                     st.popup.others.clear();
+                    st.popup.rooms.clear();
                     st.popup.queried.clear();
                 }
-                let hits = suggestions(&filter, &members, &[])
-                    .into_iter()
-                    .filter(|row| !row.system)
-                    .count();
-                if !filter.is_empty() && hits < 5 && st.popup.queried != filter {
-                    st.popup.gen = st.popup.gen.wrapping_add(1);
-                    st.popup.queried = filter.clone();
-                    let exclude: Vec<String> = members
-                        .iter()
-                        .filter(|person| person_matches(person, &filter))
-                        .take(5)
-                        .map(|person| person.username.clone())
-                        .collect();
-                    launch = Some((st.popup.gen, filter, exclude, room_id));
+                match kind {
+                    PopupKind::People => {
+                        let hits = suggestions(&filter, &members, &[])
+                            .into_iter()
+                            .filter(|row| !row.system)
+                            .count();
+                        if !filter.is_empty() && hits < 5 && st.popup.queried != filter {
+                            st.popup.queried = filter.clone();
+                            let exclude: Vec<String> = members
+                                .iter()
+                                .filter(|person| person_matches(person, &filter))
+                                .take(5)
+                                .map(|person| person.username.clone())
+                                .collect();
+                            users = Some((st.popup.gen, filter, exclude, room_id));
+                        }
+                        st.popup.rows = suggestions(&st.popup.filter, &members, &st.popup.others);
+                    }
+                    PopupKind::Channels => {
+                        let hits = channel_suggestions(&filter, &channels, &[]).len();
+                        if !filter.trim().is_empty()
+                            && hits < 5
+                            && outside
+                            && st.popup.queried != filter
+                        {
+                            st.popup.queried = filter.clone();
+                            rooms = Some((st.popup.gen, filter, room_id));
+                        }
+                        st.popup.rows =
+                            channel_suggestions(&st.popup.filter, &channels, &st.popup.rooms)
+                                .iter()
+                                .map(channel_row)
+                                .collect();
+                    }
+                    PopupKind::Emoji => {
+                        st.popup.rows = crate::emoji::popup_emoji(&filter, emoji_on, &recent)
+                            .iter()
+                            .map(emoji_row)
+                            .collect();
+                    }
                 }
-                st.popup.rows = suggestions(&st.popup.filter, &members, &st.popup.others);
                 st.popup.selected = st.popup.selected.min(st.popup.rows.len().saturating_sub(1));
                 st.popup.open = !st.popup.rows.is_empty();
             }
         }
     }
     paint(ui, state);
-    if let Some((gen, filter, exclude, room)) = launch {
+    if let Some((gen, filter, exclude, room)) = users {
         schedule_spotlight(ui, state, gen, filter, exclude, room);
+    }
+    if let Some((gen, filter, room)) = rooms {
+        schedule_rooms(ui, state, gen, filter, room);
     }
 }
 
@@ -393,9 +591,11 @@ pub fn pick(ui: &crate::App, state: &crate::Shared, index: i32) {
 pub fn close(ui: &crate::App, state: &crate::Shared) {
     {
         let mut st = state.borrow_mut();
+        st.popup.gen = st.popup.gen.wrapping_add(1);
         st.popup.open = false;
         st.popup.rows.clear();
         st.popup.filter.clear();
+        st.popup.rooms.clear();
         st.popup.queried.clear();
     }
     paint(ui, state);
@@ -404,6 +604,11 @@ pub fn close(ui: &crate::App, state: &crate::Shared) {
 pub fn paint(ui: &crate::App, state: &crate::Shared) {
     let st = state.borrow();
     let lang = st.lang.as_str();
+    let title = match st.popup.kind {
+        PopupKind::People => "People",
+        PopupKind::Channels => "Channels",
+        PopupKind::Emoji => "Emoji",
+    };
     let rows: Vec<PopupRow> = st
         .popup
         .rows
@@ -414,14 +619,21 @@ pub fn paint(ui: &crate::App, state: &crate::Shared) {
             name: description(lang, row).into(),
             status: row.status.clone().into(),
             system: row.system,
-            avatar: avatar_for(&st, &row.username),
+            avatar: if row.kind == PopupKind::People {
+                avatar_for(&st, &row.username)
+            } else {
+                crate::avatar::data("", None)
+            },
             selected: index == st.popup.selected,
+            kind: kind_name(row.kind).into(),
+            icon: row.icon.clone().into(),
+            image: emoji_image(row),
         })
         .collect();
     let open = st.popup.open && !rows.is_empty();
     drop(st);
     ui.set_popup_open(open);
-    ui.set_popup_title(i18n::t(&state.borrow().lang, "People").into());
+    ui.set_popup_title(i18n::t(&state.borrow().lang, title).into());
     ui.set_popup_rows(ModelRc::new(VecModel::from(rows)));
     if open {
         crate::view::fetch_avatars(state);
@@ -452,11 +664,37 @@ fn move_selection(state: &crate::Shared, delta: i32) {
     st.popup.selected = next_index(st.popup.selected, len, delta);
 }
 
+fn kind_name(kind: PopupKind) -> &'static str {
+    match kind {
+        PopupKind::People => "user",
+        PopupKind::Channels => "channel",
+        PopupKind::Emoji => "emoji",
+    }
+}
+
+fn emoji_image(row: &Suggestion) -> slint::Image {
+    if row.kind != PopupKind::Emoji {
+        return slint::Image::default();
+    }
+    if row.custom {
+        crate::emoji::custom_image(&row.emoji_name)
+    } else {
+        crate::emoji::cell_image(i32::from(row.emoji_col), i32::from(row.emoji_row))
+    }
+}
+
 fn accept(ui: &crate::App, state: &crate::Shared) {
+    let picked = {
+        let st = state.borrow();
+        st.popup.rows.get(st.popup.selected).cloned()
+    };
+    let Some(row) = picked else {
+        close(ui, state);
+        return;
+    };
     let replacement = {
         let st = state.borrow();
-        let row = st.popup.rows.get(st.popup.selected).cloned();
-        row.and_then(|row| insert_completion(&st.popup.text, st.popup.caret, &row.username))
+        insert_completion(&st.popup.text, st.popup.caret, row.kind, &row.username)
     };
     let Some((text, caret)) = replacement else {
         close(ui, state);
@@ -464,9 +702,14 @@ fn accept(ui: &crate::App, state: &crate::Shared) {
     };
     {
         let mut st = state.borrow_mut();
+        if row.kind == PopupKind::Emoji {
+            crate::emoji::remember(st.emoji_tone, &mut st.emoji_recent, &row.emoji_name);
+        }
+        st.popup.gen = st.popup.gen.wrapping_add(1);
         st.popup.open = false;
         st.popup.rows.clear();
         st.popup.filter.clear();
+        st.popup.rooms.clear();
         st.popup.queried.clear();
         st.popup.text = text.clone();
         st.popup.caret = caret;
@@ -512,6 +755,88 @@ struct Spot {
     users: Result<Vec<zocket_protocol::SpotlightUser>, String>,
 }
 
+fn schedule_rooms(
+    ui: &crate::App,
+    state: &crate::Shared,
+    gen: u64,
+    filter: String,
+    room_id: String,
+) {
+    let Some(session) = crate::session(state) else {
+        return;
+    };
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    // `fetchRoomsFromServerDelayed` throttles at 1000ms after the 500ms filter
+    // debounce. The @ popup in this client waits 400ms; channels use the same
+    // pause so the two lists feel alike.
+    slint::Timer::single_shot(std::time::Duration::from_millis(400), move || {
+        if weak.upgrade().is_none() || shared.borrow().popup.gen != gen {
+            return;
+        }
+        let query = filter.clone();
+        crate::background(
+            move || RoomSpot {
+                gen,
+                filter,
+                rooms: session
+                    .spotlight_rooms(&query, &room_id)
+                    .map_err(|err| err.to_string()),
+            },
+            finish_rooms,
+        );
+    });
+}
+
+struct RoomSpot {
+    gen: u64,
+    filter: String,
+    rooms: Result<Vec<zocket_protocol::SpotlightRoom>, String>,
+}
+
+fn finish_rooms(ui: &crate::App, state: &crate::Shared, spot: RoomSpot) {
+    if state.borrow().popup.gen != spot.gen {
+        return;
+    }
+    let found = match spot.rooms {
+        Ok(rooms) => rooms,
+        Err(_) => return,
+    };
+    let channels = {
+        let st = state.borrow();
+        subscribed_channels(&st.rooms)
+    };
+    {
+        let mut st = state.borrow_mut();
+        if st.popup.gen != spot.gen
+            || st.popup.kind != PopupKind::Channels
+            || st.popup.filter != spot.filter
+        {
+            return;
+        }
+        st.popup.rooms = found
+            .into_iter()
+            .map(|room| Channel {
+                id: room.id,
+                name: room.name,
+                kind: room.kind,
+                seen: String::new(),
+            })
+            .collect();
+        st.popup.rows = channel_suggestions(&st.popup.filter, &channels, &st.popup.rooms)
+            .iter()
+            .map(channel_row)
+            .collect();
+        if st.popup.rows.is_empty() {
+            st.popup.open = false;
+        } else {
+            st.popup.open = true;
+            st.popup.selected = st.popup.selected.min(st.popup.rows.len() - 1);
+        }
+    }
+    paint(ui, state);
+}
+
 fn finish_spotlight(ui: &crate::App, state: &crate::Shared, spot: Spot) {
     if state.borrow().popup.gen != spot.gen {
         return;
@@ -526,7 +851,10 @@ fn finish_spotlight(ui: &crate::App, state: &crate::Shared, spot: Spot) {
     };
     {
         let mut st = state.borrow_mut();
-        if st.popup.gen != spot.gen || st.popup.filter != spot.filter {
+        if st.popup.gen != spot.gen
+            || st.popup.kind != PopupKind::People
+            || st.popup.filter != spot.filter
+        {
             return;
         }
         st.popup.others = users
@@ -551,8 +879,9 @@ fn finish_spotlight(ui: &crate::App, state: &crate::Shared, spot: Spot) {
 #[cfg(test)]
 mod tests {
     use super::{
-        decide, insert_completion, key_effect, next_index, suggestions, KeyEffect, Person,
-        PopupDecision, KEY_DOWN, KEY_ESCAPE, KEY_TAB, KEY_UP,
+        channel_suggestions, decide, insert_completion, key_effect, next_index,
+        subscribed_channels, suggestions, Channel, KeyEffect, Person, PopupDecision, PopupKind,
+        KEY_DOWN, KEY_ESCAPE, KEY_TAB, KEY_UP,
     };
 
     fn person(username: &str, name: &str) -> Person {
@@ -613,13 +942,135 @@ mod tests {
 
     #[test]
     fn insert_replaces_the_partial_token_with_a_trailing_space() {
-        let (text, caret) = insert_completion("ping @al", 8, "alice").unwrap();
+        let (text, caret) = insert_completion("ping @al", 8, PopupKind::People, "alice").unwrap();
         assert_eq!(text, "ping @alice ");
         assert_eq!(caret as usize, text.len());
-        let (text, caret) = insert_completion("ping @al there", 8, "alice").unwrap();
+        let (text, caret) =
+            insert_completion("ping @al there", 8, PopupKind::People, "alice").unwrap();
         assert_eq!(text, "ping @alice  there");
         assert_eq!(caret as usize, "ping @alice ".len());
-        assert!(insert_completion("no token", 8, "alice").is_none());
+        assert!(insert_completion("no token", 8, PopupKind::People, "alice").is_none());
+    }
+
+    fn channel(id: &str, name: &str, kind: &str, seen: &str) -> Channel {
+        Channel {
+            id: id.into(),
+            name: name.into(),
+            kind: kind.into(),
+            seen: seen.into(),
+        }
+    }
+
+    #[test]
+    fn hash_keeps_channels_newest_first_and_caps_at_five() {
+        let local = vec![
+            channel("1", "general-test", "c", "2020-01-02T00:00:00.000Z"),
+            channel("2", "old-test", "c", "2020-01-01T00:00:00.000Z"),
+            channel("3", "alice", "d", "2020-01-09T00:00:00.000Z"),
+            channel("4", "secrets", "p", "2020-01-04T00:00:00.000Z"),
+        ];
+        let extra = vec![
+            channel("1", "general-test", "c", ""),
+            channel("9", "general-archive", "c", ""),
+        ];
+        let names: Vec<_> = channel_suggestions("gen", &local, &extra)
+            .into_iter()
+            .map(|room| room.name)
+            .collect();
+        assert_eq!(names, vec!["general-test", "general-archive"]);
+        let icons: Vec<_> = channel_suggestions("sec", &local, &[])
+            .into_iter()
+            .map(|room| (room.name, room.kind))
+            .collect();
+        assert_eq!(icons, vec![("secrets".into(), "p".into())]);
+        let many: Vec<_> = (0..6)
+            .map(|i| {
+                channel(
+                    &format!("{i}"),
+                    &format!("gen-{i}"),
+                    "c",
+                    &format!("2020-01-{i:02}"),
+                )
+            })
+            .collect();
+        let rows = channel_suggestions("gen", &many, &[channel("x", "gen-extra", "c", "")]);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].name, "gen-5");
+        assert!(rows.iter().all(|room| room.name != "gen-extra"));
+    }
+
+    #[test]
+    fn empty_hash_lists_local_channels_only() {
+        let local = vec![
+            channel("1", "general-test", "c", "2020-02-01T00:00:00.000Z"),
+            channel("2", "other", "p", "2020-01-01T00:00:00.000Z"),
+        ];
+        let names: Vec<_> = channel_suggestions("", &local, &[channel("9", "outside", "c", "")])
+            .into_iter()
+            .map(|room| room.name)
+            .collect();
+        assert_eq!(names, vec!["general-test", "other"]);
+    }
+
+    #[test]
+    fn subscribed_channels_use_the_mention_name() {
+        let rooms = vec![
+            zocket_protocol::Room {
+                id: "1".into(),
+                kind: "c".into(),
+                name: "Display".into(),
+                topic: String::new(),
+                unread: 0,
+                alert: false,
+                favorite: false,
+                open: true,
+                last_message: String::new(),
+                users_count: 0,
+                sub: serde_json::json!({
+                    "name": "general-test",
+                    "t": "c",
+                    "ls": "2020-02-01T00:00:00.000Z"
+                }),
+                room: serde_json::Value::Null,
+            },
+            zocket_protocol::Room {
+                id: "2".into(),
+                kind: "d".into(),
+                name: "Alice".into(),
+                topic: String::new(),
+                unread: 0,
+                alert: false,
+                favorite: false,
+                open: true,
+                last_message: String::new(),
+                users_count: 0,
+                sub: serde_json::json!({ "name": "alice", "t": "d" }),
+                room: serde_json::Value::Null,
+            },
+        ];
+        let list = subscribed_channels(&rooms);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "general-test");
+        assert_eq!(list[0].seen, "2020-02-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn insert_channel_and_emoji_tokens() {
+        let (text, caret) =
+            insert_completion("see #gen", 8, PopupKind::Channels, "general-test").unwrap();
+        assert_eq!(text, "see #general-test ");
+        assert_eq!(caret as usize, text.len());
+        let (text, caret) =
+            insert_completion("see #gen there", 8, PopupKind::Channels, "general-test").unwrap();
+        assert_eq!(text, "see #general-test  there");
+        assert_eq!(caret as usize, "see #general-test ".len());
+        let (text, caret) = insert_completion("hi :ta", 6, PopupKind::Emoji, ":tada:").unwrap();
+        assert_eq!(text, "hi :tada: ");
+        assert_eq!(caret as usize, text.len());
+        let (text, caret) =
+            insert_completion("hi :ta です", 6, PopupKind::Emoji, ":tada:").unwrap();
+        assert_eq!(text, "hi :tada:  です");
+        assert_eq!(caret as usize, "hi :tada: ".len());
     }
 
     #[test]
@@ -634,6 +1085,25 @@ mod tests {
         ));
         assert_eq!(decide(false, "@alice ", 7), PopupDecision::Closed);
         assert_eq!(decide(false, "a@alice", 7), PopupDecision::Closed);
+        assert!(matches!(
+            decide(false, "see #gen", 8),
+            PopupDecision::Open { kind, filter, .. }
+                if kind == PopupKind::Channels && filter == "gen"
+        ));
+        assert!(matches!(
+            decide(false, "#", 1),
+            PopupDecision::Open { kind, filter, .. }
+                if kind == PopupKind::Channels && filter.is_empty()
+        ));
+        assert_eq!(decide(false, "a#general-test", 14), PopupDecision::Closed);
+        assert!(matches!(
+            decide(false, "hi :ta", 6),
+            PopupDecision::Open { kind, filter, .. }
+                if kind == PopupKind::Emoji && filter == "ta"
+        ));
+        assert_eq!(decide(false, ":t", 2), PopupDecision::Closed);
+        assert_eq!(decide(false, ":", 1), PopupDecision::Closed);
+        assert_eq!(decide(false, "+:ta", 4), PopupDecision::Closed);
         // Caret after the space has left the token. Caret inside `@bo|b` stays open.
         assert_eq!(decide(false, "hi @bob go", 8), PopupDecision::Closed);
         assert!(matches!(
@@ -645,6 +1115,8 @@ mod tests {
     #[test]
     fn preedit_does_not_open_or_accept_a_completion() {
         assert_eq!(decide(true, "@al", 3), PopupDecision::Closed);
+        assert_eq!(decide(true, "#general-test", 13), PopupDecision::Closed);
+        assert_eq!(decide(true, ":tada", 5), PopupDecision::Closed);
         assert_eq!(key_effect("\n", false, true, true), KeyEffect::Pass);
         assert_eq!(key_effect(KEY_UP, false, true, true), KeyEffect::Pass);
         assert_eq!(key_effect(KEY_DOWN, false, true, true), KeyEffect::Pass);
@@ -678,6 +1150,10 @@ mod tests {
             "このルームのアクティブユーザーに通知する"
         );
         assert_eq!(crate::i18n::t("en", "People"), "People");
+        assert_eq!(crate::i18n::t("ja", "Channels"), "チャンネル");
+        assert_eq!(crate::i18n::t("en", "Channels"), "Channels");
+        assert_eq!(crate::i18n::t("ja", "Emoji"), "絵文字");
+        assert_eq!(crate::i18n::t("en", "Emoji"), "Emoji");
     }
 
     #[test]

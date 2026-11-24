@@ -61,7 +61,10 @@ pub use presence::{
     apply_presence, parse_user_profile, parse_users_presence, presence_status, read_status,
     user_info_path, PresenceUpdate, UserProfile,
 };
-pub use spotlight::{parse_spotlight_users, spotlight_user_params, SpotlightUser};
+pub use spotlight::{
+    parse_spotlight_rooms, parse_spotlight_users, spotlight_room_params, spotlight_user_params,
+    SpotlightRoom, SpotlightUser,
+};
 pub use totp::{
     backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,
     login_payload, totp_rejected, totp_setup, TotpSetup,

@@ -345,6 +345,18 @@ impl Rc0743Session {
         Ok(crate::parse_spotlight_users(&body))
     }
 
+    /// DDP `spotlight` for the message `#` popup. `messagePopupConfig.js`
+    /// passes `{ rooms: true }` and `null` usernames. The server omits rooms
+    /// the caller is already subscribed to.
+    pub fn spotlight_rooms(
+        &self,
+        text: &str,
+        room_id: &str,
+    ) -> Result<Vec<crate::SpotlightRoom>, Error> {
+        let body = self.call("spotlight", crate::spotlight_room_params(text, room_id))?;
+        Ok(crate::parse_spotlight_rooms(&body))
+    }
+
     /// REST `users.info`. The 0.74.3 user-info tab loads the same document
     /// through the `fullUserData` publication (`getFullUserData`).
     pub fn user_info(&self, user_id: &str, username: &str) -> Result<UserProfile, Error> {

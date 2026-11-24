@@ -466,5 +466,8 @@ fn popup_row(
         system,
         avatar: avatar::data(username, None),
         selected,
+        kind: "user".into(),
+        icon: String::new().into(),
+        image: slint::Image::default(),
     }
 }

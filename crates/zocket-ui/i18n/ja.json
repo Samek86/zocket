@@ -93,6 +93,7 @@
  "Email_Notification_Mode_All": "すべての メンション / ダイレクトメッセージ",
  "Email_Notification_Mode_Disabled": "無効",
  "Email_or_username": "メールアドレスまたはユーザー名",
+ "Emoji": "絵文字",
  "EmojiCustomFilesystem": "カスタム絵文字ファイルシステム",
  "Enable_Auto_Away": "自動離席を有効にする",
  "Enable_two-factor_authentication": "2ファクタ認証を有効にする",
