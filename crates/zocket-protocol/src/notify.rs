@@ -16,7 +16,7 @@
 //! `saveAudioNotificationValue`
 //! (`packages/rocketchat-push-notifications/server/methods/saveNotificationSettings.js`).
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::Room;
 
@@ -248,6 +248,26 @@ pub fn apply_subscription(room: &mut Room, doc: &Value) {
         room.name = name.to_string();
     }
     crate::group::refresh_activity(room);
+}
+
+/// Fields `Subscriptions.setAsUnreadByRoomIdAndUserId` writes.
+///
+/// `unreadMessages` sets `open`, `alert` and `ls` (the message `ts`). It does
+/// not change the `unread` counter. The sidebar bolds the row from `alert`.
+pub fn apply_marked_unread(room: &mut Room, message_ts: &Value) {
+    room.alert = true;
+    room.open = true;
+    if !room.sub.is_object() {
+        room.sub = json!({});
+    }
+    if let Some(obj) = room.sub.as_object_mut() {
+        obj.insert("open".into(), json!(true));
+        obj.insert("alert".into(), json!(true));
+        let ls = crate::ddp::date_param(Some(message_ts));
+        if !ls.is_null() {
+            obj.insert("ls".into(), ls);
+        }
+    }
 }
 
 /// Electron 2.17.11 `src/scripts/tray.js` menu: Show or Hide, then Quit.
@@ -557,6 +577,14 @@ mod tests {
         assert!(room.alert);
         assert_eq!(room.sub["userMentions"], 2);
         assert_eq!(room.sub["groupMentions"], 1);
+        let unread_count = room.unread;
+        apply_marked_unread(&mut room, &json!("2023-11-14T22:13:20.000Z"));
+        assert!(room.alert);
+        assert!(room.open);
+        assert_eq!(room.unread, unread_count);
+        assert_eq!(room.sub["alert"], true);
+        assert_eq!(room.sub["open"], true);
+        assert_eq!(room.sub["ls"]["$date"], 1_700_000_000_000_i64);
     }
 
     #[test]

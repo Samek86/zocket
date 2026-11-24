@@ -427,6 +427,8 @@
  "User_Info": "User Info",
  "User_Presence": "User Presence",
  "User_added_by": "User <em>__user_added__</em> added by <em>__user_by__</em>.",
+ "User_has_been_ignored": "User has been ignored",
+ "User_has_been_unignored": "User is no longer ignored",
  "User_is_blocked": "User is blocked",
  "User_is_unblocked": "User is unblocked",
  "User_joined_channel": "Has joined the channel.",
