@@ -14,6 +14,7 @@ mod history;
 mod host;
 mod notify;
 mod otr;
+mod presence;
 mod totp;
 
 pub use admin::{
@@ -36,7 +37,10 @@ pub use directory::{
 pub use emoji::{
     emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
 };
-pub use group::{header_actions, sidebar, HeaderAction, HeaderContext, SideEntry, SidebarOptions};
+pub use group::{
+    activity_stamp, header_actions, note_message, refresh_activity, sidebar, HeaderAction,
+    HeaderContext, SideEntry, SidebarOptions,
+};
 pub use history::{prepend_unique, HistoryPage, HISTORY_LIMIT};
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, validate_server, AddedHost,
@@ -51,6 +55,10 @@ pub use notify::{
 };
 pub use otr::{
     both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
+};
+pub use presence::{
+    apply_presence, parse_user_profile, parse_users_presence, presence_status, read_status,
+    user_info_path, PresenceUpdate, UserProfile,
 };
 pub use totp::{
     backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,

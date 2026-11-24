@@ -25,6 +25,8 @@ pub enum LiveEvent {
     /// `stream-notify-user` `<uid>/subscriptions-changed`, including unread,
     /// alert and userMentions on the subscription document.
     Subscription(SubscriptionChange),
+    /// `activeUsers`: a `users` collection `added`, `changed`, or `removed`.
+    Presence(crate::presence::PresenceUpdate),
     Disconnected(String),
 }
 

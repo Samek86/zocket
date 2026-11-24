@@ -26,6 +26,8 @@ mod view;
 
 #[cfg(test)]
 mod row_layout;
+#[cfg(test)]
+mod shots;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -49,7 +51,10 @@ pub struct State {
     pub settings: HashMap<String, Value>,
     pub permissions: HashSet<String>,
     pub rooms: Vec<Room>,
+    /// Username → `online` / `away` / `busy` / `offline` from `activeUsers`.
     pub presence: HashMap<String, String>,
+    /// Meteor user id → username, so a `changed` frame can find the name.
+    pub presence_ids: HashMap<String, String>,
     pub prefs: Map<String, Value>,
     pub pref_edits: Map<String, Value>,
     pub selected: String,
@@ -74,6 +79,9 @@ pub struct State {
     pub flex_members: Vec<Value>,
     pub flex_member_total: i64,
     pub flex_files: Vec<Value>,
+    /// Username the user-info tab is showing.
+    pub flex_user: String,
+    pub flex_profile: Option<zocket_protocol::UserProfile>,
     pub popover: String,
     pub filter: String,
     pub avatars: HashMap<String, Option<slint::Image>>,
@@ -227,6 +235,7 @@ impl State {
             permissions: HashSet::new(),
             rooms: Vec::new(),
             presence: HashMap::new(),
+            presence_ids: HashMap::new(),
             prefs: Map::new(),
             pref_edits: Map::new(),
             selected: String::new(),
@@ -246,6 +255,8 @@ impl State {
             flex_members: Vec::new(),
             flex_member_total: 0,
             flex_files: Vec::new(),
+            flex_user: String::new(),
+            flex_profile: None,
             popover: String::new(),
             filter: String::new(),
             avatars: HashMap::new(),
@@ -713,6 +724,19 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_avatar_clicked, |ui, state| {
         view::open_popover(&ui, state, "user", 24.0, 57.0, false);
     });
+    on!(ui, state, on_message_user, |ui, state, id| {
+        open_message_user(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_member_user, |ui, state, username| {
+        show_user_info(&ui, state, username.to_string());
+    });
+    on!(ui, state, on_direct_message, |ui, state| {
+        let username = state.borrow().flex_user.clone();
+        state.borrow_mut().flex.clear();
+        ui.set_flex_open(false);
+        ui.set_screen("main".into());
+        open_person(&ui, state, username);
+    });
     on!(ui, state, on_search_edited, |ui, state, text| {
         state.borrow_mut().filter = text.to_string();
         view::sidebar(&ui, state);
@@ -746,6 +770,9 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_header_action, |ui, state, id, right| {
         if id == "more" {
             view::open_popover(&ui, state, "more", right, 53.0, true);
+        } else if id == "user-info" {
+            let username = dm_peer(state);
+            show_user_info(&ui, state, username);
         } else {
             open_flex(&ui, state, id.to_string());
         }
@@ -1234,7 +1261,12 @@ fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Lo
             }
         }
     }
-    let presence = presence_for(&session, &rooms);
+    let mut presence = HashMap::new();
+    if let Some(status) = zocket_protocol::read_status(&me) {
+        if let Some(name) = me.get("username").and_then(|v| v.as_str()) {
+            presence.insert(name.to_string(), status);
+        }
+    }
     Ok(Loaded {
         session,
         rooms,
@@ -1244,73 +1276,6 @@ fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Lo
         settings,
         presence,
     })
-}
-
-/// `users.getPresence` for members the list is showing and we have not
-/// looked up yet. The 0.74.3 list reads the same status from `activeUsers`.
-fn fetch_member_presence(state: &Shared) {
-    let Some(session) = session(state) else {
-        return;
-    };
-    let names: Vec<String> = {
-        let st = state.borrow();
-        st.flex_members
-            .iter()
-            .filter_map(|user| user.get("username").and_then(|v| v.as_str()))
-            .filter(|name| !st.presence.contains_key(*name))
-            .take(50)
-            .map(str::to_string)
-            .collect()
-    };
-    if names.is_empty() {
-        return;
-    }
-    background(
-        move || {
-            let mut found = Vec::new();
-            for name in names {
-                let path = format!("/api/v1/users.getPresence?username={}", url_encode(&name));
-                if let Ok(body) = session.get_json(&path) {
-                    if let Some(status) = body.get("presence").and_then(|v| v.as_str()) {
-                        found.push((name, status.to_string()));
-                    }
-                }
-            }
-            found
-        },
-        |ui, state, found| {
-            if found.is_empty() || state.borrow().flex != "members-list" {
-                return;
-            }
-            {
-                let mut st = state.borrow_mut();
-                for (name, status) in found {
-                    st.presence.insert(name, status);
-                }
-            }
-            view::flex(ui, state);
-        },
-    );
-}
-
-fn presence_for(session: &Rc0743Session, rooms: &[Room]) -> HashMap<String, String> {
-    let mut presence = HashMap::new();
-    let mine = session.auth().username.clone();
-    for room in rooms.iter().filter(|room| room.kind == "d") {
-        let Some(name) = room.sub.get("name").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        if name == mine {
-            continue;
-        }
-        let path = format!("/api/v1/users.getPresence?username={}", url_encode(name));
-        if let Ok(body) = session.get_json(&path) {
-            if let Some(status) = body.get("presence").and_then(|v| v.as_str()) {
-                presence.insert(name.to_string(), status.to_string());
-            }
-        }
-    }
-    presence
 }
 
 pub fn url_encode(text: &str) -> String {
@@ -2095,6 +2060,9 @@ fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
     let follow = ui.invoke_is_at_bottom();
     {
         let mut st = state.borrow_mut();
+        if let Some(room) = st.rooms.iter_mut().find(|room| room.id == message.room_id) {
+            zocket_protocol::note_message(room, &message.ts, &message.text);
+        }
         if message.room_id == st.selected && !st.messages.iter().any(|m| m.id == message.id) {
             st.messages.push(message);
             if !follow {
@@ -2106,18 +2074,81 @@ fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
         }
     }
     view::messages(ui, state);
+    view::sidebar(ui, state);
     if follow {
         schedule_scroll(ui);
     }
 }
 
+fn dm_peer(state: &Shared) -> String {
+    let st = state.borrow();
+    st.room()
+        .filter(|room| room.kind == "d")
+        .and_then(|room| room.sub.get("name").and_then(|v| v.as_str()))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn show_user_info(ui: &App, state: &Shared, username: String) {
+    if username.is_empty() {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        if st.flex == "user-info" && st.flex_user == username {
+            st.flex.clear();
+            st.flex_user.clear();
+            st.flex_profile = None;
+        } else {
+            st.flex = "user-info".into();
+            st.flex_user = username;
+            st.flex_profile = None;
+            st.flex_query.clear();
+            st.flex_loaded = false;
+            st.flex_messages.clear();
+            st.flex_members.clear();
+            st.flex_member_total = 0;
+            st.flex_files.clear();
+        }
+    }
+    if state.borrow().flex.is_empty() {
+        ui.set_flex_open(false);
+        return;
+    }
+    view::flex(ui, state);
+    reload_flex(ui, state);
+}
+
+fn open_message_user(ui: &App, state: &Shared, id: String) {
+    let username = {
+        let st = state.borrow();
+        st.messages
+            .iter()
+            .chain(st.flex_messages.iter())
+            .find(|message| message.id == id && message.kind.is_empty())
+            .map(|message| message.username.clone())
+    };
+    let Some(username) = username.filter(|name| !name.is_empty()) else {
+        return;
+    };
+    show_user_info(ui, state, username);
+}
+
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
+    if id == "user-info" {
+        show_user_info(ui, state, dm_peer(state));
+        return;
+    }
     {
         let mut st = state.borrow_mut();
         if st.flex == id {
             st.flex.clear();
+            st.flex_user.clear();
+            st.flex_profile = None;
         } else {
             st.flex = id;
+            st.flex_user.clear();
+            st.flex_profile = None;
             st.flex_query.clear();
             st.flex_show_all = false;
             st.flex_loaded = false;
@@ -2146,16 +2177,17 @@ fn reload_flex(_ui: &App, state: &Shared) {
     let flex = st.flex.clone();
     let query = st.flex_query.clone();
     let show_all = st.flex_show_all;
+    let user = st.flex_user.clone();
     drop(st);
     background(
-        move || view::load_flex(&session, &room, &flex, &query, show_all),
-        |ui, state, (flex, payload)| {
-            if state.borrow().flex == flex {
+        move || view::load_flex(&session, &room, &flex, &query, show_all, &user),
+        |ui, state, (flex, user, payload)| {
+            let current = state.borrow();
+            let same = current.flex == flex && (flex != "user-info" || current.flex_user == user);
+            drop(current);
+            if same {
                 state.borrow_mut().flex_loaded = true;
                 view::apply_flex(ui, state, &flex, payload);
-                if flex == "members-list" {
-                    fetch_member_presence(state);
-                }
             }
         },
     );
@@ -3248,6 +3280,25 @@ fn token_action(ui: &App, state: &Shared, action: String, name: String) {
     );
 }
 
+/// A fresh `rooms.get` must not move a room backwards if a message we already
+/// saw is newer than the document the server just returned.
+fn adopt_rooms(state: &Shared, mut rooms: Vec<Room>) -> Vec<Room> {
+    let previous: HashMap<String, String> = state
+        .borrow()
+        .rooms
+        .iter()
+        .map(|room| (room.id.clone(), room.last_message.clone()))
+        .collect();
+    for room in &mut rooms {
+        if let Some(old) = previous.get(&room.id) {
+            if old.as_str() > room.last_message.as_str() {
+                room.last_message = old.clone();
+            }
+        }
+    }
+    rooms
+}
+
 fn reload(ui: &App, state: &Shared) {
     let _ = ui;
     let Some(session) = session(state) else {
@@ -3257,6 +3308,7 @@ fn reload(ui: &App, state: &Shared) {
         move || session.rooms().ok(),
         |ui, state, rooms| {
             if let Some(rooms) = rooms {
+                let rooms = adopt_rooms(state, rooms);
                 state.borrow_mut().rooms = rooms;
             }
             view::sidebar(ui, state);
@@ -3281,6 +3333,8 @@ fn poll(ui: &App, state: &Shared) {
     let mut arrived = false;
     let mut typing = false;
     let mut sidebar_dirty = false;
+    let mut presence_dirty = false;
+    let mut me_dirty = false;
     let mut notices = Vec::new();
     let mut audios = Vec::new();
     let mut subs = Vec::new();
@@ -3294,7 +3348,32 @@ fn poll(ui: &App, state: &Shared) {
             LiveEvent::Otr(event) => otr_events.push(event),
             LiveEvent::Subscription(change) => subs.push(change),
             LiveEvent::Disconnected(_) => {}
+            LiveEvent::Presence(update) => {
+                let mine = st.my_username();
+                let mut ids = std::mem::take(&mut st.presence_ids);
+                let mut presence = std::mem::take(&mut st.presence);
+                zocket_protocol::apply_presence(&mut ids, &mut presence, &update);
+                st.presence_ids = ids;
+                st.presence = presence;
+                let name = st.presence_ids.get(&update.id).cloned().unwrap_or_default();
+                if !name.is_empty() && name == mine {
+                    let status = st
+                        .presence
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_else(|| "offline".into());
+                    if let Some(obj) = st.me.as_object_mut() {
+                        obj.insert("status".into(), json!(status));
+                    }
+                    me_dirty = true;
+                }
+                presence_dirty = true;
+            }
             LiveEvent::Message(message) => {
+                if let Some(room) = st.rooms.iter_mut().find(|room| room.id == message.room_id) {
+                    zocket_protocol::note_message(room, &message.ts, &message.text);
+                    sidebar_dirty = true;
+                }
                 if message.room_id == st.selected {
                     if let Some(existing) = st.messages.iter_mut().find(|m| m.id == message.id) {
                         *existing = message;
@@ -3390,6 +3469,17 @@ fn poll(ui: &App, state: &Shared) {
         }
         sidebar_dirty = true;
     }
+    if me_dirty {
+        view::me(ui, state);
+    }
+    if presence_dirty {
+        sidebar_dirty = true;
+        view::header(ui, state);
+        let flex = state.borrow().flex.clone();
+        if flex == "members-list" || flex == "user-info" {
+            view::flex(ui, state);
+        }
+    }
     if sidebar_dirty {
         view::sidebar(ui, state);
     }
@@ -3409,6 +3499,7 @@ fn poll(ui: &App, state: &Shared) {
             move || session.rooms().ok(),
             |ui, state, rooms| {
                 let Some(mut rooms) = rooms else { return };
+                rooms = adopt_rooms(state, rooms);
                 let selected = state.borrow().selected.clone();
                 for room in rooms.iter_mut().filter(|room| room.id == selected) {
                     room.unread = 0;
@@ -3775,6 +3866,7 @@ fn finish_create(ui: &App, state: &Shared, created: CreatedRoom) {
         }
     };
     if let Some(rooms) = created.rooms {
+        let rooms = adopt_rooms(state, rooms);
         state.borrow_mut().rooms = rooms;
     }
     let rid = value
@@ -4061,6 +4153,7 @@ fn open_person(ui: &App, state: &Shared, username: String) {
 fn finish_open_room(ui: &App, state: &Shared, result: Result<(String, Vec<Room>), String>) {
     match result {
         Ok((rid, rooms)) => {
+            let rooms = adopt_rooms(state, rooms);
             state.borrow_mut().rooms = rooms;
             view::sidebar(ui, state);
             if state.borrow().rooms.iter().any(|room| room.id == rid) {

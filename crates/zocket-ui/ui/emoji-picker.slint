@@ -172,7 +172,8 @@ export component EmojiPicker inherits Rectangle {
         }
 
         // `.emojis` is 160px. Each `li` is margin 2 + padding, a 32×34 cell,
-        // and nine of those fit the inner width.
+        // and nine of those fit the inner width. `/` is floating-point, so
+        // the column is `mod` and the row is `floor`, not `index / 9`.
         flick := Flickable {
             x: 16px;
             y: 94px;
@@ -180,10 +181,10 @@ export component EmojiPicker inherits Rectangle {
             height: 160px;
             grid := Rectangle {
                 width: parent.width;
-                height: max(160px, ((root.cells.length + 8) / 9) * 32px);
+                height: max(160px, Math.ceil(root.cells.length / 9) * 32px);
                 for cell[index] in root.cells: Rectangle {
-                    x: (index - (index / 9) * 9) * 34px;
-                    y: (index / 9) * 32px;
+                    x: root.cell-x(index);
+                    y: root.cell-y(index);
                     width: 34px;
                     height: 32px;
                     border-radius: 4px;
@@ -219,5 +220,39 @@ export component EmojiPicker inherits Rectangle {
 
     public function focus-search() {
         field.focus();
+    }
+
+    // Nine columns. `index / 9` is a float in Slint, so the column would
+    // always be 0. `mod` and `floor` are the integer column and row.
+    public pure function cell-x(index: int) -> length {
+        return Math.mod(index, 9) * 34px;
+    }
+    public pure function cell-y(index: int) -> length {
+        return Math.floor(index / 9) * 32px;
+    }
+}
+
+// Headless check of the grid math, plus a window the screenshot renders.
+export component EmojiShot inherits Window {
+    in property <[EmojiCell]> cells;
+    in property <[EmojiTab]> tabs;
+    out property <length> x0: picker.cell-x(0);
+    out property <length> x1: picker.cell-x(1);
+    out property <length> x8: picker.cell-x(8);
+    out property <length> x9: picker.cell-x(9);
+    out property <length> y0: picker.cell-y(0);
+    out property <length> y8: picker.cell-y(8);
+    out property <length> y9: picker.cell-y(9);
+    width: 420px;
+    height: 360px;
+    background: #e8ebef;
+    default-font-family: "Noto Sans";
+    default-font-size: 14px;
+    picker := EmojiPicker {
+        anchor-x: 20px;
+        anchor-y: 20px;
+        cells: root.cells;
+        tabs: root.tabs;
+        tone: 0;
     }
 }

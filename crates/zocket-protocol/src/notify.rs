@@ -247,6 +247,7 @@ pub fn apply_subscription(room: &mut Room, doc: &Value) {
     {
         room.name = name.to_string();
     }
+    crate::group::refresh_activity(room);
 }
 
 /// Electron 2.17.11 `src/scripts/tray.js` menu: Show or Hide, then Quit.
