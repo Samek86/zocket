@@ -6,6 +6,7 @@ mod brand;
 mod compose;
 mod copy;
 mod desktop;
+mod editmsg;
 mod emoji;
 mod flow;
 mod fonts;
@@ -98,7 +99,12 @@ pub struct State {
     pub screen_script: Option<(String, String)>,
     /// Message the hover menu or reaction picker was opened for.
     pub target: String,
+    /// Message id loaded into the composer (`chatMessages.editing.id`).
     pub editing: Option<String>,
+    /// Composer text captured when edit mode started (`editing.saved`).
+    pub edit_saved: String,
+    /// Unsaved bodies while stepping through own messages (`records[id].draft`).
+    pub edit_drafts: HashMap<String, String>,
     pub confirm: Option<(String, String)>,
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
@@ -277,6 +283,8 @@ impl State {
             screen_script: None,
             target: String::new(),
             editing: None,
+            edit_saved: String::new(),
+            edit_drafts: HashMap::new(),
             confirm: None,
             emoji_for: String::new(),
             emoji_category: 0,
@@ -336,6 +344,13 @@ impl State {
         self.settings
             .get(key)
             .and_then(|v| v.as_bool())
+            .unwrap_or(default)
+    }
+
+    pub fn setting_i64(&self, key: &str, default: i64) -> i64 {
+        self.settings
+            .get(key)
+            .map(|value| editmsg::minutes_setting(Some(value)))
             .unwrap_or(default)
     }
 
@@ -786,11 +801,37 @@ fn wire(ui: &App, state: &Shared) {
     {
         let weak = ui.as_weak();
         let shared = state.clone();
-        ui.on_composer_key(move |key, shift, composing| {
+        ui.on_composer_key(move |key, shift, composing, caret| {
             let Some(app) = weak.upgrade() else {
                 return 0;
             };
-            popup::on_key(&app, &shared, key.as_str(), shift, composing)
+            let text_len = app.get_composer_text().len() as i32;
+            let (editing, popup_open) = {
+                let st = shared.borrow();
+                (st.editing.is_some(), st.popup.open)
+            };
+            match editmsg::arrow(
+                key.as_str(),
+                shift,
+                composing,
+                caret,
+                text_len,
+                editing,
+                popup_open,
+            ) {
+                editmsg::Arrow::Pass => {
+                    popup::on_key(&app, &shared, key.as_str(), shift, composing)
+                }
+                editmsg::Arrow::Swallow => 2,
+                editmsg::Arrow::Older => {
+                    step_edit(&app, &shared, true);
+                    2
+                }
+                editmsg::Arrow::Newer => {
+                    step_edit(&app, &shared, false);
+                    2
+                }
+            }
         });
     }
     on!(
@@ -1079,6 +1120,13 @@ fn wire(ui: &App, state: &Shared) {
             return;
         }
         if kind == "delete" {
+            if state.borrow().editing.as_deref() == Some(id.as_str()) {
+                let editing_id = state.borrow().editing.clone();
+                if let Some(editing_id) = editing_id {
+                    state.borrow_mut().edit_drafts.remove(&editing_id);
+                }
+                leave_edit(&ui, state);
+            }
             message_call(state, "delete", id);
         } else if kind == "user-mute" {
             dispatch_user_action(state, "mute");
@@ -1100,9 +1148,7 @@ fn wire(ui: &App, state: &Shared) {
         }
     });
     on!(ui, state, on_cancel_edit, |ui, state| {
-        state.borrow_mut().editing = None;
-        ui.set_editing(false);
-        ui.invoke_clear_composer();
+        escape_edit(&ui, state);
     });
     on!(ui, state, on_close_flex, |ui, state| {
         state.borrow_mut().flex.clear();
@@ -1432,7 +1478,9 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Message_GroupingPeriod",
     "Language",
     "Message_AllowEditing",
+    "Message_AllowEditing_BlockEditInMinutes",
     "Message_AllowDeleting",
+    "Message_AllowDeleting_BlockDeleteInMinutes",
     "Message_AllowPinning",
     "Message_AllowStarring",
     "UTF8_Names_Validation",
@@ -2126,6 +2174,9 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         record::cancel(ui, state);
     }
     popup::close(ui, state);
+    if state.borrow().editing.is_some() {
+        leave_edit(ui, state);
+    }
     {
         let mut st = state.borrow_mut();
         st.selected = id.clone();
@@ -2334,9 +2385,333 @@ fn on_history_scrolled(
     }
 }
 
+fn edit_policy(st: &State) -> editmsg::Policy {
+    editmsg::Policy {
+        allow_edit: st.setting_bool("Message_AllowEditing", true),
+        allow_delete: st.setting_bool("Message_AllowDeleting", true),
+        block_edit_minutes: st.setting_i64("Message_AllowEditing_BlockEditInMinutes", 0),
+        block_delete_minutes: st.setting_i64("Message_AllowDeleting_BlockDeleteInMinutes", 0),
+        can_edit: st.can("edit-message"),
+        can_delete: st.can("delete-message"),
+        can_force_delete: st.can("force-delete-message"),
+        now_secs: chrono::Utc::now().timestamp(),
+    }
+}
+
+fn edit_subject<'a>(st: &'a State, message: &'a ChatMessage) -> editmsg::Subject<'a> {
+    editmsg::Subject {
+        own: editmsg::is_own(
+            message
+                .raw
+                .pointer("/u/_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or(""),
+            &message.username,
+            st.me
+                .get("_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or(""),
+            &st.my_username(),
+        ),
+        system: message.system(),
+        ts: &message.ts,
+    }
+}
+
+fn own_message_ids(st: &State) -> Vec<String> {
+    let my_id = st
+        .me
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let my_name = st.my_username();
+    st.messages
+        .iter()
+        .filter(|message| {
+            !message.system()
+                && editmsg::is_own(
+                    message
+                        .raw
+                        .pointer("/u/_id")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or(""),
+                    &message.username,
+                    my_id,
+                    &my_name,
+                )
+        })
+        .map(|message| message.id.clone())
+        .collect()
+}
+
+fn show_composer(ui: &App, text: &str, caret_at_end: bool) {
+    let caret = if caret_at_end { text.len() as i32 } else { 0 };
+    ui.invoke_replace_composer(text.into(), caret);
+    ui.invoke_focus_composer();
+}
+
+/// Leave edit mode and put back the composer text from before it started.
+fn leave_edit(ui: &App, state: &Shared) {
+    let current = ui.get_composer_text().to_string();
+    let saved = {
+        let mut st = state.borrow_mut();
+        if let Some(id) = st.editing.clone() {
+            let original = st
+                .messages
+                .iter()
+                .find(|message| message.id == id)
+                .map(|message| message.text.clone());
+            if let Some(original) = original {
+                editmsg::remember_draft(&mut st.edit_drafts, &id, &current, &original);
+            }
+        }
+        st.editing = None;
+        std::mem::take(&mut st.edit_saved)
+    };
+    ui.set_editing(false);
+    if saved.is_empty() {
+        ui.invoke_clear_composer();
+    } else {
+        show_composer(ui, &saved, true);
+    }
+}
+
+fn escape_edit(ui: &App, state: &Shared) {
+    let current = ui.get_composer_text().to_string();
+    let original = {
+        let st = state.borrow();
+        let Some(id) = st.editing.clone() else {
+            return;
+        };
+        st.messages
+            .iter()
+            .find(|message| message.id == id)
+            .map(|message| message.text.clone())
+            .unwrap_or_default()
+    };
+    if editmsg::escape_restores(&current, &original) {
+        show_composer(ui, &original, true);
+        return;
+    }
+    if let Some(id) = state.borrow().editing.clone() {
+        state.borrow_mut().edit_drafts.remove(&id);
+    }
+    leave_edit(ui, state);
+}
+
+fn begin_edit(ui: &App, state: &Shared, id: &str, caret_at_end: bool) {
+    let current = ui.get_composer_text().to_string();
+    let body = {
+        let st = state.borrow();
+        let Some(message) = st.messages.iter().find(|message| message.id == id) else {
+            return;
+        };
+        if !editmsg::may_enter(&edit_policy(&st), &edit_subject(&st, message)) {
+            return;
+        }
+        let draft = st.edit_drafts.get(id).map(String::as_str);
+        let description = editmsg::attachment_description(&message.raw);
+        editmsg::edit_body(&message.text, description, draft).to_string()
+    };
+    {
+        let mut st = state.borrow_mut();
+        if st.editing.is_none() {
+            st.edit_saved = current;
+        } else if st.editing.as_deref() != Some(id) {
+            if let Some(prev) = st.editing.clone() {
+                let original = st
+                    .messages
+                    .iter()
+                    .find(|message| message.id == prev)
+                    .map(|message| message.text.clone());
+                if let Some(original) = original {
+                    editmsg::remember_draft(&mut st.edit_drafts, &prev, &current, &original);
+                }
+            }
+        }
+        st.editing = Some(id.to_string());
+    }
+    ui.set_editing(true);
+    show_composer(ui, &body, caret_at_end);
+}
+
+fn step_edit(ui: &App, state: &Shared, older: bool) {
+    let (ids, editing) = {
+        let st = state.borrow();
+        let editing = st.editing.clone();
+        (own_message_ids(&st), editing)
+    };
+    let index = editing
+        .as_ref()
+        .and_then(|id| ids.iter().position(|have| have == id));
+    match editmsg::step(older, editing.is_some(), index, ids.len()) {
+        editmsg::Step::Edit {
+            index,
+            caret_at_end,
+        } => begin_edit(ui, state, &ids[index], caret_at_end),
+        editmsg::Step::Leave => leave_edit(ui, state),
+        editmsg::Step::None => {}
+    }
+}
+
+fn submit_edit(ui: &App, state: &Shared, text: String) {
+    let prepared = {
+        let st = state.borrow();
+        let Some(id) = st.editing.clone() else {
+            return;
+        };
+        let Some(message) = st.messages.iter().find(|message| message.id == id) else {
+            return;
+        };
+        let description = editmsg::attachment_description(&message.raw).is_some();
+        (
+            id,
+            st.selected.clone(),
+            message.text.clone(),
+            description,
+            message.system(),
+        )
+    };
+    let (id, room_id, previous, description, system) = prepared;
+    if system {
+        return;
+    }
+    if text.trim().is_empty() {
+        if description {
+            leave_edit(ui, state);
+            update_message(ui, state, id, room_id, String::new(), previous, true);
+        } else {
+            show_composer(ui, &previous, true);
+            ask_delete(ui, state, &id);
+        }
+        return;
+    }
+    leave_edit(ui, state);
+    update_message(ui, state, id, room_id, text, previous, description);
+}
+
+fn update_message(
+    ui: &App,
+    state: &Shared,
+    id: String,
+    room_id: String,
+    text: String,
+    previous: String,
+    description: bool,
+) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let _ = ui;
+    background(
+        move || {
+            session
+                .call(
+                    "updateMessage",
+                    zocket_protocol::update_message_params(&id, &room_id, &text),
+                )
+                .map(|_| (id, text, previous, description))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok((id, text, previous, description)) => {
+                state.borrow_mut().edit_drafts.remove(&id);
+                // A caption edit keeps `msg` and changes `attachments[0].description`.
+                // The stream copy is the one that lands. A body edit can show immediately.
+                if !description && text != previous {
+                    stamp_edit(state, &id, &text, &previous);
+                    view::messages(ui, state);
+                    if !state.borrow().flex.is_empty() {
+                        view::flex(ui, state);
+                    }
+                }
+            }
+            Err(err) => notice(ui, message_error(&state.borrow().lang, &err)),
+        },
+    );
+}
+
+fn stamp_edit(state: &Shared, id: &str, text: &str, previous: &str) {
+    let (editor_id, editor_name) = {
+        let st = state.borrow();
+        (
+            st.me
+                .get("_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            st.my_username(),
+        )
+    };
+    let edited_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut st = state.borrow_mut();
+    if let Some(message) = st
+        .messages
+        .iter_mut()
+        .find(|message| message.id == id && message.text == previous)
+    {
+        zocket_protocol::apply_local_edit(message, text, &editor_id, &editor_name, &edited_at);
+    }
+    if let Some(message) = st
+        .flex_messages
+        .iter_mut()
+        .find(|message| message.id == id && message.text == previous)
+    {
+        zocket_protocol::apply_local_edit(message, text, &editor_id, &editor_name, &edited_at);
+    }
+}
+
+fn message_error(lang: &str, err: &str) -> String {
+    let key = match err {
+        "Message editing is blocked" => "error-message-editing-blocked",
+        "Message deleting is blocked" => "error-message-deleting-blocked",
+        _ => "",
+    };
+    if key.is_empty() {
+        err.to_string()
+    } else {
+        i18n::t(lang, key)
+    }
+}
+
+fn ask_delete(ui: &App, state: &Shared, id: &str) {
+    let blocked = {
+        let st = state.borrow();
+        match st.messages.iter().find(|message| message.id == id) {
+            Some(message) if message.system() => return,
+            Some(message) => {
+                editmsg::delete_is_blocked(&edit_policy(&st), &edit_subject(&st, message))
+            }
+            None => return,
+        }
+    };
+    let lang = state.borrow().lang.clone();
+    if blocked {
+        notice(ui, i18n::t(&lang, "Message_deleting_blocked"));
+        return;
+    }
+    show_modal(
+        ui,
+        state,
+        "delete",
+        &i18n::t(&lang, "Are_you_sure"),
+        &i18n::t(&lang, "You_will_not_be_able_to_recover"),
+        &i18n::t(&lang, "Yes_delete_it"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("delete".into(), id.to_string()));
+}
+
 fn send_message(ui: &App, state: &Shared, text: String) {
-    let text = text.trim_end().to_string();
     popup::close(ui, state);
+    if state.borrow().editing.is_some() {
+        submit_edit(ui, state, text.trim_end().to_string());
+        return;
+    }
+    let text = text.trim_end().to_string();
     ui.invoke_clear_composer();
     if text.trim().is_empty() {
         return;
@@ -2361,27 +2736,6 @@ fn send_message(ui: &App, state: &Shared, text: String) {
             notice(ui, err);
             return;
         }
-    }
-    let editing = state.borrow_mut().editing.take();
-    if let Some(id) = editing {
-        ui.set_editing(false);
-        background(
-            move || {
-                session
-                    .post_json(
-                        "/api/v1/chat.update",
-                        json!({"roomId": room_id, "msgId": id, "text": text}),
-                    )
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-            |ui, _state, result| {
-                if let Err(err) = result {
-                    notice(ui, err);
-                }
-            },
-        );
-        return;
     }
     background(
         move || session.send(&room_id, &text).map_err(|e| e.to_string()),
@@ -2929,10 +3283,14 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
                 st.rooms.clear();
                 st.messages.clear();
                 st.selected.clear();
+                st.editing = None;
+                st.edit_saved.clear();
+                st.edit_drafts.clear();
                 st.loaded = false;
                 st.gallery = gallery::Open::default();
             }
             ui.set_lightbox_open(false);
+            ui.set_editing(false);
             ui.set_password_field("".into());
             if !username.is_empty() {
                 ui.set_username_field(username.into());
@@ -3022,27 +3380,8 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
             let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
             notice(ui, i18n::t(&state.borrow().lang, "Copied"));
         }
-        "edit" => {
-            state.borrow_mut().editing = Some(id);
-            ui.set_editing(true);
-            ui.invoke_set_composer(message.text.into());
-        }
-        "delete" => {
-            let lang = state.borrow().lang.clone();
-            show_modal(
-                ui,
-                state,
-                "delete",
-                &i18n::t(&lang, "Are_you_sure"),
-                &i18n::t(&lang, "You_will_not_be_able_to_recover"),
-                &i18n::t(&lang, "Yes_delete_it"),
-                &i18n::t(&lang, "Cancel"),
-                true,
-                false,
-                "",
-            );
-            state.borrow_mut().confirm = Some(("delete".into(), id));
-        }
+        "edit" => begin_edit(ui, state, &id, true),
+        "delete" => ask_delete(ui, state, &id),
         other => message_call(state, other, id),
     }
 }
@@ -3068,9 +3407,9 @@ fn message_call(state: &Shared, action: &str, id: String) {
     background(
         move || {
             let result = match action.as_str() {
-                "delete" => {
-                    session.post_json("/api/v1/chat.delete", json!({"roomId": rid, "msgId": id}))
-                }
+                "delete" => session
+                    .call("deleteMessage", zocket_protocol::delete_message_params(&id))
+                    .map(|_| Value::Null),
                 "star" => session.post_json("/api/v1/chat.starMessage", json!({"messageId": id})),
                 "unstar" => {
                     session.post_json("/api/v1/chat.unStarMessage", json!({"messageId": id}))
@@ -3100,22 +3439,28 @@ fn message_call(state: &Shared, action: &str, id: String) {
         },
         |ui, state, (action, id, result, refreshed)| {
             if let Err(err) = result {
-                notice(ui, err);
+                notice(ui, message_error(&state.borrow().lang, &err));
                 return;
             }
-            {
+            if let Some(raw) = refreshed {
                 let mut st = state.borrow_mut();
-                if action == "delete" {
-                    st.messages.retain(|m| m.id != id);
-                } else if let Some(raw) = refreshed {
-                    if let Some(existing) = st.messages.iter_mut().find(|m| m.id == id) {
-                        *existing = zocket_protocol::message_from_value(&raw);
-                    }
+                if let Some(existing) = st.messages.iter_mut().find(|m| m.id == id) {
+                    *existing = zocket_protocol::message_from_value(&raw);
                 }
             }
             view::messages(ui, state);
-            if action == "unread" {
-                notice(ui, i18n::t(&state.borrow().lang, "Mark_as_unread"));
+            let lang = state.borrow().lang.clone();
+            if action == "delete" {
+                notice(
+                    ui,
+                    format!(
+                        "{} {}",
+                        i18n::t(&lang, "Deleted"),
+                        i18n::t(&lang, "Your_entry_has_been_deleted")
+                    ),
+                );
+            } else if action == "unread" {
+                notice(ui, i18n::t(&lang, "Mark_as_unread"));
             }
         },
     );
@@ -4325,6 +4670,8 @@ fn poll(ui: &App, state: &Shared) {
     let mut audios = Vec::new();
     let mut subs = Vec::new();
     let mut otr_events = Vec::new();
+    let mut flex_dirty = false;
+    let mut drop_edit = false;
     for event in events {
         let mut st = state.borrow_mut();
         match event {
@@ -4360,22 +4707,51 @@ fn poll(ui: &App, state: &Shared) {
                     zocket_protocol::note_message(room, &message.ts, &message.text);
                     sidebar_dirty = true;
                 }
-                if message.room_id == st.selected {
-                    if let Some(existing) = st.messages.iter_mut().find(|m| m.id == message.id) {
-                        *existing = message;
-                    } else {
-                        st.messages.push(message);
+                let id = message.id.clone();
+                let in_room = message.room_id == st.selected;
+                if in_room {
+                    let inserted =
+                        zocket_protocol::upsert_message(&mut st.messages, message.clone());
+                    changed = true;
+                    if inserted {
                         arrived = true;
                     }
-                    changed = true;
                 } else {
                     refresh = true;
                 }
+                if let Some(existing) = st.flex_messages.iter_mut().find(|item| item.id == id) {
+                    *existing = message;
+                    flex_dirty = true;
+                }
             }
             LiveEvent::Deleted(room, id) => {
-                if room == st.selected {
-                    st.messages.retain(|m| m.id != id);
+                if room == st.selected && zocket_protocol::remove_message(&mut st.messages, &id) {
                     changed = true;
+                    if st.editing.as_deref() == Some(id.as_str()) {
+                        drop_edit = true;
+                    }
+                }
+                if zocket_protocol::remove_message(&mut st.flex_messages, &id) {
+                    flex_dirty = true;
+                }
+            }
+            LiveEvent::DeletedBulk(bulk) => {
+                if bulk.room_id == st.selected {
+                    let removed = zocket_protocol::remove_bulk(&mut st.messages, &bulk);
+                    if !removed.is_empty() {
+                        changed = true;
+                        if st
+                            .editing
+                            .as_ref()
+                            .is_some_and(|id| removed.iter().any(|gone| gone == id))
+                        {
+                            drop_edit = true;
+                        }
+                    }
+                    let flex_removed = zocket_protocol::remove_bulk(&mut st.flex_messages, &bulk);
+                    if !flex_removed.is_empty() {
+                        flex_dirty = true;
+                    }
                 }
             }
             LiveEvent::Typing(room, user, on) => {
@@ -4388,6 +4764,9 @@ fn poll(ui: &App, state: &Shared) {
                 }
             }
         }
+    }
+    if drop_edit {
+        leave_edit(ui, state);
     }
     let mut read_open = false;
     for change in subs {
@@ -4495,6 +4874,9 @@ fn poll(ui: &App, state: &Shared) {
                 view::sidebar(ui, state);
             },
         );
+    }
+    if flex_dirty && !state.borrow().flex.is_empty() {
+        view::flex(ui, state);
     }
     if changed {
         let follow = ui.invoke_is_at_bottom();

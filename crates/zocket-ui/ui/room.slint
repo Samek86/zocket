@@ -815,6 +815,16 @@ component MessageView inherits Rectangle {
             }
         }
     }
+    // Sequential rows hide the name line. 0.74.3 still draws `.edited` in the
+    // left gutter, and hides it while the row is hovered.
+    if root.msg.sequential && root.msg.edited && !(hover.has-hover || root.force-hover): Icon {
+        x: 32px;
+        y: root.top-gap + 6px;
+        width: 16px;
+        height: 13px;
+        name: "edit";
+        tint: Theme.text-light;
+    }
     if root.msg.id == "__more": TouchArea {
         width: 100%;
         height: 42px;
@@ -969,9 +979,9 @@ export component Composer inherits Rectangle {
     in property <[PopupRow]> popup-rows;
     out property <string> text: field.text;
     callback cancel-edit();
-    // Key text, Shift, and whether a preedit is open. 0 passes the key to the
-    // field, 1 sends, 2 means the composer popup consumed it.
-    callback composer-key(string, bool, bool) -> int;
+    // Key text, Shift, whether a preedit is open, and the caret in UTF-8 bytes.
+    // 0 passes the key to the field, 1 sends, 2 means the key was consumed.
+    callback composer-key(string, bool, bool, int) -> int;
     callback composer-edited(string, int, bool);
     callback popup-pick(int);
     callback popup-hover(int);
@@ -1115,7 +1125,7 @@ export component Composer inherits Rectangle {
                         return accept;
                     }
                 }
-                let action = root.composer-key(event.text, event.modifiers.shift, false);
+                let action = root.composer-key(event.text, event.modifiers.shift, false, self.cursor-position-byte-offset);
                 if action == 2 {
                     return accept;
                 }

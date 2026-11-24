@@ -543,7 +543,14 @@ fn edited_username(raw: &Value) -> String {
     }
 }
 
-fn editor_of(st: &crate::State, raw: &Value) -> (bool, SharedString, crate::AvatarData) {
+fn editor_of(
+    st: &crate::State,
+    raw: &Value,
+    system: bool,
+) -> (bool, SharedString, crate::AvatarData) {
+    if system {
+        return (false, SharedString::default(), crate::AvatarData::default());
+    }
     let name = edited_username(raw);
     if name.is_empty() {
         return (false, SharedString::default(), crate::AvatarData::default());
@@ -666,7 +673,7 @@ pub fn messages(ui: &App, state: &Shared) {
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
         };
         let roles = visible_roles(&st, &uid);
-        let (edited, edited_by, edited_avatar) = editor_of(&st, &message.raw);
+        let (edited, edited_by, edited_avatar) = editor_of(&st, &message.raw, system);
         let display = if real && !message.name.is_empty() {
             message.name.clone()
         } else {
@@ -1976,7 +1983,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             message.username.clone()
         };
         let uid = text(&message.raw, "/u/_id");
-        let (edited, edited_by, edited_avatar) = editor_of(st, &message.raw);
+        let (edited, edited_by, edited_avatar) = editor_of(st, &message.raw, system_body.is_some());
         out.push(Msg {
             id: message.id.clone().into(),
             name: display.into(),
@@ -2386,8 +2393,23 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
         return Vec::new();
     };
     let me = st.my_username();
-    let mine = message.username == me;
     let uid = text(&st.me, "/_id");
+    let mine = crate::editmsg::is_own(&text(&message.raw, "/u/_id"), &message.username, &uid, &me);
+    let policy = crate::editmsg::Policy {
+        allow_edit: st.setting_bool("Message_AllowEditing", true),
+        allow_delete: st.setting_bool("Message_AllowDeleting", true),
+        block_edit_minutes: st.setting_i64("Message_AllowEditing_BlockEditInMinutes", 0),
+        block_delete_minutes: st.setting_i64("Message_AllowDeleting_BlockDeleteInMinutes", 0),
+        can_edit: st.can("edit-message"),
+        can_delete: st.can("delete-message"),
+        can_force_delete: st.can("force-delete-message"),
+        now_secs: chrono::Utc::now().timestamp(),
+    };
+    let subject = crate::editmsg::Subject {
+        own: mine,
+        system: message.system(),
+        ts: &message.ts,
+    };
     let starred = message
         .raw
         .get("starred")
@@ -2406,8 +2428,14 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
         "message",
         false,
     )];
-    if st.setting_bool("Message_AllowEditing", true) && (mine || st.can("edit-message")) {
+    // Order is `MessageAction`: reply, edit, delete, permalink, copy, quote.
+    if crate::editmsg::show_edit(&policy, &subject) {
         items.push(item("item", "msg:edit", t(lang, "Edit"), "edit", false));
+    }
+    if crate::editmsg::show_delete(&policy, &subject) {
+        let mut delete = item("item", "msg:delete", t(lang, "Delete"), "trash", false);
+        delete.tint = slint::Color::from_rgb_u8(0xf5, 0x45, 0x5c);
+        items.push(delete);
     }
     items.push(item(
         "item",
@@ -2447,12 +2475,6 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
             "flag",
             false,
         ));
-    }
-    if (mine && st.setting_bool("Message_AllowDeleting", true)) || st.can("delete-message") {
-        items.push(divider());
-        let mut delete = item("item", "msg:delete", t(lang, "Delete"), "trash", false);
-        delete.tint = slint::Color::from_rgb_u8(0xf5, 0x45, 0x5c);
-        items.push(delete);
     }
     items
 }
