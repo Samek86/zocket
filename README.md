@@ -5,7 +5,7 @@ zocket is a from-scratch desktop client for an existing Rocket.Chat server. The 
 ## Pinned versions
 
 - Server **0.74.3**, confirmed by `GET /api/info` (`{"version":"0.74.3"}`).
-- The official desktop app users run today is **2.17.11**. It loads the web client bundled in server 0.74.3. That web client is the behavior zocket has to match. See `docs/parity-matrix.md` and `docs/protocol-0.74.3.md`.
+- The official desktop app users run today is **2.17.11**. It loads the web client bundled in server 0.74.3. That web client is the behavior zocket has to match. `docs/parity-audit.md` is the feature-by-feature status (105 done, 55 partial, 112 missing against the 0.74.3 client). `docs/parity-matrix.md` uses those statuses. Protocol calls are in `docs/protocol-0.74.3.md`.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ Tauri, WebView, and WebView2 are explicitly not used.
 
 Gate 1 is the Slint spike: a window with a room list, a virtualized Japanese message list, and a composer, measured for RAM and cold start. Gate 2 drops the custom mock and copies the Rocket.Chat 0.74.3 client: native window frame, the 0.74.3 main screen, login, and a live session against the dev server. Redesign comes after that replica.
 
-The rest of the order is in `docs/parity-matrix.md`: room list, history and realtime, send/edit/delete, unread and mentions, files, search, reactions, notifications and tray, user status, then everything else.
+The rest of the order is in `docs/parity-matrix.md`: room list, history and realtime, send/edit/delete, unread and mentions, files, search, reactions, notifications and tray, user status, then everything else. The open work, in usability order, is the queue at the top of `docs/parity-audit.md`.
 
 The Slint spike (window, font, measurements, Windows build) is written up in `docs/spike-slint.md`.
 
