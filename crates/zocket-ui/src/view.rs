@@ -8,8 +8,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
-    admin_rooms, admin_users, group_settings, header_actions, info_model, setting_groups,
-    sidebar as group, InfoLine, Rc0743Session, Room, Session, UserProfile,
+    admin_rooms, admin_users, attachment_media, group_settings, header_actions, info_model,
+    setting_groups, sidebar as group, InfoLine, MediaKind, Rc0743Session, Room, Session,
+    UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, t, tf};
@@ -363,7 +364,7 @@ pub fn header(ui: &App, state: &Shared) {
     ui.set_audio_enabled(zocket_protocol::recording_allowed(
         st.setting_bool("FileUpload_Enabled", true),
         st.setting_bool("Message_AudioRecorderEnabled", true),
-        &st.setting_str("FileUpload_MediaTypeWhiteList", ""),
+        &st.setting_str("FileUpload_MediaTypeWhiteList", DEFAULT_WHITELIST),
     ));
     if st.flex == "otr" {
         ui.set_otr_phase(crate::otr::phase(&st).into());
@@ -734,55 +735,54 @@ fn attachments(
         .into_iter()
         .flatten()
         .map(|a| {
-            let image_url = text(a, "/image_url");
-            let audio_url = text(a, "/audio_url");
-            if !audio_url.is_empty() {
-                Attachment {
-                    kind: "audio".into(),
-                    title: format!(
-                        "{}: {}",
-                        t(lang, "Attachment_File_Uploaded"),
-                        text(a, "/title")
-                    )
-                    .into(),
-                    text: "0:00".into(),
-                    ..Default::default()
-                }
-            } else if !text(a, "/title_link").is_empty() || !image_url.is_empty() {
-                let image = st.images.get(&image_url).and_then(|i| i.clone());
-                let (mut w, mut h) = (
-                    a.pointer("/image_dimensions/width")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(320.0) as f32,
-                    a.pointer("/image_dimensions/height")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(200.0) as f32,
-                );
-                if h > 200.0 {
-                    w *= 200.0 / h;
-                    h = 200.0;
-                }
-                if w > 480.0 {
-                    h *= 480.0 / w;
-                    w = 480.0;
-                }
-                Attachment {
-                    kind: if image_url.is_empty() {
-                        "file"
-                    } else {
-                        "image"
+            if let Some(media) = attachment_media(a) {
+                let title = format!("{}: {}", t(lang, "Attachment_File_Uploaded"), media.title);
+                match media.kind {
+                    MediaKind::Audio => Attachment {
+                        kind: "audio".into(),
+                        title: title.into(),
+                        text: "0:00".into(),
+                        description: media.description.into(),
+                        ..Default::default()
+                    },
+                    MediaKind::Image => {
+                        let image = st.images.get(&media.image_url).and_then(|i| i.clone());
+                        let (mut w, mut h) = (
+                            (if media.width > 0.0 {
+                                media.width
+                            } else {
+                                320.0
+                            }) as f32,
+                            (if media.height > 0.0 {
+                                media.height
+                            } else {
+                                200.0
+                            }) as f32,
+                        );
+                        if h > 200.0 {
+                            w *= 200.0 / h;
+                            h = 200.0;
+                        }
+                        if w > 480.0 {
+                            h *= 480.0 / w;
+                            w = 480.0;
+                        }
+                        Attachment {
+                            kind: "image".into(),
+                            title: title.into(),
+                            description: media.description.into(),
+                            image: image.unwrap_or_default(),
+                            image_width: w,
+                            image_height: h,
+                            ..Default::default()
+                        }
                     }
-                    .into(),
-                    title: format!(
-                        "{}: {}",
-                        t(lang, "Attachment_File_Uploaded"),
-                        text(a, "/title")
-                    )
-                    .into(),
-                    image: image.unwrap_or_default(),
-                    image_width: w,
-                    image_height: h,
-                    ..Default::default()
+                    MediaKind::File | MediaKind::Video => Attachment {
+                        kind: "file".into(),
+                        title: title.into(),
+                        description: media.description.into(),
+                        ..Default::default()
+                    },
                 }
             } else {
                 let author = text(a, "/author_name");
@@ -2349,18 +2349,30 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
                     .collect()
             })
             .unwrap_or_default(),
-        "composer" => vec![
-            title(t(lang, "Create_new")),
-            item(
-                "item",
-                "video-message",
-                t(lang, "Video_message"),
-                "video",
-                false,
-            ),
-            title(t(lang, "Add_files_from")),
-            item("item", "computer", t(lang, "Computer"), "computer", false),
-        ],
+        "composer" => {
+            let mut items = vec![
+                title(t(lang, "Create_new")),
+                item(
+                    "item",
+                    "video-message",
+                    t(lang, "Video_message"),
+                    "video",
+                    false,
+                ),
+            ];
+            // `messageBoxActions.js` shows Computer only when uploads are enabled.
+            if st.setting_bool("FileUpload_Enabled", true) {
+                items.push(title(t(lang, "Add_files_from")));
+                items.push(item(
+                    "item",
+                    "computer",
+                    t(lang, "Computer"),
+                    "computer",
+                    false,
+                ));
+            }
+            items
+        }
         "message" => message_items(&st),
         other => {
             if let Some(field) = other.strip_prefix("notify:") {
