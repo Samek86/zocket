@@ -880,6 +880,7 @@ fn accept(ui: &crate::App, state: &crate::Shared) {
         st.popup.caret = caret;
     }
     paint(ui, state);
+    let _hold = crate::hold_composer(state);
     ui.invoke_replace_composer(text.into(), caret);
 }
 

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::ddp::{
-    is_ping, message_from_value, parse_frame, parse_publication, LiveEvent, PubEvent,
+    is_ping, message_from_value, method_call, parse_frame, parse_publication, LiveEvent, PubEvent,
 };
 use crate::directory::{self, BrowsePage, BrowseQuery};
 use crate::group::activity_stamp;
@@ -781,6 +781,13 @@ impl Session for Rc0743Session {
         self.fire("toggleFavorite", json!([room_id, favorite]));
     }
 
+    fn notify_typing(&self, room_id: &str, shown_name: &str, typing: bool) {
+        self.emit(
+            crate::typing::METHOD,
+            crate::typing::typing_params(room_id, shown_name, typing),
+        );
+    }
+
     fn poll(&self) -> Vec<LiveEvent> {
         let mut events = Vec::new();
         if let Ok(receiver) = self.events.lock() {
@@ -905,11 +912,7 @@ async fn ddp_loop(
                     if let Some(reply) = reply {
                         pending.insert(id.clone(), reply);
                     }
-                    send(
-                        &mut socket,
-                        json!({"msg":"method","id":id,"method":method,"params":params}),
-                    )
-                    .await?;
+                    send(&mut socket, method_call(&id, &method, params)).await?;
                 }
                 Command::Subscribe {
                     id,

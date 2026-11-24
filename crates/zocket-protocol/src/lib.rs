@@ -19,6 +19,7 @@ mod presence;
 mod slash;
 mod spotlight;
 mod totp;
+mod typing;
 mod upload;
 
 pub use admin::{
@@ -80,6 +81,9 @@ pub use totp::{
     backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,
     login_payload, totp_rejected, totp_setup, TotpSetup,
 };
+pub use typing::{
+    is_own_typing, shown_name, typing_method_message, typing_params, ComposerTyping, TypingNotice,
+};
 pub use upload::{
     attachment_media, check_upload, content_type_allowed, encode_uri, fetch_file, file_upload_path,
     format_upload_bytes, max_file_bytes, mime_from_name, percent, post_rooms_upload,
@@ -127,6 +131,9 @@ pub trait Session: Send + Sync {
     fn watch(&self, room_id: &str);
     fn mark_read(&self, room_id: &str);
     fn toggle_favorite(&self, room_id: &str, favorite: bool);
+    /// `Meteor.call('stream-notify-room', rid + '/typing', shownName, typing)`.
+    /// `shown_name` is `user.name` when `UI_Use_Real_Name` is on, otherwise `username`.
+    fn notify_typing(&self, room_id: &str, shown_name: &str, typing: bool);
     fn poll(&self) -> Vec<LiveEvent>;
     fn logout(&self) -> Result<(), Error>;
     /// Closes the DDP socket and ends its thread without logging out.
