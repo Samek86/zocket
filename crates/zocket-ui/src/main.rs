@@ -107,6 +107,9 @@ pub struct State {
     pub screen_script: Option<(String, String)>,
     /// Message the hover menu or reaction picker was opened for.
     pub target: String,
+    /// Room whose `unreadMessages` call has not returned. `unread.js` would
+    /// mark that focused room read again before the callback routes home.
+    pub unread_hold: Option<String>,
     /// Message id loaded into the composer (`chatMessages.editing.id`).
     pub editing: Option<String>,
     /// Composer text captured when edit mode started (`editing.saved`).
@@ -300,6 +303,7 @@ impl State {
             loaded: false,
             screen_script: None,
             target: String::new(),
+            unread_hold: None,
             editing: None,
             edit_saved: String::new(),
             edit_drafts: HashMap::new(),
@@ -3640,75 +3644,153 @@ fn message_call(state: &Shared, action: &str, id: String) {
     let Some(message) = st.messages.iter().find(|m| m.id == id).cloned() else {
         return;
     };
-    let rid = st.selected.clone();
+    let rid = if message.room_id.is_empty() {
+        st.selected.clone()
+    } else {
+        message.room_id.clone()
+    };
     let uid = message
         .raw
         .pointer("/u/_id")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let ts = message
+        .raw
+        .get("ts")
+        .cloned()
+        .unwrap_or_else(|| Value::String(message.ts.clone()));
     drop(st);
+    if action == "unread" {
+        state.borrow_mut().unread_hold = Some(rid.clone());
+    }
     let action = action.to_string();
     background(
         move || {
             let result = match action.as_str() {
                 "delete" => session
                     .call("deleteMessage", zocket_protocol::delete_message_params(&id))
-                    .map(|_| Value::Null),
-                "star" => session.post_json("/api/v1/chat.starMessage", json!({"messageId": id})),
-                "unstar" => {
-                    session.post_json("/api/v1/chat.unStarMessage", json!({"messageId": id}))
-                }
-                "pin" => session.post_json("/api/v1/chat.pinMessage", json!({"messageId": id})),
-                "unpin" => session.post_json("/api/v1/chat.unPinMessage", json!({"messageId": id})),
-                "ignore" => session.call(
-                    "ignoreUser",
-                    json!([{"rid": rid, "userId": uid, "ignore": true}]),
-                ),
-                "unread" => session.post_json(
-                    "/api/v1/subscriptions.unread",
-                    json!({"firstUnreadMessage": {"_id": id}}),
-                ),
-                _ => Ok(Value::Null),
+                    .map(|_| ()),
+                "star" => session
+                    .post_json("/api/v1/chat.starMessage", json!({"messageId": id}))
+                    .map(|_| ()),
+                "unstar" => session
+                    .post_json("/api/v1/chat.unStarMessage", json!({"messageId": id}))
+                    .map(|_| ()),
+                "pin" => session
+                    .post_json("/api/v1/chat.pinMessage", json!({"messageId": id}))
+                    .map(|_| ()),
+                "unpin" => session
+                    .post_json("/api/v1/chat.unPinMessage", json!({"messageId": id}))
+                    .map(|_| ()),
+                "ignore" => session.set_ignore(&rid, &uid, true).map(|_| ()),
+                "unignore" => session.set_ignore(&rid, &uid, false).map(|_| ()),
+                "unread" => session.mark_message_unread(&message).map(|_| ()),
+                _ => Ok(()),
             };
-            let refreshed = session
-                .get_json(&format!("/api/v1/chat.getMessage?msgId={id}"))
-                .ok()
-                .and_then(|body| body.get("message").cloned());
+            // Ignore and mark-unread change the subscription, not the message.
+            let refreshed = if matches!(action.as_str(), "ignore" | "unignore" | "unread") {
+                None
+            } else {
+                session
+                    .get_json(&format!("/api/v1/chat.getMessage?msgId={id}"))
+                    .ok()
+                    .and_then(|body| body.get("message").cloned())
+            };
             (
                 action,
                 id,
-                result.map(|_| ()).map_err(|e| e.to_string()),
+                rid,
+                uid,
+                ts,
+                result.map_err(|err| err.to_string()),
                 refreshed,
             )
         },
-        |ui, state, (action, id, result, refreshed)| {
-            if let Err(err) = result {
-                notice(ui, message_error(&state.borrow().lang, &err));
-                return;
-            }
-            if let Some(raw) = refreshed {
-                let mut st = state.borrow_mut();
-                if let Some(existing) = st.messages.iter_mut().find(|m| m.id == id) {
-                    *existing = zocket_protocol::message_from_value(&raw);
-                }
-            }
-            view::messages(ui, state);
-            let lang = state.borrow().lang.clone();
-            if action == "delete" {
-                notice(
-                    ui,
-                    format!(
-                        "{} {}",
-                        i18n::t(&lang, "Deleted"),
-                        i18n::t(&lang, "Your_entry_has_been_deleted")
-                    ),
-                );
-            } else if action == "unread" {
-                notice(ui, i18n::t(&lang, "Mark_as_unread"));
-            }
-        },
+        finish_message_call,
     );
+}
+
+fn finish_message_call(
+    ui: &App,
+    state: &Shared,
+    (action, id, rid, uid, ts, result, refreshed): (
+        String,
+        String,
+        String,
+        String,
+        Value,
+        Result<(), String>,
+        Option<Value>,
+    ),
+) {
+    if let Err(err) = result {
+        if action == "unread" {
+            state.borrow_mut().unread_hold = None;
+        }
+        notice(ui, message_error(&state.borrow().lang, &err));
+        return;
+    }
+    if action == "unread" {
+        let go_home = {
+            let st = state.borrow();
+            let subscribed = st.rooms.iter().any(|room| room.id == rid);
+            view::unread_navigation(true, subscribed) == view::UnreadNav::Home
+        };
+        if go_home {
+            // `leave_edit` reads the message list. Clear it only after that.
+            if ui.get_lightbox_open() {
+                close_lightbox(ui, state);
+            }
+            record::cancel(ui, state);
+            leave_typing(state, &rid);
+            popup::close(ui, state);
+            if state.borrow().editing.is_some() {
+                leave_edit(ui, state);
+            }
+            ui.set_emoji_open(false);
+        }
+        let nav = {
+            let mut st = state.borrow_mut();
+            view::settle_unread(&mut st, true, &rid, &ts)
+        };
+        if nav == view::UnreadNav::Home {
+            ui.set_flex_open(false);
+            ui.set_room_open(false);
+            view::sidebar(ui, state);
+            view::header(ui, state);
+            view::messages(ui, state);
+        }
+        return;
+    }
+    if let Some(raw) = refreshed {
+        let mut st = state.borrow_mut();
+        if let Some(existing) = st.messages.iter_mut().find(|m| m.id == id) {
+            *existing = zocket_protocol::message_from_value(&raw);
+        }
+    }
+    if action == "ignore" || action == "unignore" {
+        remember_user_action(state, &action, "", &uid, &rid);
+        if state.borrow().flex == "user-info" {
+            view::flex(ui, state);
+        }
+    } else {
+        view::messages(ui, state);
+    }
+    let lang = state.borrow().lang.clone();
+    match action.as_str() {
+        "delete" => notice(
+            ui,
+            format!(
+                "{} {}",
+                i18n::t(&lang, "Deleted"),
+                i18n::t(&lang, "Your_entry_has_been_deleted")
+            ),
+        ),
+        "ignore" => notice(ui, i18n::t(&lang, "User_has_been_ignored")),
+        "unignore" => notice(ui, i18n::t(&lang, "User_has_been_unignored")),
+        _ => {}
+    }
 }
 
 fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, String)> {
@@ -5009,7 +5091,11 @@ fn poll(ui: &App, state: &Shared) {
             Some((name, has_ls, alert, unread, selected)) => {
                 sidebar_dirty = true;
                 present::maybe_new_room(ui, state, &change.room_id, &name, has_ls, alert);
-                if selected && present::window_focused(ui) && (alert || unread > 0) {
+                let holding = view::suppress_auto_read(
+                    state.borrow().unread_hold.as_deref(),
+                    &change.room_id,
+                );
+                if selected && !holding && present::window_focused(ui) && (alert || unread > 0) {
                     read_open = true;
                 }
             }

@@ -2141,6 +2141,189 @@ mod role_tests {
     }
 }
 
+#[cfg(test)]
+mod message_menu_tests {
+    use super::{
+        apply_home_after_unread, ignore_menu_id, message_items, settle_unread, show_mark_unread,
+        suppress_auto_read, unread_navigation, UnreadNav,
+    };
+    use serde_json::json;
+    use zocket_protocol::{ChatMessage, Room};
+
+    fn message(id: &str, author_id: &str, username: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.into(),
+            room_id: "ROOM".into(),
+            text: "hello".into(),
+            username: username.into(),
+            name: String::new(),
+            ts: "2023-11-14T22:13:20.000Z".into(),
+            kind: String::new(),
+            raw: json!({
+                "_id": id,
+                "rid": "ROOM",
+                "msg": "hello",
+                "ts": "2023-11-14T22:13:20.000Z",
+                "u": {"_id": author_id, "username": username}
+            }),
+        }
+    }
+
+    fn room(ignored: Option<Vec<&str>>) -> Room {
+        let mut sub = json!({
+            "rid": "ROOM",
+            "t": "c",
+            "name": "general",
+            "unread": 3,
+            "alert": false,
+            "open": true
+        });
+        if let Some(ids) = ignored {
+            sub["ignored"] = json!(ids);
+        }
+        Room {
+            id: "ROOM".into(),
+            kind: "c".into(),
+            name: "general".into(),
+            topic: String::new(),
+            unread: 3,
+            alert: false,
+            favorite: false,
+            open: true,
+            last_message: String::new(),
+            users_count: 2,
+            sub,
+            room: json!({}),
+        }
+    }
+
+    fn state(own: bool, ignored: Option<Vec<&str>>, lang: &str) -> crate::State {
+        let mut st = crate::State::new("local".into(), lang.into());
+        st.me = json!({"_id": "me-id", "username": "me"});
+        st.selected = "ROOM".into();
+        st.target = "m1".into();
+        let (author, name) = if own {
+            ("me-id", "me")
+        } else {
+            ("other-id", "other")
+        };
+        st.messages.push(message("m1", author, name));
+        st.rooms.push(room(ignored));
+        st
+    }
+
+    fn ids(st: &crate::State) -> Vec<String> {
+        message_items(st)
+            .into_iter()
+            .map(|item| item.id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn menu_shows_ignore_or_unignore_from_the_subscription() {
+        assert_eq!(ignore_menu_id(false, "other-id", &[]), Some("ignore"));
+        assert_eq!(
+            ignore_menu_id(false, "other-id", &["other-id".into()]),
+            Some("unignore")
+        );
+        assert_eq!(
+            ignore_menu_id(true, "me-id", &["me-id".into()]),
+            None,
+            "an own message shows neither"
+        );
+        assert!(show_mark_unread(false));
+        assert!(!show_mark_unread(true));
+
+        let open = state(false, None, "en");
+        let open_ids = ids(&open);
+        assert!(open_ids.ends_with(&["msg:ignore".into(), "msg:unread".into()]));
+        assert!(!open_ids.iter().any(|id| id == "msg:unignore"));
+        let ignore = message_items(&open)
+            .into_iter()
+            .find(|item| item.id == "msg:ignore")
+            .unwrap();
+        assert_eq!(ignore.label.as_str(), "Ignore");
+        let unread = message_items(&open)
+            .into_iter()
+            .find(|item| item.id == "msg:unread")
+            .unwrap();
+        assert_eq!(unread.label.as_str(), "Mark As Unread");
+
+        let blocked = state(false, Some(vec!["other-id"]), "ja");
+        let blocked_ids = ids(&blocked);
+        assert!(blocked_ids.ends_with(&["msg:unignore".into(), "msg:unread".into()]));
+        assert!(!blocked_ids.iter().any(|id| id == "msg:ignore"));
+        let unignore = message_items(&blocked)
+            .into_iter()
+            .find(|item| item.id == "msg:unignore")
+            .unwrap();
+        assert_eq!(unignore.label.as_str(), "Unignore");
+        let unread = message_items(&blocked)
+            .into_iter()
+            .find(|item| item.id == "msg:unread")
+            .unwrap();
+        assert_eq!(unread.label.as_str(), "未読としてマーク");
+
+        let mine = state(true, Some(vec!["me-id"]), "en");
+        let mine_ids = ids(&mine);
+        assert!(!mine_ids
+            .iter()
+            .any(|id| { id == "msg:ignore" || id == "msg:unignore" || id == "msg:unread" }));
+    }
+
+    #[test]
+    fn unread_success_returns_home_and_a_failure_stays() {
+        assert_eq!(unread_navigation(true, true), UnreadNav::Home);
+        assert_eq!(unread_navigation(false, true), UnreadNav::Stay);
+        assert_eq!(unread_navigation(true, false), UnreadNav::Stay);
+        assert!(suppress_auto_read(Some("ROOM"), "ROOM"));
+        assert!(!suppress_auto_read(Some("ROOM"), "OTHER"));
+        assert!(!suppress_auto_read(None, "ROOM"));
+
+        let mut st = state(false, None, "en");
+        st.flex = "channel-settings".into();
+        st.unread_hold = Some("ROOM".into());
+        st.typing.push("other".into());
+        let ts = json!("2023-11-14T22:13:20.000Z");
+        assert_eq!(settle_unread(&mut st, true, "ROOM", &ts), UnreadNav::Home);
+        assert!(st.selected.is_empty());
+        assert!(st.messages.is_empty());
+        assert!(st.flex.is_empty());
+        assert!(st.typing.is_empty());
+        assert!(st.unread_hold.is_none());
+        assert!(st.target.is_empty());
+        assert!(st.rooms[0].alert);
+        assert!(st.rooms[0].open);
+        assert_eq!(
+            st.rooms[0].unread, 3,
+            "the counter is left as the server left it"
+        );
+        assert_eq!(st.rooms[0].sub["alert"], true);
+        assert_eq!(st.rooms[0].sub["open"], true);
+        assert_eq!(st.rooms[0].sub["ls"]["$date"], 1_700_000_000_000_i64);
+
+        let mut gone = state(false, None, "en");
+        gone.rooms.clear();
+        gone.unread_hold = Some("ROOM".into());
+        assert_eq!(settle_unread(&mut gone, true, "ROOM", &ts), UnreadNav::Stay);
+        assert_eq!(gone.selected, "ROOM");
+        assert_eq!(gone.messages.len(), 1);
+        assert!(gone.unread_hold.is_none());
+
+        let mut failed = state(false, None, "en");
+        failed.unread_hold = Some("ROOM".into());
+        assert_eq!(
+            settle_unread(&mut failed, false, "ROOM", &ts),
+            UnreadNav::Stay
+        );
+        assert_eq!(failed.selected, "ROOM");
+        assert!(!failed.rooms[0].alert);
+        assert!(failed.unread_hold.is_none());
+        apply_home_after_unread(&mut failed, "ROOM", &ts);
+        assert!(failed.selected.is_empty());
+    }
+}
+
 fn item(kind: &str, id: &str, label: String, icon: &str, bold: bool) -> PopItem {
     PopItem {
         kind: kind.into(),
@@ -2478,8 +2661,23 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
             item("item", "msg:pin", t(lang, "Pin_Message"), "pin", false)
         });
     }
-    if !mine {
-        items.push(item("item", "msg:ignore", t(lang, "Ignore"), "ban", false));
+    let author_id = text(&message.raw, "/u/_id");
+    let ignored = st
+        .rooms
+        .iter()
+        .find(|room| room.id == message.room_id)
+        .or_else(|| st.room())
+        .map(|room| crate::strings(room.sub.get("ignored")))
+        .unwrap_or_default();
+    if let Some(id) = ignore_menu_id(mine, &author_id, &ignored) {
+        let (action, key) = if id == "unignore" {
+            ("msg:unignore", "Unignore")
+        } else {
+            ("msg:ignore", "Ignore")
+        };
+        items.push(item("item", action, t(lang, key), "ban", false));
+    }
+    if show_mark_unread(mine) {
         items.push(item(
             "item",
             "msg:unread",
@@ -2489,6 +2687,78 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
         ));
     }
     items
+}
+
+/// `ignore-user` / `unignore-user` in `MessageAction.js`.
+///
+/// Own messages show neither. `subscription.ignored` is a list of user ids.
+/// The two rows share `order` 20, and only one condition is true at a time.
+pub fn ignore_menu_id(own: bool, author_id: &str, ignored: &[String]) -> Option<&'static str> {
+    if own {
+        return None;
+    }
+    if ignored.iter().any(|id| id == author_id) {
+        Some("unignore")
+    } else {
+        Some("ignore")
+    }
+}
+
+/// `mark-message-as-unread` shows for someone else's message (`order` 22).
+pub fn show_mark_unread(own: bool) -> bool {
+    !own
+}
+
+/// After `unreadMessages` returns, `actionButton.js` closes the room and
+/// `FlowRouter.go('home')` when the subscription is still loaded. An error,
+/// or a missing subscription, stays in the room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnreadNav {
+    Stay,
+    Home,
+}
+
+pub fn unread_navigation(call_ok: bool, subscribed: bool) -> UnreadNav {
+    if call_ok && subscribed {
+        UnreadNav::Home
+    } else {
+        UnreadNav::Stay
+    }
+}
+
+/// Apply the home route to local state: the subscription fields
+/// `setAsUnreadByRoomIdAndUserId` writes, then no open room.
+pub fn settle_unread(st: &mut crate::State, call_ok: bool, room_id: &str, ts: &Value) -> UnreadNav {
+    let subscribed = st.rooms.iter().any(|room| room.id == room_id);
+    match unread_navigation(call_ok, subscribed) {
+        UnreadNav::Home => {
+            apply_home_after_unread(st, room_id, ts);
+            UnreadNav::Home
+        }
+        UnreadNav::Stay => {
+            st.unread_hold = None;
+            UnreadNav::Stay
+        }
+    }
+}
+
+pub fn apply_home_after_unread(st: &mut crate::State, room_id: &str, ts: &Value) {
+    if let Some(room) = st.rooms.iter_mut().find(|room| room.id == room_id) {
+        zocket_protocol::apply_marked_unread(room, ts);
+    }
+    st.flex.clear();
+    st.selected.clear();
+    st.messages.clear();
+    st.typing.clear();
+    st.history_unseen = false;
+    st.target.clear();
+    st.unread_hold = None;
+}
+
+/// `client/startup/unread.js` marks the open focused room read. Hold that
+/// back for the room whose `unreadMessages` call has not returned yet.
+pub fn suppress_auto_read(hold: Option<&str>, room_id: &str) -> bool {
+    hold == Some(room_id)
 }
 
 fn merged_prefs(st: &crate::State) -> Map<String, Value> {

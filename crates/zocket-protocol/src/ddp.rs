@@ -211,6 +211,100 @@ pub fn delete_message_params(id: &str) -> Value {
     serde_json::json!([{ "_id": id }])
 }
 
+/// `Meteor.call('ignoreUser', { rid, userId, ignore })`.
+///
+/// `MessageAction.js` `ignore-user` passes `ignore: true`. `unignore-user`
+/// passes `ignore: false`. The same object is what `userActions.js` sends.
+pub fn ignore_user_params(room_id: &str, user_id: &str, ignore: bool) -> Value {
+    serde_json::json!([{ "rid": room_id, "userId": user_id, "ignore": ignore }])
+}
+
+/// `Meteor.call('unreadMessages', message)` from
+/// `packages/rocketchat-message-mark-as-unread/client/actionButton.js`.
+///
+/// The first argument is the message document. Date fields are EJSON
+/// `{$date}` so the server can compare `firstUnreadMessage.ts` with the
+/// subscription `ls`. The sidebar item passes `null` and a room id instead;
+/// that call is not this one.
+pub fn unread_messages_params(message: &ChatMessage) -> Value {
+    let mut doc = if message.raw.is_object() {
+        message.raw.clone()
+    } else {
+        serde_json::json!({
+            "_id": message.id,
+            "rid": message.room_id,
+            "msg": message.text,
+            "ts": message.ts,
+        })
+    };
+    if let Some(obj) = doc.as_object_mut() {
+        if obj
+            .get("_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .is_empty()
+        {
+            obj.insert("_id".into(), serde_json::json!(message.id));
+        }
+        if obj
+            .get("rid")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .is_empty()
+            && !message.room_id.is_empty()
+        {
+            obj.insert("rid".into(), serde_json::json!(message.room_id));
+        }
+        if !obj.contains_key("ts") && !message.ts.is_empty() {
+            obj.insert("ts".into(), serde_json::json!(message.ts));
+        }
+    }
+    write_ejson_dates(&mut doc);
+    serde_json::json!([doc])
+}
+
+/// Meteor stores `ts`, `_updatedAt`, `editedAt`, `pinnedAt` and `uploadedAt`
+/// as `Date`. A method argument revives them as `{$date: millis}`.
+fn write_ejson_dates(value: &mut Value) {
+    let ejson_date = value
+        .as_object()
+        .is_some_and(|obj| obj.len() == 1 && obj.contains_key("$date"));
+    if ejson_date {
+        let converted = date_param(Some(value));
+        if !converted.is_null() {
+            *value = converted;
+        }
+        return;
+    }
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                write_ejson_dates(item);
+            }
+        }
+        Value::Object(obj) => {
+            for (key, child) in obj.iter_mut() {
+                if is_message_date_key(key) {
+                    let converted = date_param(Some(child));
+                    if !converted.is_null() {
+                        *child = converted;
+                    }
+                } else {
+                    write_ejson_dates(child);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_message_date_key(key: &str) -> bool {
+    matches!(
+        key,
+        "ts" | "_updatedAt" | "editedAt" | "pinnedAt" | "uploadedAt"
+    )
+}
+
 /// Insert `message`, or replace the row with the same `_id`. True when it was new.
 pub fn upsert_message(list: &mut Vec<ChatMessage>, message: ChatMessage) -> bool {
     if let Some(existing) = list.iter_mut().find(|item| item.id == message.id) {
@@ -673,6 +767,59 @@ mod tests {
         assert_eq!(
             super::update_message_params("m1", "R1", "hello"),
             serde_json::json!([{"_id": "m1", "rid": "R1", "msg": "hello"}])
+        );
+    }
+
+    #[test]
+    fn ignore_user_and_unread_messages_match_the_0743_calls() {
+        let ignore = super::method_call(
+            "1",
+            "ignoreUser",
+            super::ignore_user_params("ROOM", "USER", true),
+        );
+        assert_eq!(
+            ignore.to_string(),
+            r#"{"id":"1","method":"ignoreUser","msg":"method","params":[{"ignore":true,"rid":"ROOM","userId":"USER"}]}"#
+        );
+        let unignore = super::method_call(
+            "2",
+            "ignoreUser",
+            super::ignore_user_params("ROOM", "USER", false),
+        );
+        assert_eq!(
+            unignore.to_string(),
+            r#"{"id":"2","method":"ignoreUser","msg":"method","params":[{"ignore":false,"rid":"ROOM","userId":"USER"}]}"#
+        );
+        // The message text is an ISO timestamp on purpose: only Date fields
+        // become `{$date}`. `actionButton.js` sends the whole document.
+        let message = super::message_from_value(&serde_json::json!({
+            "_id": "m1",
+            "rid": "ROOM",
+            "msg": "2023-11-14T22:13:20.000Z",
+            "ts": "2023-11-14T22:13:20.000Z",
+            "u": {"_id": "USER", "username": "alice"},
+            "_updatedAt": {"$date": 1_700_000_000_000_i64}
+        }));
+        let frame = super::method_call(
+            "3",
+            "unreadMessages",
+            super::unread_messages_params(&message),
+        );
+        assert_eq!(
+            frame.to_string(),
+            r#"{"id":"3","method":"unreadMessages","msg":"method","params":[{"_id":"m1","_updatedAt":{"$date":1700000000000},"msg":"2023-11-14T22:13:20.000Z","rid":"ROOM","ts":{"$date":1700000000000},"u":{"_id":"USER","username":"alice"}}]}"#
+        );
+        let already = super::message_from_value(&serde_json::json!({
+            "_id": "m1",
+            "rid": "ROOM",
+            "msg": "2023-11-14T22:13:20.000Z",
+            "ts": {"$date": 1_700_000_000_000_i64},
+            "u": {"_id": "USER", "username": "alice"},
+            "_updatedAt": {"$date": 1_700_000_000_000_i64}
+        }));
+        assert_eq!(
+            super::unread_messages_params(&already),
+            super::unread_messages_params(&message)
         );
     }
 
