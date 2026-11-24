@@ -4,12 +4,12 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat};
+use chrono::{DateTime, FixedOffset, SecondsFormat, Timelike, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_rooms, admin_users, group_settings, header_actions, info_model, setting_groups,
-    sidebar as group, InfoLine, Rc0743Session, Room, Session,
+    sidebar as group, InfoLine, Rc0743Session, Room, Session, UserProfile,
 };
 
 use crate::i18n::{self, t, tf};
@@ -18,7 +18,7 @@ use crate::{
     AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow,
     FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData,
     Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
-    UserChip,
+    UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -791,6 +791,7 @@ pub enum FlexPayload {
     Messages(Vec<zocket_protocol::ChatMessage>),
     Members { total: i64, records: Vec<Value> },
     Files(Vec<Value>),
+    User(Box<UserProfile>),
 }
 
 /// Loads the open flex tab off the UI thread.
@@ -805,7 +806,8 @@ pub fn load_flex(
     id: &str,
     query: &str,
     show_all: bool,
-) -> (String, FlexPayload) {
+    username: &str,
+) -> (String, String, FlexPayload) {
     let payload = match id {
         "members-list" => session
             .users_of_room(&room.id, show_all)
@@ -840,9 +842,19 @@ pub fn load_flex(
                     .unwrap_or(FlexPayload::Messages(Vec::new()))
             }
         }
+        "user-info" => {
+            if username.is_empty() {
+                FlexPayload::None
+            } else {
+                session
+                    .user_info("", username)
+                    .map(|profile| FlexPayload::User(Box::new(profile)))
+                    .unwrap_or(FlexPayload::None)
+            }
+        }
         _ => FlexPayload::None,
     };
-    (id.to_string(), payload)
+    (id.to_string(), username.to_string(), payload)
 }
 
 /// Applies a payload that arrived for `id`. A newer tab ignores it.
@@ -867,6 +879,10 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
             state.borrow_mut().flex_files = files;
             paint_files(ui, state);
         }
+        FlexPayload::User(profile) => {
+            state.borrow_mut().flex_profile = Some(*profile);
+            paint_user(ui, state);
+        }
         FlexPayload::None => {}
     }
 }
@@ -880,6 +896,7 @@ fn flex_kind(id: &str) -> &'static str {
         "starred-messages" | "pinned-messages" | "mentions" => "messages",
         "push-notifications" => "notifications",
         "otr" => "otr",
+        "user-info" => "user",
         _ => "note",
     }
 }
@@ -974,6 +991,12 @@ pub fn flex(ui: &App, state: &Shared) {
             return;
         }
         "otr" => ui.set_otr_phase(crate::otr::phase(&st).into()),
+        "user-info" => {
+            drop(st);
+            paint_user(ui, state);
+            ui.set_flex_open(true);
+            return;
+        }
         "addUsers" => ui.set_flex_note(t(lang, "Choose_users").into()),
         "mail-messages" => ui.set_flex_note(t(lang, "Mail_Messages_Instructions").into()),
         "clean-history" => ui.set_flex_note(t(lang, "Prune_Warning_all").into()),
@@ -1330,23 +1353,148 @@ fn paint_members(ui: &App, state: &Shared) {
                 } else {
                     username.clone()
                 };
-                // `getUsersOfRoom` returns no status. The client joins the
-                // `activeUsers` map; zocket already stores presence it has
-                // looked up, and treats anyone else on this online-only list
-                // as online.
-                let status = st
-                    .presence
-                    .get(&username)
-                    .cloned()
-                    .unwrap_or_else(|| "online".into());
+                // `getUsersOfRoom` drops `status`. The 0.74.3 list joins the
+                // `activeUsers` map and treats anyone missing from it as offline.
+                let status = zocket_protocol::presence_status(&st.presence, &username);
                 MemberRow {
                     name: display.into(),
+                    username: username.clone().into(),
                     status: status.into(),
                     avatar: avatar_for(&st, &username),
                 }
             })
             .collect(),
     ));
+}
+
+fn timezone_line(hours: Option<f64>) -> String {
+    let Some(hours) = hours else {
+        return String::new();
+    };
+    let mins = (hours * 60.0).round() as i32;
+    let Some(zone) = FixedOffset::east_opt(mins * 60) else {
+        return String::new();
+    };
+    let now = Utc::now().with_timezone(&zone);
+    let clock = format!("{:02}:{:02}", now.hour(), now.minute());
+    let magnitude = if (hours - hours.round()).abs() < 0.001 {
+        format!("{}", hours.round() as i32)
+    } else {
+        format!("{hours:.1}")
+    };
+    let signed = if hours > 0.0 {
+        format!("+{magnitude}")
+    } else {
+        magnitude
+    };
+    format!("{clock} (UTC {signed})")
+}
+
+fn paint_user(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    let username = st.flex_user.clone();
+    if !st.flex_loaded || st.flex_profile.is_none() {
+        ui.set_user_info(UserInfoData {
+            loading: !st.flex_loaded,
+            name: username.into(),
+            username: st.flex_user.clone().into(),
+            status: zocket_protocol::presence_status(&st.presence, &st.flex_user).into(),
+            status_label: String::new().into(),
+            avatar: avatar_for(&st, &st.flex_user),
+            roles: String::new().into(),
+            email: String::new().into(),
+            phone: String::new().into(),
+            created: String::new().into(),
+            last_login: String::new().into(),
+            timezone: String::new().into(),
+            reason: String::new().into(),
+            can_dm: false,
+        });
+        return;
+    }
+    let Some(profile) = st.flex_profile.clone() else {
+        return;
+    };
+    let shown = if profile.username.is_empty() {
+        username
+    } else {
+        profile.username.clone()
+    };
+    let status = if let Some(live) = st.presence.get(&shown) {
+        live.clone()
+    } else if !profile.status.is_empty() {
+        profile.status.clone()
+    } else {
+        "offline".into()
+    };
+    let mut roles: Vec<&str> = Vec::new();
+    for role in &profile.roles {
+        if let Some(label) = role_label(role) {
+            if !roles.contains(&label) {
+                roles.push(label);
+            }
+        }
+    }
+    if let Some(room_roles) = st.room_roles.get(&profile.id) {
+        for role in room_roles {
+            if let Some(label) = role_label(role) {
+                if !roles.contains(&label) {
+                    roles.push(label);
+                }
+            }
+        }
+    }
+    let me = st.my_username();
+    let open_dm = st
+        .room()
+        .is_some_and(|room| room.kind == "d" && text(&room.sub, "/name") == shown);
+    let known_dm = st
+        .rooms
+        .iter()
+        .any(|room| room.kind == "d" && text(&room.sub, "/name") == shown);
+    let can_dm = !shown.is_empty() && shown != me && !open_dm && (st.can("create-d") || known_dm);
+    let name = if profile.name.is_empty() {
+        shown.clone()
+    } else {
+        profile.name.clone()
+    };
+    let email = if profile.email.is_empty() {
+        String::new()
+    } else if profile.email_verified {
+        format!("{} ✓", profile.email)
+    } else {
+        profile.email.clone()
+    };
+    let reason = if !profile.active && !profile.reason.is_empty() {
+        profile.reason.clone()
+    } else {
+        String::new()
+    };
+    ui.set_user_info(UserInfoData {
+        loading: false,
+        name: name.into(),
+        username: shown.into(),
+        status: status.clone().into(),
+        status_label: status_label(lang, &status).into(),
+        avatar: avatar_for(&st, &profile.username),
+        roles: roles.join(", ").into(),
+        email: email.into(),
+        phone: profile.phone.into(),
+        created: if profile.created_at.is_empty() {
+            String::new().into()
+        } else {
+            i18n::date_time(lang, &profile.created_at).into()
+        },
+        last_login: if profile.last_login.is_empty() {
+            String::new().into()
+        } else {
+            i18n::date_time(lang, &profile.last_login).into()
+        },
+        timezone: timezone_line(profile.utc_offset).into(),
+        reason: reason.into(),
+        can_dm,
+    });
 }
 
 fn paint_files(ui: &App, state: &Shared) {

@@ -1,3 +1,6 @@
+use serde_json::Value;
+
+use crate::ddp::ts_string;
 use crate::Room;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +35,61 @@ impl Default for SidebarOptions {
     }
 }
 
+/// Comparable timestamp for activity sort.
+///
+/// `roomList.js` sorts the subscription by `lm` descending. The 0.74.3
+/// `rooms/get` payload does not include `lm`; the client copies
+/// `lastMessage` and `_updatedAt` onto the subscription, and a missing room
+/// falls back to `subscription.ts`. Prefer a real last-message time when one
+/// is present: subscription `lm`, room `lm`, `lastMessage.ts`, then
+/// `_updatedAt`, then `subscription.ts`.
+pub fn activity_stamp(sub: &Value, room: &Value) -> String {
+    let candidates = [
+        sub.get("lm"),
+        room.get("lm"),
+        room.pointer("/lastMessage/ts"),
+        sub.pointer("/lastMessage/ts"),
+        room.get("_updatedAt"),
+        sub.get("ts"),
+    ];
+    for value in candidates.into_iter().flatten() {
+        let stamp = ts_string(Some(value));
+        if !stamp.is_empty() {
+            return stamp;
+        }
+    }
+    String::new()
+}
+
+/// Keep the newest activity time already stored on the room.
+pub fn refresh_activity(room: &mut Room) {
+    let stamp = activity_stamp(&room.sub, &room.room);
+    if stamp.as_str() > room.last_message.as_str() {
+        room.last_message = stamp;
+    }
+}
+
+/// A message just arrived. Newer than the stored activity moves the room up
+/// the activity list; an older history page does not.
+pub fn note_message(room: &mut Room, ts: &str, text: &str) {
+    if ts.is_empty() || (!room.last_message.is_empty() && ts <= room.last_message.as_str()) {
+        return;
+    }
+    if !room.room.is_object() {
+        room.room = serde_json::json!({});
+    }
+    if let Some(obj) = room.room.as_object_mut() {
+        obj.insert("lm".into(), Value::String(ts.to_string()));
+        obj.insert(
+            "lastMessage".into(),
+            serde_json::json!({"ts": ts, "msg": text}),
+        );
+    }
+    room.last_message = ts.to_string();
+}
+
 /// Sort key of `roomList.js`: the subscription `name` (the username for a DM),
-/// or the last message time when sorting by activity.
+/// or the last message time when sorting by activity (newest first).
 fn sort_rooms(rooms: &mut [&Room], by_activity: bool) {
     if by_activity {
         rooms.sort_by(|a, b| b.last_message.cmp(&a.last_message));
@@ -271,6 +327,104 @@ mod tests {
         let rows = sidebar(&rooms, "", &options);
         let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(labels, ["Unread", "sato", "zocket", "Channels", "general"]);
+    }
+
+    fn room_at(id: &str, kind: &str, name: &str, favorite: bool, last: &str) -> Room {
+        let mut room = room(id, kind, name, favorite, false);
+        room.last_message = last.into();
+        room
+    }
+
+    #[test]
+    fn activity_orders_each_section_newest_first_and_name_is_alphabetical() {
+        let rooms = vec![
+            room_at("1", "c", "zeta", false, "2018-07-10T00:00:00.000Z"),
+            room_at("2", "c", "alpha", true, "2019-01-01T00:00:00.000Z"),
+            room_at("3", "c", "mid", true, "2020-06-01T00:00:00.000Z"),
+            room_at("4", "d", "bob", false, ""),
+            room_at("5", "d", "alice", false, "2021-01-01T00:00:00.000Z"),
+        ];
+        let activity = SidebarOptions {
+            sort_by_activity: true,
+            ..SidebarOptions::default()
+        };
+        let rows = sidebar(&rooms, "", &activity);
+        let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Favorites",
+                "mid",
+                "alpha",
+                "Channels",
+                "zeta",
+                "Direct_Messages",
+                "alice",
+                "bob"
+            ]
+        );
+
+        let named = sidebar(&rooms, "", &SidebarOptions::default());
+        let names: Vec<&str> = named.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Favorites",
+                "alpha",
+                "mid",
+                "Channels",
+                "zeta",
+                "Direct_Messages",
+                "alice",
+                "bob"
+            ]
+        );
+    }
+
+    #[test]
+    fn activity_stamp_prefers_lm_then_last_message_then_updated_at() {
+        let sub_lm = json!({"lm": "2021-05-01T00:00:00.000Z", "name": "alice"});
+        let room_old = json!({
+            "lm": "2020-01-01T00:00:00.000Z",
+            "lastMessage": {"ts": "2019-01-01T00:00:00.000Z"},
+            "_updatedAt": "2018-07-10T00:00:00.000Z"
+        });
+        assert_eq!(
+            super::activity_stamp(&sub_lm, &room_old),
+            "2021-05-01T00:00:00.000Z"
+        );
+
+        let no_lm = json!({"name": "bob", "ts": "2017-01-01T00:00:00.000Z"});
+        let last_only = json!({
+            "lastMessage": {"ts": {"$date": 1531180800000_i64}},
+            "_updatedAt": "2018-01-01T00:00:00.000Z"
+        });
+        assert_eq!(
+            super::activity_stamp(&no_lm, &last_only),
+            "2018-07-10T00:00:00.000Z"
+        );
+
+        let bare = json!({});
+        let updated = json!({"_updatedAt": "2018-07-10T12:00:00.000Z"});
+        assert_eq!(
+            super::activity_stamp(&bare, &updated),
+            "2018-07-10T12:00:00.000Z"
+        );
+        assert_eq!(
+            super::activity_stamp(&no_lm, &serde_json::Value::Null),
+            "2017-01-01T00:00:00.000Z"
+        );
+        assert_eq!(super::activity_stamp(&bare, &serde_json::Value::Null), "");
+
+        let mut room = room("1", "c", "general", false, false);
+        room.room = json!({"_updatedAt": "2018-01-01T00:00:00.000Z"});
+        super::refresh_activity(&mut room);
+        assert_eq!(room.last_message, "2018-01-01T00:00:00.000Z");
+        super::note_message(&mut room, "2020-06-01T00:00:00.000Z", "hello");
+        assert_eq!(room.last_message, "2020-06-01T00:00:00.000Z");
+        super::note_message(&mut room, "2019-01-01T00:00:00.000Z", "older");
+        assert_eq!(room.last_message, "2020-06-01T00:00:00.000Z");
+        assert_eq!(room.room["lastMessage"]["msg"], "hello");
     }
 
     #[test]
