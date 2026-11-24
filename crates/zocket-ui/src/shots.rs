@@ -668,6 +668,7 @@ fn popup_row(
     crate::PopupRow {
         username: username.into(),
         name: name.into(),
+        hint: String::new().into(),
         status: status.into(),
         system,
         avatar: avatar::data(username, None),
