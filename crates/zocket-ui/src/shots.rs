@@ -107,7 +107,7 @@ fn emoji_grid_uses_nine_columns() {
         .take(18)
         .map(|cell| EmojiCell {
             name: cell.name.into(),
-            image: emoji::cell_image(i32::from(cell.col), i32::from(cell.row)),
+            image: emoji::cell_image_at(i32::from(cell.col), i32::from(cell.row), 22, 1.0),
         })
         .collect();
     let tabs = emoji::tabs()
@@ -421,20 +421,38 @@ fn user_info_panel_keeps_the_header_on_top() {
         status: "online".into(),
         status_label: "オンライン".into(),
         avatar: avatar::data("alice", None),
-        roles: "Admin".into(),
-        email: "alice@example.com".into(),
+        roles: model(vec!["Admin".into()]),
+        email: String::new().into(),
         phone: String::new().into(),
-        created: "2026年11月16日午後2時51分".into(),
+        created: String::new().into(),
         last_login: String::new().into(),
-        timezone: "午後2時51分 (UTC +9)".into(),
+        timezone: "午後4時55分 (UTC +9)".into(),
         reason: String::new().into(),
-        can_dm: true,
+        actions: model(vec![crate::UserAction {
+            id: "block".into(),
+            icon: "mic".into(),
+            label: "ユーザーをブロックする".into(),
+            alert: true,
+        }]),
         view_all: true,
     });
     let image = draw(&window, &ui, 400, 720);
     image
-        .save("/workspace/zocket-mentions-userinfo.png")
+        .save("/workspace/zocket-picker-img-userinfo.png")
         .expect("user info png");
+    let card = ui.get_card_h();
+    let body = ui.get_card_body_h();
+    assert!(
+        (card - body).abs() < 2.0 && (70.0..200.0).contains(&card),
+        "card height {card} does not fit its content {body}"
+    );
+    let roles_y = ui.get_roles_in_card();
+    assert!(
+        (10.0..28.0).contains(&roles_y),
+        "Roles chip is not at the top of the card ({roles_y})"
+    );
+    assert_eq!(ui.get_first_action().as_str(), "block");
+    assert_eq!(ui.get_action_count(), 1);
     assert!(
         ui.get_header_y().abs() < 1.0,
         "header y is {}",
@@ -450,6 +468,193 @@ fn user_info_panel_keeps_the_header_on_top() {
         (560.0..660.0).contains(&button_y),
         "すべて表示 is not pinned to the bottom ({button_y})"
     );
+}
+
+#[test]
+fn emoji_picker_scrolls_and_the_tone_menu_covers_the_tabs() {
+    let window = crate::offscreen::software_window();
+    let ui = EmojiShot::new().expect("emoji shot");
+    let cells: Vec<EmojiCell> = emoji::cells_for_category("people", 0, &[])
+        .into_iter()
+        .take(90)
+        .map(|cell| EmojiCell {
+            name: cell.name.into(),
+            image: emoji::cell_image_at(i32::from(cell.col), i32::from(cell.row), 22, 1.0),
+        })
+        .collect();
+    let tabs = emoji::tabs()
+        .into_iter()
+        .enumerate()
+        .map(|(index, tab)| EmojiTab {
+            glyph: tab.glyph.to_string().into(),
+            title: tab.i18n.into(),
+            active: index == emoji::category_index("people"),
+        })
+        .collect();
+    ui.set_cells(model(cells));
+    ui.set_tabs(model(tabs));
+    ui.set_tones_open(false);
+    let image = draw(&window, &ui, 420, 360);
+    image
+        .save("/workspace/zocket-picker-img-scroll.png")
+        .expect("scroll png");
+    let content = ui.get_grid_content_height();
+    let view = ui.get_grid_view_height();
+    assert!(
+        ui.get_scrollable() && content > view + 20.0 && (view - 160.0).abs() < 1.0,
+        "grid content {content} is not taller than the 160px view {view}"
+    );
+    let mut grey = 0u32;
+    for y in 110..200 {
+        for x in 350..380 {
+            if x >= image.width() || y >= image.height() {
+                continue;
+            }
+            let pixel = image.get_pixel(x, y).0;
+            if (pixel[0] as i16 - 154).abs() < 24
+                && (pixel[1] as i16 - 160).abs() < 24
+                && (pixel[2] as i16 - 166).abs() < 24
+            {
+                grey += 1;
+            }
+        }
+    }
+    assert!(
+        grey > 8,
+        "the thin scrollbar thumb is not visible ({grey} px)"
+    );
+
+    ui.set_tones_open(true);
+    let image = draw(&window, &ui, 420, 360);
+    image
+        .save("/workspace/zocket-picker-img-tones.png")
+        .expect("tones png");
+    let menu_y = ui.get_tone_menu_y();
+    let menu_h = ui.get_tone_menu_h();
+    let tabs_y = ui.get_tabs_y();
+    let grid_y = ui.get_grid_y();
+    assert!(
+        menu_y < tabs_y && menu_y + menu_h > grid_y + 20.0,
+        "tone menu {menu_y}+{menu_h} does not cover tabs {tabs_y} and grid {grid_y}"
+    );
+    let mut yellow = 0u32;
+    let mut dark = 0u32;
+    for y in 60..110 {
+        for x in 330..390 {
+            let pixel = image.get_pixel(x, y).0;
+            if pixel[0] > 220 && pixel[1] > 170 && pixel[1] < 230 && pixel[2] < 80 {
+                yellow += 1;
+            }
+        }
+    }
+    for y in 180..230 {
+        for x in 330..390 {
+            let pixel = image.get_pixel(x, y).0;
+            if (pixel[0] as i16 - 95).abs() < 30
+                && (pixel[1] as i16 - 78).abs() < 30
+                && (pixel[2] as i16 - 67).abs() < 30
+                && pixel[0] < 140
+            {
+                dark += 1;
+            }
+        }
+    }
+    assert!(yellow > 20, "default tone circle is hidden ({yellow} px)");
+    assert!(dark > 20, "dark tone circle is hidden ({dark} px)");
+}
+
+#[test]
+fn jumbo_emoji_message_is_drawn_smooth_at_44px() {
+    let _font = crate::fonts::install();
+    let ctx = crate::markdown::Mentions {
+        me: "carol",
+        names: &[],
+        channels: &[],
+        use_real_name: true,
+        pattern: "[0-9a-zA-Z-_.]+",
+    };
+    let jumbo = ":thumbsup: :thumbsup: :thumbsup:";
+    let inline = "hello :thumbsup: today";
+    let jumbo_lines = crate::flow::layout(jumbo, &ctx, 500.0).expect("jumbo");
+    let inline_lines = crate::flow::layout(inline, &ctx, 500.0).expect("inline");
+    assert!(jumbo_lines.iter().any(|line| line.big));
+    assert!(inline_lines.iter().all(|line| !line.big));
+    let mut big = mention_message(
+        "m0",
+        "Alice",
+        jumbo,
+        crate::flow::layout(jumbo, &ctx, 500.0).unwrap(),
+    );
+    big.lines = model(emoji_piece_model(jumbo_lines));
+    let mut small = mention_message(
+        "m1",
+        "Bob",
+        inline,
+        crate::flow::layout(inline, &ctx, 500.0).unwrap(),
+    );
+    small.lines = model(emoji_piece_model(inline_lines));
+    let window = crate::offscreen::software_window();
+    let ui = crate::MessageRowProbe::new().expect("probe");
+    ui.set_m0(big);
+    ui.set_m1(small);
+    ui.set_m2(crate::Msg::default());
+    ui.set_m3(crate::Msg::default());
+    ui.set_m4(crate::Msg::default());
+    ui.set_m5(crate::Msg::default());
+    let image = draw(&window, &ui, 720, 280);
+    image
+        .save("/workspace/zocket-picker-img-emoji-quality.png")
+        .expect("emoji quality png");
+    let (col, row) = emoji::glyph("thumbsup").unwrap();
+    let shown = emoji::cell_image_at(i32::from(col), i32::from(row), emoji::JUMBO_PX, 1.0);
+    assert_eq!(
+        (shown.size().width, shown.size().height),
+        (emoji::JUMBO_PX, emoji::JUMBO_PX)
+    );
+}
+
+fn emoji_piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
+    lines
+        .into_iter()
+        .map(|line| crate::MsgLine {
+            big: line.big,
+            y: line.y,
+            h: line.h,
+            pieces: model(
+                line.pieces
+                    .into_iter()
+                    .map(|piece| crate::MsgPiece {
+                        kind: piece.kind.into(),
+                        text: piece.text.clone().into(),
+                        body: if piece.kind == "text" {
+                            slint::StyledText::from_markdown(&piece.text)
+                                .unwrap_or_else(|_| slint::StyledText::from_plain_text(&piece.text))
+                        } else {
+                            slint::StyledText::from_plain_text("")
+                        },
+                        mention: piece.mention.into(),
+                        image: if piece.kind != "emoji" {
+                            slint::Image::default()
+                        } else {
+                            emoji::cell_image_at(
+                                piece.col,
+                                piece.row,
+                                if piece.big {
+                                    emoji::JUMBO_PX
+                                } else {
+                                    emoji::DISPLAY_PX
+                                },
+                                1.0,
+                            )
+                        },
+                        big: piece.big,
+                        indent: piece.indent,
+                        trail: piece.trail,
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
 }
 
 fn popup_row(
