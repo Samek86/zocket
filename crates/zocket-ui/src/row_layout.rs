@@ -67,6 +67,7 @@ fn message(
         plain,
         flow: false,
         lines: model(Vec::<MsgLine>::new()),
+        flow_height: 0.0,
         system: false,
         sequential,
         day: day.into(),

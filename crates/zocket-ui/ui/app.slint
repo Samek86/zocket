@@ -8,13 +8,13 @@ import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe }
+export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot }
 
 export struct FlexRow {
     title: string,
@@ -1780,7 +1780,13 @@ export component App inherits Window {
     callback header-action(string, length);
     callback popover-picked(string);
     callback submit-message(string);
-    callback composer-key(bool, bool, bool) -> int;
+    callback composer-key(string, bool, bool) -> int;
+    callback composer-edited(string, int, bool);
+    callback popup-pick(int);
+    callback popup-hover(int);
+    in property <bool> popup-open: false;
+    in property <string> popup-title;
+    in property <[PopupRow]> popup-rows;
     callback splice-composer(string, int, string) -> CaretEdit;
     callback emoji(length, length);
     in-out property <bool> emoji-open;
@@ -1906,6 +1912,9 @@ export component App inherits Window {
     }
     public function set-composer(text: string) {
         composer.set-text(text);
+    }
+    public function replace-composer(text: string, caret: int) {
+        composer.replace-text(text, caret);
     }
     public function scroll-to-end() {
         list.scroll-to-end();
@@ -2251,8 +2260,14 @@ export component App inherits Window {
                 audio-phase: root.audio-phase;
                 audio-time: root.audio-time;
                 audio-enabled: root.audio-enabled;
+                popup-open: root.popup-open;
+                popup-title: root.popup-title;
+                popup-rows: root.popup-rows;
                 cancel-edit => { root.cancel-edit(); }
-                composer-key(enter, shift, composing) => { return root.composer-key(enter, shift, composing); }
+                composer-key(key, shift, composing) => { return root.composer-key(key, shift, composing); }
+                composer-edited(text, caret, composing) => { root.composer-edited(text, caret, composing); }
+                popup-pick(index) => { root.popup-pick(index); }
+                popup-hover(index) => { root.popup-hover(index); }
                 splice(text, cursor, chunk) => { return root.splice-composer(text, cursor, chunk); }
                 submit(text) => { root.submit-message(text); }
                 emoji(x, y) => { root.emoji(x, y); }

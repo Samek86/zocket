@@ -15,6 +15,7 @@ mod markdown;
 mod memory;
 mod offscreen;
 mod otr;
+mod popup;
 mod prefs;
 mod present;
 mod qr;
@@ -135,6 +136,7 @@ pub struct State {
     pub play_started: Option<std::time::Instant>,
     pub play_secs: f32,
     pub admin: AdminView,
+    pub popup: popup::Popup,
 }
 
 /// Administration (`adminFlex`, Info, Users, Rooms, settings groups).
@@ -317,6 +319,7 @@ impl State {
             play_started: None,
             play_secs: 0.0,
             admin: AdminView::new(),
+            popup: popup::Popup::default(),
         }
     }
 
@@ -651,12 +654,29 @@ macro_rules! on {
 }
 
 fn wire(ui: &App, state: &Shared) {
-    ui.on_composer_key(|enter, shift, composing| {
-        if compose::composer_key(enter, shift, composing) == compose::ComposerKey::Send {
-            1
-        } else {
-            0
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.on_composer_key(move |key, shift, composing| {
+            let Some(app) = weak.upgrade() else {
+                return 0;
+            };
+            popup::on_key(&app, &shared, key.as_str(), shift, composing)
+        });
+    }
+    on!(
+        ui,
+        state,
+        on_composer_edited,
+        |ui, state, text, caret, composing| {
+            popup::edited(&ui, state, text.to_string(), caret, composing);
         }
+    );
+    on!(ui, state, on_popup_pick, |ui, state, index| {
+        popup::pick(&ui, state, index);
+    });
+    on!(ui, state, on_popup_hover, |ui, state, index| {
+        popup::hover(&ui, state, index);
     });
     ui.on_splice_composer(|text, cursor, chunk| {
         let (text, caret) = compose::insert_at_caret(&text, cursor, &chunk);
@@ -1791,6 +1811,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     if state.borrow().selected != id {
         record::cancel(ui, state);
     }
+    popup::close(ui, state);
     {
         let mut st = state.borrow_mut();
         st.selected = id.clone();
@@ -2001,6 +2022,7 @@ fn on_history_scrolled(
 
 fn send_message(ui: &App, state: &Shared, text: String) {
     let text = text.trim_end().to_string();
+    popup::close(ui, state);
     ui.invoke_clear_composer();
     if text.trim().is_empty() {
         return;
