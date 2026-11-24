@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::notify::{
     audio_notice, desktop_notice, subscription_change, AudioNotice, DesktopNotice,
@@ -12,7 +12,7 @@ pub enum LiveEvent {
     Message(ChatMessage),
     /// `stream-notify-user` `<uid>/rooms-changed`. The room document changed.
     RoomsChanged,
-    /// `stream-notify-room` `<rid>/typing`: room id, username, typing or stopped.
+    /// `stream-notify-room` `<rid>/typing`: room id, shown name, typing or stopped.
     Typing(String, String, bool),
     /// `stream-notify-room` `<rid>/deleteMessage`: room id, message id.
     Deleted(String, String),
@@ -30,6 +30,11 @@ pub enum LiveEvent {
     /// `activeUsers`: a `users` collection `added`, `changed`, or `removed`.
     Presence(crate::presence::PresenceUpdate),
     Disconnected(String),
+}
+
+/// A DDP method call, the object `Meteor.call` writes on the websocket.
+pub fn method_call(id: &str, method: &str, params: Value) -> Value {
+    json!({"msg":"method","id":id,"method":method,"params":params})
 }
 
 pub fn parse_frame(text: &str) -> Option<LiveEvent> {
