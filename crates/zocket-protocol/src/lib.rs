@@ -47,8 +47,11 @@ pub use emoji::{
     emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
 };
 pub use group::{
-    activity_stamp, header_actions, note_message, refresh_activity, sidebar, HeaderAction,
-    HeaderContext, SideEntry, SidebarOptions,
+    activity_stamp, header_actions, hide_room_params, is_last_owner_error, leave_room_params,
+    mark_room_favorite, mark_room_hidden, mark_room_read, mark_room_unread, note_message,
+    read_messages_params, refresh_activity, returns_home, room_menu, room_warning_key, sidebar,
+    sole_room_owner, toggle_favorite_params, unread_messages_params, HeaderAction, HeaderContext,
+    RoomMenuEntry, RoomMenuRoom, SideEntry, SidebarOptions,
 };
 pub use history::{prepend_unique, HistoryPage, HISTORY_LIMIT};
 pub use host::{
@@ -131,6 +134,12 @@ pub trait Session: Send + Sync {
     fn watch(&self, room_id: &str);
     fn mark_read(&self, room_id: &str);
     fn toggle_favorite(&self, room_id: &str, favorite: bool);
+    /// DDP `hideRoom`. Room info and the sidebar row menu both use this.
+    fn hide_room(&self, room_id: &str) -> Result<(), Error>;
+    /// DDP `leaveRoom`. The error text is `error-you-are-last-owner` for the last owner.
+    fn leave_room(&self, room_id: &str) -> Result<(), Error>;
+    /// DDP `unreadMessages(null, rid)`, the sidebar mark-unread call.
+    fn mark_unread(&self, room_id: &str) -> Result<(), Error>;
     /// `Meteor.call('stream-notify-room', rid + '/typing', shownName, typing)`.
     /// `shown_name` is `user.name` when `UI_Use_Real_Name` is on, otherwise `username`.
     fn notify_typing(&self, room_id: &str, shown_name: &str, typing: bool);

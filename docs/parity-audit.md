@@ -13,7 +13,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | | done | partial | missing | n/a | rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 8 | 5 | 10 | 0 | 23 |
-| Sidebar and directory | 12 | 1 | 7 | 0 | 20 |
+| Sidebar and directory | 17 | 1 | 2 | 0 | 20 |
 | Room header and flex tabs | 9 | 11 | 14 | 0 | 34 |
 | Composer, popups, shortcuts | 31 | 4 | 10 | 0 | 45 |
 | Messages | 22 | 2 | 11 | 2 | 37 |
@@ -23,15 +23,13 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **126** | **53** | **93** | **2** | **274** |
-
-126 of 272 in-scope rows are done (46%). 53 are partial. 93 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+| Mark read and mark unread | `readMessages` (`packages/rocketchat-ui-utils/client/lib/readMessages.js`). `unreadMessages` (`packages/rocketchat-message-mark-as-unread/server/unreadMessages.js`, client `popover.js` and `actionButton.js`). | partial. Opening the focused room calls `readMessages`. The message menu calls DDP `unreadMessages` with the message and returns home (`crates/zocket-protocol/src/ddp.rs`, `crates/zocket-ui/src/view.rs`). The sidebar room menu calls `readMessages` and `unreadMessages` (`group.rs`). Shift+Esc mark-all is not built. | 5 |
 
 ## Work queue
 
 Missing and partial rows, usability first. This is the order later PRs should take. Admin and livechat sit at the end.
 
-1. **Sidebar room menu** (missing). Hide, mark read, mark unread, favorite, and leave exist only from room info or the header star, not from the room row.
+1. **Sidebar room menu** (done). The room-row kebab (`crates/zocket-ui/ui/sidebar.slint`) opens hide, mark read, mark unread, favorite, and leave (`group.rs` `room_menu`, `main.rs` `run_room_menu`). The calls are `hideRoom`, `readMessages`, `unreadMessages`, `toggleFavorite`, and `leaveRoom`.
 2. **Spotlight in the sidebar** (partial). The toolbar field filters rooms already loaded. Ctrl+P / Ctrl+K and the people/rooms result list are not built.
 3. **Mark all as read** (missing). Shift+Esc does nothing. Opening a room does call `readMessages`.
 4. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
@@ -95,11 +93,11 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 | Create DM from directory | `createDirectMessage` | `open_person` | DDP `createDirectMessage` | no | done |
 | Join a public room from directory | `joinRoom` | `open_listed_channel` | DDP `getRoomByTypeAndName`, `joinRoom` | no | done |
 | Tokenpass on create | `createChannel.html` `tokenpass` | not on the form | — | no | missing |
-| Sidebar room menu: hide | `sidebarItem.js` id `hide` | no row menu | DDP `hideRoom` | no | missing |
-| Sidebar room menu: mark read | `popover.js` id `read` | no row menu | DDP `readMessages` | no | missing |
-| Sidebar room menu: mark unread | `popover.js` id `unread` | no row menu | DDP `unreadMessages` | no | missing |
-| Sidebar room menu: favorite | `popover.js` id `favorite` | header star only | DDP `toggleFavorite` | no | missing |
-| Sidebar room menu: leave | `sidebarItem.js` id `leave` | room info only | DDP `leaveRoom` | no | missing |
+| Sidebar room menu: hide | `sidebarItem.js` id `hide` | `sidebar.slint` menu, `main.rs` `start_hide` | DDP `hideRoom` | `group.rs` | done |
+| Sidebar room menu: mark read | `popover.js` id `read` | `main.rs` `run_room_menu` | DDP `readMessages` | `group.rs` | done |
+| Sidebar room menu: mark unread | `popover.js` id `unread` | `main.rs` `run_room_menu` | DDP `unreadMessages` | `group.rs` | done |
+| Sidebar room menu: favorite | `popover.js` id `favorite` | `main.rs` `run_room_menu` | DDP `toggleFavorite` | `group.rs` | done |
+| Sidebar room menu: leave | `sidebarItem.js` id `leave` | `main.rs` `start_leave` | DDP `leaveRoom` | `group.rs` | done |
 | Header favorite star | room header, `toggleFavorite` | `on_favorite` | DDP `toggleFavorite` | no | done |
 | User menu: status, account, logout | `sidebarHeader.js` | `open_popover` `"user"` | see Presence and Account | no | done |
 | Options menu: Administration | `sidebarHeader.js` | `popover_action` `"administration"` | — | no | done |
