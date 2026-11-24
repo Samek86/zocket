@@ -28,6 +28,7 @@ mod scroll;
 mod secret;
 mod sound;
 mod taskbar;
+mod upload;
 mod view;
 
 #[cfg(test)]
@@ -36,7 +37,7 @@ mod row_layout;
 mod shots;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -150,6 +151,13 @@ pub struct State {
     pub gallery: gallery::Open,
     /// Bumps when a resume attempt starts so a late failure cannot log in again.
     pub resume_gen: u64,
+    /// Files waiting for the upload preview, oldest first.
+    pub upload_queue: VecDeque<upload::Picked>,
+    /// The file the preview dialog is showing.
+    pub upload_draft: Option<upload::Picked>,
+    /// In-flight `rooms.upload` calls drawn as `.upload-progress` rows.
+    pub uploads: Vec<upload::Live>,
+    pub upload_seq: i32,
 }
 
 /// Administration (`adminFlex`, Info, Users, Rooms, settings groups).
@@ -337,6 +345,10 @@ impl State {
             popup: popup::Popup::default(),
             gallery: gallery::Open::default(),
             resume_gen: 0,
+            upload_queue: VecDeque::new(),
+            upload_draft: None,
+            uploads: Vec::new(),
+            upload_seq: 0,
         }
     }
 
@@ -620,6 +632,7 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(ui) = weak.upgrade() {
                 poll(&ui, &poller);
+                upload::tick(&ui, &poller);
                 view::reflow(&ui, &poller);
                 if ui.get_lightbox_open() {
                     paint_lightbox(&ui, &poller);
@@ -1021,6 +1034,15 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_play_audio, |ui, state, id, index| {
         record::toggle(&ui, state, id.to_string(), index);
     });
+    on!(ui, state, on_upload_send, |ui, state| {
+        upload::confirm(&ui, state);
+    });
+    on!(ui, state, on_upload_dismiss, |ui, state| {
+        upload::dismiss(&ui, state);
+    });
+    on!(ui, state, on_upload_stop, |ui, state, id| {
+        upload::stop(&ui, state, id);
+    });
     on!(ui, state, on_composer_actions, |ui, state, x, y| {
         let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
         view::open_popover(
@@ -1311,9 +1333,8 @@ fn wire(ui: &App, state: &Shared) {
                 == paste::PasteDecision::ComposerImage
             {
                 if let Clip::Image(bytes) = clip {
-                    upload_png(&shared, bytes);
+                    upload::enqueue_png(&app, &shared, bytes);
                 }
-                let _ = app;
                 1
             } else {
                 0
@@ -1484,6 +1505,10 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Message_AllowPinning",
     "Message_AllowStarring",
     "UTF8_Names_Validation",
+    "FileUpload_Enabled",
+    "FileUpload_Enabled_Direct",
+    "FileUpload_MaxFileSize",
+    "FileUpload_MediaTypeWhiteList",
     "UI_Allow_room_names_with_special_chars",
     "Accounts_Directory_DefaultView",
     "E2E_Enable",
@@ -3260,6 +3285,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
     match id.as_str() {
         "account" => open_account(ui, state, "preferences".into()),
         "logout" => {
+            upload::reset(ui, state);
             let url = state.borrow().server.clone();
             let username = state
                 .borrow()
@@ -3317,7 +3343,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         "group-type" => toggle("sidebarGroupByType", true),
         "group-favorites" => toggle("sidebarShowFavorites", true),
         "unread-on-top" => toggle("sidebarShowUnread", false),
-        "computer" => upload_file(state),
+        "computer" => upload::pick(ui, state),
         "video-message" => notice(ui, i18n::t(&state.borrow().lang, "Video_message")),
         "administration" => open_admin(ui, state),
         _ => {}
@@ -3464,43 +3490,6 @@ fn message_call(state: &Shared, action: &str, id: String) {
             }
         },
     );
-}
-
-fn upload_file(state: &Shared) {
-    let Some(session) = session(state) else {
-        return;
-    };
-    let room_id = state.borrow().selected.clone();
-    background(
-        move || {
-            let file = rfd::FileDialog::new().pick_file()?;
-            let name = file.file_name()?.to_string_lossy().to_string();
-            let data = std::fs::read(&file).ok()?;
-            Some(
-                session
-                    .upload(&room_id, &name, mime_for(&name), data, "")
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
-            )
-        },
-        |ui, _state, result| {
-            if let Some(Err(err)) = result {
-                notice(ui, err);
-            }
-        },
-    );
-}
-
-fn mime_for(name: &str) -> &'static str {
-    match name.to_lowercase().rsplit('.').next().unwrap_or("") {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "pdf" => "application/pdf",
-        "txt" | "log" => "text/plain",
-        _ => "application/octet-stream",
-    }
 }
 
 fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, String)> {
@@ -3921,33 +3910,10 @@ fn apply_paste(ui: &App, state: &Shared, focus: paste::FocusOwner) {
         }
         paste::PasteDecision::ComposerImage => {
             if let Clip::Image(bytes) = clip {
-                upload_png(state, bytes);
+                upload::enqueue_png(ui, state, bytes);
             }
         }
     }
-}
-
-fn upload_png(state: &Shared, bytes: Vec<u8>) {
-    let Some(session) = session(state) else {
-        return;
-    };
-    let room_id = state.borrow().selected.clone();
-    if room_id.is_empty() {
-        return;
-    }
-    background(
-        move || {
-            session
-                .upload(&room_id, "pasted-image.png", "image/png", bytes, "")
-                .map(|_| ())
-                .map_err(|err| err.to_string())
-        },
-        |ui, _state, result| {
-            if let Err(err) = result {
-                notice(ui, err);
-            }
-        },
-    );
 }
 
 fn route_menu_copy(ui: &App, state: &Shared) {
@@ -4498,8 +4464,11 @@ fn profile_action(ui: &App, state: &Shared, action: String) {
                                 .file_name()
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_default();
-                            let data =
-                                format!("data:{};base64,{}", mime_for(&name), base64(&bytes));
+                            let data = format!(
+                                "data:{};base64,{}",
+                                zocket_protocol::upload_mime(&name),
+                                base64(&bytes)
+                            );
                             session.call("setAvatarFromService", json!([data, "", "upload"]))
                         }
                         Err(err) => Err(zocket_protocol::Error::Message(err.to_string())),

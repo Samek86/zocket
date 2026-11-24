@@ -509,6 +509,21 @@ impl Rc0743Session {
     }
 }
 
+impl Rc0743Session {
+    /// Multipart `POST /api/v1/rooms.upload/:rid`, with byte progress and cancel.
+    ///
+    /// `transfer` is optional. Audio messages pass `None`. A file picked from
+    /// the composer passes a `Transfer` so the bar can move and Cancel can
+    /// abort the request.
+    pub fn upload_tracked(
+        &self,
+        spec: crate::upload::UploadSpec,
+        transfer: Option<crate::upload::Transfer>,
+    ) -> Result<Value, Error> {
+        crate::upload::post_rooms_upload(&self.auth, spec, transfer)
+    }
+}
+
 impl Session for Rc0743Session {
     fn auth(&self) -> &Auth {
         &self.auth
@@ -538,30 +553,9 @@ impl Session for Rc0743Session {
     }
 
     fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error> {
-        let url = if path.starts_with("http://") || path.starts_with("https://") {
-            path.to_string()
-        } else {
-            format!("{}{path}", self.auth.server)
-        };
-        // File downloads authenticate with the rc_uid / rc_token cookies.
-        let response = self
-            .http
-            .get(url)
-            .header("X-Auth-Token", &self.auth.token)
-            .header("X-User-Id", &self.auth.user_id)
-            .header(
-                reqwest::header::COOKIE,
-                format!("rc_uid={}; rc_token={}", self.auth.user_id, self.auth.token),
-            )
-            .send()
-            .map_err(|err| Error::Message(err.to_string()))?
-            .error_for_status()
-            .map_err(|err| Error::Message(err.to_string()))?;
-        let kind = content_type(&response);
-        let bytes = response
-            .bytes()
-            .map_err(|err| Error::Message(err.to_string()))?;
-        Ok((kind, bytes.to_vec()))
+        // `/file-upload/:fileId/:name` is authorized by the rc_uid / rc_token
+        // cookies or the same X-User-Id / X-Auth-Token headers.
+        crate::upload::fetch_file(&self.http, &self.auth, path)
     }
 
     fn upload(
@@ -572,25 +566,17 @@ impl Session for Rc0743Session {
         data: Vec<u8>,
         msg: &str,
     ) -> Result<Value, Error> {
-        let part = reqwest::blocking::multipart::Part::bytes(data)
-            .file_name(name.to_string())
-            .mime_str(mime)
-            .map_err(|err| Error::Message(err.to_string()))?;
-        let form = reqwest::blocking::multipart::Form::new()
-            .text("msg", msg.to_string())
-            .part("file", part);
-        let response = self
-            .http
-            .post(format!(
-                "{}/api/v1/rooms.upload/{room_id}",
-                self.auth.server
-            ))
-            .header("X-Auth-Token", &self.auth.token)
-            .header("X-User-Id", &self.auth.user_id)
-            .multipart(form)
-            .send()
-            .map_err(|err| Error::Message(err.to_string()))?;
-        read_json(response)
+        self.upload_tracked(
+            crate::upload::UploadSpec {
+                room_id: room_id.to_string(),
+                name: name.to_string(),
+                mime: mime.to_string(),
+                bytes: data,
+                description: String::new(),
+                msg: msg.to_string(),
+            },
+            None,
+        )
     }
 
     fn subscribe(&self, name: &str, params: Value) -> Result<Vec<Value>, Error> {

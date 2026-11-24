@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
@@ -15,6 +15,16 @@ import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
 export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot }
+
+// One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
+export struct UploadBar {
+    id: int,
+    text: string,
+    // 0..1, the width of `.upload-progress-progress`.
+    percent: float,
+    error: bool,
+    action: string,
+}
 
 export struct FlexRow {
     title: string,
@@ -2022,6 +2032,16 @@ export component App inherits Window {
     in property <bool> modal-ask: false;
     in-out property <string> modal-input;
     in property <string> modal-codes;
+    in property <[UploadBar]> uploads;
+    in-out property <bool> upload-open;
+    in-out property <string> upload-name;
+    in-out property <string> upload-description;
+    in property <string> upload-summary;
+    in property <bool> upload-has-preview;
+    in property <image> upload-preview;
+    callback upload-send();
+    callback upload-dismiss();
+    callback upload-stop(int);
     in property <bool> editing;
     in property <string> hover-id;
 
@@ -2540,6 +2560,52 @@ export component App inherits Window {
                     overflow: elide;
                 }
             }
+            // `.upload-progress`: 28px rows under the header, `[n%] name` and Cancel.
+            for upload[index] in root.uploads: Rectangle {
+                x: 10px;
+                y: 69px + room.banner + (root.unread-bar == "" ? 0px : 32px) + index * 28px;
+                width: room.width - 20px;
+                height: 28px;
+                border-radius: 2px;
+                background: upload.error ? #fff5f5 : #ffffff;
+                border-width: upload.error ? 1px : 0px;
+                border-color: Theme.error;
+                drop-shadow-blur: 4px;
+                drop-shadow-color: #0000001a;
+                if !upload.error: Rectangle {
+                    width: parent.width * upload.percent;
+                    height: 100%;
+                    background: #1d74f533;
+                }
+                Text {
+                    x: 10px;
+                    width: parent.width - 110px;
+                    height: 100%;
+                    text: upload.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: upload.error ? Theme.error : Theme.primary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    x: parent.width - 96px;
+                    width: 88px;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.upload-stop(upload.id); }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: upload.action;
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: upload.error ? Theme.error : Theme.primary;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
             // `.unread-bar`: 28px, #eaeaea, 10px inset, under the header and banner.
             if root.unread-bar != "": Rectangle {
                 x: 10px;
@@ -2834,6 +2900,23 @@ export component App inherits Window {
         check => { root.about-check(); }
         auto-changed(on) => { root.about-auto-changed(on); }
         close => { root.about-open = false; }
+    }
+
+    if root.upload-open: UploadDialog {
+        width: root.width;
+        height: root.height;
+        title: T.tr("Upload_file_question");
+        summary: root.upload-summary;
+        has-preview: root.upload-has-preview;
+        preview: root.upload-preview;
+        name-placeholder: T.tr("Upload_file_name");
+        description-placeholder: T.tr("Upload_file_description");
+        send-label: T.tr("Send");
+        cancel-label: T.tr("Cancel");
+        name <=> root.upload-name;
+        description <=> root.upload-description;
+        send => { root.upload-send(); }
+        dismiss => { root.upload-dismiss(); }
     }
 
     if root.modal-open: Modal {
