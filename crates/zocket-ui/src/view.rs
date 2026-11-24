@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::{DateTime, FixedOffset, SecondsFormat, Timelike, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
@@ -422,15 +422,76 @@ fn system_text(lang: &str, message: &zocket_protocol::ChatMessage) -> Option<Str
     Some(tf(lang, key, &borrowed))
 }
 
+/// Descriptions from the 0.74.3 `roles` collection. A role with no description
+/// is not drawn (the message template filters `description` that exists).
 fn role_label(role: &str) -> Option<&'static str> {
     match role {
         "admin" => Some("Admin"),
+        "user" => Some("User"),
+        "guest" => Some("Guest"),
+        "anonymous" => Some("Anonymous"),
         "owner" => Some("Owner"),
         "moderator" => Some("Moderator"),
         "leader" => Some("Leader"),
         "bot" => Some("Bot"),
         _ => None,
     }
+}
+
+fn collect_roles(user: &[String], room: &[String], show: bool) -> Vec<&'static str> {
+    if !show {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for role in user.iter().chain(room.iter()) {
+        if let Some(label) = role_label(role) {
+            if !out.contains(&label) {
+                out.push(label);
+            }
+        }
+    }
+    out
+}
+
+fn roles_shown(st: &crate::State) -> bool {
+    if st.pref_bool("hideRoles", false) {
+        return false;
+    }
+    st.settings
+        .get("UI_DisplayRoles")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+fn visible_roles(st: &crate::State, uid: &str) -> Vec<SharedString> {
+    let user = st.user_roles.get(uid).cloned().unwrap_or_default();
+    let room = st.room_roles.get(uid).cloned().unwrap_or_default();
+    collect_roles(&user, &room, roles_shown(st))
+        .into_iter()
+        .map(SharedString::from)
+        .collect()
+}
+
+/// `message.editedBy.username`, or "?" when the message was edited without one.
+fn edited_username(raw: &Value) -> String {
+    if raw.get("editedAt").is_none() {
+        return String::new();
+    }
+    let name = text(raw, "/editedBy/username");
+    if name.is_empty() {
+        "?".into()
+    } else {
+        name
+    }
+}
+
+fn editor_of(st: &crate::State, raw: &Value) -> (bool, SharedString, crate::AvatarData) {
+    let name = edited_username(raw);
+    if name.is_empty() {
+        return (false, SharedString::default(), crate::AvatarData::default());
+    }
+    let face = avatar_for(st, &name);
+    (true, name.into(), face)
 }
 
 fn minutes(ts: &str) -> i64 {
@@ -444,7 +505,6 @@ pub fn messages(ui: &App, state: &Shared) {
     let lang = st.lang.as_str();
     let me = st.my_username();
     let real = real_names(&st);
-    let hide_roles = st.pref_bool("hideRoles", false);
     let period = st
         .settings
         .get("Message_GroupingPeriod")
@@ -532,27 +592,22 @@ pub fn messages(ui: &App, state: &Shared) {
             use_real_name: real,
             pattern,
         };
+        let column = text_column(ui);
         let flowed = system_body
             .is_none()
-            .then(|| flow::layout(&shown, &mention_ctx, text_column(ui)))
+            .then(|| flow::layout(&shown, &mention_ctx, column))
             .flatten();
+        let flow_height = flowed
+            .as_ref()
+            .map(|lines| flow::height(lines))
+            .unwrap_or(0.0);
+        let attachment_rows = attachments(&st, message, &mention_ctx, column);
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
         };
-        let mut roles: Vec<SharedString> = Vec::new();
-        if !hide_roles {
-            for role in st.user_roles.get(&uid).into_iter().flatten() {
-                if let Some(label) = role_label(role) {
-                    roles.push(label.into());
-                }
-            }
-            for role in st.room_roles.get(&uid).into_iter().flatten() {
-                if let Some(label) = role_label(role) {
-                    roles.push(label.into());
-                }
-            }
-        }
+        let roles = visible_roles(&st, &uid);
+        let (edited, edited_by, edited_avatar) = editor_of(&st, &message.raw);
         let display = if real && !message.name.is_empty() {
             message.name.clone()
         } else {
@@ -574,12 +629,15 @@ pub fn messages(ui: &App, state: &Shared) {
             plain: plain.into(),
             flow: flowed.is_some(),
             lines: model(message_lines(flowed.unwrap_or_default())),
+            flow_height,
             system,
             sequential,
             day: if new_day { day.into() } else { "".into() },
             first_unread,
-            edited: message.raw.get("editedAt").is_some(),
-            attachments: model(attachments(&st, message)),
+            edited,
+            edited_by,
+            edited_avatar,
+            attachments: model(attachment_rows),
             reactions: model(reactions(message, &me)),
             otr: otr_mark.into(),
         });
@@ -595,7 +653,12 @@ fn strip_em(template: &str) -> String {
     template.replace("<em>", "").replace("</em>", "")
 }
 
-fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec<Attachment> {
+fn attachments(
+    st: &crate::State,
+    message: &zocket_protocol::ChatMessage,
+    mention_ctx: &markdown::Mentions,
+    column: f32,
+) -> Vec<Attachment> {
     let lang = st.lang.as_str();
     message
         .raw
@@ -656,6 +719,13 @@ fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec
                 }
             } else {
                 let author = text(a, "/author_name");
+                let quote = text(a, "/text");
+                let quote_width = (column - 15.0).max(40.0);
+                let flowed = flow::layout(&quote, mention_ctx, quote_width);
+                let flow_height = flowed
+                    .as_ref()
+                    .map(|lines| flow::height(lines))
+                    .unwrap_or(0.0);
                 Attachment {
                     kind: "quote".into(),
                     author: author.clone().into(),
@@ -665,7 +735,10 @@ fn attachments(st: &crate::State, message: &zocket_protocol::ChatMessage) -> Vec
                         .map(|ts| i18n::time(lang, &zocket_protocol::ts_string(Some(ts))))
                         .unwrap_or_default()
                         .into(),
-                    text: text(a, "/text").into(),
+                    text: quote.into(),
+                    flow: flowed.is_some(),
+                    lines: model(message_lines(flowed.unwrap_or_default())),
+                    flow_height,
                     ..Default::default()
                 }
             }
@@ -705,6 +778,8 @@ fn message_lines(lines: Vec<flow::Line>) -> Vec<MsgLine> {
         .into_iter()
         .map(|line| MsgLine {
             big: line.big,
+            y: line.y,
+            h: line.h,
             pieces: model(
                 line.pieces
                     .into_iter()
@@ -726,6 +801,8 @@ fn message_lines(lines: Vec<flow::Line>) -> Vec<MsgLine> {
                             emoji::custom_image(&piece.custom)
                         },
                         big: piece.big,
+                        indent: piece.indent,
+                        trail: piece.trail,
                     })
                     .collect(),
             ),
@@ -1367,27 +1444,11 @@ fn paint_members(ui: &App, state: &Shared) {
     ));
 }
 
-fn timezone_line(hours: Option<f64>) -> String {
+fn timezone_line(hours: Option<f64>, lang: &str) -> String {
     let Some(hours) = hours else {
         return String::new();
     };
-    let mins = (hours * 60.0).round() as i32;
-    let Some(zone) = FixedOffset::east_opt(mins * 60) else {
-        return String::new();
-    };
-    let now = Utc::now().with_timezone(&zone);
-    let clock = format!("{:02}:{:02}", now.hour(), now.minute());
-    let magnitude = if (hours - hours.round()).abs() < 0.001 {
-        format!("{}", hours.round() as i32)
-    } else {
-        format!("{hours:.1}")
-    };
-    let signed = if hours > 0.0 {
-        format!("+{magnitude}")
-    } else {
-        magnitude
-    };
-    format!("{clock} (UTC {signed})")
+    i18n::offset_clock(lang, hours, Utc::now())
 }
 
 fn paint_user(ui: &App, state: &Shared) {
@@ -1410,6 +1471,7 @@ fn paint_user(ui: &App, state: &Shared) {
             timezone: String::new().into(),
             reason: String::new().into(),
             can_dm: false,
+            view_all: false,
         });
         return;
     }
@@ -1491,9 +1553,12 @@ fn paint_user(ui: &App, state: &Shared) {
         } else {
             i18n::date_time(lang, &profile.last_login).into()
         },
-        timezone: timezone_line(profile.utc_offset).into(),
+        timezone: timezone_line(profile.utc_offset, lang).into(),
         reason: reason.into(),
         can_dm,
+        // Direct rooms set `userDetailShowAll` false. Every other room type
+        // shows the View all footer.
+        view_all: st.room().is_none_or(|room| room.kind != "d"),
     });
 }
 
@@ -1641,6 +1706,10 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             .is_none()
             .then(|| flow::layout(&shown, &mention_ctx, column))
             .flatten();
+        let flow_height = flowed
+            .as_ref()
+            .map(|lines| flow::height(lines))
+            .unwrap_or(0.0);
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
@@ -1650,6 +1719,8 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
         } else {
             message.username.clone()
         };
+        let uid = text(&message.raw, "/u/_id");
+        let (edited, edited_by, edited_avatar) = editor_of(st, &message.raw);
         out.push(Msg {
             id: message.id.clone().into(),
             name: display.into(),
@@ -1660,23 +1731,62 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             },
             time: i18n::time(lang, &message.ts).into(),
             avatar: avatar_for(st, &message.username),
-            roles: model(Vec::<SharedString>::new()),
+            roles: model(visible_roles(st, &uid)),
             body: slint::StyledText::from_markdown(&body)
                 .unwrap_or_else(|_| slint::StyledText::from_plain_text(&plain)),
             plain: plain.into(),
             flow: flowed.is_some(),
             lines: model(message_lines(flowed.unwrap_or_default())),
+            flow_height,
             system: system_body.is_some(),
             sequential: false,
             day: if new_day { day.into() } else { "".into() },
             first_unread: false,
-            edited: message.raw.get("editedAt").is_some(),
+            edited,
+            edited_by,
+            edited_avatar,
             attachments: model(Vec::<Attachment>::new()),
             reactions: model(Vec::<Reaction>::new()),
             otr: otr_mark.into(),
         });
     }
     out
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::{collect_roles, edited_username};
+    use serde_json::json;
+
+    #[test]
+    fn role_badges_use_room_and_user_roles() {
+        let labels = collect_roles(
+            &["admin".into(), "user".into()],
+            &["owner".into(), "admin".into()],
+            true,
+        );
+        assert_eq!(labels, vec!["Admin", "User", "Owner"]);
+    }
+
+    #[test]
+    fn hidden_roles_and_unknown_ids_are_not_badges() {
+        assert!(collect_roles(&["admin".into()], &["owner".into()], false).is_empty());
+        assert!(collect_roles(&["custom-role".into()], &[], true).is_empty());
+    }
+
+    #[test]
+    fn edited_by_is_present_on_an_edited_message() {
+        let raw = json!({
+            "editedAt": "2026-11-16T05:51:00.000Z",
+            "editedBy": {"_id": "bob-id", "username": "bob"}
+        });
+        assert_eq!(edited_username(&raw), "bob");
+        let missing = json!({
+            "editedAt": "2026-11-16T05:51:00.000Z"
+        });
+        assert_eq!(edited_username(&missing), "?");
+        assert_eq!(edited_username(&json!({"msg": "hi"})), "");
+    }
 }
 
 fn item(kind: &str, id: &str, label: String, icon: &str, bold: bool) -> PopItem {
@@ -2571,6 +2681,11 @@ pub fn fetch_avatars(state: &Shared) {
                 keys.insert(username);
             }
         }
+        for row in &st.popup.rows {
+            if !row.system && !row.username.is_empty() {
+                keys.insert(row.username.clone());
+            }
+        }
     }
     let wanted: Vec<String> = {
         let mut st = state.borrow_mut();
@@ -2610,6 +2725,7 @@ pub fn fetch_avatars(state: &Shared) {
             }
             sidebar(ui, state);
             messages(ui, state);
+            crate::popup::paint(ui, state);
             me(ui, state);
             header(ui, state);
             match ui.get_screen().as_str() {

@@ -153,3 +153,318 @@ fn emoji_grid_uses_nine_columns() {
         .save("/workspace/zocket-bugs3-directory-users.png")
         .expect("directory png");
 }
+
+fn piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
+    lines
+        .into_iter()
+        .map(|line| crate::MsgLine {
+            big: line.big,
+            y: line.y,
+            h: line.h,
+            pieces: model(
+                line.pieces
+                    .into_iter()
+                    .map(|piece| crate::MsgPiece {
+                        kind: piece.kind.into(),
+                        text: piece.text.clone().into(),
+                        body: if piece.kind == "text" {
+                            slint::StyledText::from_markdown(&piece.text)
+                                .unwrap_or_else(|_| slint::StyledText::from_plain_text(&piece.text))
+                        } else {
+                            slint::StyledText::from_plain_text("")
+                        },
+                        mention: piece.mention.into(),
+                        image: slint::Image::default(),
+                        big: piece.big,
+                        indent: piece.indent,
+                        trail: piece.trail,
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
+}
+
+fn mention_message(id: &str, name: &str, text: &str, lines: Vec<crate::flow::Line>) -> crate::Msg {
+    let plain: slint::SharedString = text.into();
+    let flow_height = crate::flow::height(&lines);
+    crate::Msg {
+        id: id.into(),
+        name: name.into(),
+        username: name.to_ascii_lowercase().into(),
+        time: "09:00".into(),
+        avatar: avatar::data(&name.to_ascii_lowercase(), None),
+        roles: model(Vec::new()),
+        body: slint::StyledText::from_plain_text(text),
+        plain,
+        flow: true,
+        lines: model(piece_model(lines)),
+        flow_height,
+        system: false,
+        sequential: false,
+        day: String::new().into(),
+        first_unread: false,
+        edited: false,
+        edited_by: String::new().into(),
+        edited_avatar: avatar::data("", None),
+        attachments: model(Vec::new()),
+        reactions: model(Vec::new()),
+        otr: String::new().into(),
+    }
+}
+
+#[test]
+fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
+    let _font = crate::fonts::install();
+    let names = [
+        ("alice".to_string(), "Alice".to_string()),
+        ("bob".to_string(), "Bob".to_string()),
+        ("dave".to_string(), "Dave".to_string()),
+    ];
+    let ctx = crate::markdown::Mentions {
+        me: "dave",
+        names: &names,
+        channels: &[],
+        use_real_name: true,
+        pattern: "[0-9a-zA-Z-_.]+",
+    };
+    let layout = |text: &str| crate::flow::layout(text, &ctx, 500.0).expect("flow");
+    let all = "@all さん\nthe line under the chip stays clear";
+    let here = "@here the active people";
+    let user = "see @bob in the middle\nthe next line stays clear";
+    let mine = "@dave this mention is mine";
+    let reply = "@alice thanks for the note\nthe reply continues below the chip";
+    let mut all_msg = mention_message("m0", "Alice", all, layout(all));
+    all_msg.day = "2026年11月16日".into();
+    all_msg.roles = model(vec!["Admin".into()]);
+    all_msg.edited = true;
+    all_msg.edited_by = "bob".into();
+    all_msg.edited_avatar = avatar::data("bob", None);
+    let mut reply_msg = mention_message("m4", "Eve", reply, layout(reply));
+    let quote = "@alice the quoted line\nnext quoted line";
+    let quoted = layout(quote);
+    let quote_height = crate::flow::height(&quoted);
+    reply_msg.attachments = model(vec![crate::Attachment {
+        kind: "quote".into(),
+        author: "Alice".into(),
+        author_avatar: avatar::data("alice", None),
+        time: "08:55".into(),
+        text: quote.into(),
+        flow: true,
+        lines: model(piece_model(quoted)),
+        flow_height: quote_height,
+        ..Default::default()
+    }]);
+    let rows = vec![
+        all_msg,
+        mention_message("m1", "Bob", here, layout(here)),
+        mention_message("m2", "Carol", user, layout(user)),
+        mention_message("m3", "Dave", mine, layout(mine)),
+        reply_msg,
+    ];
+
+    let window = crate::offscreen::software_window();
+    let ui = crate::MessageRowProbe::new().expect("probe");
+    ui.set_m0(rows[0].clone());
+    ui.set_m1(rows[1].clone());
+    ui.set_m2(rows[2].clone());
+    ui.set_m3(rows[3].clone());
+    ui.set_m4(rows[4].clone());
+    ui.set_m5(crate::Msg::default());
+    ui.set_messages(model(rows));
+    let image = draw(&window, &ui, 1500, 1100);
+    let flow_top = ui.get_flow0();
+    let flow_h = ui.get_flow0h();
+    let flow_x = ui.get_flowx0();
+    let row_h = ui.get_h0();
+    assert!(
+        (flow_x - 70.0).abs() < 2.0,
+        "chip column is not the body column ({flow_x})"
+    );
+    assert!(
+        flow_top >= 28.0,
+        "chip line is not below the sender name ({flow_top})"
+    );
+    assert!(
+        flow_h >= crate::flow::TEXT_LINE * 2.0 - 0.5,
+        "two body lines were not reserved ({flow_h})"
+    );
+    assert!(
+        row_h + 0.5 >= flow_top + flow_h,
+        "row height {row_h} does not cover the flow box {flow_top}+{flow_h}"
+    );
+    assert!(
+        ui.get_y1() + 0.5 >= row_h,
+        "next row overlaps the mention message"
+    );
+
+    let mut purple_min = u32::MAX;
+    let mut purple_max = 0u32;
+    let mut purple_x0 = u32::MAX;
+    let mut purple_x1 = 0u32;
+    let mut purple = 0u32;
+    let limit_y = row_h.ceil() as u32;
+    for y in 0..limit_y.min(image.height()) {
+        for x in 0..680.min(image.width()) {
+            let pixel = image.get_pixel(x, y).0;
+            let (r, g, b) = (pixel[0] as i16, pixel[1] as i16, pixel[2] as i16);
+            if pixel[3] > 200
+                && (r - 156).abs() < 36
+                && (g - 39).abs() < 36
+                && (b - 176).abs() < 48
+                && b > g + 40
+            {
+                purple += 1;
+                purple_min = purple_min.min(y);
+                purple_max = purple_max.max(y);
+                purple_x0 = purple_x0.min(x);
+                purple_x1 = purple_x1.max(x);
+            }
+        }
+    }
+    assert!(purple > 30, "the @all chip was not drawn");
+    assert!(
+        purple_x0 >= 64,
+        "@all chip starts under the avatar at x={purple_x0}"
+    );
+    let line_end = (flow_top + crate::flow::TEXT_LINE).ceil() as u32;
+    assert!(
+        purple_min >= flow_top.floor() as u32 && purple_max < line_end,
+        "@all chip y {purple_min}..={purple_max} leaves its line box {flow_top}..{line_end}"
+    );
+    let gap_y = purple_min + (purple_max - purple_min) / 2;
+    let mut gap = 0u32;
+    if gap_y < image.height() {
+        let mut x = purple_x1 + 1;
+        while x < image.width() {
+            let pixel = image.get_pixel(x, gap_y).0;
+            let light = pixel[0] > 230 && pixel[1] > 230 && pixel[2] > 230;
+            if !light {
+                break;
+            }
+            gap += 1;
+            x += 1;
+        }
+    }
+    assert!(
+        gap >= 3,
+        "no space after the @all chip (gap {gap}px at x {purple_x1})"
+    );
+
+    let height = (ui.get_y4() + ui.get_h4()).ceil() as u32 + 8;
+    let crop = image::imageops::crop_imm(
+        &image,
+        0,
+        0,
+        680.min(image.width()),
+        height.min(image.height()),
+    )
+    .to_image();
+    crop.save("/workspace/zocket-mentions-chips.png")
+        .expect("chips png");
+
+    let popup = crate::PopupShot::new().expect("popup");
+    popup.global::<crate::Theme>().set_font(_font.into());
+    let popup_rows = vec![
+        popup_row("alice", "Alice", "online", false, true),
+        popup_row("bob", "Bob", "away", false, false),
+        popup_row("all", "このルームの全員に通知", "", true, false),
+        popup_row(
+            "here",
+            "このルームのアクティブユーザーに通知する",
+            "",
+            true,
+            false,
+        ),
+    ];
+    popup.set_heading("人".into());
+    popup.set_rows(model(popup_rows));
+    popup.invoke_show_draft("@".into());
+    let shot = draw(&window, &popup, 720, 420);
+    shot.save("/workspace/zocket-mentions-popup.png")
+        .expect("popup png");
+    let mut header_rows = 0u32;
+    for y in 0..shot.height() {
+        let grey = (0..shot.width())
+            .filter(|x| {
+                let pixel = shot.get_pixel(*x, y).0;
+                // `#f4f4f4` title bar, not the `#f7f8fa` window or the white list.
+                (242..=246).contains(&pixel[0])
+                    && (242..=246).contains(&pixel[1])
+                    && (242..=246).contains(&pixel[2])
+            })
+            .count();
+        if grey > 400 {
+            header_rows += 1;
+        }
+    }
+    assert!(
+        header_rows >= 8,
+        "the People header bar is not visible ({header_rows} grey rows)"
+    );
+}
+
+#[test]
+fn user_info_panel_keeps_the_header_on_top() {
+    let window = crate::offscreen::software_window();
+    let ui = crate::UserInfoShot::new().expect("user info");
+    let font = crate::fonts::install();
+    ui.global::<crate::Theme>().set_font(font.into());
+    ui.global::<crate::T>()
+        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<crate::T>().set_lang("ja".into());
+    ui.set_heading("ユーザー情報".into());
+    ui.set_data(crate::UserInfoData {
+        loading: false,
+        name: "Alice".into(),
+        username: "alice".into(),
+        status: "online".into(),
+        status_label: "オンライン".into(),
+        avatar: avatar::data("alice", None),
+        roles: "Admin".into(),
+        email: "alice@example.com".into(),
+        phone: String::new().into(),
+        created: "2026年11月16日午後2時51分".into(),
+        last_login: String::new().into(),
+        timezone: "午後2時51分 (UTC +9)".into(),
+        reason: String::new().into(),
+        can_dm: true,
+        view_all: true,
+    });
+    let image = draw(&window, &ui, 400, 720);
+    image
+        .save("/workspace/zocket-mentions-userinfo.png")
+        .expect("user info png");
+    assert!(
+        ui.get_header_y().abs() < 1.0,
+        "header y is {}",
+        ui.get_header_y()
+    );
+    let avatar_y = ui.get_avatar_y();
+    assert!(
+        (8.0..80.0).contains(&avatar_y),
+        "avatar is not under the header ({avatar_y})"
+    );
+    let button_y = ui.get_button_y();
+    assert!(
+        (560.0..660.0).contains(&button_y),
+        "すべて表示 is not pinned to the bottom ({button_y})"
+    );
+}
+
+fn popup_row(
+    username: &str,
+    name: &str,
+    status: &str,
+    system: bool,
+    selected: bool,
+) -> crate::PopupRow {
+    crate::PopupRow {
+        username: username.into(),
+        name: name.into(),
+        status: status.into(),
+        system,
+        avatar: avatar::data(username, None),
+        selected,
+    }
+}
