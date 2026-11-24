@@ -111,6 +111,8 @@ export struct Attachment {
     image: image,
     image-width: length,
     image-height: length,
+    // `attachments[].description` under the image, or under a file title.
+    description: string,
     // Quote body laid out like a message when it contains a mention chip.
     flow: bool,
     lines: [MsgLine],
@@ -487,6 +489,12 @@ component AttachmentView inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { root.open-file(); }
             }
+        }
+        if root.data.description != "" && root.data.kind != "quote": Text {
+            text: root.data.description;
+            font-size: 14px;
+            color: Theme.text;
+            wrap: word-wrap;
         }
     }
 }

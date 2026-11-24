@@ -1,0 +1,987 @@
+//! File and image upload for Rocket.Chat 0.74.3.
+//!
+//! The web client does not call `POST /api/v1/rooms.upload/:rid`. It creates
+//! the file in the UploadFS store `Uploads` (`fileUploadHandler.js`,
+//! `jalik:ufs`) and then calls `sendFileMessage`. That store speaks Meteor
+//! DDP plus a chunked HTTP protocol, and the chunk URL depends on the
+//! configured backend (GridFS, filesystem, S3, Google, WebDAV). A native
+//! client posts multipart to `rooms.upload/:rid` instead. That route inserts
+//! into the same `Uploads` store and calls `sendFileMessage`, so the message
+//! has the same attachment shape.
+//!
+//! Downloads stay on `GET /file-upload/:fileId/:name`
+//! (`packages/rocketchat-file-upload/server/lib/requests.js`).
+//! `requestCanAccessFiles` accepts the `rc_uid` / `rc_token` cookies or the
+//! `X-User-Id` / `X-Auth-Token` headers.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::Stream;
+use serde_json::Value;
+
+use crate::{Auth, Error};
+
+/// Returned when the user hits Cancel. The request is dropped.
+pub const CANCELLED: &str = "cancelled";
+
+/// `FileUpload_MediaTypeWhiteList` package default in
+/// `packages/rocketchat-file-upload/server/startup/settings.js`.
+pub const DEFAULT_WHITELIST: &str = "image/*,audio/*,video/*,application/zip,application/x-rar-compressed,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+/// `FileUpload_MaxFileSize` package default, in bytes. `-1` means no limit.
+pub const DEFAULT_MAX_BYTES: i64 = 104_857_600;
+
+const CHUNK: usize = 8192;
+
+/// Byte counter and cancel flag shared with the composer bar.
+pub struct Transfer {
+    pub sent: Arc<AtomicU64>,
+    pub total: u64,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// One multipart upload. `description` is the preview field; empty omits it.
+/// `msg` is the optional message body `sendFileMessage` stores.
+pub struct UploadSpec {
+    pub room_id: String,
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+    pub description: String,
+    pub msg: String,
+}
+
+/// What `fileUpload.js` refuses before it opens the preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploadBlock {
+    Disabled,
+    Direct,
+    Empty,
+    Type { shown: String },
+    Size { limit: String },
+}
+
+/// Settings the 0.74.3 composer reads before `fileUpload`.
+#[derive(Debug, Clone)]
+pub struct UploadPolicy {
+    pub enabled: bool,
+    pub direct_enabled: bool,
+    pub direct_room: bool,
+    pub whitelist: String,
+    pub max_bytes: i64,
+}
+
+/// One file attachment, as `sendFileMessage` and `messageAttachment.html` draw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Media {
+    pub kind: MediaKind,
+    pub title: String,
+    pub link: String,
+    pub image_url: String,
+    pub description: String,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Audio,
+    Video,
+    File,
+}
+
+/// `[42%] name`, the text `.upload-progress-text` writes.
+pub fn progress_label(percent: u8, name: &str) -> String {
+    format!("[{percent}%] {name}")
+}
+
+/// Floored share of `total`, capped at 100. An empty file is already done.
+pub fn percent(sent: u64, total: u64) -> u8 {
+    if total == 0 {
+        return 100;
+    }
+    let pct = sent.saturating_mul(100) / total;
+    u8::try_from(pct).unwrap_or(100).min(100)
+}
+
+/// `encodeURI` from `sendFileMessage`: the file name keeps `/` and the
+/// unreserved characters, and every other UTF-8 byte is `%HH`.
+pub fn encode_uri(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        if is_uri_unescaped(byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn is_uri_unescaped(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b';'
+            | b','
+            | b'/'
+            | b'?'
+            | b':'
+            | b'@'
+            | b'&'
+            | b'='
+            | b'+'
+            | b'$'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')'
+            | b'#'
+    )
+}
+
+/// `/file-upload/${file._id}/${encodeURI(file.name)}`.
+pub fn file_upload_path(file_id: &str, name: &str) -> String {
+    format!("/file-upload/{file_id}/{}", encode_uri(name))
+}
+
+/// `fileUploadIsValidContentType`. An empty whitelist or `*` allows every type.
+pub fn content_type_allowed(whitelist: &str, mime: &str) -> bool {
+    let Some(list) = media_whitelist(whitelist) else {
+        return true;
+    };
+    if mime.is_empty() {
+        return false;
+    }
+    if list.iter().any(|item| item == mime) {
+        return true;
+    }
+    let Some((major, _)) = mime.split_once('/') else {
+        return false;
+    };
+    let wild = format!("{major}/*");
+    list.iter().any(|item| item == &wild)
+}
+
+fn media_whitelist(raw: &str) -> Option<Vec<String>> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw == "*" {
+        return None;
+    }
+    Some(
+        raw.split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// `mime.lookup(file.name)` for the types the 0.74.3 whitelist names, plus
+/// the image, audio and video types the message box records. Unknown names
+/// are `None`, which the preview shows as `*.ext`.
+pub fn mime_from_name(name: &str) -> Option<&'static str> {
+    Some(match extension(name).to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp3" => "audio/mp3",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "zip" => "application/zip",
+        "rar" => "application/x-rar-compressed",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => return None,
+    })
+}
+
+/// Type stored on the upload. An unknown name becomes `application/octet-stream`
+/// only after the whitelist has allowed it.
+pub fn upload_mime(name: &str) -> String {
+    mime_from_name(name)
+        .unwrap_or("application/octet-stream")
+        .to_string()
+}
+
+fn extension(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((_, ext)) if !ext.is_empty() => ext,
+        _ => "",
+    }
+}
+
+/// `FileUpload_MaxFileSize` from a public setting value. Missing uses the
+/// package default. `-1` is unlimited.
+pub fn max_file_bytes(value: Option<&Value>) -> i64 {
+    let Some(value) = value else {
+        return DEFAULT_MAX_BYTES;
+    };
+    if let Some(n) = value.as_i64() {
+        return n;
+    }
+    if let Some(n) = value.as_u64() {
+        return i64::try_from(n).unwrap_or(i64::MAX);
+    }
+    if let Some(n) = value.as_f64() {
+        if n.is_finite() {
+            return n as i64;
+        }
+    }
+    if let Some(text) = value.as_str() {
+        if let Ok(n) = text.trim().parse::<i64>() {
+            return n;
+        }
+    }
+    DEFAULT_MAX_BYTES
+}
+
+/// `formatBytes` in `fileUpload.js` (base 1000, three decimals, then parseFloat).
+pub fn format_upload_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 Bytes".into();
+    }
+    let k = 1000_f64;
+    let sizes = ["Bytes", "KB", "MB", "GB", "TB", "PB"];
+    let mut index = ((bytes as f64).ln() / k.ln()).floor() as usize;
+    if index >= sizes.len() {
+        index = sizes.len() - 1;
+    }
+    let value = (bytes as f64) / k.powi(index as i32);
+    let text = format!("{value:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    format!("{text} {}", sizes[index])
+}
+
+/// Client-side gate matching `fileUpload` plus `FileUpload.validateFileUpload`.
+/// `mime` is empty when `mime.lookup` would return false.
+pub fn check_upload(
+    policy: &UploadPolicy,
+    name: &str,
+    mime: &str,
+    size: u64,
+) -> Result<(), UploadBlock> {
+    if !policy.enabled {
+        return Err(UploadBlock::Disabled);
+    }
+    if policy.direct_room && !policy.direct_enabled {
+        return Err(UploadBlock::Direct);
+    }
+    if size == 0 {
+        return Err(UploadBlock::Empty);
+    }
+    if !content_type_allowed(&policy.whitelist, mime) {
+        let shown = if mime.is_empty() {
+            let ext = extension(name);
+            if ext.is_empty() {
+                "*".into()
+            } else {
+                format!("*.{ext}")
+            }
+        } else {
+            mime.to_string()
+        };
+        return Err(UploadBlock::Type { shown });
+    }
+    if policy.max_bytes > -1 && size > policy.max_bytes as u64 {
+        return Err(UploadBlock::Size {
+            limit: format_upload_bytes(policy.max_bytes as u64),
+        });
+    }
+    Ok(())
+}
+
+/// Classify one attachment. Quotes and other non-file attachments are `None`.
+pub fn attachment_media(attachment: &Value) -> Option<Media> {
+    let title = text(attachment, "title");
+    let description = text(attachment, "description");
+    let link = text(attachment, "title_link");
+    let image_url = text(attachment, "image_url");
+    let audio_url = text(attachment, "audio_url");
+    let video_url = text(attachment, "video_url");
+    let (kind, image_url) = if !image_url.is_empty() {
+        (MediaKind::Image, image_url)
+    } else if !audio_url.is_empty() {
+        (MediaKind::Audio, String::new())
+    } else if !video_url.is_empty() {
+        (MediaKind::Video, String::new())
+    } else if !link.is_empty() {
+        (MediaKind::File, String::new())
+    } else {
+        return None;
+    };
+    let link = if link.is_empty() {
+        match kind {
+            MediaKind::Audio => audio_url,
+            MediaKind::Video => video_url,
+            MediaKind::Image => image_url.clone(),
+            MediaKind::File => String::new(),
+        }
+    } else {
+        link
+    };
+    let (width, height) = dimensions(attachment);
+    Some(Media {
+        kind,
+        title,
+        link,
+        image_url,
+        description,
+        width,
+        height,
+    })
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn dimensions(attachment: &Value) -> (f64, f64) {
+    let width = number(attachment.pointer("/image_dimensions/width"));
+    let height = number(attachment.pointer("/image_dimensions/height"));
+    (width, height)
+}
+
+fn number(value: Option<&Value>) -> f64 {
+    let Some(value) = value else {
+        return 0.0;
+    };
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|n| n as f64))
+        .or_else(|| value.as_u64().map(|n| n as f64))
+        .unwrap_or(0.0)
+}
+
+/// `GET /file-upload/:fileId/:name` with both auth forms `requestCanAccessFiles` accepts.
+pub fn fetch_file(
+    http: &reqwest::blocking::Client,
+    auth: &Auth,
+    path: &str,
+) -> Result<(String, Vec<u8>), Error> {
+    let url = if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_string()
+    } else {
+        format!("{}{path}", auth.server)
+    };
+    let response = http
+        .get(url)
+        .header("X-Auth-Token", &auth.token)
+        .header("X-User-Id", &auth.user_id)
+        .header(
+            reqwest::header::COOKIE,
+            format!("rc_uid={}; rc_token={}", auth.user_id, auth.token),
+        )
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?
+        .error_for_status()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    let kind = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = response
+        .bytes()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    Ok((kind, bytes.to_vec()))
+}
+
+/// Posts `spec` to `rooms.upload`. A `Transfer` reports bytes and aborts on cancel.
+pub fn post_rooms_upload(
+    auth: &Auth,
+    spec: UploadSpec,
+    transfer: Option<Transfer>,
+) -> Result<Value, Error> {
+    post_with_timeout(auth, spec, transfer, Duration::from_secs(120))
+}
+
+fn post_with_timeout(
+    auth: &Auth,
+    spec: UploadSpec,
+    transfer: Option<Transfer>,
+    timeout: Duration,
+) -> Result<Value, Error> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    runtime.block_on(send_upload(auth, spec, transfer, timeout))
+}
+
+async fn send_upload(
+    auth: &Auth,
+    spec: UploadSpec,
+    transfer: Option<Transfer>,
+    timeout: Duration,
+) -> Result<Value, Error> {
+    let cancel = transfer.as_ref().map(|item| item.cancel.clone());
+    if cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        return Err(Error::Message(CANCELLED.into()));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    let mime = if spec.mime.is_empty() {
+        "application/octet-stream".to_string()
+    } else {
+        spec.mime.clone()
+    };
+    let total = spec.bytes.len() as u64;
+    let part = if let Some(item) = transfer.as_ref() {
+        let stream = byte_stream(spec.bytes, item.sent.clone(), item.cancel.clone());
+        reqwest::multipart::Part::stream_with_length(reqwest::Body::wrap_stream(stream), total)
+    } else {
+        reqwest::multipart::Part::bytes(spec.bytes)
+    };
+    let part = part
+        .file_name(spec.name.clone())
+        .mime_str(&mime)
+        .map_err(|err| Error::Message(err.to_string()))?;
+    let mut form = reqwest::multipart::Form::new().text("msg", spec.msg.clone());
+    if !spec.description.is_empty() {
+        form = form.text("description", spec.description.clone());
+    }
+    let form = form.part("file", part);
+    let url = format!("{}/api/v1/rooms.upload/{}", auth.server, spec.room_id);
+    let pending = client
+        .post(url)
+        .timeout(timeout)
+        .header("X-Auth-Token", &auth.token)
+        .header("X-User-Id", &auth.user_id)
+        .multipart(form)
+        .send();
+    let result = if let Some(flag) = cancel.clone() {
+        tokio::select! {
+            biased;
+            _ = until_cancel(flag) => Err(Error::Message(CANCELLED.into())),
+            response = pending => map_response(response).await,
+        }
+    } else {
+        map_response(pending.await).await
+    };
+    if result.is_err()
+        && cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    {
+        return Err(Error::Message(CANCELLED.into()));
+    }
+    result
+}
+
+async fn map_response(response: Result<reqwest::Response, reqwest::Error>) -> Result<Value, Error> {
+    let response = response.map_err(|err| Error::Message(err.to_string()))?;
+    let status = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(body);
+    }
+    let text = body
+        .get("error")
+        .and_then(|v| v.as_str())
+        .or_else(|| body.get("message").and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    Err(Error::Message(text))
+}
+
+async fn until_cancel(cancel: Arc<AtomicBool>) {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn byte_stream(
+    bytes: Vec<u8>,
+    sent: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+) -> impl Stream<Item = Result<Vec<u8>, io::Error>> + Send {
+    futures_util::stream::unfold((bytes, 0usize, sent, cancel), |state| async move {
+        let (bytes, offset, sent, cancel) = state;
+        if cancel.load(Ordering::Relaxed) {
+            return Some((
+                Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED)),
+                (bytes, offset, sent, cancel),
+            ));
+        }
+        if offset >= bytes.len() {
+            return None;
+        }
+        let end = (offset + CHUNK).min(bytes.len());
+        let chunk = bytes[offset..end].to_vec();
+        sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        Some((Ok(chunk), (bytes, end, sent, cancel)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Instant;
+
+    fn policy(whitelist: &str, max_bytes: i64, direct_room: bool) -> UploadPolicy {
+        UploadPolicy {
+            enabled: true,
+            direct_enabled: true,
+            direct_room,
+            whitelist: whitelist.to_string(),
+            max_bytes,
+        }
+    }
+
+    #[test]
+    fn the_whitelist_matches_fileuploadisvalidcontenttype() {
+        assert!(content_type_allowed("", "image/png"));
+        assert!(content_type_allowed("*", "application/octet-stream"));
+        assert!(content_type_allowed(DEFAULT_WHITELIST, "image/png"));
+        assert!(content_type_allowed(DEFAULT_WHITELIST, "audio/mp3"));
+        assert!(content_type_allowed(DEFAULT_WHITELIST, "application/pdf"));
+        assert!(!content_type_allowed(
+            DEFAULT_WHITELIST,
+            "application/octet-stream"
+        ));
+        assert!(!content_type_allowed("image/png, text/plain", ""));
+        assert!(content_type_allowed(
+            " image/png , text/plain ",
+            "image/png"
+        ));
+        assert!(!content_type_allowed("image/png", "image/jpeg"));
+    }
+
+    #[test]
+    fn names_use_the_0743_mime_lookup_and_encodeuri_path() {
+        assert_eq!(mime_from_name("Photo.PNG"), Some("image/png"));
+        assert_eq!(mime_from_name("メモ.txt"), Some("text/plain"));
+        assert_eq!(mime_from_name("archive.zip"), Some("application/zip"));
+        assert_eq!(mime_from_name("run.exe"), None);
+        assert_eq!(upload_mime("run.exe"), "application/octet-stream");
+        assert_eq!(
+            file_upload_path("abc", "my file.png"),
+            "/file-upload/abc/my%20file.png"
+        );
+        assert_eq!(
+            file_upload_path("abc", "メモ.txt"),
+            "/file-upload/abc/%E3%83%A1%E3%83%A2.txt"
+        );
+        assert_eq!(format_upload_bytes(0), "0 Bytes");
+        assert_eq!(format_upload_bytes(1500), "1.5 KB");
+        assert_eq!(percent(0, 100), 0);
+        assert_eq!(percent(50, 100), 50);
+        assert_eq!(percent(100, 100), 100);
+        assert_eq!(percent(0, 0), 100);
+        assert_eq!(progress_label(42, "メモ.txt"), "[42%] メモ.txt");
+    }
+
+    #[test]
+    fn the_preview_refuses_what_fileupload_refuses() {
+        let open = policy(DEFAULT_WHITELIST, 1000, false);
+        assert_eq!(check_upload(&open, "notes.txt", "text/plain", 4), Ok(()));
+        assert_eq!(
+            check_upload(
+                &UploadPolicy {
+                    enabled: false,
+                    ..open.clone()
+                },
+                "notes.txt",
+                "text/plain",
+                4
+            ),
+            Err(UploadBlock::Disabled)
+        );
+        assert_eq!(
+            check_upload(
+                &UploadPolicy {
+                    direct_enabled: false,
+                    direct_room: true,
+                    ..open.clone()
+                },
+                "notes.txt",
+                "text/plain",
+                4
+            ),
+            Err(UploadBlock::Direct)
+        );
+        assert_eq!(
+            check_upload(&open, "empty.txt", "text/plain", 0),
+            Err(UploadBlock::Empty)
+        );
+        assert_eq!(
+            check_upload(&open, "run.exe", "", 4),
+            Err(UploadBlock::Type {
+                shown: "*.exe".into()
+            })
+        );
+        assert_eq!(
+            check_upload(&open, "big.txt", "text/plain", 1001),
+            Err(UploadBlock::Size {
+                limit: format_upload_bytes(1000)
+            })
+        );
+        assert_eq!(max_file_bytes(None), DEFAULT_MAX_BYTES);
+        assert_eq!(max_file_bytes(Some(&json!(-1))), -1);
+        assert_eq!(max_file_bytes(Some(&json!("20"))), 20);
+        let unlimited = policy("", -1, false);
+        assert_eq!(check_upload(&unlimited, "run.exe", "", 50_000_000), Ok(()));
+    }
+
+    #[test]
+    fn attachments_match_sendfilemessage() {
+        let image = json!({
+            "title": "photo.png",
+            "type": "file",
+            "description": "sunset",
+            "title_link": "/file-upload/id/photo.png",
+            "title_link_download": true,
+            "image_url": "/file-upload/id/photo.png",
+            "image_type": "image/png",
+            "image_dimensions": { "width": 800, "height": 600 }
+        });
+        let shown = attachment_media(&image).unwrap();
+        assert_eq!(shown.kind, MediaKind::Image);
+        assert_eq!(shown.link, "/file-upload/id/photo.png");
+        assert_eq!(shown.image_url, "/file-upload/id/photo.png");
+        assert_eq!(shown.description, "sunset");
+        assert_eq!((shown.width, shown.height), (800.0, 600.0));
+
+        let file = json!({
+            "title": "notes.txt",
+            "type": "file",
+            "title_link": "/file-upload/id/notes.txt",
+            "title_link_download": true
+        });
+        assert_eq!(attachment_media(&file).unwrap().kind, MediaKind::File);
+
+        let audio = json!({
+            "title": "Audio record.mp3",
+            "audio_url": "/file-upload/id/Audio%20record.mp3",
+            "title_link": "/file-upload/id/Audio%20record.mp3"
+        });
+        assert_eq!(attachment_media(&audio).unwrap().kind, MediaKind::Audio);
+
+        let video = json!({
+            "title": "clip.webm",
+            "video_url": "/file-upload/id/clip.webm",
+            "title_link": "/file-upload/id/clip.webm"
+        });
+        assert_eq!(attachment_media(&video).unwrap().kind, MediaKind::Video);
+        assert!(attachment_media(&json!({"author_name": "ada", "text": "hi"})).is_none());
+    }
+
+    #[test]
+    fn the_byte_stream_counts_chunks_and_stops_when_cancelled() {
+        let sent = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let bytes = vec![7u8; 20_000];
+        let stream = byte_stream(bytes, sent.clone(), cancel.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let chunks: Vec<_> = runtime.block_on(async {
+            use futures_util::StreamExt;
+            stream.collect().await
+        });
+        assert!(chunks.iter().all(Result::is_ok));
+        assert_eq!(sent.load(Ordering::Relaxed), 20_000);
+        assert_eq!(percent(8192, 20_000), 40);
+
+        cancel.store(true, Ordering::Relaxed);
+        let stream = byte_stream(vec![1, 2, 3], Arc::new(AtomicU64::new(0)), cancel);
+        let first = runtime.block_on(async {
+            use futures_util::StreamExt;
+            stream.take(1).collect::<Vec<_>>().await
+        });
+        assert!(first[0].is_err());
+    }
+
+    struct Captured {
+        head: String,
+        body: Vec<u8>,
+    }
+
+    fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            if key.eq_ignore_ascii_case(name) {
+                Some(value.trim())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn header_end(buf: &[u8]) -> Option<usize> {
+        buf.windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map(|index| index + 4)
+    }
+
+    fn read_http(sock: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+        sock.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 8192];
+        loop {
+            match sock.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                Err(err)
+                    if err.kind() == io::ErrorKind::TimedOut
+                        || err.kind() == io::ErrorKind::WouldBlock =>
+                {
+                    break
+                }
+                Err(_) => break,
+            }
+            if let Some(end) = header_end(&buf) {
+                let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+                let len = header(&head, "content-length")
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + len {
+                    return (head, buf[end..end + len].to_vec());
+                }
+            }
+        }
+        (String::from_utf8_lossy(&buf).into_owned(), Vec::new())
+    }
+
+    fn response(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut out = head.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn spawn_server(reply: Vec<u8>) -> (String, mpsc::Receiver<Captured>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else {
+                return;
+            };
+            let (head, body) = read_http(&mut sock);
+            let _ = sock.write_all(&reply);
+            let _ = tx.send(Captured { head, body });
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    fn auth_for(server: &str) -> Auth {
+        Auth {
+            server: server.to_string(),
+            user_id: "uid".into(),
+            token: "tok".into(),
+            username: "ada".into(),
+            name: "Ada".into(),
+        }
+    }
+
+    #[test]
+    fn rooms_upload_posts_the_multipart_the_0743_route_reads() {
+        let (server, rx) = spawn_server(response(
+            "200 OK",
+            "application/json",
+            br#"{"success":true}"#,
+        ));
+        let bytes = b"hello-file".to_vec();
+        let sent = Arc::new(AtomicU64::new(0));
+        let transfer = Transfer {
+            sent: sent.clone(),
+            total: bytes.len() as u64,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let body = post_with_timeout(
+            &auth_for(&server),
+            UploadSpec {
+                room_id: "ROOMID".into(),
+                name: "メモ.txt".into(),
+                mime: "text/plain".into(),
+                bytes: bytes.clone(),
+                description: "説明".into(),
+                msg: String::new(),
+            },
+            Some(transfer),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(body["success"], true);
+        assert_eq!(sent.load(Ordering::Relaxed), bytes.len() as u64);
+        let captured = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let head = captured.head.to_ascii_lowercase();
+        assert!(
+            head.lines()
+                .next()
+                .unwrap()
+                .contains("post /api/v1/rooms.upload/roomid "),
+            "{}",
+            captured.head
+        );
+        assert_eq!(header(&captured.head, "x-auth-token"), Some("tok"));
+        assert_eq!(header(&captured.head, "x-user-id"), Some("uid"));
+        let raw = String::from_utf8_lossy(&captured.body);
+        assert!(raw.contains("name=\"file\""), "{raw}");
+        assert!(raw.contains("name=\"description\""), "{raw}");
+        assert!(raw.contains("name=\"msg\""), "{raw}");
+        assert!(captured
+            .body
+            .windows("メモ.txt".len())
+            .any(|w| w == "メモ.txt".as_bytes()));
+        assert!(captured
+            .body
+            .windows("説明".len())
+            .any(|w| w == "説明".as_bytes()));
+        assert!(captured
+            .body
+            .windows(bytes.len())
+            .any(|w| w == bytes.as_slice()));
+        assert!(raw.contains("text/plain"), "{raw}");
+    }
+
+    #[test]
+    fn a_rejected_upload_keeps_the_server_error() {
+        let (server, _rx) = spawn_server(response(
+            "400 Bad Request",
+            "application/json",
+            br#"{"success":false,"error":"error-invalid-file-type"}"#,
+        ));
+        let err = post_with_timeout(
+            &auth_for(&server),
+            UploadSpec {
+                room_id: "ROOMID".into(),
+                name: "notes.txt".into(),
+                mime: "text/plain".into(),
+                bytes: b"x".to_vec(),
+                description: String::new(),
+                msg: String::new(),
+            },
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        let Error::Message(text) = err;
+        assert_eq!(text, "error-invalid-file-type");
+    }
+
+    #[test]
+    fn cancel_aborts_before_the_mock_server_responds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else {
+                return;
+            };
+            let deadline = Instant::now() + Duration::from_secs(2);
+            sock.set_read_timeout(Some(Duration::from_millis(100))).ok();
+            while Instant::now() < deadline {
+                let mut buf = [0u8; 1024];
+                match sock.read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(_) => {}
+                    Err(err)
+                        if err.kind() == io::ErrorKind::TimedOut
+                            || err.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(_) => return,
+                }
+            }
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let err = post_with_timeout(
+            &auth_for(&format!("http://{addr}")),
+            UploadSpec {
+                room_id: "ROOMID".into(),
+                name: "notes.txt".into(),
+                mime: "text/plain".into(),
+                bytes: b"hello-file".to_vec(),
+                description: String::new(),
+                msg: String::new(),
+            },
+            Some(Transfer {
+                sent: Arc::new(AtomicU64::new(0)),
+                total: 10,
+                cancel,
+            }),
+            Duration::from_secs(3),
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel took {:?}",
+            started.elapsed()
+        );
+        let Error::Message(text) = err;
+        assert_eq!(text, CANCELLED);
+    }
+
+    #[test]
+    fn file_download_sends_the_cookie_and_the_auth_headers() {
+        let (server, rx) = spawn_server(response("200 OK", "image/png", b"PNGDATA"));
+        let http = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let path = file_upload_path("abc", "my file.png");
+        let (kind, bytes) = fetch_file(&http, &auth_for(&server), &path).unwrap();
+        assert!(kind.starts_with("image/png"), "{kind}");
+        assert_eq!(bytes, b"PNGDATA");
+        let captured = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let line = captured.head.lines().next().unwrap().to_ascii_lowercase();
+        assert!(
+            line.contains("get /file-upload/abc/my%20file.png "),
+            "{}",
+            captured.head
+        );
+        assert_eq!(header(&captured.head, "x-auth-token"), Some("tok"));
+        assert_eq!(header(&captured.head, "x-user-id"), Some("uid"));
+        let cookie = header(&captured.head, "cookie").unwrap();
+        assert!(cookie.contains("rc_uid=uid"), "{cookie}");
+        assert!(cookie.contains("rc_token=tok"), "{cookie}");
+    }
+}

@@ -18,6 +18,7 @@ mod otr;
 mod presence;
 mod spotlight;
 mod totp;
+mod upload;
 
 pub use admin::{
     admin_rooms, admin_users, duration_parts, format_bytes, group_settings, info_model,
@@ -73,6 +74,12 @@ pub use spotlight::{
 pub use totp::{
     backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,
     login_payload, totp_rejected, totp_setup, TotpSetup,
+};
+pub use upload::{
+    attachment_media, check_upload, content_type_allowed, encode_uri, fetch_file, file_upload_path,
+    format_upload_bytes, max_file_bytes, mime_from_name, percent, post_rooms_upload,
+    progress_label, upload_mime, Media, MediaKind, Transfer, UploadBlock, UploadPolicy, UploadSpec,
+    CANCELLED, DEFAULT_WHITELIST,
 };
 
 use std::fmt;
