@@ -45,7 +45,8 @@ use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
     prepend_unique, AddedHost, BrowsePage, BrowseQuery, ChatMessage, HeaderContext, HistoryPage,
-    HostFailure, LiveEvent, Rc0743Session, Room, Session, SidebarOptions, HISTORY_LIMIT,
+    HostFailure, LiveEvent, Rc0743Session, Room, Session, SidebarOptions, SlashCommand,
+    SlashMessage, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -57,6 +58,8 @@ pub struct State {
     pub me: Value,
     pub settings: HashMap<String, Value>,
     pub permissions: HashSet<String>,
+    /// `commands.list` plus the client-only `/open` row.
+    pub commands: Vec<SlashCommand>,
     pub rooms: Vec<Room>,
     /// Username → `online` / `away` / `busy` / `offline` from `activeUsers`.
     pub presence: HashMap<String, String>,
@@ -256,6 +259,7 @@ impl State {
             me: Value::Null,
             settings: HashMap::new(),
             permissions: HashSet::new(),
+            commands: Vec::new(),
             rooms: Vec::new(),
             presence: HashMap::new(),
             presence_ids: HashMap::new(),
@@ -1488,6 +1492,7 @@ struct Loaded {
     me: Value,
     prefs: Map<String, Value>,
     permissions: HashSet<String>,
+    commands: Vec<SlashCommand>,
     settings: HashMap<String, Value>,
     presence: HashMap<String, String>,
 }
@@ -1513,6 +1518,8 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Accounts_Directory_DefaultView",
     "E2E_Enable",
     "Accounts_TwoFactorAuthentication_Enabled",
+    "Message_AllowUnrecognizedSlashCommand",
+    "InternalHubot_Username",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -1584,6 +1591,9 @@ fn loaded_from(session: Rc0743Session) -> Result<Loaded, String> {
             }
         }
     }
+    let commands = session
+        .slash_commands()
+        .unwrap_or_else(|_| zocket_protocol::client_slash_commands());
     let mut presence = HashMap::new();
     if let Some(status) = zocket_protocol::read_status(&me) {
         if let Some(name) = me.get("username").and_then(|v| v.as_str()) {
@@ -1596,6 +1606,7 @@ fn loaded_from(session: Rc0743Session) -> Result<Loaded, String> {
         me,
         prefs,
         permissions,
+        commands,
         settings,
         presence,
     })
@@ -2038,6 +2049,7 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
         st.me = loaded.me;
         st.prefs = loaded.prefs;
         st.permissions = loaded.permissions;
+        st.commands = loaded.commands;
         st.settings = loaded.settings;
         st.presence = loaded.presence;
         st.loaded = true;
@@ -2741,6 +2753,23 @@ fn send_message(ui: &App, state: &Shared, text: String) {
     if text.trim().is_empty() {
         return;
     }
+    let route = {
+        let st = state.borrow();
+        let allow = st.setting_bool("Message_AllowUnrecognizedSlashCommand", false);
+        let permissions = st.permissions.clone();
+        popup::route_composer(&text, &st.commands, allow, |perm| {
+            permissions.contains(perm)
+        })
+    };
+    match route {
+        popup::ComposerSend::Message => send_text(ui, state, text),
+        popup::ComposerSend::Method { cmd, params } => run_slash(ui, state, cmd, params, text),
+        popup::ComposerSend::Client { cmd, params } => run_client_command(ui, state, &cmd, &params),
+        popup::ComposerSend::Unknown { command } => show_unknown_command(ui, state, &command),
+    }
+}
+
+fn send_text(ui: &App, state: &Shared, text: String) {
     let Some(session) = session(state) else {
         return;
     };
@@ -2769,6 +2798,90 @@ fn send_message(ui: &App, state: &Shared, text: String) {
             Err(err) => notice(ui, err),
         },
     );
+}
+
+fn run_slash(_ui: &App, state: &Shared, cmd: String, params: String, text: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let msg = SlashMessage {
+        id: zocket_protocol::meteor_id(),
+        room_id: state.borrow().selected.clone(),
+        text,
+    };
+    background(
+        move || {
+            session
+                .slash_command(&cmd, &params, &msg)
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+}
+
+fn run_client_command(ui: &App, state: &Shared, cmd: &str, params: &str) {
+    if cmd != "open" {
+        return;
+    }
+    let rooms = state.borrow().rooms.clone();
+    let plan = popup::open_plan(params, &rooms);
+    if let Some(id) = plan.room_id {
+        open_room(ui, state, id);
+    }
+    if let Some(username) = plan.direct {
+        open_person(ui, state, username);
+    }
+}
+
+fn show_unknown_command(ui: &App, state: &Shared, command: &str) {
+    let (lang, room_id, username) = {
+        let st = state.borrow();
+        (
+            st.lang.clone(),
+            st.selected.clone(),
+            st.setting_str("InternalHubot_Username", "rocket.cat"),
+        )
+    };
+    if room_id.is_empty() {
+        return;
+    }
+    let text = i18n::tf(&lang, "No_such_command", &[("command", command)]);
+    let id = zocket_protocol::meteor_id();
+    let ts = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let message = zocket_protocol::message_from_value(&json!({
+        "_id": id,
+        "rid": room_id,
+        "msg": text,
+        "ts": ts,
+        "private": true,
+        "u": { "username": username }
+    }));
+    push_local(ui, state, message);
+}
+
+fn push_local(ui: &App, state: &Shared, message: ChatMessage) {
+    let follow = ui.invoke_is_at_bottom();
+    {
+        let mut st = state.borrow_mut();
+        if message.room_id == st.selected && !st.messages.iter().any(|item| item.id == message.id) {
+            st.messages.push(message);
+            if !follow {
+                st.history_unseen = true;
+            }
+        }
+        if follow {
+            st.history_unseen = false;
+        }
+    }
+    view::messages(ui, state);
+    if follow {
+        schedule_scroll(ui);
+    }
 }
 
 fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {

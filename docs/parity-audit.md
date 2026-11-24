@@ -15,7 +15,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Login, session, shell | 8 | 5 | 10 | 0 | 23 |
 | Sidebar and directory | 12 | 1 | 7 | 0 | 20 |
 | Room header and flex tabs | 9 | 11 | 14 | 0 | 34 |
-| Composer, popups, shortcuts | 14 | 4 | 27 | 0 | 45 |
+| Composer, popups, shortcuts | 31 | 4 | 10 | 0 | 45 |
 | Messages | 18 | 4 | 13 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
@@ -23,36 +23,35 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **105** | **55** | **112** | **2** | **274** |
+| **Total** | **122** | **55** | **95** | **2** | **274** |
 
-105 of 272 in-scope rows are done (39%). 55 are partial. 112 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+122 of 272 in-scope rows are done (45%). 55 are partial. 95 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
 Missing and partial rows, usability first. This is the order later PRs should take. Admin and livechat sit at the end.
 
-1. **Slash commands** (missing). Typing `/` does not open the command popup and does not call `slashCommand`. A leading `/` is sent as ordinary text. See Composer.
-2. **Typing, outbound** (missing). Incoming typing is drawn. Keypresses do not publish `typing`.
-3. **Sidebar room menu** (missing). Hide, mark read, mark unread, favorite, and leave exist only from room info or the header star, not from the room row.
-4. **Spotlight in the sidebar** (partial). The toolbar field filters rooms already loaded. Ctrl+P / Ctrl+K and the people/rooms result list are not built.
-5. **Mark all as read** (missing). Shift+Esc does nothing. Opening a room does call `readMessages`.
-6. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
-7. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
-8. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
-9. **Mark message unread** (partial). The menu calls REST `subscriptions.unread` and stays in the room. 0.74.3 calls `unreadMessages` and returns home.
-10. **Ignore on the message menu** (partial). Ignore is always `ignore: true`. Unignore exists only on the user card.
-11. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
-12. **Preferences that are saved and then ignored** (partial). Clock, message view mode, hide usernames, hide avatars, hide flex tab, collapse media, auto-load images, ASCII emoji, highlights, auto-away, idle limit, room counter, save-mobile-bandwidth, Enter behavior, don't-ask list, and the data download buttons. See Account.
-13. **Send-on-Enter modes** (partial). Enter always sends. `alternative` and the account value are not read.
-14. **Link previews** (missing). No oEmbed widget.
-15. **Read receipts** (missing). No check mark and no Message info dialog.
-16. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
-17. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
-18. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
-19. **E2E and WebRTC** (missing). OTR for DMs is implemented.
-20. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
-21. **Admin writes** (missing). Info, user list, room list, and read-only settings are in. Invite, add user, edit, permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, and import are not.
-22. **Livechat agent console** (missing). Every agent screen.
+1. **Typing, outbound** (missing). Incoming typing is drawn. Keypresses do not publish `typing`.
+2. **Sidebar room menu** (missing). Hide, mark read, mark unread, favorite, and leave exist only from room info or the header star, not from the room row.
+3. **Spotlight in the sidebar** (partial). The toolbar field filters rooms already loaded. Ctrl+P / Ctrl+K and the people/rooms result list are not built.
+4. **Mark all as read** (missing). Shift+Esc does nothing. Opening a room does call `readMessages`.
+5. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
+6. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
+7. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
+8. **Mark message unread** (partial). The menu calls REST `subscriptions.unread` and stays in the room. 0.74.3 calls `unreadMessages` and returns home.
+9. **Ignore on the message menu** (partial). Ignore is always `ignore: true`. Unignore exists only on the user card.
+10. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
+11. **Preferences that are saved and then ignored** (partial). Clock, message view mode, hide usernames, hide avatars, hide flex tab, collapse media, auto-load images, ASCII emoji, highlights, auto-away, idle limit, room counter, save-mobile-bandwidth, Enter behavior, don't-ask list, and the data download buttons. See Account.
+12. **Send-on-Enter modes** (partial). Enter always sends. `alternative` and the account value are not read.
+13. **Link previews** (missing). No oEmbed widget.
+14. **Read receipts** (missing). No check mark and no Message info dialog.
+15. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
+16. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
+17. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
+18. **E2E and WebRTC** (missing). OTR for DMs is implemented.
+19. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
+20. **Admin writes** (missing). Info, user list, room list, and read-only settings are in. Invite, add user, edit, permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, and import are not.
+21. **Livechat agent console** (missing). Every agent screen.
 
 ## Login, session, and shell
 
@@ -172,23 +171,23 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | `@` people popup | `messagePopupConfig.js` `popupUserConfig` | `popup.rs` `suggestions` | DDP `spotlight` `{users:true}` | `popup.rs`, `spotlight.rs` | done |
 | `#` channel popup | `popupChannelConfig` | `subscribed_channels` | DDP `spotlight` `{rooms:true}` | `popup.rs` | done |
 | `:` emoji popup | `popupEmojiConfig` | `popup.rs` after two characters | local + custom list | `popup.rs` | done |
-| `/` command popup | `popupSlashCommandsConfig`, `commands.list` | no trigger | REST `commands.list` not called | no | missing |
-| `/archive` | `slashcommands-archiveroom/client/client.js` | sent as text | DDP `slashCommand` | no | missing |
-| `/unarchive` | `slashcommands-unarchiveroom` | sent as text | DDP `slashCommand` | no | missing |
-| `/join` | `slashcommands-join` | sent as text | DDP `slashCommand` | no | missing |
-| `/leave`, `/part` | `slashcommands-leave` | sent as text | DDP `slashCommand` | no | missing |
-| `/hide`, `/open` | `slashcommands-hide`, `slashcommands-open` | sent as text | DDP `slashCommand` | no | missing |
-| `/invite` | `slashcommands-invite` | sent as text | DDP `slashCommand` | no | missing |
-| `/invite-all-to`, `/invite-all-from` | `slashcommands-inviteall` | sent as text | DDP `slashCommand` | no | missing |
-| `/kick` | `slashcommands-kick` | sent as text | DDP `slashCommand` | no | missing |
-| `/mute`, `/unmute` | `slashcommands-mute` | sent as text | DDP `slashCommand` | no | missing |
-| `/msg` | `slashcommands-msg` | sent as text | DDP `slashCommand` | no | missing |
-| `/topic` | `slashcommands-topic` | sent as text | DDP `slashCommand` | no | missing |
-| `/create` | `slashcommands-create` | sent as text | DDP `slashCommand` | no | missing |
-| `/me` | `slashcommands-me` | sent as text | DDP `slashCommand` | no | missing |
-| `/help` | `slashcommands-help` | sent as text | DDP `slashCommand` | no | missing |
-| `/shrug` `/tableflip` `/unflip` `/gimme` `/lennyface` | `slashcommand-asciiarts` | sent as text | client-only callback | no | missing |
-| `/slackbridge-import` | `rocketchat-slackbridge/client` | sent as text | DDP `slashCommand` | no | missing |
+| `/` command popup | `popupSlashCommandsConfig`, `commands.list` | `popup.rs` name, params, description | REST `GET commands.list` | `popup.rs`, `slash.rs` | done |
+| `/archive` | `slashcommands-archiveroom/client/client.js` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/unarchive` | `slashcommands-unarchiveroom` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/join` | `slashcommands-join` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/leave`, `/part` | `slashcommands-leave` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/hide`, `/open` | `slashcommands-hide`, `slashcommands-open` (`clientOnly`) | `/hide` calls `slashCommand`; `/open` opens the room | DDP `slashCommand`, client `/open` | `popup.rs` | done |
+| `/invite` | `slashcommands-invite` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/invite-all-to`, `/invite-all-from` | `slashcommands-inviteall` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/kick` | `slashcommands-kick` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/mute`, `/unmute` | `slashcommands-mute` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/msg` | `slashcommands-msg` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/topic` | `slashcommands-topic` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/create` | `slashcommands-create` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/me` | `slashcommands-me` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/help` | `slashcommands-help` | `route_composer` | DDP `slashCommand` | `popup.rs` | done |
+| `/shrug` `/tableflip` `/unflip` `/gimme` `/lennyface` | `slashcommand-asciiarts` | `route_composer` (`clientOnly` is false; the server rewrites and `sendMessage`s) | DDP `slashCommand` | `popup.rs` | done |
+| `/slackbridge-import` | `rocketchat-slackbridge/client` | listed when `commands.list` returns it | DDP `slashCommand` | `popup.rs` | done |
 | `+` Computer upload | `messageBoxActions.js` `file-upload` | `upload::pick` | REST `POST /api/v1/rooms.upload/:rid` | `upload.rs` | done |
 | Multiple files | `messageBoxActions.js` `multiple` | one file | same | no | partial |
 | Drop files on the room | `fileUpload.js` drop | no drop zone | — | no | missing |
@@ -197,6 +196,8 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | Video message | `messageBoxActions.js` `video-message` | menu item, notice only | — | no | partial |
 | Share location | `messageBoxActions.js` `share-location` | not in the menu | DDP `sendMessage` `location` | no | missing |
 | WebDAV from the `+` menu | `rocketchat-webdav/client/startup/messageBoxActions.js` | — | — | no | missing |
+
+Typing `/` at the start of the composer opens the command popup (`messagePopupSlashCommand`: bold `/name`, the params hint, italic description on the right). Up and Down move, Tab or Enter or a click inserts `/name `, Escape closes. Keys are ignored during an IME preedit. A known command calls DDP `slashCommand` with `{ cmd, params, msg: { _id, rid, msg } }`. `Message_AllowUnrecognizedSlashCommand` defaults to false, so an unknown name (or a command the user may not run) is a local message from `InternalHubot_Username` (`rocket.cat`) using the `No_such_command` string. When that setting is true, the text is sent as a normal message. A lone `/` or `/ cmd` does not match the command pattern and is always sent as text. `/open` is the only `clientOnly` command in 0.74.3. `/me` and the ascii-art commands are server commands (`clientOnly` is false); the server callback rewrites the text and calls `sendMessage`.
 
 The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The default 0.74.3 parser is `original` (`*bold*`, `_italic_`, `~strike~`, `` `code` ``) in `messageBox.js` `markdownButtons`. KaTeX's link button is absent.
 

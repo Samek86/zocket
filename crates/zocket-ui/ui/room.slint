@@ -970,7 +970,9 @@ export struct PopupRow {
     system: bool,
     avatar: AvatarData,
     selected: bool,
-    // "user", "channel", or "emoji". Channel rows use `icon`; emoji rows use `image`.
+    // Params hint on a slash-command row (`#channel`). Empty for the others.
+    hint: string,
+    // "user", "channel", "emoji", or "command". Channel rows use `icon`; emoji rows use `image`.
     kind: string,
     icon: string,
     image: image,
@@ -1228,7 +1230,38 @@ export component Composer inherits Rectangle {
                     source: row.image;
                     image-fit: contain;
                 }
-                HorizontalLayout {
+                // `.popup-slash-command`: `/name` and the params hint, description
+                // italic and aligned to the right. One line, same 32px row.
+                if row.kind == "command": HorizontalLayout {
+                    x: 20px;
+                    width: parent.width - 40px;
+                    height: 32px;
+                    alignment: start;
+                    Text {
+                        text: "/" + row.username;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    if row.hint != "": Text {
+                        text: " " + row.hint;
+                        font-size: 14px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    if row.name != "": Text {
+                        text: row.name;
+                        font-size: 14px;
+                        font-italic: true;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+                if row.kind != "command": HorizontalLayout {
                     x: row.kind == "channel" ? 44px : (row.kind == "emoji" ? 48px : (row.system ? 20px : 66px));
                     width: parent.width - self.x - 12px;
                     height: 32px;
