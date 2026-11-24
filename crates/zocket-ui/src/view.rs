@@ -2682,7 +2682,10 @@ pub fn fetch_avatars(state: &Shared) {
             }
         }
         for row in &st.popup.rows {
-            if !row.system && !row.username.is_empty() {
+            if row.kind == crate::popup::PopupKind::People
+                && !row.system
+                && !row.username.is_empty()
+            {
                 keys.insert(row.username.clone());
             }
         }
