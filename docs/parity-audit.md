@@ -16,42 +16,41 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Sidebar and directory | 12 | 1 | 7 | 0 | 20 |
 | Room header and flex tabs | 9 | 11 | 14 | 0 | 34 |
 | Composer, popups, shortcuts | 31 | 4 | 10 | 0 | 45 |
-| Messages | 18 | 4 | 13 | 2 | 37 |
+| Messages | 19 | 4 | 12 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **122** | **55** | **95** | **2** | **274** |
+| **Total** | **123** | **55** | **94** | **2** | **274** |
 
-122 of 272 in-scope rows are done (45%). 55 are partial. 95 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+123 of 272 in-scope rows are done (45%). 55 are partial. 94 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
 Missing and partial rows, usability first. This is the order later PRs should take. Admin and livechat sit at the end.
 
-1. **Typing, outbound** (missing). Incoming typing is drawn. Keypresses do not publish `typing`.
-2. **Sidebar room menu** (missing). Hide, mark read, mark unread, favorite, and leave exist only from room info or the header star, not from the room row.
-3. **Spotlight in the sidebar** (partial). The toolbar field filters rooms already loaded. Ctrl+P / Ctrl+K and the people/rooms result list are not built.
-4. **Mark all as read** (missing). Shift+Esc does nothing. Opening a room does call `readMessages`.
-5. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
-6. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
-7. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
-8. **Mark message unread** (partial). The menu calls REST `subscriptions.unread` and stays in the room. 0.74.3 calls `unreadMessages` and returns home.
-9. **Ignore on the message menu** (partial). Ignore is always `ignore: true`. Unignore exists only on the user card.
-10. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
-11. **Preferences that are saved and then ignored** (partial). Clock, message view mode, hide usernames, hide avatars, hide flex tab, collapse media, auto-load images, ASCII emoji, highlights, auto-away, idle limit, room counter, save-mobile-bandwidth, Enter behavior, don't-ask list, and the data download buttons. See Account.
-12. **Send-on-Enter modes** (partial). Enter always sends. `alternative` and the account value are not read.
-13. **Link previews** (missing). No oEmbed widget.
-14. **Read receipts** (missing). No check mark and no Message info dialog.
-15. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
-16. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
-17. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
-18. **E2E and WebRTC** (missing). OTR for DMs is implemented.
-19. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
-20. **Admin writes** (missing). Info, user list, room list, and read-only settings are in. Invite, add user, edit, permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, and import are not.
-21. **Livechat agent console** (missing). Every agent screen.
+1. **Sidebar room menu** (missing). Hide, mark read, mark unread, favorite, and leave exist only from room info or the header star, not from the room row.
+2. **Spotlight in the sidebar** (partial). The toolbar field filters rooms already loaded. Ctrl+P / Ctrl+K and the people/rooms result list are not built.
+3. **Mark all as read** (missing). Shift+Esc does nothing. Opening a room does call `readMessages`.
+4. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
+5. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
+6. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
+7. **Mark message unread** (partial). The menu calls REST `subscriptions.unread` and stays in the room. 0.74.3 calls `unreadMessages` and returns home.
+8. **Ignore on the message menu** (partial). Ignore is always `ignore: true`. Unignore exists only on the user card.
+9. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
+10. **Preferences that are saved and then ignored** (partial). Clock, message view mode, hide usernames, hide avatars, hide flex tab, collapse media, auto-load images, ASCII emoji, highlights, auto-away, idle limit, room counter, save-mobile-bandwidth, Enter behavior, don't-ask list, and the data download buttons. See Account.
+11. **Send-on-Enter modes** (partial). Enter always sends. `alternative` and the account value are not read.
+12. **Link previews** (missing). No oEmbed widget.
+13. **Read receipts** (missing). No check mark and no Message info dialog.
+14. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
+15. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
+16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
+17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
+18. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
+19. **Admin writes** (missing). Info, user list, room list, and read-only settings are in. Invite, add user, edit, permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, and import are not.
+20. **Livechat agent console** (missing). Every agent screen.
 
 ## Login, session, and shell
 
@@ -215,8 +214,8 @@ The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The defau
 | Mark read on focus | `readMessages.js` | `readMessages` when the room is open | DDP `readMessages` | no | done |
 | Unread and mention badges | `subscription.js` `unread`, `userMentions`, `groupMentions` | `view.rs` sidebar | `subscriptions-changed` | `notify.rs` | done |
 | Hide unread on a room | `hideUnreadStatus` | `view.rs` | subscription field | `notify.rs` | done |
-| Typing, incoming | `msgTyping.js` `onRoom` | `main.rs` typing list, `view.rs` `typing` | `stream-notify-room` `typing` | `ddp.rs` | done |
-| Typing, outgoing | `MsgTyping.start` / `stop` | not published | `stream-notify-room` `typing` | no | missing |
+| Typing, incoming | `msgTyping.js` `onRoom` (drops `shownName`) | `main.rs` typing list, `view.rs` `typing` | `stream-notify-room` `typing` | `ddp.rs`, `typing.rs` `is_own_typing` | done |
+| Typing, outgoing | `msgTyping.js` `start`/`stop`; `chatMessages.js` `keyup`, `send`, `update` | `typing.rs` `ComposerTyping`; `main.rs` composer, send, room switch | DDP `stream-notify-room` `[rid/typing, shownName, bool]` | `typing.rs` | done |
 | Send | `chatMessages.send` DDP `sendMessage` | `send_message` | REST `chat.sendMessage` | no | done |
 | Edit | `MessageAction.js` `edit-message` | `message_items`, `submit_edit` | DDP `updateMessage` | `editmsg.rs` | done |
 | Delete | `delete-message` | `ask_delete` | DDP `deleteMessage` | `editmsg.rs` | done |

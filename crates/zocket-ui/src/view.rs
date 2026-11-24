@@ -3382,6 +3382,7 @@ pub fn pick_emoji(ui: &App, state: &Shared, name: String) {
     ui.set_emoji_tones(false);
     let shortcode = format!(":{name}:");
     if target.is_empty() {
+        let _hold = crate::hold_composer(state);
         ui.invoke_insert_composer(shortcode.into());
     } else {
         crate::react(state, target, shortcode);
