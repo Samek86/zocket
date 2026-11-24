@@ -1,0 +1,409 @@
+# Parity audit: zocket vs Rocket.Chat 0.74.3
+
+Audit of every user-visible behavior of the web client bundled in Rocket.Chat **0.74.3** (commit `202a465`, the `0.74.3` tag), checked against this worktree. The source of each row is the client code under `packages/rocketchat-*/client`, `client/`, and `imports/*/client`, not the older gate table in `docs/parity-matrix.md`.
+
+`done` means a person can reach the control by click or key and it does the 0.74.3 job. The call column is the DDP method the web client uses, or the REST route that wraps that method when the result is the same. `partial` means the control is on screen, or the code exists, but the job is incomplete or cannot be finished from the UI. `missing` means it is not reachable. `n/a` means 0.74.3 does not have it (threads and discussions: no `tmid` / `prid` in this client).
+
+A unit test is recorded only when it asserts that behavior. A test of a parser does not make a missing screen tested.
+
+Desktop shell items (tray, taskbar badge) are included because this client replaces Rocket.Chat.Electron 2.17.11, which loads this web client. The Electron repo is not in the 0.74.3 tree; those rows cite the web client's unread and notification code plus the zocket shell.
+
+## Summary
+
+| | done | partial | missing | n/a | rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Login, session, shell | 8 | 5 | 10 | 0 | 23 |
+| Sidebar and directory | 12 | 1 | 7 | 0 | 20 |
+| Room header and flex tabs | 9 | 11 | 14 | 0 | 34 |
+| Composer, popups, shortcuts | 14 | 4 | 27 | 0 | 45 |
+| Messages | 18 | 4 | 13 | 2 | 37 |
+| Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
+| Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
+| Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
+| Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
+| Admin | 1 | 3 | 16 | 0 | 20 |
+| Livechat agent console | 0 | 0 | 14 | 0 | 14 |
+| **Total** | **105** | **55** | **112** | **2** | **274** |
+
+105 of 272 in-scope rows are done (39%). 55 are partial. 112 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+
+## Work queue
+
+Missing and partial rows, usability first. This is the order later PRs should take. Admin and livechat sit at the end.
+
+1. **Slash commands** (missing). Typing `/` does not open the command popup and does not call `slashCommand`. A leading `/` is sent as ordinary text. See Composer.
+2. **Typing, outbound** (missing). Incoming typing is drawn. Keypresses do not publish `typing`.
+3. **Sidebar room menu** (missing). Hide, mark read, mark unread, favorite, and leave exist only from room info or the header star, not from the room row.
+4. **Spotlight in the sidebar** (partial). The toolbar field filters rooms already loaded. Ctrl+P / Ctrl+K and the people/rooms result list are not built.
+5. **Mark all as read** (missing). Shift+Esc does nothing. Opening a room does call `readMessages`.
+6. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
+7. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
+8. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
+9. **Mark message unread** (partial). The menu calls REST `subscriptions.unread` and stays in the room. 0.74.3 calls `unreadMessages` and returns home.
+10. **Ignore on the message menu** (partial). Ignore is always `ignore: true`. Unignore exists only on the user card.
+11. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
+12. **Preferences that are saved and then ignored** (partial). Clock, message view mode, hide usernames, hide avatars, hide flex tab, collapse media, auto-load images, ASCII emoji, highlights, auto-away, idle limit, room counter, save-mobile-bandwidth, Enter behavior, don't-ask list, and the data download buttons. See Account.
+13. **Send-on-Enter modes** (partial). Enter always sends. `alternative` and the account value are not read.
+14. **Link previews** (missing). No oEmbed widget.
+15. **Read receipts** (missing). No check mark and no Message info dialog.
+16. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
+17. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
+18. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
+19. **E2E and WebRTC** (missing). OTR for DMs is implemented.
+20. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
+21. **Admin writes** (missing). Info, user list, room list, and read-only settings are in. Invite, add user, edit, permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, and import are not.
+22. **Livechat agent console** (missing). Every agent screen.
+
+## Login, session, and shell
+
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Password login | `packages/rocketchat-ui-login/client/login/form.js` `loginWithPassword` | `main.rs` `start_session` | REST `POST /api/v1/login`, then DDP `login` `{resume}` | no | done |
+| TOTP prompt after `totp-required` | `packages/rocketchat-2fa/client/TOTPPassword.js` | `main.rs` `login-totp` | REST login `code` | `totp.rs` parse | done |
+| Register | `form.js` register path, `users.register` | `main.rs` `register` | REST `POST /api/v1/users.register` | no | done |
+| Forgot password | `form.js`, `users.forgotPassword` | `main.rs` `forgot` | REST `POST /api/v1/users.forgotPassword` | no | done |
+| Resume sealed token | Meteor `{resume}` | `hosts.rs` sealed blob, `begin_resume` | DDP `login` `{resume}` | `hosts.rs` | done |
+| Logout | `sidebarHeader.js` `Meteor.logout` then `logoutCleanUp` | `popover_action` `"logout"` | REST `POST /api/v1/logout` only | no | partial |
+| Login language button | `login/footer.html` `js-switch-language` | not on the login card | local | no | missing |
+| LDAP login | `form.js` `loginWithLDAP` when `LDAP_Enable` | password form only | — | no | missing |
+| Crowd login | `form.js` `loginWithCrowd` | — | — | no | missing |
+| OAuth buttons | `login/services.js` | — | Meteor OAuth | no | missing |
+| SAML | `packages/meteor-accounts-saml/client/saml_client.js` | — | DDP `{saml, credentialToken}` | no | missing |
+| CAS | `packages/rocketchat-cas` | — | `/_cas/` | no | missing |
+| iframe login | `packages/rocketchat-iframe-login` | — | `iframe` | no | missing |
+| Token login | `packages/rocketchat-token-login` | — | `login-token` | no | missing |
+| Blockstack | `packages/rocketchat-blockstack` | — | `blockstack` | no | missing |
+| Add server / `GET /api/info` | Electron `validateHost`; web client has no server field | `host.rs` `info_request` | `GET /api/info` | `host.rs` | done |
+| Menu bar (Electron 2.17.11) | not in this tree; zocket draws the 2.17.11 list | `app.slint` MenuBar | local | no | partial |
+| DevTools, back, forward, certificates, zoom | Electron menus | `menu-note` notice | — | no | missing |
+| Server strip and Ctrl+1..8 | Electron | `app.slint` server strip | local | no | partial |
+| About dialog | Electron | About card, no updater | local | no | partial |
+| Tray Show/Hide and Quit | Electron `tray.js`; badge from `client/startup/unread.js` | `present.rs`, `ZocketTray` | local | no | done |
+| Taskbar overlay badge | Electron; count from `unread.js` | `taskbar.rs` | local | no | done |
+| Window title / favico unread | `client/startup/unread.js` `Favico`, `Session.set('unread')` | tray badge only | — | `notify.rs` counts | partial |
+
+## Sidebar and directory
+
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Room groups (favorites, channels, groups, DMs) | `roomList.js`, `defaultRoomTypes` | `group.rs` `sidebar` | `subscriptions.get` / `rooms.get` | `group.rs` | done |
+| Sort alphabetical / activity | `sortlist.html`, `saveUserPreferences` | `popover_action` `sort-*` | REST `users.setPreferences` | `group.rs` | done |
+| Group by type, favorites, unread on top | `sortlist.html` | `popover_action` `group-*`, `unread-on-top` | REST `users.setPreferences` | `group.rs` | done |
+| View mode extended / medium / condensed | `sidebarHeader.js` | `popover_action` `view-*` | REST `users.setPreferences` | no | done |
+| Hide avatars (sidebar) | `sidebarHeader.js` `sidebarHideAvatar` | `hide-avatars` | REST `users.setPreferences` | no | done |
+| Toolbar search filters the open list | `toolbar.js` `toolbarSearch` opens spotlight | `sidebar` filter string | local | `group.rs` `filter_matches_names` | partial |
+| Directory | `views/app/directory.js` `browseChannels` | `open_directory` | DDP `browseChannels` | no | done |
+| Create channel / private group | `createChannel.js` | `open_create` | DDP `createChannel` / `createPrivateGroup`, `roomNameExists` | `directory.rs` params | done |
+| Create DM from directory | `createDirectMessage` | `open_person` | DDP `createDirectMessage` | no | done |
+| Join a public room from directory | `joinRoom` | `open_listed_channel` | DDP `getRoomByTypeAndName`, `joinRoom` | no | done |
+| Tokenpass on create | `createChannel.html` `tokenpass` | not on the form | — | no | missing |
+| Sidebar room menu: hide | `sidebarItem.js` id `hide` | no row menu | DDP `hideRoom` | no | missing |
+| Sidebar room menu: mark read | `popover.js` id `read` | no row menu | DDP `readMessages` | no | missing |
+| Sidebar room menu: mark unread | `popover.js` id `unread` | no row menu | DDP `unreadMessages` | no | missing |
+| Sidebar room menu: favorite | `popover.js` id `favorite` | header star only | DDP `toggleFavorite` | no | missing |
+| Sidebar room menu: leave | `sidebarItem.js` id `leave` | room info only | DDP `leaveRoom` | no | missing |
+| Header favorite star | room header, `toggleFavorite` | `on_favorite` | DDP `toggleFavorite` | no | done |
+| User menu: status, account, logout | `sidebarHeader.js` | `open_popover` `"user"` | see Presence and Account | no | done |
+| Options menu: Administration | `sidebarHeader.js` | `popover_action` `"administration"` | — | no | done |
+| Options menu: other AccountBox items | `AccountBox.getItems` (livechat) | administration only | — | no | missing |
+
+## Room header and flex tabs
+
+Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar (`TabBar.size` 4); the rest are in the kebab. `group.rs` `header_actions`.
+
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Room info panel | `channel-settings` `channelSettings.html` | `flex` `"channel-settings"` | room document already loaded | no | partial |
+| Room info: description, announcement, topic | `channelSettingsInfo` (announcement and topic are markdown) | plain text in `room_info` | — | no | partial |
+| Room info: edit | `channelSettings.js` `saveRoomSettings` | `flex_action` `"edit"` shows the word Edit | DDP `saveRoomSettings` not called | no | partial |
+| Fields inside edit: name, topic, announcement, description | `channelSettings.html` | not editable | `saveRoomSettings` | no | missing |
+| Private / read-only / react-when-read-only | `channelSettings.html` `t`, `ro`, `reactWhenReadOnly` | not editable | `saveRoomSettings` | no | missing |
+| Archive / unarchive | `channelSettings.html` `archived` | archived banner only | `archiveRoom` / `unarchiveRoom` | no | missing |
+| Encrypted switch | `channelSettings.html` `encrypted` | create-room flag only | `saveRoomSettings` | no | missing |
+| Join code | `channelSettings.html` `joinCode` | — | `saveRoomSettings` | no | missing |
+| Retention override | `channelSettings.html` retention fields | — | `saveRoomSettings` | no | missing |
+| Broadcast label | `channelSettingsInfo` | not shown | — | no | missing |
+| Hide room | `ChannelActions.js` `hideRoom` | `room_action` `"hide"` | DDP `hideRoom` | no | done |
+| Leave room | `leaveRoom` | `room_action` `"leave"` | DDP `leaveRoom` | no | done |
+| Delete room | `eraseRoom` | `room_action` `"delete"` | DDP `eraseRoom` | no | done |
+| Search messages | `packages/rocketchat-search` `RocketSearch` | `load_flex` `"rocket-search"` | DDP `rocketchatSearch.getProvider`, `rocketchatSearch.search` | no | partial |
+| Global search checkbox | `result.js` `#global-search` | not on the form | same search with `searchAll` | no | missing |
+| User info (DM header) | `defaultTabBars.js` `user-info` | `open_flex` `"user-info"` | `fullUserData` / `users.info` | `presence.rs` | done |
+| Members list | `membersList.js` `getUsersOfRoom` | `load_flex` `"members-list"` | DDP `getUsersOfRoom` | `view.rs` roles | partial |
+| Online / all filter and counter | `membersList.js` | `on_flex_filter` | `getUsersOfRoom` | no | done |
+| Add users | `inviteUsers` `addUsersToRoom` | flex note `Choose_users` | not called | no | partial |
+| Files list | `uploadedFilesList.js` | `load_flex` `"uploaded-files-list"` | publication `roomFilesWithSearchText` | no | done |
+| Mentions | `mentionsFlexTab.js` | `load_flex` `"mentions"` | publication `mentionedMessages` | no | partial |
+| Starred | `message-star` tab | `load_flex` `"starred-messages"` | publication `starredMessages` | no | partial |
+| Pinned | `message-pin` tab | `load_flex` `"pinned-messages"` | publication `pinnedMessages` | no | partial |
+| Jump to message from those lists | `getSurroundingMessages` | no row action | DDP `loadSurroundingMessages` | no | missing |
+| Keyboard shortcut list | `keyboardShortcuts.html` | `flex` `"keyboard-shortcut-list"` | local | no | done |
+| Notifications | `push-notifications/client/tabBar.js` | `paint_alerts`, `save_alerts` | DDP `saveNotificationSettings` and the duration/audio methods | `notify.rs` | done |
+| OTR (DMs, when enabled) | `packages/rocketchat-otr/client` | `otr.rs` start / refresh / end | `stream-notify-user` `otr`, DDP `sendMessage` `t:otr` | `otr.rs` | done |
+| Mail messages | `channel-settings-mail-messages` | flex note only | mailer methods not called | no | partial |
+| Prune messages | `rocketchat-ui-clean-history` `cleanRoomHistory` | flex note only | not called | `ddp.rs` bulk delete parse | partial |
+| Snippets tab | `message-snippet` `tabBar.js` | not in `header_actions` | — | no | missing |
+| Auto-translate tab | `autotranslate/client/lib/tabBar.js` | — | — | no | missing |
+| Livestream | `rocketchat-livestream/client/tabBar.js` | — | — | no | missing |
+| Jitsi / video | `rocketchat-webrtc` `videoButtons` | — | `stream-notify-room` `webrtc` | no | missing |
+| BigBlueButton | `rocketchat-videobridge/client/tabBar.js` | — | — | no | missing |
+
+## Composer, popups, and shortcuts
+
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Enter sends | `chatMessages.js` `keydown` | `compose.rs` `enter_action` | REST `POST /api/v1/chat.sendMessage` | `compose.rs` | done |
+| Shift+Enter newline | same | `enter_action` | — | `compose.rs` | done |
+| Enter behavior preference | `sendOnEnter` normal / alternative / desktop | not read | — | prefs typed only | partial |
+| IME: Enter confirms preedit | `messageBox` | `compose.rs` `ConfirmComposition` | — | `compose.rs` | done |
+| Escape leaves edit | `chatMessages.js` `keydown` 27 | `escape_edit` | — | `editmsg.rs` | done |
+| Up at caret start edits last own message | `toPrevMessage` | `begin_edit` | — | `editmsg.rs` | done |
+| Down walks to a newer own message | `toNextMessage` | edit stepping | — | `editmsg.rs` | done |
+| Alt+Up / Alt+Down jump to field ends | `keydown` `altKey` | — | — | no | missing |
+| Ctrl+B bold, Ctrl+I italic | `messageBox.js` `command` `b` / `i` | click toolbar only | — | no | missing |
+| Formatting toolbar | `messageBox.js` `markdownButtons` | `on_format` | local insert | no | partial |
+| `+:shortcode` reacts to the last message | `chatMessages.send` | sent as text | DDP `setReaction` | no | missing |
+| Per-room composer draft | `saveTextMessageBox` `localStorage` `messagebox_` | not stored | — | no | missing |
+| Type-to-focus when no field is focused | `rocketchat-ui-master/client/main.js` | — | — | no | missing |
+| Ctrl+P / Ctrl+K spotlight | `main.js` `toolbarSearch.show` | shortcut list only | DDP `spotlight` | no | missing |
+| Shift+Esc mark all read | `main.js` `readMessages` for every open sub | — | DDP `readMessages` | no | missing |
+| Emoji button and picker | `EmojiPicker.js` | `emoji.rs`, `emoji-picker.slint` | local emojione | `emoji.rs` | done |
+| Skin tone and recent emoji | `EmojiPicker` | picker | local | `emoji.rs` | done |
+| `@` people popup | `messagePopupConfig.js` `popupUserConfig` | `popup.rs` `suggestions` | DDP `spotlight` `{users:true}` | `popup.rs`, `spotlight.rs` | done |
+| `#` channel popup | `popupChannelConfig` | `subscribed_channels` | DDP `spotlight` `{rooms:true}` | `popup.rs` | done |
+| `:` emoji popup | `popupEmojiConfig` | `popup.rs` after two characters | local + custom list | `popup.rs` | done |
+| `/` command popup | `popupSlashCommandsConfig`, `commands.list` | no trigger | REST `commands.list` not called | no | missing |
+| `/archive` | `slashcommands-archiveroom/client/client.js` | sent as text | DDP `slashCommand` | no | missing |
+| `/unarchive` | `slashcommands-unarchiveroom` | sent as text | DDP `slashCommand` | no | missing |
+| `/join` | `slashcommands-join` | sent as text | DDP `slashCommand` | no | missing |
+| `/leave`, `/part` | `slashcommands-leave` | sent as text | DDP `slashCommand` | no | missing |
+| `/hide`, `/open` | `slashcommands-hide`, `slashcommands-open` | sent as text | DDP `slashCommand` | no | missing |
+| `/invite` | `slashcommands-invite` | sent as text | DDP `slashCommand` | no | missing |
+| `/invite-all-to`, `/invite-all-from` | `slashcommands-inviteall` | sent as text | DDP `slashCommand` | no | missing |
+| `/kick` | `slashcommands-kick` | sent as text | DDP `slashCommand` | no | missing |
+| `/mute`, `/unmute` | `slashcommands-mute` | sent as text | DDP `slashCommand` | no | missing |
+| `/msg` | `slashcommands-msg` | sent as text | DDP `slashCommand` | no | missing |
+| `/topic` | `slashcommands-topic` | sent as text | DDP `slashCommand` | no | missing |
+| `/create` | `slashcommands-create` | sent as text | DDP `slashCommand` | no | missing |
+| `/me` | `slashcommands-me` | sent as text | DDP `slashCommand` | no | missing |
+| `/help` | `slashcommands-help` | sent as text | DDP `slashCommand` | no | missing |
+| `/shrug` `/tableflip` `/unflip` `/gimme` `/lennyface` | `slashcommand-asciiarts` | sent as text | client-only callback | no | missing |
+| `/slackbridge-import` | `rocketchat-slackbridge/client` | sent as text | DDP `slashCommand` | no | missing |
+| `+` Computer upload | `messageBoxActions.js` `file-upload` | `upload::pick` | REST `POST /api/v1/rooms.upload/:rid` | `upload.rs` | done |
+| Multiple files | `messageBoxActions.js` `multiple` | one file | same | no | partial |
+| Drop files on the room | `fileUpload.js` drop | no drop zone | — | no | missing |
+| Paste image | `messageBox.js` clipboard files | `paste.rs` | REST `rooms.upload` | `paste.rs` | done |
+| Audio message (mic) | `messageBox__audioMessage` | `record.rs` | REST `rooms.upload` | `audio.rs` | done |
+| Video message | `messageBoxActions.js` `video-message` | menu item, notice only | — | no | partial |
+| Share location | `messageBoxActions.js` `share-location` | not in the menu | DDP `sendMessage` `location` | no | missing |
+| WebDAV from the `+` menu | `rocketchat-webdav/client/startup/messageBoxActions.js` | — | — | no | missing |
+
+The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The default 0.74.3 parser is `original` (`*bold*`, `_italic_`, `~strike~`, `` `code` ``) in `messageBox.js` `markdownButtons`. KaTeX's link button is absent.
+
+## Messages
+
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| History, older pages | `RoomHistoryManager.js` `loadHistory` | `load_older` | DDP `loadHistory` | `history.rs` | done |
+| `loadNextMessages` | `RoomHistoryManager` | not called | DDP `loadNextMessages` | no | missing |
+| `loadMissedMessages` | same | not called | DDP `loadMissedMessages` | no | missing |
+| Realtime for the open room | `RoomManager.js` `stream-room-messages` | `client.rs` subscribe | `stream-room-messages` | `ddp.rs` | done |
+| Keep several rooms open (`rc-maxRoomsOpen`) | `RoomManager.js` | one subscription | — | no | missing |
+| Unread divider | `.first-unread` | `view.rs` `first_unread` | subscription `ls` | no | done |
+| Jump to recent / new messages | room scroll chrome | `on_jump_recent` | — | no | done |
+| Mark read on focus | `readMessages.js` | `readMessages` when the room is open | DDP `readMessages` | no | done |
+| Unread and mention badges | `subscription.js` `unread`, `userMentions`, `groupMentions` | `view.rs` sidebar | `subscriptions-changed` | `notify.rs` | done |
+| Hide unread on a room | `hideUnreadStatus` | `view.rs` | subscription field | `notify.rs` | done |
+| Typing, incoming | `msgTyping.js` `onRoom` | `main.rs` typing list, `view.rs` `typing` | `stream-notify-room` `typing` | `ddp.rs` | done |
+| Typing, outgoing | `MsgTyping.start` / `stop` | not published | `stream-notify-room` `typing` | no | missing |
+| Send | `chatMessages.send` DDP `sendMessage` | `send_message` | REST `chat.sendMessage` | no | done |
+| Edit | `MessageAction.js` `edit-message` | `message_items`, `submit_edit` | DDP `updateMessage` | `editmsg.rs` | done |
+| Delete | `delete-message` | `ask_delete` | DDP `deleteMessage` | `editmsg.rs` | done |
+| Delete event and tombstone | `deleteMessage` stream, `t:rm` | `ddp.rs` handlers | `stream-notify-room` `deleteMessage` | `ddp.rs` | done |
+| Reply | `MessageAction.js` `reply-message` | `message_menu` `"reply"` inserts the permalink | local, same string as `chatMessages.send` | no | partial |
+| Quote | `quote-message` | `message_menu` `"quote"` | local | no | partial |
+| Permalink | `permalink` `getPermaLink` | `permalink` | clipboard; `getSingleMessage` not used | no | done |
+| Copy message text | `copy` | `message_menu` `"copy"` | clipboard | `copy.rs` | done |
+| Star / unstar | `message-star/client/actionButton.js` | `message_call` | REST `chat.starMessage` / `chat.unStarMessage` | no | done |
+| Pin / unpin | `message-pin/client/actionButton.js` | `message_call` | REST `chat.pinMessage` / `chat.unPinMessage` | no | done |
+| Ignore | `MessageAction.js` `ignore-user` | `message_call` `"ignore"` always true | DDP `ignoreUser` | no | partial |
+| Unignore on the message menu | `unignore-user` | not in `message_items` | DDP `ignoreUser` | no | missing |
+| Mark unread | `message-mark-as-unread` `unreadMessages` | `message_call` `"unread"` | REST `subscriptions.unread` | no | partial |
+| Add reaction | `reactions/client/init.js` group `message` | hover button, emoji picker | REST `chat.react` | no | done |
+| Toggle an existing reaction | `init.js` click `li` | `room.slint` reaction click | REST `chat.react` | no | done |
+| Who reacted (tooltip) | `init.js` `.people` | count only | — | no | missing |
+| Message info / read receipts | `imports/message-read-receipt/client/room.js` | — | DDP `getReadReceipts` | no | missing |
+| Read receipt check | `message.html` `.read-receipt` | — | — | no | missing |
+| Snippet | `message-snippet/client/actionButton.js` | — | DDP `snippetMessage` | no | missing |
+| Toggle translation | `autotranslate/client/lib/actionButton.js` | — | DDP `autoTranslate.translateMessage` | no | missing |
+| Save file to WebDAV | `rocketchat-webdav/client/actionButton.js` | — | — | no | missing |
+| Action links under a message | `message.html` `.actionLinks` | — | `actionLinkHandler` | no | missing |
+| Broadcast reply button | `message.html` `js-reply-broadcast` | — | — | no | missing |
+| Threads | not in 0.74.3 | — | — | no | n/a |
+| Discussions | not in 0.74.3 | — | — | no | n/a |
+
+`report-abuse` is a click handler in `packages/rocketchat-ui-utils/client/lib/popover.js` and is not registered with `MessageAction.addButton` in this tag, so it is not a visible menu row.
+
+## Account preferences
+
+The form order matches `packages/rocketchat-ui-account/client/accountPreferences.html`. Save is `main.rs` `save_preferences`, REST `POST /api/v1/users.setPreferences` (the web client calls DDP `saveUserPreferences`). `prefs.rs` `FORM`.
+
+| Preference | Applied in the client? | Test | Status |
+| --- | --- | --- | --- |
+| Language | yes, `en` and `ja` only (0.74.3 ships the full `rocketchat-i18n` list) | `prefs.rs` | partial |
+| Don't ask again list, Remove | empty box; Remove shows the download notice (`on_pref_pressed`) | no | partial |
+| Enable auto away | saved, no idle timer (`LoginPresence.js`) | typed only | partial |
+| Idle time limit | saved, not read | typed only | partial |
+| Test desktop notifications | `present.rs` `show_test` | no | done |
+| Enable desktop notifications (permission button) | no permission prompt (`notification.js` `getDesktopPermission`) | no | partial |
+| Notification duration | `present.rs` `effective_duration` | `notify.rs` | done |
+| Desktop default (all / mentions / nothing) | saved; the server decides the `notification` event | `notify.rs` | done |
+| Mobile default | saved | `notify.rs` | done |
+| Email mode | saved | no | done |
+| Unread tray icon alert | `present.rs` `tray_summary` | `notify.rs` | done |
+| Message time format | saved, message times ignore `clockMode` | typed only | partial |
+| Use emojis | gates the `:` popup only (`popup.rs`) | `popup.rs` | partial |
+| Convert ASCII emoji | saved, not applied | no | partial |
+| Auto-load images | saved, not applied | no | partial |
+| Save mobile bandwidth | saved, not applied | no | partial |
+| Collapse embedded media | saved, not applied | no | partial |
+| Hide usernames | saved, not applied | no | partial |
+| Hide roles | `view.rs` hides badges | `view.rs` | done |
+| Hide flex tab | saved, the tab still opens | no | partial |
+| Hide avatars (messages) | saved; `sidebarHideAvatar` is a different switch and does work | no | partial |
+| Message view mode | saved, one density | typed only | partial |
+| Enter behavior | saved, composer ignores it | typed only | partial |
+| Room counter on the sidebar | saved, not drawn | no | partial |
+| Highlights | saved, messages are not highlighted | typed only | partial |
+| New room sound | plays `none` / `door`; custom `audioAssets` are not listed | `notify.rs` `message_sound` | partial |
+| New message sound | plays `none` / `chime`; custom assets omitted | `notify.rs` | partial |
+| Mute focused conversations | `present.rs` `mute_focused` | `notify.rs` | done |
+| Sound volume | `sound::play` | no | done |
+| Download my data | button shows a notice | no | partial |
+| Export my data | button shows a notice | no | partial |
+
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Profile: name, username, email, password | `accountProfile.js` `saveUserProfile` | `save_profile` | REST `users.updateOwnBasicInfo` | no | done |
+| Avatar URL, upload, reset | `accountProfile.js` | `profile_action` | REST `users.setAvatar` / `users.resetAvatar`, DDP `setAvatarFromService` | no | done |
+| Security: enable, QR, verify, codes, disable, regenerate | `accountSecurity.js` | `on_security_action` | DDP `2fa:enable`, `2fa:validateTempToken`, `2fa:disable`, `2fa:regenerateCodes` | `totp.rs` parse | done |
+| Personal access tokens | `imports/personal-access-tokens/client` | `token_action` | REST `users.getPersonalAccessTokens` and the generate / regenerate / remove routes | no | done |
+
+## Room notification options
+
+`pushNotificationsFlexTab`, saved by `save_alerts`.
+
+| Option | Call | Test | Status |
+| --- | --- | --- | --- |
+| Receive alerts / mute all | DDP `saveNotificationSettings` `disableNotifications` | `notify.rs` | done |
+| Mute group mentions | `muteGroupMentions` | `notify.rs` | done |
+| Show unread counter | `hideUnreadStatus` | `notify.rs` | done |
+| Desktop alerts | `desktopNotifications` | `notify.rs` | done |
+| Audio alerts | `audioNotifications` | `notify.rs` | done |
+| Sound | `saveAudioNotificationValue` (`0`, none, chime, door) | `notify.rs` | partial |
+| Desktop duration | `saveDesktopNotificationDuration` | `notify.rs` | done |
+| Mobile push | `mobilePushNotifications` | `notify.rs` | done |
+| Email | `emailNotifications` | `notify.rs` | done |
+| Desktop toast and sound | `stream-notify-user` `notification` and `audioNotification` (`present.rs` `on_desktop`) | `notify.rs` | done |
+
+## Members, user card, presence
+
+`userActions.js` actions that `view.rs` `user_actions` builds, dispatched by `dispatch_user_action`.
+
+| Action | Call | Test | Status |
+| --- | --- | --- | --- |
+| Direct message | DDP `createDirectMessage` | `view.rs` | done |
+| Block / unblock | DDP `blockUser` / `unblockUser` | `view.rs` | done |
+| Set / remove owner | DDP `addRoomOwner` / `removeRoomOwner` | `view.rs` | done |
+| Set / remove leader | DDP `addRoomLeader` / `removeRoomLeader` | `view.rs` | done |
+| Set / remove moderator | DDP `addRoomModerator` / `removeRoomModerator` | `view.rs` | done |
+| Ignore / unignore | DDP `ignoreUser` | `view.rs` | done |
+| Mute / unmute | DDP `muteUserInRoom` / `unmuteUserInRoom` | `view.rs` | done |
+| Remove from room | DDP `removeUserFromRoom` | `view.rs` | done |
+| Video call buttons | WebRTC | — | missing |
+| Set admin, activate, delete user, reset E2E key | `userActions.js` admin block | hidden on purpose (`userDetailShowAdmin`) | missing |
+| Set own status | DDP `UserPresence:setDefaultStatus` | no | done |
+| See others online / away / busy / offline | publication `activeUsers` | `presence.rs` | done |
+| Auto-away while idle | preference only; `LoginPresence.js` timer is not run | no | partial |
+| User card fields | `fullUserData` in `paint_user` | `presence.rs` | done |
+
+## Files, markdown, emoji, previews
+
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Inline image | `messageAttachment` | `gallery.rs` | `GET /file-upload/:id/:name` | `gallery.rs` | done |
+| File row and download | same | download control | same, with auth cookies | `upload.rs` | done |
+| Audio play | attachment `audio_url` | `room.slint` play | same | `audio.rs` | done |
+| Inline video | attachment video | title and download only | — | no | missing |
+| PDF canvas | attachment PDF | download only | — | no | missing |
+| Collapse attachment | `messageAttachment` collapse | not built | — | no | missing |
+| Lightbox | `photoswipe.js` | `open_lightbox` | `GET /file-upload` | `gallery.rs` | done |
+| Upload progress and cancel | `fileUpload.js` | `upload.rs` | REST `rooms.upload` | `upload.rs` | done |
+| Bold, italic, strike, code, links | `rocketchat-markdown` original | `markdown.rs` `to_styled` | — | `markdown.rs` | done |
+| Mentions `@user` `@all` `@here` | `rocketchat-mentions` | `markdown.rs`, chips in `room.slint` | — | `markdown.rs` | done |
+| `#channel` chips | mentions package | `Mentions.channels` | — | `markdown.rs` | done |
+| Unicode and `:shortcode:` emoji | `rocketchat-emoji-emojione` | `emoji.rs` atlas | — | `emoji.rs` | done |
+| Jumbo emoji | message CSS | `flow.rs` big flag | — | no | done |
+| Custom emoji | `listEmojiCustom`, `/emoji-custom/` | `emoji.rs` | DDP `listEmojiCustom` | `emoji.rs` | partial |
+| Custom emoji live add/remove | `updateEmojiCustom` / `deleteEmojiCustom` | not subscribed | — | no | missing |
+| ASCII emoji conversion | preference + emoji parser | not applied | — | no | missing |
+| oEmbed / link preview | `packages/rocketchat-oembed/client` | not drawn | — | no | missing |
+| KaTeX | `rocketchat-katex` | — | — | no | missing |
+| Highlight words | `rocketchat-highlight-words` | — | — | no | missing |
+| Quote attachment block | `message-attachments` | permalink markdown only | — | no | partial |
+| Avatars | `server/startup/avatar.js` `GET /avatar/:username` | `avatar.rs`, `fetch_avatars` | `GET /avatar/:name` | `avatar.rs` color | partial |
+| Avatar changed by someone else | `client/notifications/updateAvatar.js` | not subscribed | — | no | missing |
+
+Custom emoji renders after `listEmojiCustom`. The `stream-notify-logged` updates are the gap, so the row stays partial. Avatars download real images and paint the generated initial when the server would; `updateAvatar` is the gap.
+
+## Admin (what a permitted user sees)
+
+`packages/rocketchat-ui-admin/client/adminFlex.html` and `AdminBox.addOption` sites.
+
+| Screen | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Info | `adminInfo.js` | admin info page | DDP `getStatistics`, `instances/get`, `getServerInfo` | `admin.rs` | done |
+| Users list, search, 50-row window | `adminUsers.js` | admin users | publication `fullUserData` | `admin.rs` | partial |
+| Invite user | `adminUsers.js` `invite-user` | — | DDP `sendInvitationEmail` | no | missing |
+| Add / edit user | `adminUserEdit` | — | DDP `insertOrUpdateUser` | no | missing |
+| Admin user info | `adminUserInfo` | — | `getFullUserData` | no | missing |
+| Rooms list, type filter | `adminRooms.js` | admin rooms | publication `adminRooms` | `admin.rs` | partial |
+| Admin room info and edit | `adminRoomInfo` | — | `saveRoomSettings` | no | missing |
+| Make room default | `adminRooms.js` `make-default` | — | — | no | missing |
+| Settings group list | `adminFlex.js` | read-only groups | `private-settings/get` | `admin.rs` | partial |
+| Edit a setting | `admin.js` `saveSettings` | read-only | DDP `saveSettings` | no | missing |
+| Import | `adminFlex.html` `run-import` | — | — | no | missing |
+| Permissions | `rocketchat-authorization/client/startup.js` | — | — | no | missing |
+| Custom emoji admin | `rocketchat-emoji-custom/client/admin` | — | — | no | missing |
+| Custom sounds admin | `rocketchat-custom-sounds/client/admin` | — | — | no | missing |
+| Integrations | `rocketchat-integrations/client/startup.js` | — | — | no | missing |
+| OAuth apps | `rocketchat-oauth2-server-config/client/admin` | — | — | no | missing |
+| Mailer | `rocketchat-mail-messages/client/startup.js` | — | — | no | missing |
+| View logs | `rocketchat-logger/client/viewLogs.js` | — | — | no | missing |
+| Apps | `rocketchat-apps/client/orchestrator.js` | — | — | no | missing |
+| Cloud | `rocketchat-cloud/client/index.js` | — | — | no | missing |
+
+## Livechat agent console
+
+Every template under `packages/rocketchat-livechat/client/views` is missing. There is no livechat route in zocket.
+
+| Screen | Status |
+| --- | --- |
+| Current chats | missing |
+| Queue | missing |
+| Dashboard | missing |
+| Departments and department form | missing |
+| Custom fields and custom field form | missing |
+| Triggers, conditions, actions | missing |
+| Appearance | missing |
+| Installation | missing |
+| Integrations, webhook, Facebook | missing |
+| Users (agents) | missing |
+| Office hours | missing |
+| Analytics, date range, real-time monitor | missing |
+| Visitor info, edit, history, navigation, forward | missing |
+| Not subscribed / external search | missing |
+
+## How to read this against the matrix
+
+`docs/parity-matrix.md` is the gate table. Where it still said `todo` for status, avatars, preferences, user info, typing, favorites, or mark-read, this audit is the correction. A row there stays `partial` when any child row here is partial or missing.
