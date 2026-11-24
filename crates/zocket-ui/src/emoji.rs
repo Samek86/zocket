@@ -437,6 +437,161 @@ pub fn cells_for_search(term: &str, tone: u8) -> Vec<Cell> {
     out
 }
 
+/// One row of the composer `:` popup (`messagePopupEmoji`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopupEmoji {
+    /// `:shortcode:`, the value the popup inserts.
+    pub id: String,
+    /// Canonical name used to draw the glyph. An alias keeps its own `id`.
+    pub name: String,
+    pub custom: bool,
+    pub col: u8,
+    pub row: u8,
+}
+
+/// `getEmojis` in `messagePopupConfig.js`.
+///
+/// The popup stays closed until the filter is two characters. `useEmojis`
+/// off, and an emojione ascii shortcut such as `:-)`, yield nothing. Tone
+/// variants stay hidden unless the filter is the tone suffix. Recent
+/// shortcodes come first. At most ten rows.
+pub fn popup_emoji(filter: &str, enabled: bool, recent: &[String]) -> Vec<PopupEmoji> {
+    if !enabled || filter.chars().count() < 2 {
+        return Vec::new();
+    }
+    let key = format!(":{filter}");
+    if ascii_colon(&key) {
+        return Vec::new();
+    }
+    let needle = filter.to_lowercase();
+    let mut hits = Vec::new();
+    let cat = catalog();
+    for name in &cat.names {
+        if custom_canonical(&name.text).is_some() {
+            continue;
+        }
+        let id = format!(":{}:", name.text);
+        if !id.to_lowercase().contains(&needle) {
+            continue;
+        }
+        if !tone_allowed(&id, &key) {
+            continue;
+        }
+        hits.push(PopupEmoji {
+            id,
+            name: name.text.clone(),
+            custom: false,
+            col: name.col,
+            row: name.row,
+        });
+    }
+    for (label, canonical) in custom_labels() {
+        let id = format!(":{label}:");
+        if !id.to_lowercase().contains(&needle) {
+            continue;
+        }
+        if !tone_allowed(&id, &key) {
+            continue;
+        }
+        if hits.iter().any(|hit| hit.id == id) {
+            continue;
+        }
+        hits.push(PopupEmoji {
+            id,
+            name: canonical,
+            custom: true,
+            col: 0,
+            row: 0,
+        });
+    }
+    hits.sort_by(|left, right| {
+        recent_rank(&left.name, recent).cmp(&recent_rank(&right.name, recent))
+    });
+    hits.truncate(10);
+    hits
+}
+
+fn recent_rank(name: &str, recent: &[String]) -> usize {
+    recent
+        .iter()
+        .position(|item| item == name)
+        .unwrap_or(usize::MAX)
+}
+
+fn custom_labels() -> Vec<(String, String)> {
+    CUSTOM.with(|slot| {
+        let slot = slot.borrow();
+        let mut out = Vec::new();
+        for emoji in &slot.entries {
+            out.push((emoji.name.clone(), emoji.name.clone()));
+            for alias in &emoji.aliases {
+                out.push((alias.clone(), emoji.name.clone()));
+            }
+        }
+        out
+    })
+}
+
+/// Skin-tone rule from `getEmojis`: show `*_toneN` only while the filter is
+/// that suffix (`exactFinalTone` / `seeColor` / `colorBlind`).
+fn tone_allowed(id: &str, key: &str) -> bool {
+    exact_final_tone(js_suffix(id, key)) || see_color(key) || !color_blind(id)
+}
+
+fn js_suffix<'a>(id: &'a str, key: &str) -> &'a str {
+    let count = key.chars().count();
+    for (seen, (index, _)) in id.char_indices().enumerate() {
+        if seen == count {
+            return &id[index..];
+        }
+    }
+    ""
+}
+
+fn exact_final_tone(suffix: &str) -> bool {
+    let Some(rest) = suffix.strip_prefix("tone") else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    let Some(digit) = chars.next() else {
+        return false;
+    };
+    matches!(digit, '1'..='5') && chars.all(|ch| ch == ':')
+}
+
+fn color_blind(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == b':' {
+        end -= 1;
+    }
+    if end == 0 || !matches!(bytes[end - 1], b'1'..=b'5') {
+        return false;
+    }
+    end -= 1;
+    end >= 4 && &bytes[end - 4..end] == b"tone"
+}
+
+fn see_color(key: &str) -> bool {
+    let tails = [
+        "_tone1:", "_tone2:", "_tone3:", "_tone4:", "_tone5:", "_tone1", "_tone2", "_tone3",
+        "_tone4", "_tone5", "_tone", "_ton", "_to", "_t",
+    ];
+    tails.iter().any(|tail| key.ends_with(tail))
+}
+
+/// `emojione` 2.2.7 `asciiList` keys that start with `:`. `getEmojis` returns
+/// nothing when `:${filter}` is one of these, so `:-)` stays an ascii face.
+fn ascii_colon(key: &str) -> bool {
+    ASCII_COLON.binary_search(&key).is_ok()
+}
+
+const ASCII_COLON: &[&str] = &[
+    ":#", ":$", ":'(", ":')", ":'-(", ":'-)", ":(", ":)", ":*", ":-#", ":-(", ":-)", ":-*", ":-.",
+    ":-/", ":-D", ":-O", ":-P", ":-X", ":-[", ":-b", ":-o", ":-p", ":-x", ":-Þ", ":-þ", ":/", ":@",
+    ":D", ":L", ":O", ":P", ":X", ":[", ":\\", ":]", ":^*", ":b", ":o", ":p", ":x", ":Þ", ":þ",
+];
+
 /// Longest emojione sequence starting at `text`, if one is in the atlas.
 pub fn match_unicode(text: &str) -> Option<(usize, u8, u8)> {
     let cat = catalog();
@@ -752,8 +907,8 @@ pub fn decode_custom(
 #[cfg(test)]
 mod tests {
     use super::{
-        cells_for_category, cells_for_search, decode_custom, glyph, match_unicode, resolve,
-        set_custom, shortcode, tabs, Shortcode,
+        cells_for_category, cells_for_search, decode_custom, glyph, match_unicode, popup_emoji,
+        resolve, set_custom, shortcode, tabs, Shortcode, ASCII_COLON,
     };
     use zocket_protocol::CustomEmoji;
 
@@ -789,6 +944,36 @@ mod tests {
         assert_ne!((col, row), plain);
         let again = resolve("thumbsup_tone2", 5).unwrap();
         assert_eq!(again.0, "thumbsup_tone2");
+    }
+
+    #[test]
+    fn composer_popup_waits_for_two_characters_and_hides_tones() {
+        assert!(ASCII_COLON.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(popup_emoji("t", true, &[]).is_empty());
+        assert!(popup_emoji("ta", false, &[]).is_empty());
+        assert!(popup_emoji("-)", true, &[]).is_empty());
+        let hits = popup_emoji("ta", true, &["tada".into()]);
+        assert_eq!(hits[0].id, ":tada:");
+        assert!(hits.len() <= 10);
+        let thumbs = popup_emoji("thumb", true, &[]);
+        assert!(thumbs.iter().any(|hit| hit.id == ":thumbsup:"));
+        assert!(thumbs.iter().all(|hit| !hit.id.contains("_tone")));
+        let tones = popup_emoji("thumbsup_tone", true, &[]);
+        assert!(tones.iter().any(|hit| hit.id == ":thumbsup_tone1:"));
+        assert!(tones.iter().all(|hit| hit.id.contains("_tone")));
+    }
+
+    #[test]
+    fn composer_popup_lists_a_custom_alias() {
+        let _reset = Reset;
+        set_custom(sample());
+        let hits = popup_emoji("par", true, &["party_parrot".into()]);
+        assert!(hits
+            .iter()
+            .any(|hit| hit.id == ":parrot:" && hit.custom && hit.name == "party_parrot"));
+        assert!(hits
+            .iter()
+            .any(|hit| hit.id == ":party_parrot:" && hit.custom));
     }
 
     #[test]
