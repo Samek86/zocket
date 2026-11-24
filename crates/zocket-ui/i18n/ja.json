@@ -425,6 +425,8 @@
  "User_Info": "ユーザー情報",
  "User_Presence": "ユーザー表示",
  "User_added_by": "<em>__user_by__</em> がユーザー <em>__user_added__</em> を追加しました。",
+ "User_has_been_ignored": "ユーザーは無視されました",
+ "User_has_been_unignored": "ユーザーは無視されなくなりました",
  "User_is_blocked": "ユーザーはブロックされています",
  "User_is_unblocked": "ユーザーはブロックされていません",
  "User_joined_channel": "チャンネルへ参加しました。",

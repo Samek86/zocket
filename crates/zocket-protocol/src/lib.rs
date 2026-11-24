@@ -56,11 +56,11 @@ pub use host::{
     validate_server, AddedHost, HostFailure, InfoRequest,
 };
 pub use notify::{
-    apply_subscription, audio_notice, close_action, desktop_notice, desktop_plan,
-    effective_duration, message_sound, notification_call, play_audio, should_play_new_room,
-    strip_tags, subscription_change, tray_menu, tray_summary, tray_tooltip, AudioNotice,
-    CloseAction, DesktopNotice, DesktopPlan, NotificationCall, SubscriptionChange, TrayMark,
-    TraySummary,
+    apply_marked_unread, apply_subscription, audio_notice, close_action, desktop_notice,
+    desktop_plan, effective_duration, message_sound, notification_call, play_audio,
+    should_play_new_room, strip_tags, subscription_change, tray_menu, tray_summary, tray_tooltip,
+    AudioNotice, CloseAction, DesktopNotice, DesktopPlan, NotificationCall, SubscriptionChange,
+    TrayMark, TraySummary,
 };
 pub use otr::{
     both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
