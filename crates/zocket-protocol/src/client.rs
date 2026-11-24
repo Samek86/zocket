@@ -422,7 +422,19 @@ impl Rc0743Session {
     pub fn set_ignore(&self, room_id: &str, user_id: &str, ignore: bool) -> Result<Value, Error> {
         self.call(
             "ignoreUser",
-            json!([{"rid": room_id, "userId": user_id, "ignore": ignore}]),
+            crate::ddp::ignore_user_params(room_id, user_id, ignore),
+        )
+    }
+
+    /// DDP `unreadMessages` with the message document.
+    ///
+    /// `packages/rocketchat-message-mark-as-unread/client/actionButton.js`
+    /// calls `Meteor.call('unreadMessages', message)`. On success the web
+    /// client closes the room and routes home.
+    pub fn mark_message_unread(&self, message: &ChatMessage) -> Result<Value, Error> {
+        self.call(
+            "unreadMessages",
+            crate::ddp::unread_messages_params(message),
         )
     }
 

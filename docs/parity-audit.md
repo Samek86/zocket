@@ -16,16 +16,16 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Sidebar and directory | 12 | 1 | 7 | 0 | 20 |
 | Room header and flex tabs | 9 | 11 | 14 | 0 | 34 |
 | Composer, popups, shortcuts | 31 | 4 | 10 | 0 | 45 |
-| Messages | 19 | 4 | 12 | 2 | 37 |
+| Messages | 22 | 2 | 11 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **123** | **55** | **94** | **2** | **274** |
+| **Total** | **126** | **53** | **93** | **2** | **274** |
 
-123 of 272 in-scope rows are done (45%). 55 are partial. 94 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+126 of 272 in-scope rows are done (46%). 53 are partial. 93 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -37,8 +37,8 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 4. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
 5. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
 6. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
-7. **Mark message unread** (partial). The menu calls REST `subscriptions.unread` and stays in the room. 0.74.3 calls `unreadMessages` and returns home.
-8. **Ignore on the message menu** (partial). Ignore is always `ignore: true`. Unignore exists only on the user card.
+7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
+8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
 9. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
 10. **Preferences that are saved and then ignored** (partial). Clock, message view mode, hide usernames, hide avatars, hide flex tab, collapse media, auto-load images, ASCII emoji, highlights, auto-away, idle limit, room counter, save-mobile-bandwidth, Enter behavior, don't-ask list, and the data download buttons. See Account.
 11. **Send-on-Enter modes** (partial). Enter always sends. `alternative` and the account value are not read.
@@ -226,9 +226,9 @@ The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The defau
 | Copy message text | `copy` | `message_menu` `"copy"` | clipboard | `copy.rs` | done |
 | Star / unstar | `message-star/client/actionButton.js` | `message_call` | REST `chat.starMessage` / `chat.unStarMessage` | no | done |
 | Pin / unpin | `message-pin/client/actionButton.js` | `message_call` | REST `chat.pinMessage` / `chat.unPinMessage` | no | done |
-| Ignore | `MessageAction.js` `ignore-user` | `message_call` `"ignore"` always true | DDP `ignoreUser` | no | partial |
-| Unignore on the message menu | `unignore-user` | not in `message_items` | DDP `ignoreUser` | no | missing |
-| Mark unread | `message-mark-as-unread` `unreadMessages` | `message_call` `"unread"` | REST `subscriptions.unread` | no | partial |
+| Ignore | `MessageAction.js` `ignore-user` | `message_items` `ignore_menu_id` | DDP `ignoreUser` | `ddp.rs`, `view.rs` | done |
+| Unignore on the message menu | `unignore-user` | `message_items` when `subscription.ignored` contains the author | DDP `ignoreUser` `ignore: false` | `ddp.rs`, `view.rs` | done |
+| Mark unread | `message-mark-as-unread` `unreadMessages` | `message_call` `"unread"`, then home | DDP `unreadMessages` | `ddp.rs`, `view.rs` | done |
 | Add reaction | `reactions/client/init.js` group `message` | hover button, emoji picker | REST `chat.react` | no | done |
 | Toggle an existing reaction | `init.js` click `li` | `room.slint` reaction click | REST `chat.react` | no | done |
 | Who reacted (tooltip) | `init.js` `.people` | count only | — | no | missing |
