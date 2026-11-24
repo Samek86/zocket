@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use chrono::{DateTime, Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike, Utc};
 
 static EN: &str = include_str!("../i18n/en.json");
 static JA: &str = include_str!("../i18n/ja.json");
@@ -87,6 +87,46 @@ pub fn local(ts: &str) -> Option<DateTime<Local>> {
     DateTime::parse_from_rfc3339(ts)
         .ok()
         .map(|time| time.with_timezone(&Local))
+}
+
+/// User-info clock: moment `LT` in `utcOffset`, then ` (UTC ±H)`.
+/// `午後2時51分 (UTC +9)` for 14:51 in UTC+9.
+pub fn offset_clock(lang: &str, hours: f64, now: DateTime<Utc>) -> String {
+    let minutes = (hours * 60.0).round() as i32;
+    let Some(zone) = FixedOffset::east_opt(minutes * 60) else {
+        return String::new();
+    };
+    let local = now.with_timezone(&zone);
+    let clock = format_clock(lang, local.hour(), local.minute());
+    format!("{clock} (UTC {})", offset_label(hours))
+}
+
+fn format_clock(lang: &str, hour24: u32, minute: u32) -> String {
+    let pm = hour24 >= 12;
+    let hour = match hour24 % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    if lang == "ja" {
+        format!("{}{}時{}分", if pm { "午後" } else { "午前" }, hour, minute)
+    } else {
+        format!("{}:{:02} {}", hour, minute, if pm { "PM" } else { "AM" })
+    }
+}
+
+fn offset_label(hours: f64) -> String {
+    if (hours - hours.round()).abs() < 0.001 {
+        let whole = hours.round() as i32;
+        if whole > 0 {
+            format!("+{whole}")
+        } else {
+            whole.to_string()
+        }
+    } else if hours > 0.0 {
+        format!("+{hours}")
+    } else {
+        hours.to_string()
+    }
 }
 
 /// moment `LT`: `A h時m分` in ja (午前6時10分), `h:mm A` in en.
@@ -326,7 +366,8 @@ pub fn notice(id: &str, lang: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{date_time, shell, t, tf, time, time_ago};
+    use super::{date_time, offset_clock, shell, t, tf, time, time_ago};
+    use chrono::{DateTime, Utc};
 
     #[test]
     fn electron_shell_strings_match_21711() {
@@ -423,6 +464,16 @@ mod tests {
             date_time("ja", "2026-11-20T15:21:00.000Z"),
             "2026年11月20日午後3時21分"
         );
+    }
+
+    #[test]
+    fn user_timezone_is_the_japanese_clock_plus_offset() {
+        let now = DateTime::parse_from_rfc3339("2026-11-16T05:51:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(offset_clock("ja", 9.0, now), "午後2時51分 (UTC +9)");
+        assert_eq!(offset_clock("en", 9.0, now), "2:51 PM (UTC +9)");
+        assert_eq!(offset_clock("ja", -5.0, now), "午前12時51分 (UTC -5)");
     }
 
     #[test]

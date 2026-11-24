@@ -147,6 +147,10 @@ pub struct Piece {
     pub big: bool,
     /// Canonical custom emoji name. Empty for an atlas glyph.
     pub custom: String,
+    /// Width of leading spaces. Styled text trims them, so the gap is reserved here.
+    pub indent: f32,
+    /// Width of trailing spaces, reserved after the run for the same reason.
+    pub trail: f32,
 }
 
 pub struct Line {
@@ -616,8 +620,15 @@ fn split_atom(span: &Span, width: f32) -> Vec<Span> {
 fn finish_line(spans: &[Span]) -> Line {
     let mut pieces = Vec::new();
     let big = spans.iter().any(|span| span.big);
+    // A space atom is its own span. Carry it onto the next run so the gap
+    // sits on the word, not on an empty piece.
+    let mut carry = 0.0;
     for span in spans {
-        if span.kind == Kind::Text && span.text.is_empty() {
+        let (shown, indent, trail) = edges(span);
+        let indent = indent + carry;
+        carry = 0.0;
+        if span.kind == Kind::Text && shown.is_empty() {
+            carry = indent + trail;
             continue;
         }
         pieces.push(Piece {
@@ -627,7 +638,7 @@ fn finish_line(spans: &[Span]) -> Line {
                 _ => "text",
             },
             text: match span.kind {
-                Kind::Text => styled(span),
+                Kind::Text => styled(&shown, span),
                 _ => span.text.clone(),
             },
             mention: span.mention,
@@ -635,7 +646,14 @@ fn finish_line(spans: &[Span]) -> Line {
             row: i32::from(span.row),
             big: span.big,
             custom: span.custom.clone(),
+            indent,
+            trail,
         });
+    }
+    if carry > 0.0 {
+        if let Some(last) = pieces.last_mut() {
+            last.trail += carry;
+        }
     }
     Line {
         pieces,
@@ -645,11 +663,34 @@ fn finish_line(spans: &[Span]) -> Line {
     }
 }
 
-fn styled(span: &Span) -> String {
-    if span.code {
-        return format!("`{}`", span.text.replace('`', "'"));
+/// Leading and trailing spaces stay in the wrap width, but markdown trims them
+/// off a run. `indent` and `trail` are that trimmed width.
+fn edges(span: &Span) -> (String, f32, f32) {
+    if span.kind != Kind::Text {
+        return (span.text.clone(), 0.0, 0.0);
     }
-    let mut body = markdown::escape(&span.text);
+    let chars: Vec<char> = span.text.chars().collect();
+    let lead = chars.iter().take_while(|ch| **ch == ' ').count();
+    let mut trail = chars.iter().rev().take_while(|ch| **ch == ' ').count();
+    if lead + trail >= chars.len() {
+        trail = 0;
+    }
+    let end = chars.len() - trail;
+    let shown: String = chars[lead..end].iter().collect();
+    let lead_text: String = chars[..lead].iter().collect();
+    let trail_text: String = chars[end..].iter().collect();
+    (
+        shown,
+        text_width(&lead_text, span.bold, span.code),
+        text_width(&trail_text, span.bold, span.code),
+    )
+}
+
+fn styled(text: &str, span: &Span) -> String {
+    if span.code {
+        return format!("`{}`", text.replace('`', "'"));
+    }
+    let mut body = markdown::escape(text);
     if span.strike {
         body = format!("~~{body}~~");
     }
@@ -909,6 +950,52 @@ mod tests {
             .skip(1)
             .any(|line| { line.pieces.iter().any(|piece| piece.text.contains("hello")) }));
         stacked(&lines);
+    }
+
+    #[test]
+    fn text_after_a_chip_stays_on_the_same_line_with_a_gap() {
+        let lines = layout("@all さん", &mentions(&[], false), 400.0).unwrap();
+        assert_eq!(lines.len(), 1, "the word fits beside the chip");
+        assert_eq!(lines[0].pieces[0].kind, "mention");
+        assert_eq!(lines[0].pieces[0].text, "@all");
+        let text = &lines[0].pieces[1];
+        assert_eq!(text.kind, "text");
+        assert!(
+            text.indent >= 3.0,
+            "the space after the chip was dropped ({})",
+            text.indent
+        );
+        assert!(text.text.contains('さ'), "{}", text.text);
+        stacked(&lines);
+    }
+
+    #[test]
+    fn a_chip_in_the_middle_of_a_sentence_keeps_both_spaces() {
+        let names = [("alice".to_string(), "Alice".to_string())];
+        let lines = layout("hi @alice さん", &mentions(&names, true), 400.0).unwrap();
+        assert_eq!(lines.len(), 1);
+        let mention = lines[0]
+            .pieces
+            .iter()
+            .find(|piece| piece.kind == "mention")
+            .expect("chip");
+        assert_eq!(mention.text, "Alice");
+        let before = lines[0]
+            .pieces
+            .iter()
+            .find(|piece| piece.kind == "text" && piece.text.contains("hi"))
+            .expect("before");
+        assert!(
+            before.trail >= 3.0,
+            "space before the chip {}",
+            before.trail
+        );
+        let after = lines[0]
+            .pieces
+            .iter()
+            .find(|piece| piece.kind == "text" && piece.text.contains('さ'))
+            .expect("after");
+        assert!(after.indent >= 3.0, "space after the chip {}", after.indent);
     }
 
     #[test]

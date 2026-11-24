@@ -32,6 +32,9 @@ export struct MsgPiece {
     mention: string,
     image: image,
     big: bool,
+    // Space markdown would trim, drawn as a gap before and after the run.
+    indent: length,
+    trail: length,
 }
 
 component MsgPieceView inherits Rectangle {
@@ -42,9 +45,11 @@ component MsgPieceView inherits Rectangle {
     height: piece.big ? 48px : 24px;
     clip: true;
     vertical-stretch: 0;
-    width: piece.kind == "emoji" ? (piece.big ? 48px : 26px) : (piece.kind == "mention" ? label.preferred-width + 8px : body.preferred-width);
+    // `indent` / `trail` are the spaces around the run. The chip itself is the
+    // bold label plus 4px of padding on each side.
+    width: piece.indent + piece.trail + (piece.kind == "emoji" ? (piece.big ? 48px : 26px) : (piece.kind == "mention" ? label.preferred-width + 8px : body.preferred-width));
     if piece.kind == "emoji": Image {
-        x: 2px;
+        x: piece.indent + 2px;
         y: (parent.height - self.height) / 2;
         width: piece.big ? 44px : 22px;
         height: piece.big ? 44px : 22px;
@@ -54,14 +59,15 @@ component MsgPieceView inherits Rectangle {
     chip := Rectangle {
         visible: piece.kind == "mention";
         clip: true;
+        x: piece.indent;
         y: 3px;
         height: 18px;
         width: label.preferred-width + 8px;
         border-radius: 2px;
-        // `.mention-link` is fade(#1d74f5, 20%). Own mentions are
-        // `@primary-action-color` (#13679a). `@all` / `@here` are
-        // `@attention-color` (#9c27b0), which wins over the me color.
-        background: piece.mention == "all" ? #9c27b0 : (piece.mention == "me" ? #13679a : #1d74f533);
+        // `.mention-link` background is fade(#1d74f5, 20%) over white (#d2e3fd)
+        // with `@primary-action-color` text (#13679a). Own mentions fill
+        // `#13679a`. `@all` / `@here` use `@attention-color` (#9c27b0).
+        background: piece.mention == "all" ? #9c27b0 : (piece.mention == "me" ? #13679a : #d2e3fd);
         label := Text {
             x: 4px;
             width: self.preferred-width;
@@ -75,6 +81,7 @@ component MsgPieceView inherits Rectangle {
     }
     body := StyledText {
         visible: piece.kind == "text";
+        x: piece.indent;
         y: 1px;
         text: piece.body;
         default-color: root.system ? Theme.text-light : Theme.text;
@@ -127,6 +134,9 @@ export struct Msg {
     day: string,
     first-unread: bool,
     edited: bool,
+    // `message.editedBy.username`. Empty when the message was not edited.
+    edited-by: string,
+    edited-avatar: AvatarData,
     attachments: [Attachment],
     reactions: [Reaction],
     // "" | "otr" | "ack". The key sits on the name line; ack is green.
@@ -290,18 +300,19 @@ export component RoomHeader inherits Rectangle {
 
 component RoleTag inherits Rectangle {
     in property <string> text;
-    height: 21px;
+    // `.message .info .role-tag`: 1px border, 1px 4px padding, 12px secondary text.
+    height: 18px;
     width: label.preferred-width + 10px;
     border-width: 1px;
-    border-color: Theme.unread-bar;
+    border-color: #eaeaea;
     border-radius: 2px;
     background: #ffffff;
     label := Text {
-        x: 5px;
+        x: 4px;
         height: 100%;
         text: root.text;
         font-size: 12px;
-        color: Theme.text-light;
+        color: #a0a0a0;
         vertical-alignment: center;
     }
 }
@@ -516,6 +527,8 @@ component MessageView inherits Rectangle {
     out property <length> text-col-height: column.preferred-height;
     out property <length> flow-top: root.msg.flow ? flow-box.absolute-position.y - root.absolute-position.y : -1px;
     out property <length> flow-h: root.msg.flow ? flow-box.height : 0px;
+    // Body column. Padding is 24px, the avatar slot is 36px, then a 10px gap: 70px.
+    out property <length> flow-x: root.msg.flow ? flow-box.absolute-position.x - root.absolute-position.x : -1px;
     if root.is-start: Text {
         y: 21px;
         width: 100%;
@@ -605,7 +618,9 @@ component MessageView inherits Rectangle {
             padding-left: 24px;
             padding-right: 50px;
             padding-top: root.row-pad;
-            padding-bottom: 4px;
+            // 8px under a full row plus the next row's 8px is the ~16px gap.
+            // A grouped row keeps the 0.74.3 sequential padding (4px).
+            padding-bottom: root.msg.sequential ? 4px : 8px;
             spacing: 10px;
             alignment: start;
             cross-axis-alignment: start;
@@ -635,11 +650,11 @@ component MessageView inherits Rectangle {
                 alignment: start;
             if !root.msg.sequential: HorizontalLayout {
                 width: root.text-width;
-                height: 21px;
-                spacing: 0;
+                height: 22px;
+                spacing: 4px;
                 alignment: start;
                 if root.msg.otr != "": Icon {
-                    y: 3px;
+                    y: 4px;
                     width: 16px;
                     height: 14px;
                     name: "key";
@@ -647,20 +662,20 @@ component MessageView inherits Rectangle {
                 }
                 Rectangle {
                     width: names.preferred-width;
-                    height: 21px;
+                    height: 22px;
                     names := HorizontalLayout {
-                        spacing: 0;
+                        spacing: 4px;
                         alignment: start;
                         Text {
                             text: root.msg.name;
                             font-size: 14px;
-                            font-weight: 600;
+                            font-weight: 700;
                             color: Theme.text;
                             vertical-alignment: center;
                         }
-                        Text {
-                            text: " @" + root.msg.username;
-                            font-size: 14px;
+                        if root.msg.username != "": Text {
+                            text: "@" + root.msg.username;
+                            font-size: 13px;
                             color: Theme.text-light;
                             vertical-alignment: center;
                         }
@@ -670,12 +685,7 @@ component MessageView inherits Rectangle {
                         clicked => { root.user-clicked(root.msg.id); }
                     }
                 }
-                Rectangle { width: 9px; }
-                HorizontalLayout {
-                    spacing: 2px;
-                    for role in root.msg.roles: RoleTag { text: role; }
-                }
-                Rectangle { width: root.msg.roles.length > 0 ? 4px : 0px; }
+                for role in root.msg.roles: RoleTag { text: role; }
                 Text {
                     text: root.msg.time;
                     font-size: 12px;
@@ -689,7 +699,14 @@ component MessageView inherits Rectangle {
                     name: "edit";
                     tint: Theme.text-light;
                 }
+                if root.msg.edited && root.msg.edited-by != "": Avatar {
+                    y: 1px;
+                    size: 20px;
+                    data: root.msg.edited-avatar;
+                }
             }
+            // About 2px between the name line and the body.
+            Rectangle { height: root.msg.sequential ? 0px : 2px; }
             // A URL is one word, and that word is the text's min-width. Pinning the
             // width makes the line the column wide, so overflow-wrap breaks the URL
             // and the row height counts every wrapped line.
@@ -1074,28 +1091,33 @@ export component Composer inherits Rectangle {
             x: 0px;
             y: -self.height - 4px;
             width: parent.width;
-            height: 34px + root.popup-rows.length * 32px;
+            height: 32px + root.popup-rows.length * 32px;
             background: #ffffff;
             border-radius: 5px;
             drop-shadow-blur: 12px;
             drop-shadow-color: #00000033;
             clip: true;
+            // `.message-popup-title`: 32px, secondary background, 14px, 20px inset.
             Rectangle {
                 y: 0px;
                 height: 32px;
                 width: parent.width;
+                background: #f4f4f4;
+                Text {
+                    x: 20px;
+                    y: 0px;
+                    width: parent.width - 40px;
+                    height: 32px;
+                    text: root.popup-title;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                }
                 Rectangle {
                     y: 31px;
                     height: 1px;
                     width: parent.width;
-                    background: Theme.gray-light;
-                }
-                Text {
-                    x: 20px;
-                    y: 6px;
-                    text: root.popup-title;
-                    font-size: 14px;
-                    color: Theme.dark;
+                    background: #eaeaea;
                 }
             }
             for row[index] in root.popup-rows: Rectangle {
@@ -1349,6 +1371,7 @@ export component MessageRowProbe inherits Window {
     out property <length> list-h: list.content-height;
     out property <length> flow0: r0.flow-top;
     out property <length> flow0h: r0.flow-h;
+    out property <length> flowx0: r0.flow-x;
 }
 
 // Headless composer with the @ popup open. Fake rows only.
