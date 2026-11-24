@@ -2,9 +2,12 @@
 //!
 //! `messagePopup.js` opens when the text before the caret matches
 //! `(?:^| |\n)(trigger)\S*$`. `@` lists people, `#` lists channels, and `:`
-//! lists emoji. Enter, Tab, or a click replaces the partial token. Keys are
-//! ignored while an IME preedit is open, so confirming a candidate cannot
-//! insert a completion or send the message.
+//! lists emoji. `/` is `triggerAnywhere: false`, so it opens only when the
+//! text before the caret is `^/[^\s]*$`. The list is the server commands
+//! (substring, case-sensitive, at most 11, commands the user may run).
+//! Enter, Tab, or a click replaces the partial token. Keys are ignored while
+//! an IME preedit is open, so confirming a candidate cannot insert a
+//! completion, pick a command, or send the message.
 //!
 //! `@` puts people already seen in the room first (at most five). A non-empty
 //! filter that still has fewer than five asks `spotlight` for other users.
@@ -46,6 +49,7 @@ pub enum PopupKind {
     People,
     Channels,
     Emoji,
+    Commands,
 }
 
 /// Whether the caret is inside a completion token, and what to show.
@@ -89,6 +93,8 @@ pub struct Suggestion {
     pub emoji_col: u8,
     pub emoji_row: u8,
     pub custom: bool,
+    /// Params hint for a slash command (`#channel`, an i18n key, or empty).
+    pub hint: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -284,6 +290,8 @@ pub fn insert_completion(
         PopupKind::Channels => format!("#{value} "),
         // Emoji `getValue` already returns `:shortcode:`. The prefix is empty.
         PopupKind::Emoji => format!("{value} "),
+        // Prefix is `/`, suffix is a space (`popupSlashCommandsConfig`).
+        PopupKind::Commands => format!("/{value} "),
     };
     let mut out = String::with_capacity(text.len() + addition.len());
     out.push_str(&text[..token.start]);
@@ -352,6 +360,136 @@ fn channel_row(room: &Channel) -> Suggestion {
     }
 }
 
+/// `popupSlashCommandsConfig.getFilter`: `command.indexOf(filter) > -1`,
+/// permission check, sort by name, first 11.
+pub fn command_suggestions(
+    filter: &str,
+    commands: &[zocket_protocol::SlashCommand],
+    can: impl Fn(&str) -> bool,
+) -> Vec<Suggestion> {
+    let mut rows: Vec<&zocket_protocol::SlashCommand> = commands
+        .iter()
+        .filter(|command| command.command.contains(filter) && command_permitted(command, &can))
+        .collect();
+    rows.sort_by(|left, right| left.command.cmp(&right.command));
+    rows.truncate(11);
+    rows.into_iter().map(command_row).collect()
+}
+
+fn command_permitted(command: &zocket_protocol::SlashCommand, can: &impl Fn(&str) -> bool) -> bool {
+    command.permissions.is_empty() || command.permissions.iter().any(|perm| can(perm))
+}
+
+fn command_row(command: &zocket_protocol::SlashCommand) -> Suggestion {
+    Suggestion {
+        username: command.command.clone(),
+        name: command.description.clone(),
+        hint: command.params.clone(),
+        kind: PopupKind::Commands,
+        ..Suggestion::default()
+    }
+}
+
+/// What Enter does with the composer text. `chatMessages.processSlashCommand`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComposerSend {
+    /// Ordinary message. Also an unknown command when the setting allows it,
+    /// and a leading `/` that is not a command (`/`, `/ cmd`).
+    Message,
+    /// DDP `slashCommand`.
+    Method { cmd: String, params: String },
+    /// `clientOnly` command. In 0.74.3 that is `/open`.
+    Client { cmd: String, params: String },
+    /// Local `No_such_command` notice. The text is not sent.
+    Unknown { command: String },
+}
+
+pub fn route_composer(
+    text: &str,
+    commands: &[zocket_protocol::SlashCommand],
+    allow_unknown: bool,
+    can: impl Fn(&str) -> bool,
+) -> ComposerSend {
+    let Some((cmd, params)) = zocket_protocol::slash_invocation(text) else {
+        return ComposerSend::Message;
+    };
+    match commands.iter().find(|command| command.command == cmd) {
+        Some(command) if command_permitted(command, &can) => {
+            if command.client_only {
+                ComposerSend::Client { cmd, params }
+            } else {
+                ComposerSend::Method { cmd, params }
+            }
+        }
+        _ if allow_unknown => ComposerSend::Message,
+        _ => ComposerSend::Unknown { command: cmd },
+    }
+}
+
+/// Where `/open` goes. `#` stays on a channel or group. `@` and a bare name
+/// also call `createDirectMessage` (`slashcommands-open/client`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPlan {
+    pub room_id: Option<String>,
+    pub direct: Option<String>,
+}
+
+pub fn open_plan(params: &str, rooms: &[zocket_protocol::Room]) -> OpenPlan {
+    let trimmed = params.trim();
+    if trimmed.is_empty() {
+        return OpenPlan {
+            room_id: None,
+            direct: None,
+        };
+    }
+    let kind_filter: Option<&[&str]> = match trimmed.chars().next() {
+        Some('#') => Some(&["c", "p"]),
+        Some('@') => Some(&["d"]),
+        _ => None,
+    };
+    let name = strip_first_marker(trimmed);
+    if name.is_empty() {
+        return OpenPlan {
+            room_id: None,
+            direct: None,
+        };
+    }
+    let room_id = rooms
+        .iter()
+        .find(|room| {
+            let sub_name = room
+                .sub
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            sub_name == name
+                && kind_filter
+                    .map(|kinds| kinds.contains(&room.kind.as_str()))
+                    .unwrap_or(true)
+        })
+        .map(|room| room.id.clone());
+    let direct = match kind_filter {
+        Some(kinds) if !kinds.contains(&"d") => None,
+        _ => Some(name),
+    };
+    OpenPlan { room_id, direct }
+}
+
+/// `String.replace(/#|@/, '')` removes the first marker only.
+fn strip_first_marker(text: &str) -> String {
+    let mut removed = false;
+    text.chars()
+        .filter(|ch| {
+            if !removed && (*ch == '#' || *ch == '@') {
+                removed = true;
+                false
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
 fn emoji_row(hit: &crate::emoji::PopupEmoji) -> Suggestion {
     Suggestion {
         username: hit.id.clone(),
@@ -407,6 +545,13 @@ fn token_before_caret(text: &str, caret: i32) -> Option<Token> {
         (PopupKind::People, filter)
     } else if let Some(filter) = word.strip_prefix('#') {
         (PopupKind::Channels, filter)
+    } else if word_at == 0 {
+        if let Some(filter) = word.strip_prefix('/') {
+            (PopupKind::Commands, filter)
+        } else {
+            let filter = word.strip_prefix(':')?;
+            (PopupKind::Emoji, filter)
+        }
     } else {
         let filter = word.strip_prefix(':')?;
         (PopupKind::Emoji, filter)
@@ -513,6 +658,13 @@ pub fn edited(ui: &crate::App, state: &crate::Shared, text: String, caret: i32, 
                             .map(emoji_row)
                             .collect();
                     }
+                    PopupKind::Commands => {
+                        let commands = st.commands.clone();
+                        let permissions = st.permissions.clone();
+                        st.popup.rows = command_suggestions(&filter, &commands, |perm| {
+                            permissions.contains(perm)
+                        });
+                    }
                 }
                 st.popup.selected = st.popup.selected.min(st.popup.rows.len().saturating_sub(1));
                 st.popup.open = !st.popup.rows.is_empty();
@@ -608,6 +760,7 @@ pub fn paint(ui: &crate::App, state: &crate::Shared) {
         PopupKind::People => "People",
         PopupKind::Channels => "Channels",
         PopupKind::Emoji => "Emoji",
+        PopupKind::Commands => "Commands",
     };
     let rows: Vec<PopupRow> = st
         .popup
@@ -617,6 +770,7 @@ pub fn paint(ui: &crate::App, state: &crate::Shared) {
         .map(|(index, row)| PopupRow {
             username: row.username.clone().into(),
             name: description(lang, row).into(),
+            hint: command_hint(lang, row).into(),
             status: row.status.clone().into(),
             system: row.system,
             avatar: if row.kind == PopupKind::People {
@@ -645,8 +799,18 @@ fn description(lang: &str, row: &Suggestion) -> String {
         i18n::t(lang, "Notify_all_in_this_room")
     } else if row.system && row.username == "here" {
         i18n::t(lang, "Notify_active_in_this_room")
+    } else if row.kind == PopupKind::Commands && !row.name.is_empty() {
+        i18n::t(lang, &row.name)
     } else {
         row.name.clone()
+    }
+}
+
+fn command_hint(lang: &str, row: &Suggestion) -> String {
+    if row.kind != PopupKind::Commands || row.hint.is_empty() {
+        String::new()
+    } else {
+        i18n::t(lang, &row.hint)
     }
 }
 
@@ -669,6 +833,7 @@ fn kind_name(kind: PopupKind) -> &'static str {
         PopupKind::People => "user",
         PopupKind::Channels => "channel",
         PopupKind::Emoji => "emoji",
+        PopupKind::Commands => "command",
     }
 }
 
@@ -879,9 +1044,10 @@ fn finish_spotlight(ui: &crate::App, state: &crate::Shared, spot: Spot) {
 #[cfg(test)]
 mod tests {
     use super::{
-        channel_suggestions, decide, insert_completion, key_effect, next_index,
-        subscribed_channels, suggestions, Channel, KeyEffect, Person, PopupDecision, PopupKind,
-        KEY_DOWN, KEY_ESCAPE, KEY_TAB, KEY_UP,
+        channel_suggestions, command_suggestions, decide, insert_completion, key_effect,
+        next_index, open_plan, route_composer, subscribed_channels, suggestions, Channel,
+        ComposerSend, KeyEffect, OpenPlan, Person, PopupDecision, PopupKind, KEY_DOWN, KEY_ESCAPE,
+        KEY_TAB, KEY_UP,
     };
 
     fn person(username: &str, name: &str) -> Person {
@@ -1162,5 +1328,259 @@ mod tests {
         assert_eq!(key_effect("\n", true, false, false), KeyEffect::Pass);
         assert_eq!(key_effect(KEY_UP, false, false, false), KeyEffect::Pass);
         assert_eq!(key_effect(KEY_ESCAPE, false, false, false), KeyEffect::Pass);
+    }
+
+    fn command(
+        name: &str,
+        params: &str,
+        description: &str,
+        permissions: &[&str],
+        client_only: bool,
+    ) -> zocket_protocol::SlashCommand {
+        zocket_protocol::SlashCommand {
+            command: name.into(),
+            params: params.into(),
+            description: description.into(),
+            permissions: permissions.iter().map(|item| (*item).to_string()).collect(),
+            client_only,
+        }
+    }
+
+    fn sample_commands() -> Vec<zocket_protocol::SlashCommand> {
+        vec![
+            command(
+                "topic",
+                "Slash_Topic_Params",
+                "Slash_Topic_Description",
+                &[],
+                false,
+            ),
+            command("archive", "#channel", "Archive", &[], false),
+            command(
+                "kick",
+                "@username",
+                "Remove_someone_from_room",
+                &["remove-user"],
+                false,
+            ),
+            command("unarchive", "#channel", "Unarchive", &[], false),
+            command(
+                "open",
+                "room_name",
+                "Opens_a_channel_group_or_direct_message",
+                &[],
+                true,
+            ),
+        ]
+    }
+
+    #[test]
+    fn slash_filter_is_a_case_sensitive_substring_sorted_and_capped() {
+        let commands = sample_commands();
+        let names: Vec<_> = command_suggestions("arc", &commands, |_| false)
+            .into_iter()
+            .map(|row| row.username)
+            .collect();
+        assert_eq!(names, vec!["archive", "unarchive"]);
+        assert!(command_suggestions("Arc", &commands, |_| true).is_empty());
+        let all: Vec<_> = command_suggestions("", &commands, |perm| perm == "remove-user")
+            .into_iter()
+            .map(|row| row.username)
+            .collect();
+        assert_eq!(all, vec!["archive", "kick", "open", "topic", "unarchive"]);
+        let hidden: Vec<_> = command_suggestions("", &commands, |_| false)
+            .into_iter()
+            .map(|row| row.username)
+            .collect();
+        assert!(!hidden.contains(&"kick".to_string()));
+        let many: Vec<_> = (0..12)
+            .map(|index| command(&format!("c{index:02}"), "", "", &[], false))
+            .collect();
+        assert_eq!(command_suggestions("", &many, |_| true).len(), 11);
+        assert_eq!(command_suggestions("c", &many, |_| true)[0].username, "c00");
+    }
+
+    #[test]
+    fn slash_token_opens_only_at_the_start_and_ime_keeps_the_keys() {
+        assert!(matches!(
+            decide(false, "/", 1),
+            PopupDecision::Open { kind: PopupKind::Commands, filter, .. } if filter.is_empty()
+        ));
+        assert!(matches!(
+            decide(false, "/ar", 3),
+            PopupDecision::Open { kind: PopupKind::Commands, filter, .. } if filter == "ar"
+        ));
+        assert!(matches!(
+            decide(false, "/archive #gen", 8),
+            PopupDecision::Open { kind: PopupKind::Commands, filter, .. } if filter == "archive"
+        ));
+        // A `#` after the command is the channel popup, not the command list.
+        assert!(matches!(
+            decide(false, "/archive #gen", 13),
+            PopupDecision::Open { kind: PopupKind::Channels, filter, .. } if filter == "gen"
+        ));
+        assert_eq!(decide(false, "/archive hello", 14), PopupDecision::Closed);
+        assert_eq!(decide(false, "say /ar", 7), PopupDecision::Closed);
+        assert_eq!(decide(false, "hello\n/me", 9), PopupDecision::Closed);
+        assert_eq!(decide(true, "/ar", 3), PopupDecision::Closed);
+        assert_eq!(key_effect("\n", false, true, true), KeyEffect::Pass);
+        assert_eq!(key_effect(KEY_UP, false, true, true), KeyEffect::Pass);
+        assert_eq!(key_effect(KEY_DOWN, false, true, true), KeyEffect::Pass);
+        assert_eq!(key_effect(KEY_TAB, false, true, true), KeyEffect::Pass);
+        assert_eq!(key_effect(KEY_ESCAPE, false, true, true), KeyEffect::Pass);
+        assert_eq!(key_effect(KEY_UP, false, false, true), KeyEffect::Move(-1));
+        assert_eq!(key_effect(KEY_DOWN, false, false, true), KeyEffect::Move(1));
+        assert_eq!(key_effect("\n", false, false, true), KeyEffect::Accept);
+        assert_eq!(key_effect(KEY_TAB, false, false, true), KeyEffect::Accept);
+        assert_eq!(key_effect(KEY_ESCAPE, false, false, true), KeyEffect::Close);
+        let (text, caret) = insert_completion("/ar", 3, PopupKind::Commands, "archive").unwrap();
+        assert_eq!(text, "/archive ");
+        assert_eq!(caret as usize, text.len());
+        let (text, caret) =
+            insert_completion("/ar chive", 3, PopupKind::Commands, "archive").unwrap();
+        assert_eq!(text, "/archive  chive");
+        assert_eq!(caret as usize, "/archive ".len());
+    }
+
+    #[test]
+    fn send_routing_matches_process_slash_command() {
+        let commands = sample_commands();
+        let allow = |perm: &str| perm == "remove-user";
+        let deny = |_: &str| false;
+        assert_eq!(
+            route_composer("hello", &commands, false, deny),
+            ComposerSend::Message
+        );
+        assert_eq!(
+            route_composer("/", &commands, false, deny),
+            ComposerSend::Message
+        );
+        assert_eq!(
+            route_composer("/ archive", &commands, false, deny),
+            ComposerSend::Message
+        );
+        assert_eq!(
+            route_composer(" /archive", &commands, false, deny),
+            ComposerSend::Message
+        );
+        assert_eq!(
+            route_composer("/archive #general", &commands, false, deny),
+            ComposerSend::Method {
+                cmd: "archive".into(),
+                params: "#general".into(),
+            }
+        );
+        assert_eq!(
+            route_composer("/open general", &commands, false, deny),
+            ComposerSend::Client {
+                cmd: "open".into(),
+                params: "general".into(),
+            }
+        );
+        assert_eq!(
+            route_composer("/kick @ada", &commands, false, allow),
+            ComposerSend::Method {
+                cmd: "kick".into(),
+                params: "@ada".into(),
+            }
+        );
+        assert_eq!(
+            route_composer("/kick @ada", &commands, false, deny),
+            ComposerSend::Unknown {
+                command: "kick".into(),
+            }
+        );
+        assert_eq!(
+            route_composer("/nope", &commands, false, deny),
+            ComposerSend::Unknown {
+                command: "nope".into(),
+            }
+        );
+        assert_eq!(
+            route_composer("/nope args", &commands, true, deny),
+            ComposerSend::Message
+        );
+        assert_eq!(
+            route_composer("/Archive", &commands, false, deny),
+            ComposerSend::Unknown {
+                command: "Archive".into(),
+            }
+        );
+        assert_eq!(
+            crate::i18n::tf("en", "No_such_command", &[("command", "nope")]),
+            "No such command: `/nope`"
+        );
+        assert_eq!(crate::i18n::t("ja", "Commands"), "コマンド");
+        assert_eq!(crate::i18n::t("en", "Commands"), "Commands");
+        assert_eq!(crate::i18n::t("ja", "Archive"), "アーカイブ");
+        assert_eq!(crate::i18n::t("ja", "#channel"), "チャンネル名");
+    }
+
+    fn named_room(id: &str, name: &str, kind: &str) -> zocket_protocol::Room {
+        zocket_protocol::Room {
+            id: id.into(),
+            kind: kind.into(),
+            name: name.into(),
+            topic: String::new(),
+            unread: 0,
+            alert: false,
+            favorite: false,
+            open: true,
+            last_message: String::new(),
+            users_count: 0,
+            sub: serde_json::json!({ "name": name, "t": kind }),
+            room: serde_json::Value::Null,
+        }
+    }
+
+    #[test]
+    fn open_command_picks_a_room_or_a_direct_message() {
+        let rooms = vec![
+            named_room("c1", "general", "c"),
+            named_room("p1", "secrets", "p"),
+            named_room("d1", "ada", "d"),
+        ];
+        assert_eq!(
+            open_plan("#general", &rooms),
+            OpenPlan {
+                room_id: Some("c1".into()),
+                direct: None,
+            }
+        );
+        assert_eq!(
+            open_plan("#secrets", &rooms),
+            OpenPlan {
+                room_id: Some("p1".into()),
+                direct: None,
+            }
+        );
+        assert_eq!(
+            open_plan("#missing", &rooms),
+            OpenPlan {
+                room_id: None,
+                direct: None,
+            }
+        );
+        assert_eq!(
+            open_plan("@ada", &rooms),
+            OpenPlan {
+                room_id: Some("d1".into()),
+                direct: Some("ada".into()),
+            }
+        );
+        assert_eq!(
+            open_plan("general", &rooms),
+            OpenPlan {
+                room_id: Some("c1".into()),
+                direct: Some("general".into()),
+            }
+        );
+        assert_eq!(
+            open_plan("  ", &rooms),
+            OpenPlan {
+                room_id: None,
+                direct: None,
+            }
+        );
     }
 }

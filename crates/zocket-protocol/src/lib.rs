@@ -16,6 +16,7 @@ mod host;
 mod notify;
 mod otr;
 mod presence;
+mod slash;
 mod spotlight;
 mod totp;
 mod upload;
@@ -67,6 +68,10 @@ pub use presence::{
     apply_presence, parse_user_profile, parse_users_presence, presence_status, read_status,
     user_info_path, PresenceUpdate, UserProfile,
 };
+pub use slash::{
+    client_slash_commands, commands_list_path, merge_commands, meteor_id, parse_commands_list,
+    slash_command_call, slash_command_params, slash_invocation, SlashCommand, SlashMessage,
+};
 pub use spotlight::{
     parse_spotlight_rooms, parse_spotlight_users, spotlight_room_params, spotlight_user_params,
     SpotlightRoom, SpotlightUser,
@@ -112,6 +117,10 @@ pub trait Session: Send + Sync {
     fn rooms(&self) -> Result<Vec<Room>, Error>;
     fn history(&self, room: &Room) -> Result<Vec<ChatMessage>, Error>;
     fn send(&self, room_id: &str, text: &str) -> Result<ChatMessage, Error>;
+    /// `GET commands.list`, including later pages, plus client-only `/open`.
+    fn slash_commands(&self) -> Result<Vec<SlashCommand>, Error>;
+    /// DDP `slashCommand` with `{ cmd, params, msg }`.
+    fn slash_command(&self, cmd: &str, params: &str, msg: &SlashMessage) -> Result<Value, Error>;
     fn members(&self, room: &Room) -> Result<Vec<Member>, Error>;
     fn files(&self, room: &Room) -> Result<Vec<String>, Error>;
     fn mentions(&self, room: &Room) -> Result<Vec<ChatMessage>, Error>;

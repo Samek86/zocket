@@ -13,7 +13,7 @@ use crate::ddp::{
 use crate::directory::{self, BrowsePage, BrowseQuery};
 use crate::group::activity_stamp;
 use crate::presence::{parse_user_profile, parse_users_presence, user_info_path, UserProfile};
-use crate::{Auth, ChatMessage, Error, Member, Room, Session};
+use crate::{Auth, ChatMessage, Error, Member, Room, Session, SlashCommand, SlashMessage};
 
 enum Command {
     Watch(String),
@@ -709,6 +709,15 @@ impl Session for Rc0743Session {
         Ok(message_from_value(
             body.get("message").unwrap_or(&Value::Null),
         ))
+    }
+
+    fn slash_commands(&self) -> Result<Vec<SlashCommand>, Error> {
+        crate::slash::list_commands(self)
+    }
+
+    fn slash_command(&self, cmd: &str, params: &str, msg: &SlashMessage) -> Result<Value, Error> {
+        let (method, params) = crate::slash_command_call(cmd, params, msg);
+        self.call(method, params)
     }
 
     fn members(&self, room: &Room) -> Result<Vec<Member>, Error> {
