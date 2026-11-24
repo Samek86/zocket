@@ -11,6 +11,8 @@ use crate::ddp::{
     is_ping, message_from_value, parse_frame, parse_publication, LiveEvent, PubEvent,
 };
 use crate::directory::{self, BrowsePage, BrowseQuery};
+use crate::group::activity_stamp;
+use crate::presence::{parse_user_profile, parse_users_presence, user_info_path, UserProfile};
 use crate::{Auth, ChatMessage, Error, Member, Room, Session};
 
 enum Command {
@@ -328,6 +330,14 @@ impl Rc0743Session {
         )
     }
 
+    /// REST `users.info`. The 0.74.3 user-info tab loads the same document
+    /// through the `fullUserData` publication (`getFullUserData`).
+    pub fn user_info(&self, user_id: &str, username: &str) -> Result<UserProfile, Error> {
+        let body = self.get_json(&user_info_path(user_id, username))?;
+        parse_user_profile(&body)
+            .ok_or_else(|| Error::Message("users.info returned no user".into()))
+    }
+
     /// DDP `createDirectMessage`. Directory opens a user with this, then the DM.
     pub fn create_direct_message(&self, username: &str) -> Result<String, Error> {
         let body = self.call("createDirectMessage", json!([username]))?;
@@ -574,10 +584,7 @@ impl Session for Rc0743Session {
                 alert: sub.get("alert").and_then(|v| v.as_bool()).unwrap_or(false),
                 favorite: sub.get("f").and_then(|v| v.as_bool()).unwrap_or(false),
                 open: sub.get("open").and_then(|v| v.as_bool()).unwrap_or(true),
-                last_message: room
-                    .get("lm")
-                    .map(|value| crate::ddp::ts_string(Some(value)))
-                    .unwrap_or_default(),
+                last_message: activity_stamp(sub, &room),
                 users_count: room.get("usersCount").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
                 sub: sub.clone(),
                 room,
@@ -743,6 +750,13 @@ async fn ddp_loop(
         )
         .await?;
     }
+    // `activeUsers` stays open. `ready` does not unsubscribe it: the cursor
+    // keeps sending `added` / `changed` / `removed` for users who are not offline.
+    send(
+        &mut socket,
+        json!({"msg":"sub","id":"active-users","name":"activeUsers","params":[]}),
+    )
+    .await?;
     let mut room_subs: Vec<String> = Vec::new();
     let mut pending: HashMap<String, Sender<Result<Value, String>>> = HashMap::new();
     let mut publications: HashMap<String, Sender<PubEvent>> = HashMap::new();
@@ -817,6 +831,10 @@ async fn ddp_loop(
             Message::Text(text) => {
                 if is_ping(&text) {
                     send(&mut socket, json!({"msg":"pong"})).await?;
+                    continue;
+                }
+                if let Some(update) = parse_users_presence(&text) {
+                    let _ = events.send(LiveEvent::Presence(update));
                     continue;
                 }
                 if let Some((id, result)) = parse_result(&text) {

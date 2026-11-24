@@ -94,16 +94,18 @@ component DirRow inherits Rectangle {
     callback open(string);
     height: 48px;
     background: touch.has-hover ? Theme.gray-lightest : transparent;
+    // `alignment: stretch` is what gives the extra width to the stretch
+    // factors. `start` would pack every column at its text width.
     HorizontalLayout {
         width: parent.width;
         padding-left: 8px;
         padding-right: 16px;
         spacing: 12px;
-        alignment: center;
+        alignment: stretch;
         HorizontalLayout {
             spacing: 8px;
             horizontal-stretch: 3;
-            alignment: center;
+            alignment: start;
             Avatar { width: 28px; height: 28px; size: 28px; data: root.data.avatar; }
             if root.data.icon != "": Icon {
                 y: 6px;
@@ -134,6 +136,7 @@ component DirRow inherits Rectangle {
             text: root.data.username;
             font-size: 14px;
             color: Theme.dark;
+            horizontal-alignment: left;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -150,6 +153,7 @@ component DirRow inherits Rectangle {
             text: root.data.created;
             font-size: 14px;
             color: Theme.gray;
+            horizontal-alignment: left;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -262,7 +266,7 @@ export component DirectoryPage inherits Rectangle {
             padding-left: 8px;
             padding-right: 16px;
             spacing: 12px;
-            alignment: center;
+            alignment: stretch;
             SortLabel {
                 horizontal-stretch: 3;
                 text: T.tr("Name");
@@ -350,6 +354,25 @@ export component DirectoryPage inherits Rectangle {
                 }
             }
         }
+    }
+}
+
+// Synthetic directory screenshot. The users table is the same component.
+export component DirectoryShot inherits Window {
+    in property <[DirectoryRow]> rows;
+    width: 980px;
+    height: 560px;
+    background: #ffffff;
+    default-font-family: "Noto Sans";
+    default-font-size: 14px;
+    DirectoryPage {
+        width: 100%;
+        height: 100%;
+        kind: "users";
+        rows: root.rows;
+        sort-by: "name";
+        sort-direction: "asc";
+        show-last: false;
     }
 }
 

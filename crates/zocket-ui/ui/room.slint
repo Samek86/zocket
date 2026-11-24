@@ -462,6 +462,8 @@ component MessageView inherits Rectangle {
     in property <string> loading-label;
     in property <bool> force-hover;
     callback load-more();
+    // Message id. Opens the user-info tab for that row's author.
+    callback user-clicked(string);
     // `li.start`: the list's 21px top padding, then the 14px line.
     // `li.load-more`: the 0.74.3 history row (padding 1rem, a label while loading).
     property <bool> is-start: root.msg.id == "__start";
@@ -573,12 +575,20 @@ component MessageView inherits Rectangle {
             spacing: 10px;
             alignment: start;
             cross-axis-alignment: start;
-            if root.show-avatar: Avatar {
+            if root.show-avatar: Rectangle {
                 width: 36px;
                 height: 36px;
                 vertical-stretch: 0;
-                size: 36px;
-                data: root.msg.avatar;
+                Avatar {
+                    width: 36px;
+                    height: 36px;
+                    size: 36px;
+                    data: root.msg.avatar;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.user-clicked(root.msg.id); }
+                }
             }
             if !root.show-avatar && !root.is-banner: Rectangle {
                 width: 36px;
@@ -601,18 +611,30 @@ component MessageView inherits Rectangle {
                     name: "key";
                     tint: root.msg.otr == "ack" ? #008000 : Theme.text-light;
                 }
-                Text {
-                    text: root.msg.name;
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: " @" + root.msg.username;
-                    font-size: 14px;
-                    color: Theme.text-light;
-                    vertical-alignment: center;
+                Rectangle {
+                    width: names.preferred-width;
+                    height: 21px;
+                    names := HorizontalLayout {
+                        spacing: 0;
+                        alignment: start;
+                        Text {
+                            text: root.msg.name;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: " @" + root.msg.username;
+                            font-size: 14px;
+                            color: Theme.text-light;
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.user-clicked(root.msg.id); }
+                    }
                 }
                 Rectangle { width: 9px; }
                 HorizontalLayout {
@@ -751,6 +773,7 @@ export component MessageList inherits Rectangle {
     in property <string> playing-id;
     in property <float> play-progress;
     callback load-more();
+    callback user-clicked(string);
     // previous content-y, content-y, visible height, content height
     callback scrolled(length, length, length, length);
     callback action(string, string, length, length);
@@ -829,6 +852,7 @@ export component MessageList inherits Rectangle {
             play-audio(id, index) => { root.play-audio(id, index); }
             react(id, emoji) => { root.react(id, emoji); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
+            user-clicked(id) => { root.user-clicked(id); }
         }
     }
 }
