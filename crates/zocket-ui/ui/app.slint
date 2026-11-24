@@ -678,12 +678,14 @@ component FlexHeader inherits Rectangle {
         height: 20px;
         mouse-cursor: pointer;
         clicked => { root.close(); }
-        Icon {
+        Text {
             width: 20px;
             height: 20px;
-            name: "plus";
-            tint: Theme.dark;
-            transform-rotation: 45deg;
+            text: "×";
+            font-size: 22px;
+            color: Theme.dark;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
