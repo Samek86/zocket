@@ -889,6 +889,7 @@ async fn ddp_loop(
                         ("stream-room-messages", room_id.clone()),
                         ("stream-notify-room", format!("{room_id}/typing")),
                         ("stream-notify-room", format!("{room_id}/deleteMessage")),
+                        ("stream-notify-room", format!("{room_id}/deleteMessageBulk")),
                     ] {
                         next_id += 1;
                         let id = format!("room-{next_id}");

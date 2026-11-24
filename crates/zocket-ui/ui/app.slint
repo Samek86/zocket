@@ -2086,7 +2086,7 @@ export component App inherits Window {
     callback header-action(string, length);
     callback popover-picked(string);
     callback submit-message(string);
-    callback composer-key(string, bool, bool) -> int;
+    callback composer-key(string, bool, bool, int) -> int;
     callback composer-edited(string, int, bool);
     callback popup-pick(int);
     callback popup-hover(int);
@@ -2601,7 +2601,7 @@ export component App inherits Window {
                 popup-title: root.popup-title;
                 popup-rows: root.popup-rows;
                 cancel-edit => { root.cancel-edit(); }
-                composer-key(key, shift, composing) => { return root.composer-key(key, shift, composing); }
+                composer-key(key, shift, composing, caret) => { return root.composer-key(key, shift, composing, caret); }
                 composer-edited(text, caret, composing) => { root.composer-edited(text, caret, composing); }
                 popup-pick(index) => { root.popup-pick(index); }
                 popup-hover(index) => { root.popup-hover(index); }
