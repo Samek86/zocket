@@ -32,6 +32,8 @@ component SidebarItem inherits Rectangle {
     in property <string> view-mode;
     in property <bool> hide-avatar;
     callback open(string);
+    // Window coordinates of the menu anchor (top-left of the popover).
+    callback menu(string, length, length);
     property <length> thumb: root.view-mode == "condensed" ? 18px : (root.view-mode == "extended" ? 36px : 27px);
     property <length> name-x: root.hide-avatar ? 24px : 24px + root.thumb + 3px;
     property <bool> bright: root.data.alert || root.data.unread > 0;
@@ -92,9 +94,30 @@ component SidebarItem inherits Rectangle {
         y: root.line-y + 1px;
         text: root.data.mentions > 0 ? "@ " + root.data.unread : root.data.unread;
     }
+    // sidebar-item.css: the menu icon is hidden until the row is hovered.
+    if touch.has-hover: Icon {
+        x: parent.width - 26px;
+        y: (parent.height - 16px) / 2;
+        width: 20px;
+        height: 16px;
+        name: "menu";
+        tint: #ffffff;
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.open(root.data.id); }
+        clicked => {
+            if self.mouse-x >= root.width - 32px {
+                root.menu(root.data.id, root.absolute-position.x + root.width, root.absolute-position.y);
+            } else {
+                root.open(root.data.id);
+            }
+        }
+        // 0.74.3 opens the menu from the icon. A right click opens the same menu.
+        pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.menu(root.data.id, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
     }
 }
 
@@ -113,6 +136,7 @@ export component Sidebar inherits Rectangle {
     callback tool(string, length);
     callback avatar-clicked();
     callback open(string);
+    callback menu(string, length, length);
     callback search-edited(string);
     callback search-closed();
     width: Theme.sidebar-width;
@@ -257,6 +281,7 @@ export component Sidebar inherits Rectangle {
                     view-mode: root.view-mode;
                     hide-avatar: root.hide-avatar;
                     open(id) => { root.open(id); }
+                    menu(id, x, y) => { root.menu(id, x, y); }
                 }
             }
         }

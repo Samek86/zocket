@@ -237,7 +237,7 @@ fn real_names(state: &crate::State) -> bool {
     state.setting_bool("UI_Use_Real_Name", false)
 }
 
-fn room_label(state: &crate::State, room: &Room) -> String {
+pub(crate) fn room_label(state: &crate::State, room: &Room) -> String {
     if room.kind == "d" && !real_names(state) {
         return text(&room.sub, "/name");
     }
@@ -2577,6 +2577,66 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
     ui.set_popover_x(x);
     ui.set_popover_y(y);
     ui.set_popover_right(right);
+    ui.set_popover_open(true);
+}
+
+/// Room-row menu from `sidebarItem.js`. `x` and `y` are inside the content
+/// area (the server strip is already subtracted).
+pub fn open_room_menu(ui: &App, state: &Shared, id: String, x: f32, y: f32) {
+    let items = {
+        let st = state.borrow();
+        let Some(room) = st.rooms.iter().find(|room| room.id == id) else {
+            return;
+        };
+        let hidden = room
+            .sub
+            .get("hideUnreadStatus")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let kind = room
+            .room
+            .get("t")
+            .and_then(|value| value.as_str())
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or(room.kind.as_str());
+        let can_leave = match room.room.get("cl") {
+            Some(value) => value.as_bool(),
+            None => None,
+        };
+        let spec = zocket_protocol::RoomMenuRoom {
+            kind: kind.to_string(),
+            alert: room.alert && !hidden,
+            favorite: room.favorite,
+            favorite_enabled: st.setting_bool("Favorite_Rooms", true),
+            subscribed: room.sub.is_object(),
+            has_room: room.room.is_object(),
+            allow_leave_channel: st.can("leave-c"),
+            allow_leave_group: st.can("leave-p"),
+            can_leave,
+        };
+        let lang = st.lang.as_str();
+        zocket_protocol::room_menu(&spec)
+            .into_iter()
+            .map(|entry| {
+                let mut row = item(
+                    "item",
+                    entry.id,
+                    t(lang, entry.label_key),
+                    entry.icon,
+                    false,
+                );
+                if entry.danger {
+                    row.tint = slint::Color::from_rgb_u8(0xf5, 0x45, 0x5c);
+                }
+                row
+            })
+            .collect::<Vec<_>>()
+    };
+    state.borrow_mut().popover = format!("room:{id}");
+    ui.set_popover_items(model(items));
+    ui.set_popover_x(x);
+    ui.set_popover_y(y);
+    ui.set_popover_right(false);
     ui.set_popover_open(true);
 }
 
