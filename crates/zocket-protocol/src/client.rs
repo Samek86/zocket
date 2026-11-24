@@ -786,11 +786,32 @@ impl Session for Rc0743Session {
     }
 
     fn mark_read(&self, room_id: &str) {
-        self.fire("readMessages", json!([room_id]));
+        self.fire("readMessages", crate::group::read_messages_params(room_id));
     }
 
     fn toggle_favorite(&self, room_id: &str, favorite: bool) {
-        self.fire("toggleFavorite", json!([room_id, favorite]));
+        self.fire(
+            "toggleFavorite",
+            crate::group::toggle_favorite_params(room_id, favorite),
+        );
+    }
+
+    fn hide_room(&self, room_id: &str) -> Result<(), Error> {
+        self.call("hideRoom", crate::group::hide_room_params(room_id))
+            .map(|_| ())
+    }
+
+    fn leave_room(&self, room_id: &str) -> Result<(), Error> {
+        self.call("leaveRoom", crate::group::leave_room_params(room_id))
+            .map(|_| ())
+    }
+
+    fn mark_unread(&self, room_id: &str) -> Result<(), Error> {
+        self.call(
+            "unreadMessages",
+            crate::group::unread_messages_params(room_id),
+        )
+        .map(|_| ())
     }
 
     fn notify_typing(&self, room_id: &str, shown_name: &str, typing: bool) {

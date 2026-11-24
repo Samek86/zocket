@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::ddp::ts_string;
 use crate::Room;
@@ -265,11 +265,233 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
     actions
 }
 
+/// One row of the sidebar room menu (`sidebarItem.js`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomMenuEntry {
+    pub id: &'static str,
+    pub label_key: &'static str,
+    pub icon: &'static str,
+    /// Leave uses the popover `error` modifier.
+    pub danger: bool,
+}
+
+/// What `sidebarItem.js` needs to decide which rows to show.
+///
+/// `alert` is the subscription flag after `chatRoomItem` clears it when
+/// `hideUnreadStatus` is set. Mark as read is shown only while that flag is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomMenuRoom {
+    pub kind: String,
+    pub alert: bool,
+    pub favorite: bool,
+    pub favorite_enabled: bool,
+    pub subscribed: bool,
+    pub has_room: bool,
+    pub allow_leave_channel: bool,
+    pub allow_leave_group: bool,
+    /// `room.cl`. `None` means the field is absent, which still allows leave.
+    pub can_leave: Option<bool>,
+}
+
+/// Menu rows in the 0.74.3 order: hide, read or unread, favorite, leave.
+pub fn room_menu(room: &RoomMenuRoom) -> Vec<RoomMenuEntry> {
+    let mut items = vec![RoomMenuEntry {
+        id: "hide",
+        label_key: "Hide_room",
+        icon: "eye-off",
+        danger: false,
+    }];
+    if room.alert {
+        items.push(RoomMenuEntry {
+            id: "read",
+            label_key: "Mark_as_read",
+            icon: "flag",
+            danger: false,
+        });
+    } else {
+        items.push(RoomMenuEntry {
+            id: "unread",
+            label_key: "Mark_as_unread",
+            icon: "flag",
+            danger: false,
+        });
+    }
+    if room.favorite_enabled && room.subscribed {
+        items.push(RoomMenuEntry {
+            id: "favorite",
+            label_key: if room.favorite {
+                "Unfavorite"
+            } else {
+                "Favorite"
+            },
+            icon: "star",
+            danger: false,
+        });
+    }
+    if show_leave(room) {
+        items.push(RoomMenuEntry {
+            id: "leave",
+            label_key: "Leave_room",
+            icon: "sign-out",
+            danger: true,
+        });
+    }
+    items
+}
+
+/// `canLeave` in `sidebarItem.js`: no room document, a false `cl`, a DM or
+/// livechat, or a missing `leave-c` / `leave-p` permission hides the row.
+fn show_leave(room: &RoomMenuRoom) -> bool {
+    if !room.has_room || room.can_leave == Some(false) {
+        return false;
+    }
+    if room.kind == "c" && !room.allow_leave_channel {
+        return false;
+    }
+    if room.kind == "p" && !room.allow_leave_group {
+        return false;
+    }
+    !matches!(room.kind.as_str(), "d" | "l")
+}
+
+/// `RoomTypeConfig.getUiText` for hide (`leave` false) and leave.
+/// Livechat's leave warning is `Hide_Livechat_Warning`.
+pub fn room_warning_key(kind: &str, leave: bool) -> &'static str {
+    match (leave, kind) {
+        (false, "p") => "Hide_Group_Warning",
+        (false, "d") => "Hide_Private_Warning",
+        (false, "l") => "Hide_Livechat_Warning",
+        (false, _) => "Hide_Room_Warning",
+        (true, "p") => "Leave_Group_Warning",
+        (true, "d") => "Leave_Private_Warning",
+        (true, "l") => "Hide_Livechat_Warning",
+        (true, _) => "Leave_Room_Warning",
+    }
+}
+
+/// Mark unread always returns home. Hide and leave do so only for the open room.
+pub fn returns_home(action: &str, room_was_open: bool) -> bool {
+    match action {
+        "unread" => true,
+        "hide" | "leave" => room_was_open,
+        _ => false,
+    }
+}
+
+/// `leaveRoom` throws `error-you-are-last-owner` when this user is the only owner.
+pub fn sole_room_owner<'a>(
+    user_id: &str,
+    roles: impl IntoIterator<Item = (&'a str, &'a [String])>,
+) -> bool {
+    let mut owners = Vec::new();
+    for (id, list) in roles {
+        if list.iter().any(|role| role == "owner") {
+            owners.push(id);
+        }
+    }
+    owners.len() == 1 && owners[0] == user_id
+}
+
+/// The DDP `reason` (or the error code) from that Meteor.Error.
+pub fn is_last_owner_error(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("error-you-are-last-owner") || lower.contains("last owner")
+}
+
+pub fn hide_room_params(room_id: &str) -> Value {
+    json!([room_id])
+}
+
+pub fn leave_room_params(room_id: &str) -> Value {
+    json!([room_id])
+}
+
+pub fn read_messages_params(room_id: &str) -> Value {
+    json!([room_id])
+}
+
+/// `Meteor.call('unreadMessages', null, rid)` from the sidebar popover.
+pub fn unread_messages_params(room_id: &str) -> Value {
+    json!([Value::Null, room_id])
+}
+
+pub fn toggle_favorite_params(room_id: &str, favorite: bool) -> Value {
+    json!([room_id, favorite])
+}
+
+fn patch_sub(room: &mut Room, pairs: &[(&str, Value)]) {
+    if !room.sub.is_object() {
+        room.sub = json!({});
+    }
+    let Some(sub) = room.sub.as_object_mut() else {
+        return;
+    };
+    for (key, value) in pairs {
+        sub.insert((*key).to_string(), value.clone());
+    }
+}
+
+/// Client `hideRoom` stub and `hideByRoomIdAndUserId`: `open` and `alert` off.
+pub fn mark_room_hidden(room: &mut Room) {
+    room.open = false;
+    room.alert = false;
+    patch_sub(room, &[("open", json!(false)), ("alert", json!(false))]);
+}
+
+/// `setAsReadByRoomIdAndUserId`.
+pub fn mark_room_read(room: &mut Room) {
+    room.open = true;
+    room.alert = false;
+    room.unread = 0;
+    patch_sub(
+        room,
+        &[
+            ("open", json!(true)),
+            ("alert", json!(false)),
+            ("unread", json!(0)),
+            ("userMentions", json!(0)),
+            ("groupMentions", json!(0)),
+        ],
+    );
+}
+
+/// `setAsUnreadByRoomIdAndUserId` sets `alert`. A zero counter becomes 1 so the
+/// sidebar badge changes; the stream can replace it when the server sends one.
+pub fn mark_room_unread(room: &mut Room) {
+    room.open = true;
+    room.alert = true;
+    if room.unread < 1 {
+        room.unread = 1;
+    }
+    let unread = room.unread;
+    patch_sub(
+        room,
+        &[
+            ("open", json!(true)),
+            ("alert", json!(true)),
+            ("unread", json!(unread)),
+        ],
+    );
+}
+
+/// Client `toggleFavorite` stub: subscription field `f`.
+pub fn mark_room_favorite(room: &mut Room, favorite: bool) {
+    room.favorite = favorite;
+    patch_sub(room, &[("f", json!(favorite))]);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{header_actions, sidebar, HeaderContext, SidebarOptions};
+    use super::{
+        header_actions, hide_room_params, is_last_owner_error, leave_room_params,
+        mark_room_favorite, mark_room_hidden, mark_room_read, mark_room_unread,
+        read_messages_params, returns_home, room_menu, room_warning_key, sidebar, sole_room_owner,
+        toggle_favorite_params, unread_messages_params, HeaderContext, RoomMenuRoom,
+        SidebarOptions,
+    };
+    use crate::ddp::method_call;
     use crate::Room;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn room(id: &str, kind: &str, name: &str, favorite: bool, alert: bool) -> Room {
         Room {
@@ -505,5 +727,164 @@ mod tests {
                 "clean-history"
             ]
         );
+    }
+
+    fn base_menu(kind: &str) -> RoomMenuRoom {
+        RoomMenuRoom {
+            kind: kind.into(),
+            alert: false,
+            favorite: false,
+            favorite_enabled: true,
+            subscribed: true,
+            has_room: true,
+            allow_leave_channel: true,
+            allow_leave_group: true,
+            can_leave: None,
+        }
+    }
+
+    fn menu_ids(room: &RoomMenuRoom) -> Vec<&'static str> {
+        room_menu(room).into_iter().map(|entry| entry.id).collect()
+    }
+
+    #[test]
+    fn channel_menu_follows_unread_favorite_and_leave() {
+        let mut unread = base_menu("c");
+        unread.alert = true;
+        assert_eq!(menu_ids(&unread), ["hide", "read", "favorite", "leave"]);
+        assert_eq!(room_menu(&unread)[2].label_key, "Favorite");
+
+        let mut favorite = base_menu("c");
+        favorite.favorite = true;
+        assert_eq!(menu_ids(&favorite), ["hide", "unread", "favorite", "leave"]);
+        assert_eq!(room_menu(&favorite)[2].label_key, "Unfavorite");
+        assert!(room_menu(&favorite)[3].danger);
+
+        let mut no_leave = base_menu("c");
+        no_leave.allow_leave_channel = false;
+        assert_eq!(menu_ids(&no_leave), ["hide", "unread", "favorite"]);
+        no_leave.allow_leave_channel = true;
+        no_leave.has_room = false;
+        assert!(!menu_ids(&no_leave).contains(&"leave"));
+        no_leave.has_room = true;
+        no_leave.can_leave = Some(false);
+        assert!(!menu_ids(&no_leave).contains(&"leave"));
+        no_leave.can_leave = Some(true);
+        assert!(menu_ids(&no_leave).contains(&"leave"));
+    }
+
+    #[test]
+    fn private_group_direct_and_favorite_setting() {
+        assert_eq!(
+            menu_ids(&base_menu("p")),
+            ["hide", "unread", "favorite", "leave"]
+        );
+        let mut group = base_menu("p");
+        group.allow_leave_group = false;
+        assert!(!menu_ids(&group).contains(&"leave"));
+
+        let mut direct = base_menu("d");
+        direct.alert = true;
+        direct.favorite = true;
+        assert_eq!(menu_ids(&direct), ["hide", "read", "favorite"]);
+        assert_eq!(room_menu(&direct)[2].label_key, "Unfavorite");
+        assert!(!menu_ids(&base_menu("l")).contains(&"leave"));
+
+        let mut plain = base_menu("c");
+        plain.favorite_enabled = false;
+        assert!(!menu_ids(&plain).contains(&"favorite"));
+        plain.favorite_enabled = true;
+        plain.subscribed = false;
+        assert!(!menu_ids(&plain).contains(&"favorite"));
+    }
+
+    #[test]
+    fn warning_keys_and_where_the_action_sends_the_user() {
+        assert_eq!(room_warning_key("c", false), "Hide_Room_Warning");
+        assert_eq!(room_warning_key("p", false), "Hide_Group_Warning");
+        assert_eq!(room_warning_key("d", false), "Hide_Private_Warning");
+        assert_eq!(room_warning_key("l", false), "Hide_Livechat_Warning");
+        assert_eq!(room_warning_key("c", true), "Leave_Room_Warning");
+        assert_eq!(room_warning_key("p", true), "Leave_Group_Warning");
+        assert_eq!(room_warning_key("d", true), "Leave_Private_Warning");
+        assert_eq!(room_warning_key("l", true), "Hide_Livechat_Warning");
+
+        assert!(returns_home("unread", false));
+        assert!(returns_home("hide", true));
+        assert!(!returns_home("hide", false));
+        assert!(returns_home("leave", true));
+        assert!(!returns_home("leave", false));
+        assert!(!returns_home("read", true));
+        assert!(!returns_home("favorite", true));
+    }
+
+    #[test]
+    fn menu_calls_use_the_0743_ddp_payloads() {
+        let frame = |method: &str, params: Value| method_call("call-1", method, params);
+        assert_eq!(
+            frame("hideRoom", hide_room_params("ROOM")),
+            json!({"msg":"method","id":"call-1","method":"hideRoom","params":["ROOM"]})
+        );
+        assert_eq!(
+            frame("leaveRoom", leave_room_params("ROOM")),
+            json!({"msg":"method","id":"call-1","method":"leaveRoom","params":["ROOM"]})
+        );
+        assert_eq!(
+            frame("readMessages", read_messages_params("ROOM")),
+            json!({"msg":"method","id":"call-1","method":"readMessages","params":["ROOM"]})
+        );
+        assert_eq!(
+            frame("unreadMessages", unread_messages_params("ROOM")),
+            json!({"msg":"method","id":"call-1","method":"unreadMessages","params":[null,"ROOM"]})
+        );
+        assert_eq!(
+            frame("toggleFavorite", toggle_favorite_params("ROOM", true)),
+            json!({"msg":"method","id":"call-1","method":"toggleFavorite","params":["ROOM", true]})
+        );
+        assert!(is_last_owner_error(
+            "You are the last owner. Please set new owner before leaving the room."
+        ));
+        assert!(is_last_owner_error("error-you-are-last-owner"));
+        assert!(!is_last_owner_error("Not allowed"));
+        let owner = vec!["owner".to_string()];
+        let member = vec!["user".to_string()];
+        assert!(sole_room_owner("me", [("me", owner.as_slice())]));
+        assert!(!sole_room_owner(
+            "me",
+            [("me", owner.as_slice()), ("other", owner.as_slice())]
+        ));
+        assert!(!sole_room_owner("me", [("other", owner.as_slice())]));
+        assert!(!sole_room_owner("me", [("me", member.as_slice())]));
+    }
+
+    #[test]
+    fn menu_actions_update_the_sidebar() {
+        let mut rooms = vec![
+            room("1", "c", "general", false, true),
+            room("2", "c", "design", false, false),
+        ];
+        mark_room_read(&mut rooms[0]);
+        assert_eq!(rooms[0].unread, 0);
+        assert!(!rooms[0].alert);
+        assert_eq!(rooms[0].sub["userMentions"], 0);
+        mark_room_unread(&mut rooms[0]);
+        assert!(rooms[0].alert);
+        assert_eq!(rooms[0].unread, 1);
+
+        mark_room_hidden(&mut rooms[1]);
+        let labels: Vec<_> = sidebar(&rooms, "", &SidebarOptions::default())
+            .into_iter()
+            .map(|entry| entry.label)
+            .collect();
+        assert_eq!(labels, ["Channels", "general"]);
+
+        mark_room_favorite(&mut rooms[0], true);
+        let labels: Vec<_> = sidebar(&rooms, "", &SidebarOptions::default())
+            .into_iter()
+            .map(|entry| entry.label)
+            .collect();
+        assert_eq!(labels, ["Favorites", "general"]);
+        rooms.retain(|room| room.id != "1");
+        assert!(sidebar(&rooms, "", &SidebarOptions::default()).is_empty());
     }
 }
