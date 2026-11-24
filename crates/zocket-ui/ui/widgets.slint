@@ -518,7 +518,7 @@ export component Modal inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 padding-top: 16px;
-                Icon { width: 96px; height: 96px; name: root.icon; tint: Theme.alert; }
+                Icon { width: 96px; height: 96px; name: root.icon; tint: root.icon == "modal-error" ? Theme.error : Theme.alert; }
             }
             Text {
                 text: root.text;

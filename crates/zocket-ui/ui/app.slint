@@ -2098,6 +2098,7 @@ export component App inherits Window {
     callback about-auto-changed(bool);
     callback quit();
     callback open-room(string);
+    callback room-menu(string, length, length);
     callback tool(string, length);
     callback avatar-clicked();
     callback search-edited(string);
@@ -2427,6 +2428,7 @@ export component App inherits Window {
             tool(id, x) => { root.tool(id, x); }
             avatar-clicked => { root.avatar-clicked(); }
             open(id) => { root.open-room(id); }
+            menu(id, x, y) => { root.room-menu(id, x - root.strip, y); }
             search-edited(text) => { root.search-edited(text); }
             search-closed => { root.search-closed(); }
         }

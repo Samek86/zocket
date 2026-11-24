@@ -44,9 +44,11 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    is_own_typing, prepend_unique, shown_name, AddedHost, BrowsePage, BrowseQuery, ChatMessage,
-    ComposerTyping, HeaderContext, HistoryPage, HostFailure, LiveEvent, Rc0743Session, Room,
-    Session, SidebarOptions, SlashCommand, SlashMessage, HISTORY_LIMIT,
+    is_last_owner_error, is_own_typing, mark_room_favorite, mark_room_hidden, mark_room_read,
+    mark_room_unread, prepend_unique, returns_home, room_warning_key, shown_name, sole_room_owner,
+    AddedHost, BrowsePage, BrowseQuery, ChatMessage, ComposerTyping, HeaderContext, HistoryPage,
+    HostFailure, LiveEvent, Rc0743Session, Room, Session, SidebarOptions, SlashCommand,
+    SlashMessage, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -1009,6 +1011,9 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_open_room, |ui, state, id| {
         open_room(&ui, state, id.to_string());
     });
+    on!(ui, state, on_room_menu, |ui, state, id, x, y| {
+        view::open_room_menu(&ui, state, id.to_string(), x, y);
+    });
     on!(ui, state, on_tool, |ui, state, id, x| {
         match id.as_str() {
             "search" => ui.set_searching(true),
@@ -1064,7 +1069,7 @@ fn wire(ui: &App, state: &Shared) {
             .iter_mut()
             .find(|room| room.id == id)
         {
-            room.favorite = next;
+            mark_room_favorite(room, next);
         }
         view::sidebar(&ui, state);
         view::header(&ui, state);
@@ -1249,6 +1254,12 @@ fn wire(ui: &App, state: &Shared) {
             dispatch_user_action(state, "remove");
         } else if let Some(action) = kind.strip_prefix("room-") {
             room_action(&ui, state, action);
+        } else if let Some(action) = kind.strip_prefix("side-") {
+            match action {
+                "hide" => start_hide(&ui, state, &id),
+                "leave" => start_leave(&ui, state, &id),
+                _ => {}
+            }
         } else if kind == "2fa-disable" {
             submit_totp_code(&ui, state, "2fa:disable", code);
         } else if kind == "2fa-regenerate" {
@@ -3334,23 +3345,300 @@ fn room_action(_ui: &App, state: &Shared, action: &str) {
     let Some(room_id) = state.borrow().room().map(|room| room.id.clone()) else {
         return;
     };
-    let method = match action {
-        "hide" => "hideRoom",
-        "leave" => "leaveRoom",
-        "delete" => "eraseRoom",
-        _ => return,
-    };
-    let method = method.to_string();
+    let action = action.to_string();
     let rid = room_id.clone();
     background(
         move || {
-            session
-                .call(&method, json!([rid]))
-                .map(|_| ())
-                .map_err(|err| err.to_string())
+            let result = match action.as_str() {
+                "hide" => session.hide_room(&rid),
+                "leave" => session.leave_room(&rid),
+                "delete" => session.call("eraseRoom", json!([rid])).map(|_| ()),
+                _ => return Err("unknown room action".into()),
+            };
+            result.map_err(|err| err.to_string())
         },
         on_room_action,
     );
+}
+
+/// Sidebar row menu (`popover.js` ids hide, read, unread, favorite, leave).
+fn run_room_menu(ui: &App, state: &Shared, room_id: &str, action: &str) {
+    match action {
+        "read" => {
+            if let Some(session) = session(state) {
+                session.mark_read(room_id);
+            }
+            apply_menu_state(state, "read", room_id);
+            refresh_after_menu(ui, state, "read", room_id);
+        }
+        "unread" => {
+            let room_id = room_id.to_string();
+            let Some(session) = session(state) else {
+                apply_menu_state(state, "unread", &room_id);
+                refresh_after_menu(ui, state, "unread", &room_id);
+                return;
+            };
+            background(
+                move || {
+                    session
+                        .mark_unread(&room_id)
+                        .map(|_| room_id)
+                        .map_err(|err| err.to_string())
+                },
+                on_menu_unread,
+            );
+        }
+        "favorite" => {
+            let next = state
+                .borrow()
+                .rooms
+                .iter()
+                .find(|room| room.id == room_id)
+                .map(|room| !room.favorite);
+            let Some(next) = next else { return };
+            if let Some(session) = session(state) {
+                session.toggle_favorite(room_id, next);
+            }
+            if let Some(room) = state
+                .borrow_mut()
+                .rooms
+                .iter_mut()
+                .find(|room| room.id == room_id)
+            {
+                mark_room_favorite(room, next);
+            }
+            refresh_after_menu(ui, state, "favorite", room_id);
+        }
+        "hide" => confirm_room_menu(ui, state, "hide", room_id),
+        "leave" => confirm_room_menu(ui, state, "leave", room_id),
+        _ => {}
+    }
+}
+
+fn confirm_room_menu(ui: &App, state: &Shared, action: &str, room_id: &str) {
+    if action == "hide" && hide_room_skipped(state) {
+        start_hide(ui, state, room_id);
+        return;
+    }
+    let (name, kind, lang) = {
+        let st = state.borrow();
+        let room = st.rooms.iter().find(|room| room.id == room_id);
+        let name = room
+            .map(|room| view::room_label(&st, room))
+            .unwrap_or_default();
+        let kind = room
+            .map(|room| {
+                room.room
+                    .get("t")
+                    .and_then(|value| value.as_str())
+                    .filter(|kind| !kind.is_empty())
+                    .unwrap_or(room.kind.as_str())
+                    .to_string()
+            })
+            .unwrap_or_else(|| "c".into());
+        (name, kind, st.lang.clone())
+    };
+    let leave = action == "leave";
+    let body = i18n::tf(&lang, room_warning_key(&kind, leave), &[("room", &name)]);
+    show_modal(
+        ui,
+        state,
+        &format!("side-{action}"),
+        &i18n::t(&lang, "Are_you_sure"),
+        &body,
+        &i18n::t(&lang, if leave { "Yes_leave_it" } else { "Yes_hide_it" }),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some((format!("side-{action}"), room_id.to_string()));
+}
+
+/// `modal.js` skips the hide warning when `dontAskAgainList` already has `hideRoom`.
+fn hide_room_skipped(state: &Shared) -> bool {
+    state
+        .borrow()
+        .pref("dontAskAgainList")
+        .and_then(|value| value.as_array())
+        .is_some_and(|list| {
+            list.iter()
+                .any(|item| item.get("action").and_then(|value| value.as_str()) == Some("hideRoom"))
+        })
+}
+
+fn start_hide(ui: &App, state: &Shared, room_id: &str) {
+    apply_menu_state(state, "hide", room_id);
+    refresh_after_menu(ui, state, "hide", room_id);
+    let Some(session) = session(state) else {
+        return;
+    };
+    let room_id = room_id.to_string();
+    background(
+        move || session.hide_room(&room_id).map_err(|err| err.to_string()),
+        on_menu_hide,
+    );
+}
+
+fn on_menu_hide(ui: &App, _state: &Shared, result: Result<(), String>) {
+    if let Err(err) = result {
+        notice(ui, err);
+    }
+}
+
+fn start_leave(ui: &App, state: &Shared, room_id: &str) {
+    if open_room_sole_owner(state, room_id) {
+        let lang = state.borrow().lang.clone();
+        show_error_modal(ui, state, &i18n::t(&lang, "error-you-are-last-owner"));
+        return;
+    }
+    let room_id = room_id.to_string();
+    let Some(session) = session(state) else {
+        apply_menu_state(state, "leave", &room_id);
+        refresh_after_menu(ui, state, "leave", &room_id);
+        return;
+    };
+    background(
+        move || {
+            session
+                .leave_room(&room_id)
+                .map(|_| room_id)
+                .map_err(|err| err.to_string())
+        },
+        on_menu_leave,
+    );
+}
+
+fn on_menu_leave(ui: &App, state: &Shared, result: Result<String, String>) {
+    match result {
+        Ok(room_id) => {
+            apply_menu_state(state, "leave", &room_id);
+            refresh_after_menu(ui, state, "leave", &room_id);
+        }
+        Err(err) => {
+            let lang = state.borrow().lang.clone();
+            let text = if is_last_owner_error(&err) {
+                i18n::t(&lang, "error-you-are-last-owner")
+            } else {
+                err
+            };
+            show_error_modal(ui, state, &text);
+        }
+    }
+}
+
+fn on_menu_unread(ui: &App, state: &Shared, result: Result<String, String>) {
+    match result {
+        Ok(room_id) => {
+            apply_menu_state(state, "unread", &room_id);
+            refresh_after_menu(ui, state, "unread", &room_id);
+        }
+        Err(err) => notice(ui, err),
+    }
+}
+
+fn open_room_sole_owner(state: &Shared, room_id: &str) -> bool {
+    let st = state.borrow();
+    if st.selected != room_id {
+        return false;
+    }
+    let user_id = st
+        .me
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            st.session
+                .as_ref()
+                .map(|session| session.auth().user_id.clone())
+        })
+        .unwrap_or_default();
+    if user_id.is_empty() {
+        return false;
+    }
+    let rows: Vec<(&str, &[String])> = st
+        .room_roles
+        .iter()
+        .map(|(id, roles)| (id.as_str(), roles.as_slice()))
+        .collect();
+    sole_room_owner(&user_id, rows)
+}
+
+fn apply_menu_state(state: &Shared, action: &str, room_id: &str) {
+    let mut st = state.borrow_mut();
+    match action {
+        "hide" => {
+            if let Some(room) = st.rooms.iter_mut().find(|room| room.id == room_id) {
+                mark_room_hidden(room);
+            }
+        }
+        "read" => {
+            if let Some(room) = st.rooms.iter_mut().find(|room| room.id == room_id) {
+                mark_room_read(room);
+            }
+        }
+        "unread" => {
+            if let Some(room) = st.rooms.iter_mut().find(|room| room.id == room_id) {
+                mark_room_unread(room);
+            }
+        }
+        "leave" => st.rooms.retain(|room| room.id != room_id),
+        _ => {}
+    }
+}
+
+fn refresh_after_menu(ui: &App, state: &Shared, action: &str, room_id: &str) {
+    let was_open = state.borrow().selected == room_id;
+    if action == "read" && was_open {
+        state.borrow_mut().unread_bar.clear();
+        ui.set_unread_bar("".into());
+    }
+    if returns_home(action, was_open) {
+        go_home(ui, state);
+    } else {
+        view::sidebar(ui, state);
+        if was_open {
+            view::header(ui, state);
+        }
+    }
+}
+
+fn go_home(ui: &App, state: &Shared) {
+    let current = state.borrow().selected.clone();
+    if !current.is_empty() {
+        leave_typing(state, &current);
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.flex.clear();
+        st.selected.clear();
+        st.messages.clear();
+        st.typing.clear();
+        st.unread_bar.clear();
+    }
+    ui.set_flex_open(false);
+    ui.set_room_open(false);
+    ui.set_unread_bar("".into());
+    view::sidebar(ui, state);
+    view::header(ui, state);
+}
+
+fn show_error_modal(ui: &App, state: &Shared, text: &str) {
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "notice",
+        &i18n::t(&lang, "Warning"),
+        text,
+        &i18n::t(&lang, "Ok"),
+        "",
+        false,
+        false,
+        "",
+    );
+    ui.set_modal_icon("modal-error".into());
 }
 
 fn on_room_action(ui: &App, state: &Shared, result: Result<(), String>) {
@@ -3422,6 +3710,11 @@ fn save_pref(state: &Shared, key: &str, value: Value) {
 
 fn popover_action(ui: &App, state: &Shared, id: String) {
     let kind = state.borrow().popover.clone();
+    if let Some(room_id) = kind.strip_prefix("room:") {
+        let room_id = room_id.to_string();
+        run_room_menu(ui, state, &room_id, &id);
+        return;
+    }
     if kind == "server" {
         match id.as_str() {
             "server-reload" => reload_menu_server(ui, state),
@@ -5110,12 +5403,7 @@ fn poll(ui: &App, state: &Shared) {
             .iter_mut()
             .find(|room| room.id == id)
         {
-            room.unread = 0;
-            room.alert = false;
-            if let Some(sub) = room.sub.as_object_mut() {
-                sub.insert("unread".into(), json!(0));
-                sub.insert("alert".into(), json!(false));
-            }
+            mark_room_read(room);
         }
         sidebar_dirty = true;
     }
