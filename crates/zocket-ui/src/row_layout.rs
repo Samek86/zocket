@@ -73,6 +73,8 @@ fn message(
         day: day.into(),
         first_unread: false,
         edited: false,
+        edited_by: String::new().into(),
+        edited_avatar: AvatarData::default(),
         attachments: model(Vec::new()),
         reactions: model(Vec::new()),
         otr: "".into(),

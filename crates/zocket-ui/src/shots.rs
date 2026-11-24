@@ -176,6 +176,8 @@ fn piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
                         mention: piece.mention.into(),
                         image: slint::Image::default(),
                         big: piece.big,
+                        indent: piece.indent,
+                        trail: piece.trail,
                     })
                     .collect(),
             ),
@@ -203,6 +205,8 @@ fn mention_message(id: &str, name: &str, text: &str, lines: Vec<crate::flow::Lin
         day: String::new().into(),
         first_unread: false,
         edited: false,
+        edited_by: String::new().into(),
+        edited_avatar: avatar::data("", None),
         attachments: model(Vec::new()),
         reactions: model(Vec::new()),
         otr: String::new().into(),
@@ -225,11 +229,17 @@ fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
         pattern: "[0-9a-zA-Z-_.]+",
     };
     let layout = |text: &str| crate::flow::layout(text, &ctx, 500.0).expect("flow");
-    let all = "@all hello from Alice\nthe line under the chip stays clear";
+    let all = "@all さん\nthe line under the chip stays clear";
     let here = "@here the active people";
-    let user = "@bob please look\nthe next line stays clear";
+    let user = "see @bob in the middle\nthe next line stays clear";
     let mine = "@dave this mention is mine";
     let reply = "@alice thanks for the note\nthe reply continues below the chip";
+    let mut all_msg = mention_message("m0", "Alice", all, layout(all));
+    all_msg.day = "2026年11月16日".into();
+    all_msg.roles = model(vec!["Admin".into()]);
+    all_msg.edited = true;
+    all_msg.edited_by = "bob".into();
+    all_msg.edited_avatar = avatar::data("bob", None);
     let mut reply_msg = mention_message("m4", "Eve", reply, layout(reply));
     let quote = "@alice the quoted line\nnext quoted line";
     let quoted = layout(quote);
@@ -246,7 +256,7 @@ fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
         ..Default::default()
     }]);
     let rows = vec![
-        mention_message("m0", "Alice", all, layout(all)),
+        all_msg,
         mention_message("m1", "Bob", here, layout(here)),
         mention_message("m2", "Carol", user, layout(user)),
         mention_message("m3", "Dave", mine, layout(mine)),
@@ -265,7 +275,12 @@ fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
     let image = draw(&window, &ui, 1500, 1100);
     let flow_top = ui.get_flow0();
     let flow_h = ui.get_flow0h();
+    let flow_x = ui.get_flowx0();
     let row_h = ui.get_h0();
+    assert!(
+        (flow_x - 70.0).abs() < 2.0,
+        "chip column is not the body column ({flow_x})"
+    );
     assert!(
         flow_top >= 28.0,
         "chip line is not below the sender name ({flow_top})"
@@ -285,6 +300,8 @@ fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
 
     let mut purple_min = u32::MAX;
     let mut purple_max = 0u32;
+    let mut purple_x0 = u32::MAX;
+    let mut purple_x1 = 0u32;
     let mut purple = 0u32;
     let limit_y = row_h.ceil() as u32;
     for y in 0..limit_y.min(image.height()) {
@@ -300,14 +317,38 @@ fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
                 purple += 1;
                 purple_min = purple_min.min(y);
                 purple_max = purple_max.max(y);
+                purple_x0 = purple_x0.min(x);
+                purple_x1 = purple_x1.max(x);
             }
         }
     }
     assert!(purple > 30, "the @all chip was not drawn");
+    assert!(
+        purple_x0 >= 64,
+        "@all chip starts under the avatar at x={purple_x0}"
+    );
     let line_end = (flow_top + crate::flow::TEXT_LINE).ceil() as u32;
     assert!(
         purple_min >= flow_top.floor() as u32 && purple_max < line_end,
         "@all chip y {purple_min}..={purple_max} leaves its line box {flow_top}..{line_end}"
+    );
+    let gap_y = purple_min + (purple_max - purple_min) / 2;
+    let mut gap = 0u32;
+    if gap_y < image.height() {
+        let mut x = purple_x1 + 1;
+        while x < image.width() {
+            let pixel = image.get_pixel(x, gap_y).0;
+            let light = pixel[0] > 230 && pixel[1] > 230 && pixel[2] > 230;
+            if !light {
+                break;
+            }
+            gap += 1;
+            x += 1;
+        }
+    }
+    assert!(
+        gap >= 3,
+        "no space after the @all chip (gap {gap}px at x {purple_x1})"
     );
 
     let height = (ui.get_y4() + ui.get_h4()).ceil() as u32 + 8;
@@ -342,9 +383,72 @@ fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
     let shot = draw(&window, &popup, 720, 420);
     shot.save("/workspace/zocket-mentions-popup.png")
         .expect("popup png");
+    let mut header_rows = 0u32;
+    for y in 0..shot.height() {
+        let grey = (0..shot.width())
+            .filter(|x| {
+                let pixel = shot.get_pixel(*x, y).0;
+                // `#f4f4f4` title bar, not the `#f7f8fa` window or the white list.
+                (242..=246).contains(&pixel[0])
+                    && (242..=246).contains(&pixel[1])
+                    && (242..=246).contains(&pixel[2])
+            })
+            .count();
+        if grey > 400 {
+            header_rows += 1;
+        }
+    }
     assert!(
-        shot.pixels().any(|pixel| pixel.0[3] > 200),
-        "popup shot is empty"
+        header_rows >= 8,
+        "the People header bar is not visible ({header_rows} grey rows)"
+    );
+}
+
+#[test]
+fn user_info_panel_keeps_the_header_on_top() {
+    let window = crate::offscreen::software_window();
+    let ui = crate::UserInfoShot::new().expect("user info");
+    let font = crate::fonts::install();
+    ui.global::<crate::Theme>().set_font(font.into());
+    ui.global::<crate::T>()
+        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<crate::T>().set_lang("ja".into());
+    ui.set_heading("ユーザー情報".into());
+    ui.set_data(crate::UserInfoData {
+        loading: false,
+        name: "Alice".into(),
+        username: "alice".into(),
+        status: "online".into(),
+        status_label: "オンライン".into(),
+        avatar: avatar::data("alice", None),
+        roles: "Admin".into(),
+        email: "alice@example.com".into(),
+        phone: String::new().into(),
+        created: "2026年11月16日午後2時51分".into(),
+        last_login: String::new().into(),
+        timezone: "午後2時51分 (UTC +9)".into(),
+        reason: String::new().into(),
+        can_dm: true,
+        view_all: true,
+    });
+    let image = draw(&window, &ui, 400, 720);
+    image
+        .save("/workspace/zocket-mentions-userinfo.png")
+        .expect("user info png");
+    assert!(
+        ui.get_header_y().abs() < 1.0,
+        "header y is {}",
+        ui.get_header_y()
+    );
+    let avatar_y = ui.get_avatar_y();
+    assert!(
+        (8.0..80.0).contains(&avatar_y),
+        "avatar is not under the header ({avatar_y})"
+    );
+    let button_y = ui.get_button_y();
+    assert!(
+        (560.0..660.0).contains(&button_y),
+        "すべて表示 is not pinned to the bottom ({button_y})"
     );
 }
 
