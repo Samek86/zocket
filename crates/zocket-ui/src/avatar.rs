@@ -41,14 +41,42 @@ pub fn data(key: &str, image: Option<&slint::Image>) -> crate::AvatarData {
 
 /// Decodes a downloaded avatar off the UI thread. The generated SVG returns
 /// `None`: the native square is the same picture.
+///
+/// `long_px` is the largest place the picture is drawn (the 120px user-info
+/// avatar) times the window scale. Smaller files are Lanczos-scaled up to
+/// that edge so the software renderer never nearest-samples a tiny bitmap
+/// into the 120px square. Larger files are capped at 512px on the long side.
 pub fn decode(
     content_type: &str,
     bytes: &[u8],
+) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    decode_for(content_type, bytes, 240)
+}
+
+pub fn decode_for(
+    content_type: &str,
+    bytes: &[u8],
+    long_px: u32,
 ) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
     if content_type.contains("svg") || bytes.starts_with(b"<svg") {
         return None;
     }
     let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let long = width.max(height);
+    let target = long_px.clamp(1, 512);
+    let image = if long < target || long > 512 {
+        let edge = if long < target { target } else { 512 };
+        let scale = edge as f32 / long as f32;
+        let next_w = ((width as f32) * scale).round().max(1.0) as u32;
+        let next_h = ((height as f32) * scale).round().max(1.0) as u32;
+        crate::emoji::scale_rgba(&image, next_w, next_h)
+    } else {
+        image
+    };
     let (width, height) = image.dimensions();
     Some(slint::SharedPixelBuffer::clone_from_slice(
         image.as_raw(),
@@ -59,7 +87,7 @@ pub fn decode(
 
 #[cfg(test)]
 mod tests {
-    use super::{color, letter, room_key};
+    use super::{color, decode_for, letter, room_key};
 
     #[test]
     fn colors_and_letters_match_the_server() {
@@ -73,5 +101,28 @@ mod tests {
         assert_eq!(letter("sato"), "S");
         assert_eq!(letter("開発チーム"), "");
         assert_eq!(letter("archive-2025"), "A");
+    }
+
+    #[test]
+    fn tiny_avatar_is_lanczos_scaled_up_to_the_user_info_size() {
+        let bytes = png(16, 16);
+        let decoded = decode_for("image/png", &bytes, 120).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (120, 120));
+        let native = decode_for("image/png", &png(200, 100), 120).unwrap();
+        assert_eq!((native.width(), native.height()), (200, 100));
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let pixels = vec![255u8; (width * height * 4) as usize];
+        let mut bytes = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut bytes),
+            &pixels,
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        bytes
     }
 }

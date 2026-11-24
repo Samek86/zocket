@@ -501,6 +501,7 @@ fn minutes(ts: &str) -> i64 {
 pub fn messages(ui: &App, state: &Shared) {
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
+    let scale = ui_scale(ui);
     let st = state.borrow();
     let lang = st.lang.as_str();
     let me = st.my_username();
@@ -601,7 +602,7 @@ pub fn messages(ui: &App, state: &Shared) {
             .as_ref()
             .map(|lines| flow::height(lines))
             .unwrap_or(0.0);
-        let attachment_rows = attachments(&st, message, &mention_ctx, column);
+        let attachment_rows = attachments(&st, message, &mention_ctx, column, scale);
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
@@ -628,7 +629,7 @@ pub fn messages(ui: &App, state: &Shared) {
                 .unwrap_or_else(|_| slint::StyledText::from_plain_text(&plain)),
             plain: plain.into(),
             flow: flowed.is_some(),
-            lines: model(message_lines(flowed.unwrap_or_default())),
+            lines: model(message_lines(flowed.unwrap_or_default(), scale)),
             flow_height,
             system,
             sequential,
@@ -638,7 +639,7 @@ pub fn messages(ui: &App, state: &Shared) {
             edited_by,
             edited_avatar,
             attachments: model(attachment_rows),
-            reactions: model(reactions(message, &me)),
+            reactions: model(reactions(message, &me, scale)),
             otr: otr_mark.into(),
         });
     }
@@ -658,6 +659,7 @@ fn attachments(
     message: &zocket_protocol::ChatMessage,
     mention_ctx: &markdown::Mentions,
     column: f32,
+    scale: f32,
 ) -> Vec<Attachment> {
     let lang = st.lang.as_str();
     message
@@ -737,7 +739,7 @@ fn attachments(
                         .into(),
                     text: quote.into(),
                     flow: flowed.is_some(),
-                    lines: model(message_lines(flowed.unwrap_or_default())),
+                    lines: model(message_lines(flowed.unwrap_or_default(), scale)),
                     flow_height,
                     ..Default::default()
                 }
@@ -746,7 +748,16 @@ fn attachments(
         .collect()
 }
 
-fn reactions(message: &zocket_protocol::ChatMessage, me: &str) -> Vec<Reaction> {
+fn ui_scale(ui: &App) -> f32 {
+    let scale = ui.window().scale_factor();
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn reactions(message: &zocket_protocol::ChatMessage, me: &str, scale: f32) -> Vec<Reaction> {
     message
         .raw
         .get("reactions")
@@ -757,11 +768,11 @@ fn reactions(message: &zocket_protocol::ChatMessage, me: &str) -> Vec<Reaction> 
             let users: Vec<String> = crate::strings(value.get("usernames"));
             let short = name.trim_matches(':');
             let image = match emoji::shortcode(short) {
-                Some(emoji::Shortcode::Custom { name }) => emoji::custom_image(&name),
+                Some(emoji::Shortcode::Custom { name }) => emoji::custom_image_at(&name, 16, scale),
                 Some(emoji::Shortcode::Standard { col, row }) => {
-                    emoji::cell_image(i32::from(col), i32::from(row))
+                    emoji::cell_image_at(i32::from(col), i32::from(row), 16, scale)
                 }
-                None => emoji::cell_image(0, 0),
+                None => emoji::cell_image_at(0, 0, 16, scale),
             };
             Reaction {
                 name: format!(":{short}:").into(),
@@ -773,7 +784,7 @@ fn reactions(message: &zocket_protocol::ChatMessage, me: &str) -> Vec<Reaction> 
         .collect()
 }
 
-fn message_lines(lines: Vec<flow::Line>) -> Vec<MsgLine> {
+fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> {
     lines
         .into_iter()
         .map(|line| MsgLine {
@@ -796,9 +807,26 @@ fn message_lines(lines: Vec<flow::Line>) -> Vec<MsgLine> {
                         image: if piece.kind != "emoji" {
                             slint::Image::default()
                         } else if piece.custom.is_empty() {
-                            emoji::cell_image(piece.col, piece.row)
+                            emoji::cell_image_at(
+                                piece.col,
+                                piece.row,
+                                if piece.big {
+                                    emoji::JUMBO_PX
+                                } else {
+                                    emoji::DISPLAY_PX
+                                },
+                                scale,
+                            )
                         } else {
-                            emoji::custom_image(&piece.custom)
+                            emoji::custom_image_at(
+                                &piece.custom,
+                                if piece.big {
+                                    emoji::JUMBO_PX
+                                } else {
+                                    emoji::DISPLAY_PX
+                                },
+                                scale,
+                            )
                         },
                         big: piece.big,
                         indent: piece.indent,
@@ -1444,6 +1472,127 @@ fn paint_members(ui: &App, state: &Shared) {
     ));
 }
 
+/// One control from 0.74.3 `userActions.js`, before the flex tab slices the
+/// first two into the row and parks the rest behind the menu button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserActionSpec {
+    pub id: &'static str,
+    pub icon: &'static str,
+    pub label_key: &'static str,
+    pub alert: bool,
+}
+
+/// The inputs `getActions` reads. WebRTC call buttons are omitted (zocket has
+/// no call session). Admin buttons are omitted because the flex tab passes
+/// `hideAdminControls: userDetailShowAdmin()`, and that helper returns true.
+pub struct UserActionCtx<'a> {
+    pub username: &'a str,
+    pub me: &'a str,
+    pub room_kind: &'a str,
+    /// Open room's subscription `name`. In a DM that is the other username.
+    pub room_name: &'a str,
+    /// `userDetailShowAll`: false in a direct room, true for channels and groups.
+    pub direct_actions: bool,
+    pub blocker: bool,
+    pub owner: bool,
+    pub leader: bool,
+    pub moderator: bool,
+    pub ignored: bool,
+    pub muted: bool,
+    pub can_create_dm: bool,
+    pub known_dm: bool,
+    pub can_set_owner: bool,
+    pub can_set_leader: bool,
+    pub can_set_moderator: bool,
+    pub can_mute: bool,
+    pub can_remove: bool,
+}
+
+fn action(
+    id: &'static str,
+    icon: &'static str,
+    label_key: &'static str,
+    alert: bool,
+) -> UserActionSpec {
+    UserActionSpec {
+        id,
+        icon,
+        label_key,
+        alert,
+    }
+}
+
+pub fn user_actions(ctx: &UserActionCtx<'_>) -> Vec<UserActionSpec> {
+    let mut out = Vec::new();
+    if ctx.username.is_empty() {
+        return out;
+    }
+    let self_user = ctx.username == ctx.me;
+    // canDirectMessage: create-d, or a DM with this person already exists,
+    // and the open room is not that DM (a DM's subscription name is the peer).
+    if (ctx.can_create_dm || ctx.known_dm) && ctx.room_name != ctx.username {
+        out.push(action("dm", "message", "Conversation", false));
+    }
+    if ctx.room_kind == "d" && !self_user {
+        if ctx.blocker {
+            out.push(action("unblock", "mic", "Unblock_User", false));
+        } else {
+            out.push(action("block", "mic", "Block_User", true));
+        }
+    }
+    if ctx.direct_actions && ctx.can_set_owner {
+        if ctx.owner {
+            out.push(action("unowner", "shield-check", "Remove_as_owner", false));
+        } else {
+            out.push(action("owner", "shield-check", "Set_as_owner", false));
+        }
+    }
+    if ctx.direct_actions && ctx.can_set_leader {
+        if ctx.leader {
+            out.push(action("unleader", "shield-alt", "Remove_as_leader", false));
+        } else {
+            out.push(action("leader", "shield-alt", "Set_as_leader", false));
+        }
+    }
+    if ctx.direct_actions && ctx.can_set_moderator {
+        if ctx.moderator {
+            out.push(action("unmod", "shield", "Remove_as_moderator", false));
+        } else {
+            out.push(action("mod", "shield", "Set_as_moderator", false));
+        }
+    }
+    if ctx.direct_actions && !self_user {
+        if ctx.ignored {
+            out.push(action("unignore", "ban", "Unignore", false));
+        } else {
+            out.push(action("ignore", "ban", "Ignore", false));
+        }
+    }
+    if ctx.direct_actions && ctx.can_mute {
+        if ctx.muted {
+            out.push(action("unmute", "mic", "Unmute_user", false));
+        } else {
+            out.push(action("mute", "mute", "Mute_user", false));
+        }
+    }
+    if ctx.direct_actions && ctx.can_remove {
+        out.push(action("remove", "sign-out", "Remove_from_room", true));
+    }
+    out
+}
+
+fn user_action_rows(lang: &str, specs: &[UserActionSpec]) -> Vec<crate::UserAction> {
+    specs
+        .iter()
+        .map(|spec| crate::UserAction {
+            id: spec.id.into(),
+            icon: spec.icon.into(),
+            label: t(lang, spec.label_key).into(),
+            alert: spec.alert,
+        })
+        .collect()
+}
+
 fn timezone_line(hours: Option<f64>, lang: &str) -> String {
     let Some(hours) = hours else {
         return String::new();
@@ -1463,14 +1612,14 @@ fn paint_user(ui: &App, state: &Shared) {
             status: zocket_protocol::presence_status(&st.presence, &st.flex_user).into(),
             status_label: String::new().into(),
             avatar: avatar_for(&st, &st.flex_user),
-            roles: String::new().into(),
+            roles: model(Vec::new()),
             email: String::new().into(),
             phone: String::new().into(),
             created: String::new().into(),
             last_login: String::new().into(),
             timezone: String::new().into(),
             reason: String::new().into(),
-            can_dm: false,
+            actions: model(Vec::new()),
             view_all: false,
         });
         return;
@@ -1508,28 +1657,79 @@ fn paint_user(ui: &App, state: &Shared) {
         }
     }
     let me = st.my_username();
-    let open_dm = st
-        .room()
-        .is_some_and(|room| room.kind == "d" && text(&room.sub, "/name") == shown);
     let known_dm = st
         .rooms
         .iter()
         .any(|room| room.kind == "d" && text(&room.sub, "/name") == shown);
-    let can_dm = !shown.is_empty() && shown != me && !open_dm && (st.can("create-d") || known_dm);
+    let room_roles = st.room_roles.get(&profile.id).cloned().unwrap_or_default();
+    let (room_kind, room_name, blocker, muted, ignored) = st
+        .room()
+        .map(|room| {
+            (
+                room.kind.clone(),
+                text(&room.sub, "/name"),
+                room.sub
+                    .get("blocker")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+                crate::strings(room.room.get("muted")),
+                crate::strings(room.sub.get("ignored")),
+            )
+        })
+        .unwrap_or_default();
+    let direct_actions = !room_kind.is_empty() && room_kind != "d";
+    let actions = user_actions(&UserActionCtx {
+        username: &shown,
+        me: &me,
+        room_kind: &room_kind,
+        room_name: &room_name,
+        direct_actions,
+        blocker,
+        owner: room_roles.iter().any(|role| role == "owner"),
+        leader: room_roles.iter().any(|role| role == "leader"),
+        moderator: room_roles.iter().any(|role| role == "moderator"),
+        ignored: ignored.iter().any(|id| id == &profile.id),
+        muted: muted.iter().any(|name| name == &shown),
+        can_create_dm: st.can("create-d"),
+        known_dm,
+        can_set_owner: st.can("set-owner"),
+        can_set_leader: st.can("set-leader"),
+        can_set_moderator: st.can("set-moderator"),
+        can_mute: st.can("mute-user"),
+        can_remove: st.can("remove-user"),
+    });
     let name = if profile.name.is_empty() {
         shown.clone()
     } else {
         profile.name.clone()
     };
-    let email = if profile.email.is_empty() {
+    // Email, phone, created, last login and the join reason sit inside
+    // `view-full-other-user-info`. Roles and timezone do not.
+    let full = st.can("view-full-other-user-info");
+    let email = if !full || profile.email.is_empty() {
         String::new()
     } else if profile.email_verified {
         format!("{} ✓", profile.email)
     } else {
         profile.email.clone()
     };
-    let reason = if !profile.active && !profile.reason.is_empty() {
+    let reason = if full && !profile.active && !profile.reason.is_empty() {
         profile.reason.clone()
+    } else {
+        String::new()
+    };
+    let created = if !full || profile.created_at.is_empty() {
+        String::new()
+    } else {
+        i18n::date_time(lang, &profile.created_at)
+    };
+    let last_login = if !full || profile.last_login.is_empty() {
+        String::new()
+    } else {
+        i18n::date_time(lang, &profile.last_login)
+    };
+    let phone = if full {
+        profile.phone.clone()
     } else {
         String::new()
     };
@@ -1540,25 +1740,22 @@ fn paint_user(ui: &App, state: &Shared) {
         status: status.clone().into(),
         status_label: status_label(lang, &status).into(),
         avatar: avatar_for(&st, &profile.username),
-        roles: roles.join(", ").into(),
+        roles: model(
+            roles
+                .into_iter()
+                .map(SharedString::from)
+                .collect::<Vec<_>>(),
+        ),
         email: email.into(),
-        phone: profile.phone.into(),
-        created: if profile.created_at.is_empty() {
-            String::new().into()
-        } else {
-            i18n::date_time(lang, &profile.created_at).into()
-        },
-        last_login: if profile.last_login.is_empty() {
-            String::new().into()
-        } else {
-            i18n::date_time(lang, &profile.last_login).into()
-        },
+        phone: phone.into(),
+        created: created.into(),
+        last_login: last_login.into(),
         timezone: timezone_line(profile.utc_offset, lang).into(),
         reason: reason.into(),
-        can_dm,
+        actions: model(user_action_rows(lang, &actions)),
         // Direct rooms set `userDetailShowAll` false. Every other room type
-        // shows the View all footer.
-        view_all: st.room().is_none_or(|room| room.kind != "d"),
+        // shows the View all footer, which returns to the member list.
+        view_all: direct_actions,
     });
 }
 
@@ -1669,6 +1866,7 @@ fn paint_flex_messages(ui: &App, state: &Shared) {
 
 /// The same rows the room list draws, at the flex tab's column width (400 − 120).
 fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
+    let scale = ui_scale(ui);
     let lang = st.lang.as_str();
     let me = st.my_username();
     let real = real_names(st);
@@ -1736,7 +1934,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
                 .unwrap_or_else(|_| slint::StyledText::from_plain_text(&plain)),
             plain: plain.into(),
             flow: flowed.is_some(),
-            lines: model(message_lines(flowed.unwrap_or_default())),
+            lines: model(message_lines(flowed.unwrap_or_default(), scale)),
             flow_height,
             system: system_body.is_some(),
             sequential: false,
@@ -1755,8 +1953,97 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
 
 #[cfg(test)]
 mod role_tests {
-    use super::{collect_roles, edited_username};
+    use super::{collect_roles, edited_username, user_actions, UserActionCtx};
     use serde_json::json;
+
+    fn ctx<'a>(username: &'a str, kind: &'a str, name: &'a str) -> UserActionCtx<'a> {
+        UserActionCtx {
+            username,
+            me: "me",
+            room_kind: kind,
+            room_name: name,
+            direct_actions: kind != "d",
+            blocker: false,
+            owner: false,
+            leader: false,
+            moderator: false,
+            ignored: false,
+            muted: false,
+            can_create_dm: false,
+            known_dm: false,
+            can_set_owner: false,
+            can_set_leader: false,
+            can_set_moderator: false,
+            can_mute: false,
+            can_remove: false,
+        }
+    }
+
+    #[test]
+    fn dm_partner_shows_block_and_not_conversation() {
+        let mut dm = ctx("alice", "d", "alice");
+        dm.can_create_dm = true;
+        let ids: Vec<_> = user_actions(&dm)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["block"]);
+        dm.blocker = true;
+        let ids: Vec<_> = user_actions(&dm)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["unblock"]);
+        dm.blocker = false;
+        dm.can_mute = true;
+        dm.can_remove = true;
+        let ids: Vec<_> = user_actions(&dm)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["block"], "a DM does not show channel actions");
+    }
+
+    #[test]
+    fn room_member_actions_follow_permissions() {
+        let mut room = ctx("alice", "c", "general");
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(
+            ids,
+            ["ignore"],
+            "no create-d and no moderation still ignores"
+        );
+        room.can_create_dm = true;
+        room.can_mute = true;
+        room.can_remove = true;
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["dm", "ignore", "mute", "remove"]);
+        room.known_dm = true;
+        room.can_create_dm = false;
+        room.room_name = "alice";
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert!(
+            !ids.contains(&"dm"),
+            "the open DM does not offer Conversation"
+        );
+        room.room_name = "general";
+        room.can_mute = false;
+        room.can_remove = false;
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["dm", "ignore"]);
+    }
 
     #[test]
     fn role_badges_use_room_and_user_roles() {
@@ -2777,6 +3064,25 @@ pub fn fetch_images(state: &Shared) {
                     let (_, bytes) = session.get_bytes(&url).ok()?;
                     let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
                     let (w, h) = image.dimensions();
+                    let long = w.max(h);
+                    let image = if long > 960 {
+                        let scale = 960.0 / long as f32;
+                        emoji::scale_rgba(
+                            &image,
+                            ((w as f32) * scale).round().max(1.0) as u32,
+                            ((h as f32) * scale).round().max(1.0) as u32,
+                        )
+                    } else if long > 0 && long < 200 {
+                        let scale = 200.0 / long as f32;
+                        emoji::scale_rgba(
+                            &image,
+                            ((w as f32) * scale).round().max(1.0) as u32,
+                            ((h as f32) * scale).round().max(1.0) as u32,
+                        )
+                    } else {
+                        image
+                    };
+                    let (w, h) = image.dimensions();
                     Some((url, Pixels::clone_from_slice(image.as_raw(), w, h)))
                 })
                 .collect::<Vec<(String, Pixels)>>()
@@ -2871,7 +3177,7 @@ fn apply_custom_emoji(ui: &App, state: &Shared, fetched: CustomFetch) {
     if !fetched.images.is_empty() {
         changed = true;
         for (name, pixels) in fetched.images {
-            emoji::set_custom_image(&name, slint::Image::from_rgba8(pixels));
+            emoji::set_custom_pixels(&name, pixels);
         }
     }
     let became_ready = !was_ready && state.borrow().emoji_custom_ready;
@@ -2945,9 +3251,14 @@ pub fn refresh_emoji(ui: &App, state: &Shared) {
             .map(|cell| EmojiCell {
                 name: cell.name.clone().into(),
                 image: if cell.custom {
-                    emoji::custom_image(&cell.name)
+                    emoji::custom_image_at(&cell.name, emoji::DISPLAY_PX, ui_scale(ui))
                 } else {
-                    emoji::cell_image(i32::from(cell.col), i32::from(cell.row))
+                    emoji::cell_image_at(
+                        i32::from(cell.col),
+                        i32::from(cell.row),
+                        emoji::DISPLAY_PX,
+                        ui_scale(ui),
+                    )
                 },
             })
             .collect(),

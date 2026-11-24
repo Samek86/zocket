@@ -757,6 +757,12 @@ fn wire(ui: &App, state: &Shared) {
         ui.set_screen("main".into());
         open_person(&ui, state, username);
     });
+    on!(ui, state, on_user_action, |ui, state, id| {
+        user_info_action(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_view_all, |ui, state| {
+        open_flex(&ui, state, "members-list".into());
+    });
     on!(ui, state, on_search_edited, |ui, state, text| {
         state.borrow_mut().filter = text.to_string();
         view::sidebar(&ui, state);
@@ -942,6 +948,10 @@ fn wire(ui: &App, state: &Shared) {
         }
         if kind == "delete" {
             message_call(state, "delete", id);
+        } else if kind == "user-mute" {
+            dispatch_user_action(state, "mute");
+        } else if kind == "user-remove" {
+            dispatch_user_action(state, "remove");
         } else if let Some(action) = kind.strip_prefix("room-") {
             room_action(&ui, state, action);
         } else if kind == "2fa-disable" {
@@ -2109,6 +2119,204 @@ fn dm_peer(state: &Shared) -> String {
         .and_then(|room| room.sub.get("name").and_then(|v| v.as_str()))
         .unwrap_or("")
         .to_string()
+}
+
+fn user_info_action(ui: &App, state: &Shared, id: String) {
+    if id == "dm" {
+        let username = state.borrow().flex_user.clone();
+        state.borrow_mut().flex.clear();
+        ui.set_flex_open(false);
+        ui.set_screen("main".into());
+        open_person(ui, state, username);
+        return;
+    }
+    if id == "mute" || id == "remove" {
+        let lang = state.borrow().lang.clone();
+        let room_label = {
+            let st = state.borrow();
+            st.room()
+                .map(|room| {
+                    let fname = room.sub.get("fname").and_then(|v| v.as_str()).unwrap_or("");
+                    if !fname.is_empty() {
+                        fname.to_string()
+                    } else if !room.name.is_empty() {
+                        room.name.clone()
+                    } else {
+                        room.sub
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string()
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let (kind, body_key, confirm_key) = if id == "mute" {
+            (
+                "user-mute",
+                "The_user_wont_be_able_to_type_in_s",
+                "Yes_mute_user",
+            )
+        } else {
+            (
+                "user-remove",
+                "The_user_will_be_removed_from_s",
+                "Yes_remove_user",
+            )
+        };
+        let body = i18n::tf(&lang, body_key, &[("room", &room_label)]);
+        show_modal(
+            ui,
+            state,
+            kind,
+            &i18n::t(&lang, "Are_you_sure"),
+            &body,
+            &i18n::t(&lang, confirm_key),
+            &i18n::t(&lang, "Cancel"),
+            true,
+            false,
+            "",
+        );
+        return;
+    }
+    dispatch_user_action(state, &id);
+}
+
+fn dispatch_user_action(state: &Shared, action: &str) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (rid, username, user_id) = {
+        let st = state.borrow();
+        (
+            st.selected.clone(),
+            st.flex_user.clone(),
+            st.flex_profile
+                .as_ref()
+                .map(|profile| profile.id.clone())
+                .unwrap_or_default(),
+        )
+    };
+    if rid.is_empty() || username.is_empty() {
+        return;
+    }
+    let action = action.to_string();
+    background(
+        move || {
+            let result = match action.as_str() {
+                "block" => session.set_block(&rid, &user_id, true),
+                "unblock" => session.set_block(&rid, &user_id, false),
+                "mute" => session.set_mute(&rid, &username, true),
+                "unmute" => session.set_mute(&rid, &username, false),
+                "ignore" => session.set_ignore(&rid, &user_id, true),
+                "unignore" => session.set_ignore(&rid, &user_id, false),
+                "remove" => session.remove_user(&rid, &username),
+                "owner" => session.set_room_role(&rid, &user_id, "owner", true),
+                "unowner" => session.set_room_role(&rid, &user_id, "owner", false),
+                "leader" => session.set_room_role(&rid, &user_id, "leader", true),
+                "unleader" => session.set_room_role(&rid, &user_id, "leader", false),
+                "mod" => session.set_room_role(&rid, &user_id, "moderator", true),
+                "unmod" => session.set_room_role(&rid, &user_id, "moderator", false),
+                _ => Ok(serde_json::Value::Null),
+            };
+            (
+                action,
+                username,
+                user_id,
+                rid,
+                result.map(|_| ()).map_err(|err| err.to_string()),
+            )
+        },
+        finish_user_action,
+    );
+}
+
+fn finish_user_action(
+    ui: &App,
+    state: &Shared,
+    (action, username, user_id, rid, result): (String, String, String, String, Result<(), String>),
+) {
+    if let Err(err) = result {
+        notice(ui, err);
+        return;
+    }
+    remember_user_action(state, &action, &username, &user_id, &rid);
+    let lang = state.borrow().lang.clone();
+    let note = match action.as_str() {
+        "block" => i18n::t(&lang, "User_is_blocked"),
+        "unblock" => i18n::t(&lang, "User_is_unblocked"),
+        _ => String::new(),
+    };
+    if action == "remove" {
+        open_flex(ui, state, "members-list".into());
+    } else {
+        view::flex(ui, state);
+    }
+    if !note.is_empty() {
+        notice(ui, note);
+    }
+}
+
+fn remember_user_action(state: &Shared, action: &str, username: &str, user_id: &str, rid: &str) {
+    let mut st = state.borrow_mut();
+    match action {
+        "block" | "unblock" | "mute" | "unmute" | "ignore" | "unignore" => {
+            let Some(room) = st.rooms.iter_mut().find(|room| room.id == rid) else {
+                return;
+            };
+            match action {
+                "block" | "unblock" => {
+                    if let Some(obj) = room.sub.as_object_mut() {
+                        obj.insert("blocker".into(), serde_json::json!(action == "block"));
+                    }
+                }
+                "mute" | "unmute" => {
+                    if !room.room.is_object() {
+                        room.room = serde_json::json!({});
+                    }
+                    let mut names = crate::strings(room.room.get("muted"));
+                    if action == "mute" {
+                        if !names.iter().any(|name| name == username) {
+                            names.push(username.to_string());
+                        }
+                    } else {
+                        names.retain(|name| name != username);
+                    }
+                    if let Some(obj) = room.room.as_object_mut() {
+                        obj.insert("muted".into(), serde_json::json!(names));
+                    }
+                }
+                "ignore" | "unignore" => {
+                    let mut ids = crate::strings(room.sub.get("ignored"));
+                    if action == "ignore" {
+                        if !user_id.is_empty() && !ids.iter().any(|id| id == user_id) {
+                            ids.push(user_id.to_string());
+                        }
+                    } else {
+                        ids.retain(|id| id != user_id);
+                    }
+                    if let Some(obj) = room.sub.as_object_mut() {
+                        obj.insert("ignored".into(), serde_json::json!(ids));
+                    }
+                }
+                _ => {}
+            }
+        }
+        "owner" | "unowner" | "leader" | "unleader" | "mod" | "unmod" => {
+            let role = match action {
+                "owner" | "unowner" => "owner",
+                "leader" | "unleader" => "leader",
+                _ => "moderator",
+            };
+            let roles = st.room_roles.entry(user_id.to_string()).or_default();
+            if action.starts_with("un") {
+                roles.retain(|item| item != role);
+            } else if !roles.iter().any(|item| item == role) {
+                roles.push(role.to_string());
+            }
+        }
+        _ => {}
+    }
 }
 
 fn show_user_info(ui: &App, state: &Shared, username: String) {

@@ -55,6 +55,7 @@ component MsgPieceView inherits Rectangle {
         height: piece.big ? 44px : 22px;
         source: piece.image;
         image-fit: contain;
+        image-rendering: smooth;
     }
     chip := Rectangle {
         visible: piece.kind == "mention";
@@ -479,6 +480,7 @@ component AttachmentView inherits Rectangle {
                 height: 100%;
                 source: root.data.image;
                 image-fit: contain;
+                image-rendering: smooth;
             }
             TouchArea {
                 mouse-cursor: pointer;
@@ -771,6 +773,7 @@ component MessageView inherits Rectangle {
                             height: 16px;
                             source: reaction.image;
                             image-fit: contain;
+                            image-rendering: smooth;
                         }
                         Text {
                             text: reaction.count;
