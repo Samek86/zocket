@@ -6,15 +6,15 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal } from "widgets.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot }
 
 export struct FlexRow {
     title: string,
@@ -106,6 +106,8 @@ export struct ServerEntry {
     has-favicon: bool,
     unread: int,
     active: bool,
+    // "1".."8" while Control is held. Empty at rest, so it is not drawn on the logo.
+    shortcut: string,
 }
 
 // Rocket.Chat.Electron 2.17.11 src/stylesheets/pages/app/sidebar.less.
@@ -137,11 +139,16 @@ component ServerStrip inherits Rectangle {
             background: #ffffff;
             opacity: 0.6;
         }
+        // 42px tile, ~4px radius, clipped so the logo and the monogram cannot
+        // spill onto the active bar in the gutter.
         Rectangle {
             x: 13px;
             y: 4px;
             width: 42px;
             height: 42px;
+            border-radius: 4px;
+            clip: true;
+            background: #394049;
             opacity: server.active ? 1 : (server-touch.has-hover ? 0.8 : 0.6);
             if server.has-favicon: Image {
                 width: 42px;
@@ -155,9 +162,24 @@ component ServerStrip inherits Rectangle {
                 height: 42px;
                 text: server.initials;
                 color: #ffffff;
-                font-size: 24px;
+                font-size: 16px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+            }
+            if server.shortcut != "": Rectangle {
+                width: 42px;
+                height: 42px;
+                background: #000000b3;
+                Text {
+                    width: 42px;
+                    height: 42px;
+                    text: server.shortcut;
+                    color: #ffffff;
+                    font-size: 18px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
         if server.unread > 0: Rectangle {
@@ -456,7 +478,16 @@ component AddServerScreen inherits Rectangle {
                 vertical-alignment: center;
                 single-line: true;
                 accepted => { root.connect(self.text); }
+                property <bool> tracked: false;
                 changed has-focus => {
+                    if self.has-focus && !tracked {
+                        tracked = true;
+                        InputFocus.field(true);
+                    }
+                    if !self.has-focus && tracked {
+                        tracked = false;
+                        InputFocus.field(false);
+                    }
                     if !self.has-focus {
                         root.blur(self.text);
                     }
@@ -579,6 +610,17 @@ component AboutDialog inherits Rectangle {
                     color: #444444;
                     width: self.preferred-width;
                     height: 18px;
+                    property <bool> tracked: false;
+                    changed has-focus => {
+                        if self.has-focus && !tracked {
+                            tracked = true;
+                            InputFocus.field(true);
+                        }
+                        if !self.has-focus && tracked {
+                            tracked = false;
+                            InputFocus.field(false);
+                        }
+                    }
                 }
             }
             Rectangle {
@@ -1444,9 +1486,15 @@ component SearchPanel inherits Rectangle {
     in-out property <string> query;
     callback query-edited(string);
     callback user-clicked(string);
-    VerticalLayout {
+    // The panel is an `if` child. Without an explicit size it shrink-wraps and
+    // the list collapses to a date band. The list is placed under the header
+    // with the leftover height: a stretch factor inside this layout stayed at 0.
+    width: 100%;
+    height: 100%;
+    out property <length> list-height: results.visible-height;
+    out property <length> content-height: results.content-height;
+    header := VerticalLayout {
         width: 100%;
-        height: 100%;
         spacing: 12px;
         alignment: start;
         if root.hint != "": Text {
@@ -1467,11 +1515,13 @@ component SearchPanel inherits Rectangle {
             font-weight: 600;
             color: Theme.dark;
         }
-        MessageList {
-            vertical-stretch: 1;
-            messages: root.messages;
-            user-clicked(id) => { root.user-clicked(id); }
-        }
+    }
+    results := MessageList {
+        y: header.preferred-height + 12px;
+        width: 100%;
+        height: max(0px, root.height - self.y);
+        messages: root.messages;
+        user-clicked(id) => { root.user-clicked(id); }
     }
 }
 
@@ -1480,22 +1530,22 @@ component MessageFlex inherits Rectangle {
     in property <[Msg]> messages;
     in property <string> empty;
     callback user-clicked(string);
-    VerticalLayout {
+    width: 100%;
+    height: 100%;
+    if root.empty != "": Text {
         width: 100%;
-        height: 100%;
-        alignment: start;
-        if root.empty != "": Text {
-            text: root.empty;
-            font-size: 16px;
-            font-weight: 600;
-            color: #7f7f7f;
-            horizontal-alignment: center;
-        }
-        MessageList {
-            vertical-stretch: 1;
-            messages: root.messages;
-            user-clicked(id) => { root.user-clicked(id); }
-        }
+        text: root.empty;
+        font-size: 16px;
+        font-weight: 600;
+        color: #7f7f7f;
+        horizontal-alignment: center;
+    }
+    MessageList {
+        y: root.empty != "" ? 28px : 0px;
+        width: 100%;
+        height: max(0px, root.height - self.y);
+        messages: root.messages;
+        user-clicked(id) => { root.user-clicked(id); }
     }
 }
 
@@ -1760,10 +1810,14 @@ component FlexPanel inherits Rectangle {
             width: parent.width - 48px;
             height: parent.height - 24px;
             if root.kind == "room": RoomInfoPanel {
+                width: 100%;
+                height: 100%;
                 data: root.info;
                 action(id) => { root.action(id); }
             }
             if root.kind == "members": MembersPanel {
+                width: 100%;
+                height: 100%;
                 members: root.members;
                 counter: root.counter;
                 filter-label: root.filter-label;
@@ -1775,12 +1829,16 @@ component FlexPanel inherits Rectangle {
                 open-user(username) => { root.open-user(username); }
             }
             if root.kind == "files": FilesPanel {
+                width: 100%;
+                height: 100%;
                 files: root.files;
                 empty: root.empty;
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
             }
             if root.kind == "search": SearchPanel {
+                width: 100%;
+                height: 100%;
                 messages: root.messages;
                 hint: root.note;
                 user-clicked(id) => { root.message-user(id); }
@@ -1790,10 +1848,14 @@ component FlexPanel inherits Rectangle {
                 query-edited(text) => { root.search-edited(text); }
             }
             if root.kind == "note": NotePanel {
+                width: 100%;
+                height: 100%;
                 note: root.note;
                 rows: root.rows;
             }
             if root.kind == "otr": OtrPanel {
+                width: 100%;
+                height: 100%;
                 phase: root.otr-phase;
                 action(id) => { root.action(id); }
             }
@@ -2056,6 +2118,7 @@ export component App inherits Window {
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
+    callback save-attachment(string, int);
     callback react(string, string);
     callback message-action(string, string, length, length);
     callback message-user(string);
@@ -2088,6 +2151,26 @@ export component App inherits Window {
     callback menu-note(string);
     callback menu-copy();
     callback menu-paste();
+    // 1 when the composer consumed an image paste.
+    callback composer-paste() -> int;
+    in-out property <bool> ctrl-held: false;
+    in-out property <bool> lightbox-open: false;
+    in property <image> lightbox-image;
+    in property <length> lightbox-x;
+    in property <length> lightbox-y;
+    in property <length> lightbox-w;
+    in property <length> lightbox-h;
+    in property <bool> lightbox-nav: false;
+    in property <string> lightbox-title;
+    callback lightbox-close();
+    callback lightbox-prev();
+    callback lightbox-next();
+    callback lightbox-zoom-in();
+    callback lightbox-zoom-out();
+    callback lightbox-zoom-reset();
+    callback lightbox-download();
+    callback lightbox-wheel(length, length, length);
+    callback lightbox-drag(length, length);
     callback directory-tab(string);
     callback directory-sort-by(string);
     callback directory-open(string);
@@ -2147,6 +2230,10 @@ export component App inherits Window {
     public function focus-composer() {
         composer.focus-input();
     }
+    public function focus-lightbox() {
+        lightbox.focus();
+    }
+    changed screen => { InputFocus.reset(); }
     public function focus-emoji() {
         emoji_picker.focus-search();
     }
@@ -2189,13 +2276,16 @@ export component App inherits Window {
         }
         Menu {
             title: T.lang == "ja" ? "編集(E)" : "&Edit";
-            MenuItem { title: T.lang == "ja" ? "元に戻す(U)" : "&Undo"; shortcut: @keys(Control + Z); activated => { root.menu-note("undo"); } }
-            MenuItem { title: T.lang == "ja" ? "やり直し(R)" : "&Redo"; shortcut: @keys(Control + Y); activated => { root.menu-note("redo"); } }
+            // No @keys here. Ctrl+Z/Y/X/C/V/A belong to whichever text field is
+            // focused. The items stay for the mouse. A window handler covers
+            // Paste when nothing is focused.
+            MenuItem { title: T.lang == "ja" ? "元に戻す(U)" : "&Undo"; activated => { root.menu-note("undo"); } }
+            MenuItem { title: T.lang == "ja" ? "やり直し(R)" : "&Redo"; activated => { root.menu-note("redo"); } }
             MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "切り取り(T)" : "Cu&t"; shortcut: @keys(Control + X); activated => { root.menu-note("cut"); } }
-            MenuItem { title: T.lang == "ja" ? "コピー(C)" : "&Copy"; shortcut: @keys(Control + C); activated => { root.menu-copy(); } }
-            MenuItem { title: T.lang == "ja" ? "貼り付け(P)" : "&Paste"; shortcut: @keys(Control + V); activated => { root.menu-paste(); } }
-            MenuItem { title: T.lang == "ja" ? "全て選択(A)" : "Select &all"; shortcut: @keys(Control + A); activated => { root.menu-note("select-all"); } }
+            MenuItem { title: T.lang == "ja" ? "切り取り(T)" : "Cu&t"; activated => { root.menu-note("cut"); } }
+            MenuItem { title: T.lang == "ja" ? "コピー(C)" : "&Copy"; activated => { root.menu-copy(); } }
+            MenuItem { title: T.lang == "ja" ? "貼り付け(P)" : "&Paste"; activated => { root.menu-paste(); } }
+            MenuItem { title: T.lang == "ja" ? "全て選択(A)" : "Select &all"; activated => { root.menu-note("select-all"); } }
         }
         Menu {
             title: T.lang == "ja" ? "表示(V)" : "&View";
@@ -2361,6 +2451,7 @@ export component App inherits Window {
                 copy-message(m) => { root.copy-message(m); }
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }
+                save-attachment(id, index) => { root.save-attachment(id, index); }
                 play-audio(id, index) => { root.play-audio(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
                 load-more => { root.history-load-more(); }
@@ -2515,6 +2606,7 @@ export component App inherits Window {
                 popup-pick(index) => { root.popup-pick(index); }
                 popup-hover(index) => { root.popup-hover(index); }
                 splice(text, cursor, chunk) => { return root.splice-composer(text, cursor, chunk); }
+                paste-request => { return root.composer-paste(); }
                 submit(text) => { root.submit-message(text); }
                 emoji(x, y) => { root.emoji(x, y); }
                 audio => { root.audio(); }
@@ -2760,6 +2852,28 @@ export component App inherits Window {
         result(ok) => { root.modal-result(ok); }
     }
 
+    lightbox := Lightbox {
+        visible: root.lightbox-open;
+        width: root.width;
+        height: root.height;
+        image: root.lightbox-image;
+        image-x: root.lightbox-x;
+        image-y: root.lightbox-y;
+        image-w: root.lightbox-w;
+        image-h: root.lightbox-h;
+        show-nav: root.lightbox-nav;
+        title: root.lightbox-title;
+        close => { root.lightbox-close(); }
+        prev => { root.lightbox-prev(); }
+        next => { root.lightbox-next(); }
+        zoom-in => { root.lightbox-zoom-in(); }
+        zoom-out => { root.lightbox-zoom-out(); }
+        zoom-reset => { root.lightbox-zoom-reset(); }
+        download => { root.lightbox-download(); }
+        wheel(delta, x, y) => { root.lightbox-wheel(delta, x, y); }
+        drag(dx, dy) => { root.lightbox-drag(dx, dy); }
+    }
+
     if root.toast-open: Rectangle {
         x: root.width - self.width - 16px;
         y: 72px;
@@ -2863,6 +2977,53 @@ export component ZocketTray inherits SystemTrayIcon {
             title: root.quit-label;
             activated => { root.quit(); }
         }
+    }
+}
+
+// Flex-tab search at a fixed size. The list height is what the layout gave
+// the rows, so a shrink-wrapped panel fails this shot.
+export component SearchShot inherits Window {
+    in property <[Msg]> messages;
+    width: 400px;
+    height: 560px;
+    background: #ffffff;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    out property <length> list-height: panel.list-height;
+    out property <length> content-height: panel.content-height;
+    out property <length> panel-height: panel.height;
+    // Same shrink-wrap the flex tab had: an `if` child with no size. The panel
+    // below is given the content box explicitly, which is what FlexPanel does
+    // for `kind == "search"`.
+    Rectangle {
+        y: 64px;
+        width: 100%;
+        height: parent.height - 64px;
+        panel := SearchPanel {
+            x: 24px;
+            y: 8px;
+            width: parent.width - 48px;
+            height: parent.height - 24px;
+            messages: root.messages;
+            searched: true;
+            query: "hello";
+        }
+    }
+}
+
+// The 68px server rail. Fake logos only.
+export component ServerRailShot inherits Window {
+    in property <[ServerEntry]> servers;
+    width: 280px;
+    height: 240px;
+    background: #ffffff;
+    default-font-family: Theme.font;
+    ServerStrip {
+        x: 0;
+        y: 0;
+        width: 68px;
+        height: 100%;
+        servers: root.servers;
     }
 }
 

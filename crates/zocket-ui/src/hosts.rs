@@ -2,9 +2,13 @@
 //!
 //! Rocket.Chat.Electron 2.17.11 stores it in `localStorage` under
 //! `rocket.chat.hosts` and the active URL under `rocket.chat.currentHost`.
-//! zocket keeps the same fields in the user's config directory. Nothing here
-//! is written into the repository.
+//! zocket keeps the same list in the user's config directory, plus the username
+//! and user id. The resume token is a sealed blob ([`crate::secret`]), never a
+//! password and never the raw token. A legacy `password` field is dropped on load.
 
+use std::cell::RefCell;
+#[cfg(test)]
+use std::path::Path;
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
@@ -14,7 +18,11 @@ pub struct HostRecord {
     pub url: String,
     pub title: String,
     pub username: String,
-    pub password: String,
+    pub user_id: String,
+    /// `dpapi` or `file`. Empty when this server has no resume token.
+    pub token_kind: String,
+    /// Ciphertext. Empty when there is no token. Never the token itself.
+    pub token_blob: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,22 +61,65 @@ impl Book {
         let _ = std::fs::write(path, self.to_json());
     }
 
-    pub fn upsert(&mut self, url: String, title: String, username: String, password: String) {
+    /// Remember a server without touching a stored token. `username` is kept
+    /// when the new value is empty so a later visit does not wipe it.
+    pub fn remember(&mut self, url: String, title: String, username: String) {
         if let Some(host) = self.hosts.iter_mut().find(|host| host.url == url) {
             if !title.is_empty() {
                 host.title = title;
             }
             if !username.is_empty() {
                 host.username = username;
-                host.password = password;
             }
         } else {
             self.hosts.push(HostRecord {
                 url,
                 title,
                 username,
-                password,
+                user_id: String::new(),
+                token_kind: String::new(),
+                token_blob: String::new(),
             });
+        }
+    }
+
+    pub fn set_session(
+        &mut self,
+        url: String,
+        title: String,
+        username: String,
+        user_id: String,
+        token_kind: String,
+        token_blob: String,
+    ) {
+        if let Some(host) = self.hosts.iter_mut().find(|host| host.url == url) {
+            if !title.is_empty() {
+                host.title = title;
+            }
+            if !username.is_empty() {
+                host.username = username;
+            }
+            if !user_id.is_empty() {
+                host.user_id = user_id;
+            }
+            host.token_kind = token_kind;
+            host.token_blob = token_blob;
+        } else {
+            self.hosts.push(HostRecord {
+                url,
+                title,
+                username,
+                user_id,
+                token_kind,
+                token_blob,
+            });
+        }
+    }
+
+    pub fn clear_token(&mut self, url: &str) {
+        if let Some(host) = self.hosts.iter_mut().find(|host| host.url == url) {
+            host.token_kind.clear();
+            host.token_blob.clear();
         }
     }
 
@@ -83,12 +134,21 @@ impl Book {
         json!({
             "active": self.active,
             "checkOnStart": self.check_on_start,
-            "hosts": self.hosts.iter().map(|host| json!({
-                "url": host.url,
-                "title": host.title,
-                "username": host.username,
-                "password": host.password,
-            })).collect::<Vec<_>>(),
+            "hosts": self.hosts.iter().map(|host| {
+                let mut entry = json!({
+                    "url": host.url,
+                    "title": host.title,
+                    "username": host.username,
+                    "userId": host.user_id,
+                });
+                if !host.token_kind.is_empty() && !host.token_blob.is_empty() {
+                    entry["token"] = json!({
+                        "kind": host.token_kind,
+                        "blob": host.token_blob,
+                    });
+                }
+                entry
+            }).collect::<Vec<_>>(),
         })
         .to_string()
     }
@@ -108,6 +168,7 @@ pub fn parse(text: &str) -> Book {
             if url.is_empty() {
                 return None;
             }
+            let (token_kind, token_blob) = sealed_token(entry.get("token"));
             Some(HostRecord {
                 url: url.to_string(),
                 title: entry
@@ -121,11 +182,14 @@ pub fn parse(text: &str) -> Book {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
-                password: entry
-                    .get("password")
+                user_id: entry
+                    .get("userId")
+                    .or_else(|| entry.get("user_id"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
+                token_kind,
+                token_blob,
             })
         })
         .collect();
@@ -143,21 +207,76 @@ pub fn parse(text: &str) -> Book {
     }
 }
 
-/// Same directory as the emoji recents file (`ZOCKET_CONFIG`, then the OS config dir).
-pub fn store_path() -> PathBuf {
+/// A string token is the legacy plaintext shape and is ignored. Only a
+/// `{kind, blob}` object is kept, and the blob is ciphertext.
+fn sealed_token(value: Option<&Value>) -> (String, String) {
+    let Some(value) = value else {
+        return (String::new(), String::new());
+    };
+    let Some(object) = value.as_object() else {
+        return (String::new(), String::new());
+    };
+    let kind = object
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let blob = object
+        .get("blob")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if kind.is_empty() || blob.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (kind, blob)
+    }
+}
+
+thread_local! {
+    static CONFIG_DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub struct ConfigGuard;
+
+#[cfg(test)]
+impl Drop for ConfigGuard {
+    fn drop(&mut self) {
+        CONFIG_DIR.with(|cell| *cell.borrow_mut() = None);
+    }
+}
+
+/// Point `config_dir` at `dir` until the guard drops. Tests only.
+#[cfg(test)]
+pub fn override_config_dir(dir: &Path) -> ConfigGuard {
+    CONFIG_DIR.with(|cell| *cell.borrow_mut() = Some(dir.to_path_buf()));
+    ConfigGuard
+}
+
+/// `ZOCKET_CONFIG`, then `%APPDATA%\zocket` on Windows, then `~/.config/zocket`.
+pub fn config_dir() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR.with(|cell| cell.borrow().clone()) {
+        return dir;
+    }
     if let Some(dir) = std::env::var_os("ZOCKET_CONFIG") {
-        return PathBuf::from(dir).join("servers.json");
+        return PathBuf::from(dir);
     }
     #[cfg(windows)]
     {
         if let Some(dir) = std::env::var_os("APPDATA") {
-            return PathBuf::from(dir).join("zocket").join("servers.json");
+            return PathBuf::from(dir).join("zocket");
         }
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    home.join(".config").join("zocket").join("servers.json")
+    home.join(".config").join("zocket")
+}
+
+/// Same directory as the emoji recents file.
+pub fn store_path() -> PathBuf {
+    config_dir().join("servers.json")
 }
 
 #[cfg(test)]
@@ -165,28 +284,73 @@ mod tests {
     use super::{parse, Book};
 
     #[test]
-    fn round_trip_keeps_order_and_the_active_server() {
+    fn round_trip_keeps_servers_username_and_user_id_without_a_password() {
+        let dir = std::env::temp_dir().join(format!(
+            "zocket-hosts-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let _guard = super::override_config_dir(&dir);
+        let token = "test-resume-token";
+        let sealed = crate::secret::seal(token).expect("seal");
         let mut book = Book::default();
-        book.upsert(
+        book.remember(
             "https://chat.example".into(),
             "https://chat.example".into(),
             String::new(),
-            String::new(),
         );
-        book.upsert(
-            "http://127.0.0.1:3000".into(),
-            "Rocket.Chat - http://127.0.0.1:3000".into(),
-            "user".into(),
-            "pass".into(),
+        book.set_session(
+            "https://chat.example.com".into(),
+            "Example".into(),
+            "alice".into(),
+            "user-1".into(),
+            sealed.kind.clone(),
+            sealed.blob.clone(),
         );
-        book.active = "http://127.0.0.1:3000".into();
+        book.active = "https://chat.example.com".into();
         book.check_on_start = false;
-        let again = parse(&book.to_json());
+        let json = book.to_json();
+        assert!(
+            !json.contains(token),
+            "plaintext token landed in servers.json"
+        );
+        assert!(!json.contains("password"));
+        let again = parse(&json);
         assert_eq!(again, book);
+        assert_eq!(
+            crate::secret::open(&again.hosts[1].token_kind, &again.hosts[1].token_blob).as_deref(),
+            Some(token)
+        );
         book.remove("https://chat.example");
         assert_eq!(book.hosts.len(), 1);
-        book.remove("http://127.0.0.1:3000");
+        book.clear_token("https://chat.example.com");
+        assert!(book.hosts[0].token_blob.is_empty());
+        book.save();
+        let saved = std::fs::read_to_string(super::store_path()).unwrap();
+        assert!(!saved.contains(token));
+        assert!(!saved.contains("password"));
+        book.remove("https://chat.example.com");
         assert!(book.hosts.is_empty());
         assert!(book.active.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_password_is_dropped_on_load() {
+        let raw = r#"{"active":"https://chat.example.com","checkOnStart":true,"hosts":[{"url":"https://chat.example.com","title":"Example","username":"alice","userId":"user-1","password":"s3cret","token":"plain-token"}]}"#;
+        let book = parse(raw);
+        assert_eq!(book.hosts.len(), 1);
+        assert_eq!(book.hosts[0].username, "alice");
+        assert_eq!(book.hosts[0].user_id, "user-1");
+        assert!(book.hosts[0].token_kind.is_empty());
+        assert!(book.hosts[0].token_blob.is_empty());
+        let saved = book.to_json();
+        assert!(!saved.contains("s3cret"));
+        assert!(!saved.contains("plain-token"));
+        assert!(!saved.contains("password"));
     }
 }

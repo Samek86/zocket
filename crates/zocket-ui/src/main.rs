@@ -2,12 +2,14 @@
 
 mod avatar;
 mod badge;
+mod brand;
 mod compose;
 mod copy;
 mod desktop;
 mod emoji;
 mod flow;
 mod fonts;
+mod gallery;
 mod hosts;
 mod i18n;
 mod icons;
@@ -15,12 +17,14 @@ mod markdown;
 mod memory;
 mod offscreen;
 mod otr;
+mod paste;
 mod popup;
 mod prefs;
 mod present;
 mod qr;
 mod record;
 mod scroll;
+mod secret;
 mod sound;
 mod taskbar;
 mod view;
@@ -137,6 +141,9 @@ pub struct State {
     pub play_secs: f32,
     pub admin: AdminView,
     pub popup: popup::Popup,
+    pub gallery: gallery::Open,
+    /// Bumps when a resume attempt starts so a late failure cannot log in again.
+    pub resume_gen: u64,
 }
 
 /// Administration (`adminFlex`, Info, Users, Rooms, settings groups).
@@ -320,6 +327,8 @@ impl State {
             play_secs: 0.0,
             admin: AdminView::new(),
             popup: popup::Popup::default(),
+            gallery: gallery::Open::default(),
+            resume_gen: 0,
         }
     }
 
@@ -526,6 +535,19 @@ fn main() -> Result<(), slint::PlatformError> {
             ui.set_screen("add-server".into());
         } else if manual {
             ui.set_ask_server(false);
+            if let Some(host) = state
+                .borrow()
+                .hosts
+                .hosts
+                .iter()
+                .find(|host| host.url == server_now)
+                .cloned()
+            {
+                if !host.username.is_empty() {
+                    ui.set_username_field(host.username.clone().into());
+                }
+                ui.set_password_field("".into());
+            }
         }
     }
     view::servers(&ui, &state);
@@ -542,6 +564,20 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_password_field(pass.clone().into());
         ui.set_ask_server(false);
         start_login(&ui, &state);
+    } else if manual && script.is_none() {
+        let (server, username, kind, blob) = {
+            let st = state.borrow();
+            let host = st.hosts.hosts.iter().find(|host| host.url == st.server);
+            (
+                st.server.clone(),
+                host.map(|host| host.username.clone()).unwrap_or_default(),
+                host.map(|host| host.token_kind.clone()).unwrap_or_default(),
+                host.map(|host| host.token_blob.clone()).unwrap_or_default(),
+            )
+        };
+        if let Some(token) = secret::open(&kind, &blob) {
+            begin_resume(&ui, &state, server, username, token);
+        }
     }
     if let Some((screen, _)) = script {
         ui.set_ask_server(false);
@@ -558,6 +594,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if flag("--bench") {
         arm_bench(&ui, started);
     }
+    install_window_keys(&ui, &state);
 
     let weak = ui.as_weak();
     let poller = state.clone();
@@ -569,6 +606,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = weak.upgrade() {
                 poll(&ui, &poller);
                 view::reflow(&ui, &poller);
+                if ui.get_lightbox_open() {
+                    paint_lightbox(&ui, &poller);
+                }
             }
         },
     );
@@ -584,6 +624,101 @@ fn main() -> Result<(), slint::PlatformError> {
     state.borrow_mut().avatars.clear();
     state.borrow_mut().images.clear();
     result
+}
+
+fn install_window_keys(ui: &App, state: &Shared) {
+    use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    ui.window().on_winit_window_event(move |_window, event| {
+        let Some(ui) = weak.upgrade() else {
+            return EventResult::Propagate;
+        };
+        match event {
+            winit::event::WindowEvent::ModifiersChanged(modifiers) => {
+                let held = modifiers.state().control_key();
+                if ui.get_ctrl_held() != held {
+                    ui.set_ctrl_held(held);
+                    view::servers(&ui, &shared);
+                }
+            }
+            winit::event::WindowEvent::Focused(false) => {
+                if ui.get_ctrl_held() {
+                    ui.set_ctrl_held(false);
+                    view::servers(&ui, &shared);
+                }
+            }
+            winit::event::WindowEvent::KeyboardInput { event, .. } => {
+                use winit::event::ElementState;
+                use winit::keyboard::{Key, NamedKey};
+                if event.state != ElementState::Pressed || event.repeat {
+                    if matches!(event.logical_key, Key::Named(NamedKey::Control))
+                        && event.state == ElementState::Released
+                    {
+                        ui.set_ctrl_held(false);
+                        view::servers(&ui, &shared);
+                    }
+                    return EventResult::Propagate;
+                }
+                if matches!(event.logical_key, Key::Named(NamedKey::Control)) {
+                    ui.set_ctrl_held(true);
+                    view::servers(&ui, &shared);
+                    return EventResult::Propagate;
+                }
+                if ui.get_lightbox_open() {
+                    let handled = match &event.logical_key {
+                        Key::Named(NamedKey::Escape) => {
+                            close_lightbox(&ui, &shared);
+                            true
+                        }
+                        Key::Named(NamedKey::ArrowLeft) => {
+                            step_lightbox(&ui, &shared, -1);
+                            true
+                        }
+                        Key::Named(NamedKey::ArrowRight) => {
+                            step_lightbox(&ui, &shared, 1);
+                            true
+                        }
+                        Key::Character(text) if text == "+" || text == "=" => {
+                            let zoom = shared.borrow().gallery.geom.zoom;
+                            lightbox_zoom(&ui, &shared, gallery::clamp_zoom(zoom) * 1.25, None);
+                            true
+                        }
+                        Key::Character(text) if text == "-" || text == "_" => {
+                            let zoom = shared.borrow().gallery.geom.zoom;
+                            lightbox_zoom(&ui, &shared, gallery::clamp_zoom(zoom) / 1.25, None);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if handled {
+                        return EventResult::PreventDefault;
+                    }
+                }
+                let ctrl = ui.get_ctrl_held();
+                let is_v = matches!(&event.logical_key, Key::Character(text) if text.eq_ignore_ascii_case("v"));
+                if ctrl && is_v && !ui.get_lightbox_open() {
+                    let focus = current_focus(&ui);
+                    match focus {
+                        paste::FocusOwner::None => {
+                            apply_paste(&ui, &shared, focus);
+                            return EventResult::PreventDefault;
+                        }
+                        paste::FocusOwner::Composer => {
+                            let clip = clipboard_contents();
+                            if matches!(clip.kind(), paste::ClipKind::Image) {
+                                apply_paste(&ui, &shared, focus);
+                                return EventResult::PreventDefault;
+                            }
+                        }
+                        paste::FocusOwner::Field => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
 }
 
 fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
@@ -606,17 +741,13 @@ fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
     }
 }
 
-/// The server's `assets/logo` and `assets/favicon.svg`, as the web client and the
-/// desktop strip load them; the bundled 0.74.3 logo when they cannot be fetched.
+/// The server's `assets/logo` for the login card and the sidebar footer.
+/// The rail logo is fetched separately for every saved server.
 fn load_branding(state: &Shared) {
     let server = state.borrow().server.clone();
     background(
-        move || {
-            let logo = zocket_protocol::public_get(&server, "/assets/logo").ok();
-            let favicon = zocket_protocol::public_get(&server, "/assets/favicon.svg").ok();
-            (logo, favicon)
-        },
-        |ui, state, (logo, favicon)| {
+        move || zocket_protocol::public_get(&server, "/assets/logo").ok(),
+        |ui, _state, logo| {
             let bundled = include_bytes!("../icons/rc-logo.svg");
             let logo = logo
                 .and_then(|(_, bytes)| slint::Image::load_from_svg_data(&bytes).ok())
@@ -624,11 +755,9 @@ fn load_branding(state: &Shared) {
                 .unwrap_or_default();
             ui.set_login_logo(logo.clone());
             ui.set_sidebar_logo(logo);
-            let favicon =
-                favicon.and_then(|(_, bytes)| slint::Image::load_from_svg_data(&bytes).ok());
-            view::set_favicon(ui, state, favicon);
         },
     );
+    view::fetch_server_icons(state);
 }
 
 pub fn notice(ui: &App, text: impl Into<slint::SharedString>) {
@@ -898,6 +1027,9 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_open_attachment, |ui, state, id, index| {
         open_attachment(&ui, state, id.to_string(), index as usize);
     });
+    on!(ui, state, on_save_attachment, |ui, state, id, index| {
+        save_attachment(&ui, state, id.to_string(), index as usize);
+    });
     on!(ui, state, on_react, |ui, state, id, emoji| {
         let _ = ui;
         let shortname = if emoji.starts_with(':') {
@@ -1116,18 +1248,97 @@ fn wire(ui: &App, state: &Shared) {
         notice(&ui, i18n::notice(&id, &state.borrow().lang));
     });
     on!(ui, state, on_menu_copy, |ui, state| {
-        let _ = state;
-        let text = ui.get_composer_text().to_string();
-        if !text.is_empty() {
-            let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
-        }
+        route_menu_copy(&ui, state);
     });
     on!(ui, state, on_menu_paste, |ui, state| {
-        let _ = state;
-        let text = arboard::Clipboard::new()
-            .and_then(|mut clip| clip.get_text())
-            .unwrap_or_default();
-        ui.invoke_insert_composer(text.into());
+        apply_paste(&ui, state, current_focus(&ui));
+    });
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.on_composer_paste(move || {
+            let Some(app) = weak.upgrade() else {
+                return 0;
+            };
+            let clip = clipboard_contents();
+            if paste::decide_paste(paste::FocusOwner::Composer, clip.kind())
+                == paste::PasteDecision::ComposerImage
+            {
+                if let Clip::Image(bytes) = clip {
+                    upload_png(&shared, bytes);
+                }
+                let _ = app;
+                1
+            } else {
+                0
+            }
+        });
+    }
+    on!(ui, state, on_lightbox_close, |ui, state| {
+        close_lightbox(&ui, state);
+    });
+    on!(ui, state, on_lightbox_prev, |ui, state| {
+        step_lightbox(&ui, state, -1);
+    });
+    on!(ui, state, on_lightbox_next, |ui, state| {
+        step_lightbox(&ui, state, 1);
+    });
+    on!(ui, state, on_lightbox_zoom_in, |ui, state| {
+        let zoom = state.borrow().gallery.geom.zoom;
+        lightbox_zoom(&ui, state, gallery::clamp_zoom(zoom) * 1.25, None);
+    });
+    on!(ui, state, on_lightbox_zoom_out, |ui, state| {
+        let zoom = state.borrow().gallery.geom.zoom;
+        lightbox_zoom(&ui, state, gallery::clamp_zoom(zoom) / 1.25, None);
+    });
+    on!(ui, state, on_lightbox_zoom_reset, |ui, state| {
+        let zoom = state.borrow().gallery.geom.zoom;
+        lightbox_zoom(&ui, state, gallery::toggled_zoom(zoom), None);
+    });
+    on!(ui, state, on_lightbox_download, |ui, state| {
+        let (name, bytes) = {
+            let st = state.borrow();
+            (st.gallery.name.clone(), st.gallery.bytes.clone())
+        };
+        if !bytes.is_empty() {
+            save_bytes(
+                &ui,
+                if name.is_empty() {
+                    "image".into()
+                } else {
+                    name
+                },
+                bytes,
+            );
+        }
+    });
+    on!(ui, state, on_lightbox_wheel, |ui, state, delta, x, y| {
+        let zoom = gallery::wheel_zoom(state.borrow().gallery.geom.zoom, delta);
+        lightbox_zoom(&ui, state, zoom, Some((x, y)));
+    });
+    on!(ui, state, on_lightbox_drag, |ui, state, dx, dy| {
+        let (img_w, img_h) = {
+            let st = state.borrow();
+            st.gallery
+                .full
+                .as_ref()
+                .map(|image| (image.width() as f32, image.height() as f32))
+                .unwrap_or((1.0, 1.0))
+        };
+        let (view_w, view_h, geom) = lightbox_view(&ui, state);
+        let frame = gallery::Frame {
+            img_w,
+            img_h,
+            view_w,
+            view_h,
+            margin: gallery::MARGIN,
+        };
+        let geom = gallery::drag_by(geom, dx, dy, &frame);
+        state.borrow_mut().gallery.geom = geom;
+        state.borrow_mut().gallery.view_w = 0.0;
+        if state.borrow().gallery.full.is_some() {
+            paint_lightbox(&ui, state);
+        }
     });
     on!(ui, state, on_directory_tab, |ui, state, kind| {
         directory_tab(&ui, state, kind.to_string());
@@ -1246,6 +1457,15 @@ pub fn strings(value: Option<&Value>) -> Vec<String> {
 fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Loaded, String> {
     let session = Rc0743Session::login_with(server, user, pass, code.as_deref())
         .map_err(|err| err.to_string())?;
+    loaded_from(session)
+}
+
+fn load_resume(server: &str, token: &str) -> Result<Loaded, String> {
+    let session = Rc0743Session::resume(server, token).map_err(|err| err.to_string())?;
+    loaded_from(session)
+}
+
+fn loaded_from(session: Rc0743Session) -> Result<Loaded, String> {
     let rooms = session.rooms().map_err(|err| err.to_string())?;
     let me = session.get_json("/api/v1/me").unwrap_or(Value::Null);
     let prefs = session
@@ -1382,14 +1602,32 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
         st.loaded = false;
         st.server = url.clone();
     }
-    ui.set_server_url(url.into());
-    ui.set_ask_server(false);
-    ui.set_screen("login".into());
+    ui.set_server_url(url.clone().into());
+    ui.set_password_field("".into());
     ui.set_login_error("".into());
     ui.set_room_open(false);
     ui.set_flex_open(false);
+    close_lightbox(ui, state);
+    let (username, kind, blob) = {
+        let st = state.borrow();
+        let host = st.hosts.hosts.iter().find(|host| host.url == url);
+        (
+            host.map(|host| host.username.clone()).unwrap_or_default(),
+            host.map(|host| host.token_kind.clone()).unwrap_or_default(),
+            host.map(|host| host.token_blob.clone()).unwrap_or_default(),
+        )
+    };
+    if !username.is_empty() {
+        ui.set_username_field(username.clone().into());
+    }
     view::servers(ui, state);
     load_branding(state);
+    if let Some(token) = secret::open(&kind, &blob) {
+        begin_resume(ui, state, url, username, token);
+    } else {
+        ui.set_ask_server(false);
+        ui.set_screen("login".into());
+    }
 }
 
 fn open_server_menu(ui: &App, state: &Shared, index: usize) {
@@ -1494,8 +1732,7 @@ fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
             .find(|item| item.url == host.url)
             .map(|item| item.title.clone())
             .unwrap_or(host.title);
-        st.hosts
-            .upsert(url.clone(), title, host.username, host.password);
+        st.hosts.remember(url.clone(), title, host.username);
         st.hosts.active = url.clone();
         if st.persist_hosts {
             st.hosts.save();
@@ -1510,19 +1747,35 @@ fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
 }
 
 fn remember_signed_in(state: &Shared) {
-    let (url, skip) = {
-        let st = state.borrow();
-        (st.server.clone(), !st.persist_hosts || st.server.is_empty())
+    let Some(session) = session(state) else {
+        return;
     };
-    if skip {
+    let auth = session.auth().clone();
+    if auth.server.is_empty() || !state.borrow().persist_hosts {
         return;
     }
+    let sealed = secret::seal(&auth.token);
     let mut st = state.borrow_mut();
-    if !st.hosts.hosts.iter().any(|host| host.url == url) {
-        st.hosts
-            .upsert(url.clone(), url.clone(), String::new(), String::new());
-    }
-    st.hosts.active = url;
+    let title = st
+        .hosts
+        .hosts
+        .iter()
+        .find(|host| host.url == auth.server)
+        .map(|host| host.title.clone())
+        .unwrap_or_else(|| auth.server.clone());
+    let (kind, blob) = match sealed {
+        Some(sealed) => (sealed.kind, sealed.blob),
+        None => (String::new(), String::new()),
+    };
+    st.hosts.set_session(
+        auth.server.clone(),
+        title,
+        auth.username,
+        auth.user_id,
+        kind,
+        blob,
+    );
+    st.hosts.active = auth.server;
     st.hosts.save();
 }
 
@@ -1616,6 +1869,54 @@ fn check_for_updates(ui: &App, state: &Shared) {
 
 fn start_login(ui: &App, state: &Shared) {
     start_session(ui, state, None);
+}
+
+/// One resume attempt. A rejected token returns to the login card with the
+/// server and username filled in and the password empty. It does not try again.
+fn begin_resume(ui: &App, state: &Shared, server: String, username: String, token: String) {
+    ui.set_login_error("".into());
+    ui.set_login_notice("".into());
+    ui.set_login_busy(true);
+    ui.set_screen("login".into());
+    ui.set_password_field("".into());
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.resume_gen = st.resume_gen.wrapping_add(1);
+        st.resume_gen
+    };
+    background(
+        move || {
+            let result = load_resume(&server, &token);
+            (gen, server, username, result)
+        },
+        |ui, state, (gen, server, username, result)| {
+            if state.borrow().resume_gen != gen {
+                return;
+            }
+            match result {
+                Ok(loaded) => finish_login(ui, state, Ok(loaded)),
+                Err(err) => {
+                    let form = secret::login_after_rejected_token(&server, &username);
+                    {
+                        let mut st = state.borrow_mut();
+                        st.hosts.clear_token(&server);
+                        if st.persist_hosts {
+                            st.hosts.save();
+                        }
+                    }
+                    ui.set_login_busy(false);
+                    ui.set_server_url(form.server.into());
+                    ui.set_username_field(form.username.into());
+                    ui.set_password_field(form.password.into());
+                    ui.set_ask_server(true);
+                    ui.set_screen(if form.retry { "main" } else { "login" }.into());
+                    if !err.is_empty() {
+                        ui.set_login_error(err.into());
+                    }
+                }
+            }
+        },
+    );
 }
 
 fn start_session(ui: &App, state: &Shared, code: Option<String>) {
@@ -1818,6 +2119,9 @@ fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>, gen
 }
 
 pub fn open_room(ui: &App, state: &Shared, id: String) {
+    if ui.get_lightbox_open() {
+        close_lightbox(ui, state);
+    }
     if state.borrow().selected != id {
         record::cancel(ui, state);
     }
@@ -2602,6 +2906,15 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
     match id.as_str() {
         "account" => open_account(ui, state, "preferences".into()),
         "logout" => {
+            let url = state.borrow().server.clone();
+            let username = state
+                .borrow()
+                .hosts
+                .hosts
+                .iter()
+                .find(|host| host.url == url)
+                .map(|host| host.username.clone())
+                .unwrap_or_default();
             if let Some(session) = state.borrow_mut().session.take() {
                 std::thread::spawn(move || {
                     let _ = session.logout();
@@ -2609,10 +2922,20 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             }
             {
                 let mut st = state.borrow_mut();
+                st.hosts.clear_token(&url);
+                if st.persist_hosts {
+                    st.hosts.save();
+                }
                 st.rooms.clear();
                 st.messages.clear();
                 st.selected.clear();
                 st.loaded = false;
+                st.gallery = gallery::Open::default();
+            }
+            ui.set_lightbox_open(false);
+            ui.set_password_field("".into());
+            if !username.is_empty() {
+                ui.set_username_field(username.into());
             }
             ui.set_screen("login".into());
             ui.set_room_open(false);
@@ -2835,32 +3158,98 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, String)> {
+    let st = state.borrow();
+    let attachment = st
+        .messages
+        .iter()
+        .find(|message| message.id == id)?
+        .raw
+        .pointer(&format!("/attachments/{index}"))?;
+    let image_url = attachment
+        .get("image_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let title_link = attachment
+        .get("title_link")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some((image_url, title_link))
+}
+
 fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
-    let _ = ui;
+    let Some((image_url, title_link)) = attachment_fields(state, &id, index) else {
+        return;
+    };
+    if gallery::activate(&image_url) == gallery::Activate::Lightbox {
+        open_lightbox(ui, state, &id, index);
+        return;
+    }
+    if title_link.is_empty() {
+        return;
+    }
+    open_external(state, title_link);
+}
+
+fn save_attachment(ui: &App, state: &Shared, id: String, index: usize) {
+    let Some((image_url, title_link)) = attachment_fields(state, &id, index) else {
+        return;
+    };
+    let link = gallery::full_url(&title_link, &image_url).to_string();
+    if link.is_empty() {
+        return;
+    }
+    if ui.get_lightbox_open() {
+        let bytes = state.borrow().gallery.bytes.clone();
+        let name = state.borrow().gallery.name.clone();
+        if !bytes.is_empty() {
+            save_bytes(ui, name, bytes);
+            return;
+        }
+    }
     let Some(session) = session(state) else {
         return;
     };
-    let link = state
-        .borrow()
-        .messages
-        .iter()
-        .find(|m| m.id == id)
-        .and_then(|m| {
-            m.raw
-                .pointer(&format!("/attachments/{index}/title_link"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        });
-    let Some(link) = link else { return };
     background(
         move || {
             let (_, bytes) = session.get_bytes(&link).map_err(|e| e.to_string())?;
-            let name = link
-                .rsplit('/')
-                .next()
-                .unwrap_or("download")
-                .replace("%20", " ");
-            let path = std::env::temp_dir().join(name);
+            Ok::<_, String>((gallery::file_name(&link), bytes))
+        },
+        |ui, _state, result| match result {
+            Ok((name, bytes)) => save_bytes(ui, name, bytes),
+            Err(err) => notice(ui, err),
+        },
+    );
+}
+
+/// Write `bytes` through a save dialog. This does not open another program.
+fn save_bytes(ui: &App, name: String, bytes: Vec<u8>) {
+    let _ = ui;
+    background(
+        move || {
+            let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
+                return Ok(());
+            };
+            std::fs::write(path, bytes).map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+}
+
+fn open_external(state: &Shared, link: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let (_, bytes) = session.get_bytes(&link).map_err(|e| e.to_string())?;
+            let path = std::env::temp_dir().join(gallery::file_name(&link));
             std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
             opener::open(&path).map_err(|e| e.to_string())
         },
@@ -2870,6 +3259,373 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
             }
         },
     );
+}
+
+fn open_lightbox(ui: &App, state: &Shared, id: &str, index: usize) {
+    let (items, current) = {
+        let st = state.borrow();
+        let items = gallery::room_images(&st.messages);
+        let current = items
+            .iter()
+            .position(|item| item.message_id == id && item.index == index)
+            .unwrap_or(0);
+        (items, current)
+    };
+    if items.is_empty() {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.gallery.gen = st.gallery.gen.wrapping_add(1);
+        st.gallery.items = items;
+        st.gallery.index = current;
+        st.gallery.geom = gallery::ViewGeom::default();
+        st.gallery.full = None;
+        st.gallery.bytes.clear();
+        st.gallery.name.clear();
+        st.gallery.view_w = 0.0;
+    }
+    ui.set_lightbox_open(true);
+    show_cached_lightbox(ui, state);
+    ui.invoke_focus_lightbox();
+    load_lightbox_full(ui, state);
+}
+
+fn close_lightbox(ui: &App, state: &Shared) {
+    state.borrow_mut().gallery = gallery::Open::default();
+    ui.set_lightbox_open(false);
+}
+
+fn show_cached_lightbox(ui: &App, state: &Shared) {
+    let (url, nav, title) = {
+        let st = state.borrow();
+        let Some(item) = st.gallery.items.get(st.gallery.index) else {
+            return;
+        };
+        (
+            item.image_url.clone(),
+            gallery::show_nav(st.gallery.items.len()),
+            item.title.clone(),
+        )
+    };
+    ui.set_lightbox_nav(nav);
+    ui.set_lightbox_title(title.into());
+    let cached = state
+        .borrow()
+        .images
+        .get(&url)
+        .and_then(|image| image.clone());
+    if let Some(image) = cached {
+        let size = image.size();
+        place_lightbox_image(ui, state, size.width as f32, size.height as f32);
+        ui.set_lightbox_image(image);
+    }
+}
+
+fn place_lightbox_image(ui: &App, state: &Shared, img_w: f32, img_h: f32) {
+    let (view_w, view_h, geom) = lightbox_view(ui, state);
+    let zoom = gallery::clamp_zoom(geom.zoom);
+    let frame = gallery::Frame {
+        img_w,
+        img_h,
+        view_w,
+        view_h,
+        margin: gallery::MARGIN,
+    };
+    let (pan_x, pan_y) = gallery::clamp_pan(geom.pan_x, geom.pan_y, zoom, &frame);
+    let fit = gallery::fit_scale(img_w, img_h, view_w, view_h, gallery::MARGIN);
+    let draw_w = (img_w * fit * zoom).max(1.0);
+    let draw_h = (img_h * fit * zoom).max(1.0);
+    ui.set_lightbox_x((view_w - draw_w) / 2.0 + pan_x);
+    ui.set_lightbox_y((view_h - draw_h) / 2.0 + pan_y);
+    ui.set_lightbox_w(draw_w);
+    ui.set_lightbox_h(draw_h);
+}
+
+fn lightbox_view(ui: &App, state: &Shared) -> (f32, f32, gallery::ViewGeom) {
+    let scale = ui.window().scale_factor();
+    let size = ui.window().size();
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let view_w = (size.width as f32 / scale).max(1.0);
+    let view_h = (size.height as f32 / scale).max(1.0);
+    let geom = state.borrow().gallery.geom;
+    (view_w, view_h, geom)
+}
+
+fn paint_lightbox(ui: &App, state: &Shared) {
+    if !ui.get_lightbox_open() {
+        return;
+    }
+    let (view_w, view_h, geom) = lightbox_view(ui, state);
+    let scale = {
+        let scale = ui.window().scale_factor();
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    };
+    let painted = {
+        let st = state.borrow();
+        let Some(full) = st.gallery.full.as_ref() else {
+            return;
+        };
+        if (st.gallery.view_w - view_w).abs() < 0.5
+            && (st.gallery.view_h - view_h).abs() < 0.5
+            && (st.gallery.dpi - scale).abs() < 0.01
+            && st.gallery.geom == geom
+        {
+            return;
+        }
+        gallery::paint(full, view_w, view_h, gallery::MARGIN, &geom, scale)
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.gallery.view_w = view_w;
+        st.gallery.view_h = view_h;
+        st.gallery.dpi = scale;
+    }
+    let buffer = slint::SharedPixelBuffer::clone_from_slice(
+        painted.image.as_raw(),
+        painted.image.width(),
+        painted.image.height(),
+    );
+    ui.set_lightbox_image(slint::Image::from_rgba8(buffer));
+    ui.set_lightbox_x(painted.x);
+    ui.set_lightbox_y(painted.y);
+    ui.set_lightbox_w(painted.w);
+    ui.set_lightbox_h(painted.h);
+    let (nav, title) = {
+        let st = state.borrow();
+        (
+            gallery::show_nav(st.gallery.items.len()),
+            st.gallery
+                .items
+                .get(st.gallery.index)
+                .map(|item| item.title.clone())
+                .unwrap_or_default(),
+        )
+    };
+    ui.set_lightbox_nav(nav);
+    ui.set_lightbox_title(title.into());
+}
+
+fn load_lightbox_full(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (gen, url, name) = {
+        let st = state.borrow();
+        let Some(item) = st.gallery.items.get(st.gallery.index) else {
+            return;
+        };
+        (
+            st.gallery.gen,
+            gallery::full_url(&item.title_link, &item.image_url).to_string(),
+            gallery::file_name(gallery::full_url(&item.title_link, &item.image_url)),
+        )
+    };
+    let _ = ui;
+    background(
+        move || {
+            let (_, bytes) = session.get_bytes(&url).map_err(|err| err.to_string())?;
+            let image = image::load_from_memory(&bytes)
+                .map_err(|err| err.to_string())?
+                .into_rgba8();
+            Ok::<_, String>((gen, name, bytes, image))
+        },
+        |ui, state, result| {
+            let Ok((gen, name, bytes, image)) = result else {
+                return;
+            };
+            if state.borrow().gallery.gen != gen || !ui.get_lightbox_open() {
+                return;
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.gallery.full = Some(image);
+                st.gallery.bytes = bytes;
+                st.gallery.name = name;
+                st.gallery.view_w = 0.0;
+            }
+            paint_lightbox(ui, state);
+        },
+    );
+}
+
+fn step_lightbox(ui: &App, state: &Shared, delta: i32) {
+    let next = {
+        let st = state.borrow();
+        gallery::step(st.gallery.items.len(), st.gallery.index, delta)
+    };
+    let Some(next) = next else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.gallery.index = next;
+        st.gallery.geom = gallery::ViewGeom::default();
+        st.gallery.full = None;
+        st.gallery.bytes.clear();
+        st.gallery.view_w = 0.0;
+        st.gallery.gen = st.gallery.gen.wrapping_add(1);
+    }
+    show_cached_lightbox(ui, state);
+    load_lightbox_full(ui, state);
+}
+
+fn lightbox_zoom(ui: &App, state: &Shared, next: f32, cursor: Option<(f32, f32)>) {
+    let (img_w, img_h) = {
+        let st = state.borrow();
+        st.gallery
+            .full
+            .as_ref()
+            .map(|image| (image.width() as f32, image.height() as f32))
+            .unwrap_or((1.0, 1.0))
+    };
+    let (view_w, view_h, geom) = lightbox_view(ui, state);
+    let frame = gallery::Frame {
+        img_w,
+        img_h,
+        view_w,
+        view_h,
+        margin: gallery::MARGIN,
+    };
+    let geom = if let Some((x, y)) = cursor {
+        gallery::zoom_about(geom, next, x, y, &frame)
+    } else {
+        let zoom = gallery::clamp_zoom(next);
+        let (pan_x, pan_y) = if zoom <= 1.01 {
+            (0.0, 0.0)
+        } else {
+            gallery::clamp_pan(geom.pan_x, geom.pan_y, zoom, &frame)
+        };
+        gallery::ViewGeom { zoom, pan_x, pan_y }
+    };
+    state.borrow_mut().gallery.geom = geom;
+    state.borrow_mut().gallery.view_w = 0.0;
+    if state.borrow().gallery.full.is_some() {
+        paint_lightbox(ui, state);
+    } else {
+        show_cached_lightbox(ui, state);
+    }
+}
+
+enum Clip {
+    Empty,
+    Text(String),
+    Image(Vec<u8>),
+}
+
+impl Clip {
+    fn kind(&self) -> paste::ClipKind {
+        match self {
+            Clip::Empty => paste::ClipKind::Empty,
+            Clip::Text(_) => paste::ClipKind::Text,
+            Clip::Image(_) => paste::ClipKind::Image,
+        }
+    }
+}
+
+fn clipboard_contents() -> Clip {
+    let Ok(mut clip) = arboard::Clipboard::new() else {
+        return Clip::Empty;
+    };
+    if let Ok(image) = clip.get_image() {
+        if image.width > 0 && image.height > 0 && !image.bytes.is_empty() {
+            if let Some(png) = encode_png(image.width, image.height, &image.bytes) {
+                return Clip::Image(png);
+            }
+        }
+    }
+    match clip.get_text() {
+        Ok(text) if !text.is_empty() => Clip::Text(text),
+        _ => Clip::Empty,
+    }
+}
+
+fn encode_png(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u8>> {
+    let image = image::RgbaImage::from_raw(width as u32, height as u32, rgba.to_vec())?;
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .ok()?;
+    Some(bytes)
+}
+
+fn current_focus(ui: &App) -> paste::FocusOwner {
+    let focus = ui.global::<InputFocus>();
+    paste::focus_owner(focus.get_composer(), focus.get_text_fields())
+}
+
+fn apply_paste(ui: &App, state: &Shared, focus: paste::FocusOwner) {
+    let clip = clipboard_contents();
+    match paste::decide_paste(focus, clip.kind()) {
+        paste::PasteDecision::IntoField | paste::PasteDecision::Ignore => {}
+        paste::PasteDecision::IntoComposer => {
+            if let Clip::Text(text) = clip {
+                ui.invoke_insert_composer(text.into());
+            }
+        }
+        paste::PasteDecision::ComposerImage => {
+            if let Clip::Image(bytes) = clip {
+                upload_png(state, bytes);
+            }
+        }
+    }
+}
+
+fn upload_png(state: &Shared, bytes: Vec<u8>) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let room_id = state.borrow().selected.clone();
+    if room_id.is_empty() {
+        return;
+    }
+    background(
+        move || {
+            session
+                .upload(&room_id, "pasted-image.png", "image/png", bytes, "")
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+}
+
+fn route_menu_copy(ui: &App, state: &Shared) {
+    let focus = current_focus(ui);
+    if matches!(
+        focus,
+        paste::FocusOwner::Field | paste::FocusOwner::Composer
+    ) {
+        return;
+    }
+    let target = state.borrow().target.clone();
+    let text = if target.is_empty() {
+        ui.get_composer_text().to_string()
+    } else {
+        ui.get_messages()
+            .iter()
+            .find(|message| message.id == target)
+            .map(|message| copy::copy_message(&message.name, &message.time, &message.plain))
+            .unwrap_or_else(|| ui.get_composer_text().to_string())
+    };
+    if !text.is_empty() {
+        let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

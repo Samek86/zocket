@@ -5,6 +5,7 @@
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
+import { InputFocus } from "widgets.slint";
 import "../fonts/fontello.ttf";
 
 export struct EmojiCell {
@@ -83,6 +84,17 @@ export component EmojiPicker inherits Rectangle {
                 color: Theme.dark;
                 vertical-alignment: center;
                 edited => { root.search-edited(self.text); }
+                property <bool> tracked: false;
+                changed has-focus => {
+                    if self.has-focus && !tracked {
+                        tracked = true;
+                        InputFocus.field(true);
+                    }
+                    if !self.has-focus && tracked {
+                        tracked = false;
+                        InputFocus.field(false);
+                    }
+                }
             }
             if field.text == "" && field.preedit-text == "": Text {
                 x: 30px;

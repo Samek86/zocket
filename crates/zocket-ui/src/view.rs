@@ -1,7 +1,7 @@
 //! Builds the Slint models from `State`, following the 0.74.3 templates.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -22,7 +22,8 @@ use crate::{
 };
 
 thread_local! {
-    static FAVICON: RefCell<Option<slint::Image>> = const { RefCell::new(None) };
+    static FAVICONS: RefCell<HashMap<String, Option<slint::Image>>> = RefCell::new(HashMap::new());
+    static FAVICON_PENDING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 fn text(value: &Value, pointer: &str) -> String {
@@ -33,14 +34,69 @@ fn text(value: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-pub fn set_favicon(ui: &App, state: &Shared, favicon: Option<slint::Image>) {
-    FAVICON.with(|cell| *cell.borrow_mut() = favicon);
-    servers(ui, state);
+/// Download a logo for every saved server. The first path in
+/// [`crate::brand::CANDIDATES`] that decodes is kept. A miss stays a monogram.
+pub fn fetch_server_icons(state: &Shared) {
+    let urls: Vec<String> = {
+        let st = state.borrow();
+        let mut urls: Vec<String> = st.hosts.hosts.iter().map(|host| host.url.clone()).collect();
+        if !st.server.is_empty() && !urls.iter().any(|url| url == &st.server) {
+            urls.push(st.server.clone());
+        }
+        urls
+    };
+    for url in urls {
+        if url.is_empty() {
+            continue;
+        }
+        let known = FAVICONS.with(|cell| cell.borrow().contains_key(&url));
+        let pending = FAVICON_PENDING.with(|cell| cell.borrow().contains(&url));
+        if known || pending {
+            continue;
+        }
+        FAVICON_PENDING.with(|cell| cell.borrow_mut().insert(url.clone()));
+        background(
+            move || {
+                let icon = fetch_icon(&url);
+                (url, icon)
+            },
+            |ui, state, (url, icon)| {
+                FAVICON_PENDING.with(|cell| cell.borrow_mut().remove(&url));
+                let image = match icon {
+                    Some(crate::brand::IconFile::Svg(bytes)) => {
+                        slint::Image::load_from_svg_data(&bytes).ok()
+                    }
+                    Some(crate::brand::IconFile::Raster(image)) => {
+                        Some(slint::Image::from_rgba8(pixels_from(&image)))
+                    }
+                    None => None,
+                };
+                FAVICONS.with(|cell| cell.borrow_mut().insert(url, image));
+                servers(ui, state);
+            },
+        );
+    }
+}
+
+fn fetch_icon(server: &str) -> Option<crate::brand::IconFile> {
+    for path in crate::brand::CANDIDATES {
+        let Ok((kind, bytes)) = zocket_protocol::public_get(server, path) else {
+            continue;
+        };
+        if let Some(icon) = crate::brand::decode_icon(&kind, &bytes) {
+            return Some(icon);
+        }
+    }
+    None
+}
+
+fn pixels_from(image: &image::RgbaImage) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
 }
 
 pub fn servers(ui: &App, state: &Shared) {
     let st = state.borrow();
-    let favicon = FAVICON.with(|cell| cell.borrow().clone());
+    let ctrl = ui.get_ctrl_held();
     // Rocket.Chat.Electron 2.17.11 badges each server with that webview's mention count.
     // One signed-in session can only badge its own server.
     let unread: i32 = st
@@ -66,22 +122,24 @@ pub fn servers(ui: &App, state: &Shared) {
     let signed_in = st.server.clone();
     let loaded = st.loaded;
     drop(st);
+    fetch_server_icons(state);
     let entries: Vec<ServerEntry> = records
         .iter()
-        .map(|(url, title)| {
+        .enumerate()
+        .map(|(index, (url, title))| {
             let on = url == &active;
             let mine = loaded && url == &signed_in;
+            let favicon =
+                FAVICONS.with(|cell| cell.borrow().get(url).and_then(|image| image.clone()));
+            let face = crate::brand::rail_face(title, url, favicon.is_some(), index, ctrl);
             ServerEntry {
                 title: title.clone().into(),
-                initials: zocket_protocol::server_initials(title, url).into(),
-                has_favicon: mine && favicon.is_some(),
-                favicon: if mine {
-                    favicon.clone().unwrap_or_default()
-                } else {
-                    slint::Image::default()
-                },
+                initials: face.initials.into(),
+                has_favicon: face.has_favicon,
+                favicon: favicon.unwrap_or_default(),
                 unread: if mine { unread } else { 0 },
                 active: on,
+                shortcut: face.shortcut.into(),
             }
         })
         .collect();
