@@ -48,6 +48,22 @@ pub struct RoomColumn {
     pub bottom: f32,
 }
 
+/// `room.js` `click .messages-container-main` when `hideFlexTab` is on.
+///
+/// The header (the tab buttons) is outside that element. A click in the open
+/// room column below `header` closes the flex tab. The flex tab itself is
+/// outside [`RoomColumn`].
+pub fn hides_flex_on_click(
+    hide_flex: bool,
+    flex_open: bool,
+    x: f32,
+    y: f32,
+    column: RoomColumn,
+    header: f32,
+) -> bool {
+    hide_flex && flex_open && over_room(column, x, y) && y >= column.top + header
+}
+
 pub fn over_room(column: RoomColumn, x: f32, y: f32) -> bool {
     column.right > column.left
         && column.bottom > column.top
@@ -124,5 +140,28 @@ mod tests {
             preview_order(vec!["a.png", "b.png", "c.txt"]),
             vec!["c.txt", "b.png", "a.png"]
         );
+    }
+
+    #[test]
+    fn hide_flex_tab_closes_on_a_click_below_the_header() {
+        let column = RoomColumn {
+            left: 280.0,
+            right: 880.0,
+            top: 0.0,
+            bottom: 800.0,
+        };
+        assert!(hides_flex_on_click(true, true, 400.0, 200.0, column, 64.0));
+        assert!(hides_flex_on_click(true, true, 400.0, 760.0, column, 64.0));
+        assert!(!hides_flex_on_click(
+            false, true, 400.0, 200.0, column, 64.0
+        ));
+        assert!(!hides_flex_on_click(
+            true, false, 400.0, 200.0, column, 64.0
+        ));
+        // The header holds the tab buttons (`messages-container-main` starts under it).
+        assert!(!hides_flex_on_click(true, true, 400.0, 20.0, column, 64.0));
+        // Sidebar and the open flex tab are outside the room column.
+        assert!(!hides_flex_on_click(true, true, 40.0, 200.0, column, 64.0));
+        assert!(!hides_flex_on_click(true, true, 900.0, 200.0, column, 64.0));
     }
 }

@@ -240,10 +240,16 @@ pub fn options(key: &str, lang: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-pub fn rows(prefs: &Map<String, Value>, lang: &str) -> Vec<PrefRow> {
+pub fn rows(prefs: &Map<String, Value>, lang: &str, download_enabled: bool) -> Vec<PrefRow> {
     let mut out = Vec::new();
     let mut first = true;
     for (key, label, kind, description) in FORM {
+        // `userDataDownloadEnabled` is `UserData_EnableDownload !== false`.
+        if !download_enabled
+            && (*key == "downloadMyData" || *key == "exportMyData" || *label == "My Data")
+        {
+            continue;
+        }
         let current = value(prefs, key);
         let mut row = PrefRow {
             kind: "".into(),
@@ -321,6 +327,8 @@ pub struct RenderFlags {
     pub collapse_media: bool,
     /// `0` default, `1` 12-hour, `2` 24-hour.
     pub clock_mode: i64,
+    /// `messageViewMode`: `0` normal, `1` cozy, `2` compact.
+    pub message_view_mode: i64,
 }
 
 fn flag(prefs: &Map<String, Value>, key: &str, default: bool) -> bool {
@@ -339,6 +347,100 @@ fn clock_number(prefs: &Map<String, Value>) -> i64 {
     }
 }
 
+/// `room.js` `messageViewMode`: `['', 'cozy', 'compact'][viewMode]`, else normal.
+pub fn message_view_mode(prefs: &Map<String, Value>) -> i64 {
+    let mode = match prefs.get("messageViewMode") {
+        Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+        _ => 0,
+    };
+    if (0..=2).contains(&mode) {
+        mode
+    } else {
+        0
+    }
+}
+
+/// Horizontal inset of `.message` (`padding-left` + avatar + gap + `padding-right`).
+/// Normal is 24+36+10+50. Cozy keeps the 70px left and uses 20px on the right.
+/// Compact is 10+20+7+15.
+pub fn message_inset(mode: i64) -> f32 {
+    match mode {
+        1 => 90.0,
+        2 => 52.0,
+        _ => 120.0,
+    }
+}
+
+/// `enableAutoAway` defaults on. `idleTimeLimit` is seconds; `0` and a missing
+/// value use 300 (`startup.js` `|| 300`). The timer wants milliseconds.
+/// `None` means the timer is not running.
+pub fn auto_away_ms(prefs: &Map<String, Value>) -> Option<u64> {
+    if !flag(prefs, "enableAutoAway", true) {
+        return None;
+    }
+    let seconds = match prefs.get("idleTimeLimit") {
+        Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+        _ => 0,
+    };
+    let seconds = if seconds > 0 { seconds as u64 } else { 300 };
+    Some(seconds.saturating_mul(1000))
+}
+
+/// Saved highlight words. Blank entries are dropped, matching `s.isBlank`.
+pub fn highlight_words(prefs: &Map<String, Value>) -> Vec<String> {
+    match prefs.get("highlights") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(text)) => text
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `UserData_EnableDownload !== false`. A missing public setting stays on.
+pub fn data_download_enabled(value: Option<&Value>) -> bool {
+    value.and_then(|item| item.as_bool()).unwrap_or(true)
+}
+
+/// Copy for the success modal `accountPreferences.js` `downloadMyData` opens.
+/// `None` when the method returned nothing. The text key is empty when the
+/// client opens the title alone.
+pub fn download_dialog(result: &Value) -> Option<(&'static str, &'static str)> {
+    if !result.is_object() {
+        return None;
+    }
+    if result.get("requested").and_then(|value| value.as_bool()) == Some(true) {
+        return Some((
+            "UserDataDownload_Requested",
+            "UserDataDownload_Requested_Text",
+        ));
+    }
+    if let Some(operation) = result.get("exportOperation") {
+        if operation.get("status").and_then(|value| value.as_str()) == Some("completed") {
+            return Some((
+                "UserDataDownload_Requested",
+                "UserDataDownload_CompletedRequestExisted_Text",
+            ));
+        }
+        return Some((
+            "UserDataDownload_Requested",
+            "UserDataDownload_RequestExisted_Text",
+        ));
+    }
+    Some(("UserDataDownload_Requested", ""))
+}
+
 pub fn render_flags(prefs: &Map<String, Value>) -> RenderFlags {
     RenderFlags {
         hide_usernames: flag(prefs, "hideUsernames", false),
@@ -347,6 +449,7 @@ pub fn render_flags(prefs: &Map<String, Value>) -> RenderFlags {
         auto_image_load: flag(prefs, "autoImageLoad", true),
         collapse_media: flag(prefs, "collapseMediaByDefault", false),
         clock_mode: clock_number(prefs),
+        message_view_mode: message_view_mode(prefs),
     }
 }
 
@@ -376,13 +479,16 @@ pub fn typed(key: &str, raw: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{render_flags, rows, typed};
+    use super::{
+        auto_away_ms, data_download_enabled, highlight_words, message_inset, render_flags, rows,
+        typed,
+    };
     use serde_json::json;
 
     #[test]
     fn form_follows_the_0743_template() {
         let prefs = json!({"language": "ja", "enableAutoAway": true, "idleTimeLimit": 300});
-        let rows = rows(prefs.as_object().unwrap(), "ja");
+        let rows = rows(prefs.as_object().unwrap(), "ja", true);
         let sections: Vec<String> = rows
             .iter()
             .filter(|row| row.kind == "section")
@@ -414,6 +520,11 @@ mod tests {
         assert!(flags.auto_image_load);
         assert!(!flags.collapse_media);
         assert_eq!(flags.clock_mode, 0);
+        assert_eq!(flags.message_view_mode, 0);
+        assert_eq!(auto_away_ms(empty.as_object().unwrap()), Some(300_000));
+        assert!(highlight_words(empty.as_object().unwrap()).is_empty());
+        assert!(data_download_enabled(None));
+        assert!(!data_download_enabled(Some(&json!(false))));
 
         let saved = json!({
             "hideUsernames": true,
@@ -421,7 +532,11 @@ mod tests {
             "convertAsciiEmoji": false,
             "autoImageLoad": false,
             "collapseMediaByDefault": true,
-            "clockMode": 2
+            "clockMode": 2,
+            "messageViewMode": 2,
+            "enableAutoAway": false,
+            "idleTimeLimit": 90,
+            "highlights": ["Rocket", "  ", "会議"]
         });
         let flags = render_flags(saved.as_object().unwrap());
         assert!(flags.hide_usernames);
@@ -430,6 +545,15 @@ mod tests {
         assert!(!flags.auto_image_load);
         assert!(flags.collapse_media);
         assert_eq!(flags.clock_mode, 2);
+        assert_eq!(flags.message_view_mode, 2);
+        assert_eq!(auto_away_ms(saved.as_object().unwrap()), None);
+        assert_eq!(
+            highlight_words(saved.as_object().unwrap()),
+            vec!["Rocket".to_string(), "会議".to_string()]
+        );
+        assert_eq!(message_inset(0), 120.0);
+        assert_eq!(message_inset(1), 90.0);
+        assert_eq!(message_inset(2), 52.0);
 
         let text = json!({
             "hideUsernames": "true",
@@ -440,5 +564,59 @@ mod tests {
         assert!(flags.hide_usernames);
         assert!(!flags.convert_ascii);
         assert_eq!(flags.clock_mode, 1);
+    }
+
+    #[test]
+    fn idle_limit_uses_300_when_the_field_is_blank_or_zero() {
+        let zero = json!({"enableAutoAway": true, "idleTimeLimit": 0});
+        assert_eq!(auto_away_ms(zero.as_object().unwrap()), Some(300_000));
+        let saved = json!({"idleTimeLimit": 90});
+        assert_eq!(auto_away_ms(saved.as_object().unwrap()), Some(90_000));
+    }
+
+    #[test]
+    fn data_download_modal_follows_the_method_result() {
+        use super::download_dialog;
+        assert_eq!(download_dialog(&json!(null)), None);
+        assert_eq!(
+            download_dialog(&json!({"requested": true, "exportOperation": {"status": "pending"}})),
+            Some((
+                "UserDataDownload_Requested",
+                "UserDataDownload_Requested_Text"
+            ))
+        );
+        assert_eq!(
+            download_dialog(
+                &json!({"requested": false, "exportOperation": {"status": "completed"}})
+            ),
+            Some((
+                "UserDataDownload_Requested",
+                "UserDataDownload_CompletedRequestExisted_Text"
+            ))
+        );
+        assert_eq!(
+            download_dialog(&json!({"requested": false, "exportOperation": {"status": "pending"}})),
+            Some((
+                "UserDataDownload_Requested",
+                "UserDataDownload_RequestExisted_Text"
+            ))
+        );
+        assert_eq!(
+            download_dialog(&json!({})),
+            Some(("UserDataDownload_Requested", ""))
+        );
+    }
+
+    #[test]
+    fn my_data_buttons_hide_when_the_setting_is_off() {
+        let prefs = json!({});
+        let hidden = rows(prefs.as_object().unwrap(), "en", false);
+        assert!(hidden
+            .iter()
+            .all(|row| row.key != "downloadMyData" && row.key != "exportMyData"));
+        assert!(hidden.iter().all(|row| row.label != "My Data"));
+        let shown = rows(prefs.as_object().unwrap(), "en", true);
+        assert!(shown.iter().any(|row| row.key == "downloadMyData"));
+        assert!(shown.iter().any(|row| row.key == "exportMyData"));
     }
 }

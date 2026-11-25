@@ -11,6 +11,8 @@ pub struct SideEntry {
     pub kind: String,
     pub unread: i32,
     pub alert: bool,
+    /// Rooms under this section when `roomCounterSidebar` is on. `0` draws no badge.
+    pub count: i32,
 }
 
 /// Sidebar options from the user preferences (`sidebarShowUnread`,
@@ -21,6 +23,8 @@ pub struct SidebarOptions {
     pub show_favorites: bool,
     pub group_by_type: bool,
     pub sort_by_activity: bool,
+    /// `roomCounterSidebar`. The section header badge (`roomList.html` `showRoomCounter`).
+    pub room_counter: bool,
 }
 
 impl Default for SidebarOptions {
@@ -31,6 +35,7 @@ impl Default for SidebarOptions {
             show_favorites: true,
             group_by_type: true,
             sort_by_activity: false,
+            room_counter: false,
         }
     }
 }
@@ -124,7 +129,7 @@ pub fn sidebar(rooms: &[Room], filter: &str, options: &SidebarOptions) -> Vec<Si
             .filter(|room| room.alert || room.unread > 0)
             .collect();
         taken.extend(unread.iter().map(|room| room.id.as_str()));
-        push_section(&mut rows, "Unread", unread);
+        push_section(&mut rows, "Unread", unread, options.room_counter);
     }
     if options.show_favorites {
         let fav: Vec<&Room> = open
@@ -133,7 +138,7 @@ pub fn sidebar(rooms: &[Room], filter: &str, options: &SidebarOptions) -> Vec<Si
             .filter(|room| room.favorite && !taken.contains(&room.id.as_str()))
             .collect();
         taken.extend(fav.iter().map(|room| room.id.as_str()));
-        push_section(&mut rows, "Favorites", fav);
+        push_section(&mut rows, "Favorites", fav, options.room_counter);
     }
     let rest: Vec<&Room> = open
         .iter()
@@ -152,18 +157,19 @@ pub fn sidebar(rooms: &[Room], filter: &str, options: &SidebarOptions) -> Vec<Si
                 .copied()
                 .filter(|room| kinds.contains(&room.kind.as_str()))
                 .collect();
-            push_section(&mut rows, title, group);
+            push_section(&mut rows, title, group, options.room_counter);
         }
     } else {
-        push_section(&mut rows, "Conversations", rest);
+        push_section(&mut rows, "Conversations", rest, options.room_counter);
     }
     rows
 }
 
-fn push_section(rows: &mut Vec<SideEntry>, title: &str, rooms: Vec<&Room>) {
+fn push_section(rows: &mut Vec<SideEntry>, title: &str, rooms: Vec<&Room>, counter: bool) {
     if rooms.is_empty() {
         return;
     }
+    let count = rooms.len() as i32;
     rows.push(SideEntry {
         section: true,
         id: String::new(),
@@ -171,6 +177,8 @@ fn push_section(rows: &mut Vec<SideEntry>, title: &str, rooms: Vec<&Room>) {
         kind: "section".to_string(),
         unread: 0,
         alert: false,
+        // `{{#if .}}` on the cursor count. An empty section is not pushed.
+        count: if counter { count } else { 0 },
     });
     for room in rooms {
         rows.push(SideEntry {
@@ -180,6 +188,7 @@ fn push_section(rows: &mut Vec<SideEntry>, title: &str, rooms: Vec<&Room>) {
             kind: room.kind.clone(),
             unread: room.unread,
             alert: room.alert,
+            count: 0,
         });
     }
 }
@@ -936,5 +945,32 @@ mod tests {
         assert_eq!(labels, ["Favorites", "general"]);
         rooms.retain(|room| room.id != "1");
         assert!(sidebar(&rooms, "", &SidebarOptions::default()).is_empty());
+    }
+
+    #[test]
+    fn room_counter_is_the_section_size_when_the_preference_is_on() {
+        let rooms = vec![
+            room("1", "c", "general", false, false),
+            room("2", "c", "design", false, false),
+            room("3", "d", "sato", false, false),
+        ];
+        let off = sidebar(&rooms, "", &SidebarOptions::default());
+        assert!(off.iter().all(|row| row.count == 0));
+        let options = SidebarOptions {
+            room_counter: true,
+            ..SidebarOptions::default()
+        };
+        let on = sidebar(&rooms, "", &options);
+        let channels = on.iter().find(|row| row.label == "Channels").unwrap();
+        let directs = on
+            .iter()
+            .find(|row| row.label == "Direct_Messages")
+            .unwrap();
+        assert_eq!(channels.count, 2);
+        assert_eq!(directs.count, 1);
+        assert!(on
+            .iter()
+            .filter(|row| !row.section)
+            .all(|row| row.count == 0));
     }
 }

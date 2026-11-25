@@ -179,6 +179,7 @@ fn piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
                         big: piece.big,
                         indent: piece.indent,
                         trail: piece.trail,
+                        highlight: piece.highlight,
                     })
                     .collect(),
             ),
@@ -654,6 +655,7 @@ fn emoji_piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
                         big: piece.big,
                         indent: piece.indent,
                         trail: piece.trail,
+                        highlight: piece.highlight,
                     })
                     .collect(),
             ),

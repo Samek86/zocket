@@ -1547,6 +1547,7 @@ component SearchPanel inherits Rectangle {
     in property <[Msg]> messages;
     in property <bool> hide-usernames: false;
     in property <bool> hide-avatars: false;
+    in property <int> view-mode: 0;
     in property <string> hint;
     in property <string> empty;
     in property <bool> searched;
@@ -1594,6 +1595,7 @@ component SearchPanel inherits Rectangle {
         messages: root.messages;
         hide-usernames: root.hide-usernames;
         hide-avatars: root.hide-avatars;
+        view-mode: root.view-mode;
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
         preview(id, index, action) => { root.preview(id, index, action); }
@@ -1607,6 +1609,7 @@ component MessageFlex inherits Rectangle {
     in property <[Msg]> messages;
     in property <bool> hide-usernames: false;
     in property <bool> hide-avatars: false;
+    in property <int> view-mode: 0;
     in property <string> empty;
     callback user-clicked(string);
     callback message-action(string, string, length, length);
@@ -1630,6 +1633,7 @@ component MessageFlex inherits Rectangle {
         messages: root.messages;
         hide-usernames: root.hide-usernames;
         hide-avatars: root.hide-avatars;
+        view-mode: root.view-mode;
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
         preview(id, index, action) => { root.preview(id, index, action); }
@@ -2043,6 +2047,7 @@ component FlexPanel inherits Rectangle {
     in property <[Msg]> messages;
     in property <bool> hide-usernames: false;
     in property <bool> hide-avatars: false;
+    in property <int> view-mode: 0;
     in property <[FlexRow]> rows;
     in property <[NotifyRow]> notify-rows;
     in property <bool> notify-dirty;
@@ -2144,6 +2149,7 @@ component FlexPanel inherits Rectangle {
                 messages: root.messages;
                 hide-usernames: root.hide-usernames;
                 hide-avatars: root.hide-avatars;
+                view-mode: root.view-mode;
                 hint: root.note;
                 user-clicked(id) => { root.message-user(id); }
                 message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
@@ -2206,6 +2212,7 @@ component FlexPanel inherits Rectangle {
             messages: root.messages;
             hide-usernames: root.hide-usernames;
             hide-avatars: root.hide-avatars;
+            view-mode: root.view-mode;
             empty: root.empty;
             user-clicked(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
@@ -2311,6 +2318,8 @@ export component App inherits Window {
     in property <bool> hide-avatar;
     in property <bool> hide-usernames: false;
     in property <bool> hide-message-avatars: false;
+    // `messageViewMode`: 0 normal, 1 cozy, 2 compact.
+    in property <int> message-view-mode: 0;
     in property <AvatarData> me;
     in property <string> my-status: "online";
     in-out property <bool> searching;
@@ -2865,6 +2874,7 @@ export component App inherits Window {
                 highlight-id: root.highlight-id;
                 hide-usernames: root.hide-usernames;
                 hide-avatars: root.hide-message-avatars;
+                view-mode: root.message-view-mode;
                 start-label: T.tr("Start_of_conversation");
                 more-label: T.tr("Load_more");
                 loading-label: T.tr("Loading...");
@@ -3116,6 +3126,7 @@ export component App inherits Window {
             messages: root.flex-messages;
             hide-usernames: root.hide-usernames;
             hide-avatars: root.hide-message-avatars;
+            view-mode: root.message-view-mode;
             rows: root.flex-rows;
             notify-rows: root.notify-rows;
             notify-dirty: root.notify-dirty;

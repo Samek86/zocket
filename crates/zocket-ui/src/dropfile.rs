@@ -43,6 +43,13 @@ thread_local! {
     static DRAG: RefCell<Drag> = RefCell::new(Drag::new());
 }
 
+pub fn cursor() -> Option<(f32, f32)> {
+    DRAG.with(|drag| {
+        let drag = drag.borrow();
+        drag.have_cursor.then_some((drag.x, drag.y))
+    })
+}
+
 pub fn move_cursor(ui: &App, state: &Shared, x: f32, y: f32) {
     DRAG.with(|drag| {
         let mut drag = drag.borrow_mut();
@@ -179,7 +186,7 @@ fn can_drop(ui: &App, state: &Shared) -> bool {
     zocket_protocol::user_can_drop(loaded, read_only, muted, &st.my_username(), owner)
 }
 
-fn room_column(ui: &App) -> RoomColumn {
+pub fn room_column(ui: &App) -> RoomColumn {
     let scale = ui.window().scale_factor();
     let width = ui.window().size().width as f32 / scale;
     let height = ui.window().size().height as f32 / scale;

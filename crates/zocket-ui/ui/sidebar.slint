@@ -19,6 +19,8 @@ export struct RoomRow {
     status: string,
     avatar: AvatarData,
     last-message: string,
+    // Section size when `roomCounterSidebar` is on. Empty hides the badge.
+    counter: string,
 }
 
 export struct ToolButton {
@@ -325,6 +327,13 @@ export component Sidebar inherits Rectangle {
                     font-weight: 700;
                     color: Theme.gray;
                     vertical-alignment: center;
+                }
+                // `.rooms-list__type .badge`: `--badge-background` is `--color-dark-medium`.
+                if row.section && row.counter != "": Badge {
+                    x: parent.width - 26px - self.width;
+                    y: row.first ? -3px : 19px;
+                    text: row.counter;
+                    fill: Theme.dark-medium;
                 }
                 item := SidebarItem {
                     visible: !row.section;
