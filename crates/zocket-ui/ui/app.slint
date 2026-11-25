@@ -1539,6 +1539,7 @@ component SearchPanel inherits Rectangle {
     in-out property <string> query;
     callback query-edited(string);
     callback user-clicked(string);
+    callback message-action(string, string, length, length);
     // The panel is an `if` child. Without an explicit size it shrink-wraps and
     // the list collapses to a date band. The list is placed under the header
     // with the leftover height: a stretch factor inside this layout stayed at 0.
@@ -1575,6 +1576,7 @@ component SearchPanel inherits Rectangle {
         height: max(0px, root.height - self.y);
         messages: root.messages;
         user-clicked(id) => { root.user-clicked(id); }
+        action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
     }
 }
 
@@ -1583,6 +1585,7 @@ component MessageFlex inherits Rectangle {
     in property <[Msg]> messages;
     in property <string> empty;
     callback user-clicked(string);
+    callback message-action(string, string, length, length);
     width: 100%;
     height: 100%;
     if root.empty != "": Text {
@@ -1599,6 +1602,7 @@ component MessageFlex inherits Rectangle {
         height: max(0px, root.height - self.y);
         messages: root.messages;
         user-clicked(id) => { root.user-clicked(id); }
+        action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
     }
 }
 
@@ -1821,6 +1825,7 @@ component FlexPanel inherits Rectangle {
     callback notify-cancel();
     callback open-user(string);
     callback message-user(string);
+    callback message-action(string, string, length, length);
     callback direct-message();
     callback user-action(string);
     callback view-all();
@@ -1895,6 +1900,7 @@ component FlexPanel inherits Rectangle {
                 messages: root.messages;
                 hint: root.note;
                 user-clicked(id) => { root.message-user(id); }
+                message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
                 empty: root.empty;
                 searched: root.searched;
                 query <=> root.query;
@@ -1939,6 +1945,7 @@ component FlexPanel inherits Rectangle {
             messages: root.messages;
             empty: root.empty;
             user-clicked(id) => { root.message-user(id); }
+            message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
         }
     }
 }
@@ -2035,6 +2042,10 @@ export component App inherits Window {
     in property <[Msg]> messages;
     in property <bool> history-start: true;
     in property <bool> history-unseen: false;
+    // `RoomHistoryManager.hasMoreNext`: the loaded window is not the tail.
+    in property <bool> history-next: false;
+    // Message `getSurroundingMessages` scrolled to. Empty when nothing is flashing.
+    in property <string> highlight-id;
     in property <bool> read-only;
     in property <string> read-only-label;
     in property <string> typing;
@@ -2209,6 +2220,9 @@ export component App inherits Window {
     callback flex-filter();
     callback jump-unread();
     callback jump-recent();
+    // Content y and height of the highlighted row.
+    callback anchor-placed(length, length);
+    callback flex-message-action(string, string, length, length);
     callback history-load-more();
     callback history-scrolled(length, length, length, length);
     callback mark-read();
@@ -2326,6 +2340,12 @@ export component App inherits Window {
     }
     public function scroll-to-end() {
         list.scroll-to-end();
+    }
+    public function reveal-row(index: int) {
+        list.reveal(index);
+    }
+    public function set-history-y(y: length) {
+        list.set-history-y(y);
     }
     public function scroll-to-top() {
         list.scroll-to-top();
@@ -2522,6 +2542,7 @@ export component App inherits Window {
                 y: 64px + room.banner;
                 height: room.height - 64px - room.banner - 98px;
                 messages: root.messages;
+                highlight-id: root.highlight-id;
                 start-label: T.tr("Start_of_conversation");
                 more-label: T.tr("Load_more");
                 loading-label: T.tr("Loading...");
@@ -2538,9 +2559,10 @@ export component App inherits Window {
                 scrolled(previous, y, visible, content) => { root.history-scrolled(previous, y, visible, content); }
                 action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
                 user-clicked(id) => { root.message-user(id); }
+                anchor-ready(y, h) => { root.anchor-placed(y, h); }
             }
-            // `.jump-recent`: shown while the latest messages are off screen.
-            if list.show-jump && !root.history-unseen: Rectangle {
+            // `.jump-recent`: scrolled up, or a surrounding page with `moreAfter`.
+            if root.history-next || (list.show-jump && !root.history-unseen): Rectangle {
                 x: 20px;
                 y: list.y + list.height - 24px;
                 width: room.width - 40px;
@@ -2573,7 +2595,8 @@ export component App inherits Window {
                 }
             }
             // `.new-message`: a new message arrived while the list was scrolled up.
-            if list.show-jump && root.history-unseen: Rectangle {
+            // Hidden while `hasMoreNext` is set: the stream is not inserted then.
+            if !root.history-next && list.show-jump && root.history-unseen: Rectangle {
                 y: list.y + list.height - 38px;
                 height: 30px;
                 width: new-label.preferred-width + 36px;
@@ -2775,6 +2798,7 @@ export component App inherits Window {
             notify-cancel => { root.notify-cancel(); }
             open-user(username) => { root.member-user(username); }
             message-user(id) => { root.message-user(id); }
+            message-action(kind, id, x, y) => { root.flex-message-action(kind, id, x - root.strip, y); }
             direct-message => { root.direct-message(); }
             user-action(id) => { root.user-action(id); }
             view-all => { root.view-all(); }

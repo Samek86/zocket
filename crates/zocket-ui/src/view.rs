@@ -878,9 +878,18 @@ pub fn messages(ui: &App, state: &Shared) {
             otr: otr_mark.into(),
         });
     }
+    if st.history_next {
+        // `.wrapper.has-more-next` pads 24px so the jump bar does not cover the last line.
+        out.push(Msg {
+            id: "__pad".into(),
+            ..Default::default()
+        });
+    }
     ui.set_messages(model(out));
     ui.set_history_start(st.history_start);
     ui.set_history_unseen(st.history_unseen);
+    ui.set_history_next(st.history_next);
+    ui.set_highlight_id(st.highlight.clone().into());
     drop(st);
     typing(ui, state);
 }
@@ -2500,6 +2509,27 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
 }
 
 #[cfg(test)]
+mod jump_tests {
+    use super::offers_jump;
+
+    #[test]
+    fn search_starred_pinned_and_mentions_offer_jump() {
+        for id in [
+            "rocket-search",
+            "starred-messages",
+            "pinned-messages",
+            "mentions",
+        ] {
+            assert!(offers_jump(id), "{id}");
+        }
+        assert!(!offers_jump("uploaded-files-list"));
+        assert!(!offers_jump("channel-settings"));
+        assert!(!offers_jump("members-list"));
+        assert!(!offers_jump(""));
+    }
+}
+
+#[cfg(test)]
 mod role_tests {
     use super::{collect_roles, edited_username, user_actions, UserActionCtx};
     use serde_json::json;
@@ -2866,6 +2896,7 @@ pub const ICONS_USED: &[&str] = &[
     "key",
     "bell",
     "trash",
+    "jump",
 ];
 
 pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right: bool) {
@@ -3066,6 +3097,13 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
             ]
         }
         "message" => message_items(&st),
+        "flex-message" if offers_jump(&st.flex) => vec![item(
+            "item",
+            "msg:jump",
+            t(lang, "Jump_to_message"),
+            "jump",
+            false,
+        )],
         other => {
             if let Some(field) = other.strip_prefix("notify:") {
                 alert_menu(lang, field)
@@ -3147,6 +3185,15 @@ pub fn open_room_menu(ui: &App, state: &Shared, id: String, x: f32, y: f32) {
     ui.set_popover_y(y);
     ui.set_popover_right(false);
     ui.set_popover_open(true);
+}
+
+/// Search, starred, pinned and mentions (`actionContext` on those templates).
+/// The room message menu does not offer Jump to message.
+pub(crate) fn offers_jump(flex_id: &str) -> bool {
+    matches!(
+        flex_id,
+        "rocket-search" | "starred-messages" | "pinned-messages" | "mentions"
+    )
 }
 
 /// 0.74.3 `MessageAction` buttons for the message the menu was opened on, in

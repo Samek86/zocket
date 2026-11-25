@@ -227,6 +227,14 @@ pub fn ignore_user_params(room_id: &str, user_id: &str, ignore: bool) -> Value {
 /// subscription `ls`. The sidebar item passes `null` and a room id instead;
 /// that call is not this one.
 pub fn unread_messages_params(message: &ChatMessage) -> Value {
+    serde_json::json!([message_argument(message)])
+}
+
+/// The message document Meteor sends as a method argument.
+///
+/// `unreadMessages` and `loadSurroundingMessages` both pass the whole document.
+/// Date fields are EJSON `{$date}` so the server sees a `Date`.
+pub fn message_argument(message: &ChatMessage) -> Value {
     let mut doc = if message.raw.is_object() {
         message.raw.clone()
     } else {
@@ -260,7 +268,7 @@ pub fn unread_messages_params(message: &ChatMessage) -> Value {
         }
     }
     write_ejson_dates(&mut doc);
-    serde_json::json!([doc])
+    doc
 }
 
 /// `Meteor.call('readMessages', rid)` from `readMessages.js` and the

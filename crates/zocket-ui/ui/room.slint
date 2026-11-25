@@ -519,20 +519,34 @@ component MessageView inherits Rectangle {
     callback load-more();
     // Message id. Opens the user-info tab for that row's author.
     callback user-clicked(string);
+    // The jumped-to row. Reports its content y and height so the list can center it.
+    in property <bool> anchored;
+    callback anchor-ready(length, length);
     // `li.start`: the list's 21px top padding, then the 14px line.
     // `li.load-more`: the 0.74.3 history row (padding 1rem, a label while loading).
+    // `__pad`: 24px under the last row while Jump to recent messages covers the edge.
     property <bool> is-start: root.msg.id == "__start";
     property <bool> is-more: root.msg.id == "__more" || root.msg.id == "__loading";
-    property <bool> is-banner: root.is-start || root.is-more;
+    property <bool> is-pad: root.msg.id == "__pad";
+    property <bool> is-banner: root.is-start || root.is-more || root.is-pad;
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
     property <bool> show-avatar: !root.msg.sequential && !root.is-banner;
+    function report-anchor() {
+        if !root.anchored || root.height < 1px {
+            return;
+        }
+        root.anchor-ready(root.y, root.height);
+    }
+    changed y => { root.report-anchor(); }
+    changed height => { root.report-anchor(); }
+    changed anchored => { root.report-anchor(); }
     // `.message` text starts at x=70: 24px gutter + 36px avatar + 10px gap, and stops 50px from the right.
     property <length> text-width: max(0px, root.width - 120px);
     property <length> row-pad: root.msg.sequential ? 4px : 8px;
     width: root.list-width;
     // The date band is `top-gap` once. The row under it is the avatar slot beside the text,
     // measured at `text-width`, so wrapped lines and the avatar are inside the height.
-    height: root.is-start ? 35px : (root.is-more ? 42px : root.top-gap + content.preferred-height);
+    height: root.is-start ? 35px : (root.is-more ? 42px : (root.is-pad ? 24px : root.top-gap + content.preferred-height));
     out property <length> avatar-top: root.show-avatar ? content.y + root.row-pad : -1px;
     out property <length> header-top: root.msg.sequential || root.is-banner ? -1px : content.y + root.row-pad;
     out property <length> text-col-width: column.width;
@@ -595,6 +609,13 @@ component MessageView inherits Rectangle {
         text: "未読メッセージ";
         font-size: 10px;
         color: Theme.error;
+    }
+    // `.message.highlight`: yellow, removed after 500ms (`animations.css` `highlight`).
+    if root.anchored: Rectangle {
+        y: root.top-gap;
+        width: 100%;
+        height: max(1px, root.height - root.top-gap);
+        background: #ffff99;
     }
     hover := TouchArea {
         enabled: !root.is-banner;
@@ -861,6 +882,10 @@ export component MessageList inherits Rectangle {
     // previous content-y, content-y, visible height, content height
     callback scrolled(length, length, length, length);
     callback action(string, string, length, length);
+    // Id of the message `getSurroundingMessages` scrolled to. Empty otherwise.
+    in property <string> highlight-id;
+    // Content y and height of that row, after it has been laid out.
+    callback anchor-ready(length, length);
     out property <length> content-height: list.content-height;
     out property <length> content-y: list.content-y;
     out property <length> visible-height: list.height;
@@ -877,6 +902,20 @@ export component MessageList inherits Rectangle {
         root.hold-scroll = false;
         root.pin-bottom = true;
         list.content-y = min(0px, list.height - list.content-height);
+    }
+    // Bring a row into the viewport so its `MessageView` exists, then the anchor
+    // callback centers it. Instant: a smooth scroll would fight that correction.
+    public function reveal(index: int) {
+        root.pin-bottom = false;
+        root.hold-scroll = false;
+        list.ensure-row-visible(index, ScrollBehavior.instant);
+    }
+    public function set-history-y(y: length) {
+        if root.hold-scroll {
+            return;
+        }
+        root.pin-bottom = false;
+        list.content-y = y;
     }
     public function scroll-to-top() {
         list.content-y = 0px;
@@ -938,6 +977,8 @@ export component MessageList inherits Rectangle {
             react(id, emoji) => { root.react(id, emoji); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
             user-clicked(id) => { root.user-clicked(id); }
+            anchored: root.highlight-id != "" && msg.id == root.highlight-id;
+            anchor-ready(y, h) => { root.anchor-ready(y, h); }
         }
     }
     // The room list and the flex-tab lists share this. A thin thumb appears

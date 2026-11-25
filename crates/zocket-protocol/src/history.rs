@@ -1,4 +1,5 @@
-//! `loadHistory` as `RoomHistoryManager` calls it at tag 0.74.3.
+//! `loadHistory` and `loadSurroundingMessages` as `RoomHistoryManager` calls
+//! them at tag 0.74.3.
 //!
 //! `packages/rocketchat-ui-utils/client/lib/RoomHistoryManager.js` `getMore`
 //! calls `loadHistory(rid, end, limit, ls)`. `end` is the oldest loaded
@@ -6,6 +7,12 @@
 //! (`defaultLimit`). The server returns newest-first
 //! (`server/functions/loadMessageHistory.js`). A page shorter than `limit`
 //! means there is nothing older (`hasMore`).
+//!
+//! `getSurroundingMessages` calls `loadSurroundingMessages(message, 50)` when
+//! the id is not already loaded (`server/methods/loadSurroundingMessages.js`).
+//! `moreBefore` is `hasMore`. `moreAfter` is `hasMoreNext`, which shows
+//! Jump to recent messages. That button clears the window and loads the latest
+//! page again.
 
 use std::collections::HashSet;
 
@@ -50,6 +57,111 @@ pub fn parse_history(result: &Value, limit: i64) -> HistoryPage {
     messages.reverse();
     messages.sort_by(|a, b| a.ts.cmp(&b.ts));
     HistoryPage { messages, has_more }
+}
+
+/// One `loadSurroundingMessages` page. Messages are oldest first, the order
+/// the room list draws. `t == "command"` rows are dropped, matching
+/// `getSurroundingMessages`, and do not change the two flags.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurroundingPage {
+    pub messages: Vec<ChatMessage>,
+    /// `moreBefore`: an older page may exist (`RoomHistoryManager.hasMore`).
+    pub more_before: bool,
+    /// `moreAfter`: the tail is not in this window (`hasMoreNext`).
+    pub more_after: bool,
+}
+
+/// What the open room shows after a history call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryWindow {
+    pub has_more: bool,
+    pub has_more_next: bool,
+}
+
+impl HistoryWindow {
+    /// `hasMore = result.moreBefore`, `hasMoreNext = result.moreAfter`.
+    pub fn from_surrounding(page: &SurroundingPage) -> Self {
+        Self {
+            has_more: page.more_before,
+            has_more_next: page.more_after,
+        }
+    }
+
+    /// The latest `loadHistory` page is the tail, so nothing follows it.
+    /// `RoomHistoryManager.clear` does not reset `hasMoreNext`; leaving it set
+    /// would keep Jump to recent messages up after the tail is on screen.
+    pub fn from_latest(page: &HistoryPage) -> Self {
+        Self {
+            has_more: page.has_more,
+            has_more_next: false,
+        }
+    }
+}
+
+/// `getSurroundingMessages`: scroll when the id is already loaded, otherwise
+/// replace the window. No `_id`, no `rid`, or a different room does nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Jump {
+    Scroll,
+    Load,
+    Skip,
+}
+
+pub fn jump_action<'a, I>(message: &ChatMessage, open_room: &str, loaded: I) -> Jump
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    if message.id.is_empty()
+        || message.room_id.is_empty()
+        || open_room.is_empty()
+        || message.room_id != open_room
+    {
+        return Jump::Skip;
+    }
+    if loaded.into_iter().any(|id| id == message.id) {
+        Jump::Scroll
+    } else {
+        Jump::Load
+    }
+}
+
+/// DDP params `[message, limit]`. Every 0.74.3 call site passes `50`
+/// (`RoomHistoryManager.defaultLimit`), the same value as the server default.
+pub fn surrounding_params(message: &ChatMessage, limit: i64) -> Value {
+    json!([crate::ddp::message_argument(message), limit])
+}
+
+/// `result` of `loadSurroundingMessages`. `false` and a missing `messages`
+/// array are the early return in `getSurroundingMessages` (`!result.messages`).
+/// An empty array is a real page.
+pub fn parse_surrounding(result: &Value) -> Option<SurroundingPage> {
+    let list = result.get("messages")?.as_array()?;
+    let more_before = result
+        .get("moreBefore")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let more_after = result
+        .get("moreAfter")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let mut messages: Vec<ChatMessage> = list
+        .iter()
+        .filter(|message| message.get("t").and_then(|value| value.as_str()) != Some("command"))
+        .map(message_from_value)
+        .filter(|message| !message.id.is_empty())
+        .collect();
+    messages.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
+    Some(SurroundingPage {
+        messages,
+        more_before,
+        more_after,
+    })
+}
+
+/// `RoomManager` drops `stream-room-messages` while `hasMoreNext` is true, so
+/// a live message does not land in the middle of a surrounding window.
+pub fn accept_stream_message(has_more_next: bool) -> bool {
+    !has_more_next
 }
 
 /// Older page first, then the messages already on screen. Duplicate ids in
@@ -146,5 +258,118 @@ mod tests {
         let merged = prepend_unique(older, existing);
         let ids: Vec<&str> = merged.iter().map(|message| message.id.as_str()).collect();
         assert_eq!(ids, ["a", "b", "c"]);
+    }
+
+    fn room_message(id: &str, room: &str) -> ChatMessage {
+        crate::ddp::message_from_value(&json!({
+            "_id": id,
+            "rid": room,
+            "msg": "hello",
+            "ts": "2023-11-14T22:13:20.000Z",
+            "u": {"_id": "USER", "username": "alice"},
+            "_updatedAt": {"$date": 1_700_000_000_000_i64}
+        }))
+    }
+
+    #[test]
+    fn load_surrounding_messages_payload_matches_0743() {
+        let message = room_message("m1", "ROOM");
+        let params = super::surrounding_params(&message, HISTORY_LIMIT);
+        let frame = crate::ddp::method_call("1", "loadSurroundingMessages", params);
+        assert_eq!(
+            frame.to_string(),
+            r#"{"id":"1","method":"loadSurroundingMessages","msg":"method","params":[{"_id":"m1","_updatedAt":{"$date":1700000000000},"msg":"hello","rid":"ROOM","ts":{"$date":1700000000000},"u":{"_id":"USER","username":"alice"}},50]}"#
+        );
+        let already = crate::ddp::message_from_value(&json!({
+            "_id": "m1",
+            "rid": "ROOM",
+            "msg": "hello",
+            "ts": {"$date": 1_700_000_000_000_i64},
+            "u": {"_id": "USER", "username": "alice"},
+            "_updatedAt": {"$date": 1_700_000_000_000_i64}
+        }));
+        assert_eq!(
+            super::surrounding_params(&already, 50),
+            super::surrounding_params(&message, 50)
+        );
+        assert_eq!(super::surrounding_params(&message, 50)[1], 50);
+    }
+
+    #[test]
+    fn surrounding_page_is_oldest_first_and_keeps_the_server_flags() {
+        let result = json!({
+            "messages": [
+                {"_id":"c","rid":"ROOM","msg":"after","ts":{"$date": 1_700_000_002_000_i64},"u":{"username":"a"}},
+                {"_id":"b","rid":"ROOM","msg":"cmd","t":"command","ts":{"$date": 1_700_000_001_000_i64},"u":{"username":"a"}},
+                {"_id":"a","rid":"ROOM","msg":"before","ts":{"$date": 1_700_000_000_000_i64},"u":{"username":"a"}},
+                {"_id":"","rid":"ROOM","msg":"blank","ts":{"$date": 1_600_000_000_000_i64},"u":{"username":"a"}}
+            ],
+            "moreBefore": true,
+            "moreAfter": true
+        });
+        let page = super::parse_surrounding(&result).expect("page");
+        assert!(page.more_before);
+        assert!(page.more_after);
+        let ids: Vec<&str> = page
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "c"]);
+        assert_eq!(page.messages[0].text, "before");
+        let window = super::HistoryWindow::from_surrounding(&page);
+        assert!(window.has_more);
+        assert!(window.has_more_next);
+        let latest = super::parse_history(
+            &json!({"messages": [
+                {"_id":"z","rid":"ROOM","msg":"tail","ts":"2020-01-01T00:00:00.000Z","u":{"username":"a"}}
+            ]}),
+            50,
+        );
+        let tail = super::HistoryWindow::from_latest(&latest);
+        assert!(!tail.has_more);
+        assert!(!tail.has_more_next);
+    }
+
+    #[test]
+    fn denied_surrounding_call_is_not_a_page() {
+        assert!(super::parse_surrounding(&json!(false)).is_none());
+        assert!(super::parse_surrounding(&json!({})).is_none());
+        assert!(super::parse_surrounding(&json!({"messages": null})).is_none());
+        let empty = super::parse_surrounding(
+            &json!({"messages": [], "moreBefore": false, "moreAfter": false}),
+        )
+        .expect("empty array is a page");
+        assert!(empty.messages.is_empty());
+    }
+
+    #[test]
+    fn jump_scrolls_when_loaded_and_skips_another_room() {
+        let message = room_message("m1", "ROOM");
+        assert_eq!(
+            super::jump_action(&message, "ROOM", ["m0", "m1"]),
+            super::Jump::Scroll
+        );
+        assert_eq!(
+            super::jump_action(&message, "ROOM", ["m0"]),
+            super::Jump::Load
+        );
+        assert_eq!(
+            super::jump_action(&message, "OTHER", ["m1"]),
+            super::Jump::Skip
+        );
+        let mut blank = message.clone();
+        blank.id.clear();
+        assert_eq!(super::jump_action(&blank, "ROOM", []), super::Jump::Skip);
+        blank.id = "m1".into();
+        blank.room_id.clear();
+        assert_eq!(super::jump_action(&blank, "ROOM", []), super::Jump::Skip);
+        assert_eq!(super::jump_action(&message, "", ["m1"]), super::Jump::Skip);
+    }
+
+    #[test]
+    fn live_messages_wait_until_the_tail_is_loaded() {
+        assert!(!super::accept_stream_message(true));
+        assert!(super::accept_stream_message(false));
     }
 }
