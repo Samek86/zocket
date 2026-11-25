@@ -1,0 +1,497 @@
+// Prune (`cleanHistory`) and Mail messages (`mailMessagesInstructions`).
+// Field text stays in the widget, including an IME preedit. Rust reads it
+// when the warning updates or when Prune / Send runs.
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { Icon } from "icons.slint";
+import { RcButton, RcInput } from "widgets.slint";
+import { UserChip } from "pages.slint";
+
+export struct MailPick {
+    id: string,
+    title: string,
+    body: string,
+    on: bool,
+}
+
+export global PruneForm {
+    in-out property <string> newer-date;
+    in-out property <string> newer-time;
+    in-out property <string> older-date;
+    in-out property <string> older-time;
+    in property <[UserChip]> users;
+    in property <[UserChip]> suggestions;
+    in-out property <string> query;
+    in-out property <bool> inclusive: false;
+    in-out property <bool> exclude-pinned: false;
+    in-out property <bool> files-only: false;
+    in property <string> warning;
+    in property <string> error;
+    // "form", "busy", or "done".
+    in property <string> phase: "form";
+    in property <string> count: "0";
+    callback changed();
+    callback user-edited(string);
+    callback pick(string);
+    callback remove(string);
+    callback backspace();
+    callback prune();
+}
+
+export global MailForm {
+    in property <[UserChip]> users;
+    in property <[UserChip]> suggestions;
+    in-out property <string> query;
+    in property <[string]> emails;
+    in-out property <string> email;
+    in-out property <string> subject;
+    in property <string> error;
+    in property <[MailPick]> picks;
+    in property <int> selected: 0;
+    in property <string> selected-label;
+    callback user-edited(string);
+    callback pick(string);
+    callback remove(string);
+    callback backspace();
+    // True when the address became a tag and the key should not be inserted.
+    callback commit(string) -> bool;
+    callback email-backspace();
+    callback email-remove(string);
+    callback toggle(string);
+    callback clear();
+    callback send();
+    callback cancel();
+}
+
+component CheckRow inherits Rectangle {
+    in property <string> title;
+    in-out property <bool> checked;
+    callback toggled();
+    height: max(28px, label.preferred-height + 8px);
+    Rectangle {
+        y: 4px;
+        width: 18px;
+        height: 18px;
+        border-width: 2px;
+        border-radius: 2px;
+        border-color: root.checked ? Theme.primary : Theme.gray-light;
+        background: root.checked ? Theme.primary : #ffffff;
+        if root.checked: Icon {
+            x: 2px;
+            y: 2px;
+            width: 14px;
+            height: 14px;
+            name: "check";
+            tint: #ffffff;
+        }
+    }
+    label := Text {
+        x: 28px;
+        y: 4px;
+        width: parent.width - 28px;
+        text: root.title;
+        font-size: 14px;
+        color: Theme.dark;
+        wrap: word-wrap;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+component UserTags inherits VerticalLayout {
+    in property <[UserChip]> users;
+    callback remove(string);
+    spacing: 4px;
+    alignment: start;
+    for user in root.users: Rectangle {
+        height: 28px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: center;
+            Text {
+                text: "@" + user.username;
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            TouchArea {
+                width: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.remove(user.username); }
+                Icon { y: 8px; width: 12px; height: 12px; name: "cross"; tint: Theme.gray; }
+            }
+        }
+    }
+}
+
+component SuggestList inherits VerticalLayout {
+    in property <[UserChip]> suggestions;
+    callback pick(string);
+    spacing: 0px;
+    alignment: start;
+    for user in root.suggestions: Rectangle {
+        height: 36px;
+        background: pick.has-hover ? Theme.gray-lightest : transparent;
+        HorizontalLayout {
+            padding-left: 8px;
+            spacing: 8px;
+            alignment: center;
+            Text {
+                text: user.name != "" ? user.name : user.username;
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "@" + user.username;
+                font-size: 13px;
+                color: Theme.gray;
+                vertical-alignment: center;
+            }
+        }
+        pick := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pick(user.username); }
+        }
+    }
+}
+
+component DatePair inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> date;
+    in-out property <string> time;
+    callback edited();
+    spacing: 4px;
+    Text {
+        text: root.label;
+        font-size: 14px;
+        color: Theme.dark;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        RcInput {
+            horizontal-stretch: 1;
+            icon: "calendar";
+            placeholder: "YYYY-MM-DD";
+            text <=> root.date;
+            edited => { root.edited(); }
+        }
+        RcInput {
+            horizontal-stretch: 1;
+            icon: "clock";
+            placeholder: "HH:MM";
+            text <=> root.time;
+            edited => { root.edited(); }
+        }
+    }
+}
+
+export component PrunePanel inherits Rectangle {
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        if PruneForm.phase == "form": Flickable {
+            vertical-stretch: 1;
+            content-height: form.preferred-height;
+            form := VerticalLayout {
+                spacing: 12px;
+                alignment: start;
+                DatePair {
+                    label: T.tr("Newer_than");
+                    date <=> PruneForm.newer-date;
+                    time <=> PruneForm.newer-time;
+                    edited => { PruneForm.changed(); }
+                }
+                DatePair {
+                    label: T.tr("Older_than");
+                    date <=> PruneForm.older-date;
+                    time <=> PruneForm.older-time;
+                    edited => { PruneForm.changed(); }
+                }
+                Text {
+                    text: T.tr("Only_from_users");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                UserTags {
+                    users: PruneForm.users;
+                    remove(username) => { PruneForm.remove(username); }
+                }
+                RcInput {
+                    icon: "at";
+                    placeholder: T.tr("Username_Placeholder");
+                    text <=> PruneForm.query;
+                    report-backspace: true;
+                    edited(text) => { PruneForm.user-edited(text); }
+                    backspace => { PruneForm.backspace(); }
+                }
+                SuggestList {
+                    suggestions: PruneForm.suggestions;
+                    pick(username) => { PruneForm.pick(username); }
+                }
+                CheckRow {
+                    title: T.tr("Inclusive");
+                    checked <=> PruneForm.inclusive;
+                    toggled => { PruneForm.changed(); }
+                }
+                CheckRow {
+                    title: T.tr("Exclude_pinned");
+                    checked <=> PruneForm.exclude-pinned;
+                    toggled => { PruneForm.changed(); }
+                }
+                CheckRow {
+                    title: T.tr("Files_only");
+                    checked <=> PruneForm.files-only;
+                    toggled => { PruneForm.changed(); }
+                }
+                Rectangle {
+                    background: PruneForm.error != "" ? #fff1f0 : #fff8e6;
+                    border-radius: 2px;
+                    height: note.preferred-height + 16px;
+                    note := HorizontalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        spacing: 8px;
+                        Icon {
+                            y: 2px;
+                            width: 16px;
+                            height: 16px;
+                            name: "warning";
+                            tint: PruneForm.error != "" ? Theme.error : Theme.alert-light;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: PruneForm.error != "" ? PruneForm.error : PruneForm.warning;
+                            font-size: 13px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+        if PruneForm.phase == "form": Rectangle {
+            height: 56px;
+            RcButton {
+                y: 8px;
+                width: parent.width;
+                text: T.tr("Prune");
+                enabled: PruneForm.error == "";
+                clicked => { PruneForm.prune(); }
+            }
+        }
+        if PruneForm.phase != "form": VerticalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            spacing: 8px;
+            Text {
+                text: PruneForm.phase == "done" ? T.tr("Prune_finished") : (PruneForm.files-only ? T.tr("Pruning_files") : T.tr("Pruning_messages"));
+                font-size: 16px;
+                font-weight: 700;
+                color: Theme.dark;
+                horizontal-alignment: center;
+            }
+            Icon {
+                width: 72px;
+                height: 72px;
+                name: PruneForm.phase == "done" ? "loading-thin-done" : "loading-thin";
+                tint: PruneForm.phase == "done" ? #12c212 : Theme.primary;
+            }
+            Text {
+                text: PruneForm.count;
+                font-size: 28px;
+                font-weight: 700;
+                color: Theme.dark;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: PruneForm.files-only ? T.tr("files_pruned") : T.tr("messages_pruned");
+                font-size: 14px;
+                color: Theme.gray;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+export component MailPanel inherits Rectangle {
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 8px;
+        Flickable {
+            vertical-stretch: 1;
+            content-height: form.preferred-height;
+            form := VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+                if MailForm.selected > 0: Rectangle {
+                    background: #e7f6ec;
+                    border-radius: 2px;
+                    height: chosen.preferred-height + 16px;
+                    chosen := VerticalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        spacing: 2px;
+                        Text {
+                            text: MailForm.selected-label;
+                            font-size: 14px;
+                            font-weight: 700;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Click here to clear the selection";
+                            font-size: 12px;
+                            color: Theme.gray;
+                            wrap: word-wrap;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { MailForm.clear(); }
+                    }
+                }
+                if MailForm.selected == 0: Rectangle {
+                    background: Theme.gray-lightest;
+                    border-radius: 2px;
+                    height: hint.preferred-height + 16px;
+                    HorizontalLayout {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        spacing: 8px;
+                        Icon { y: 2px; width: 16px; height: 16px; name: "hand-pointer"; tint: Theme.primary; }
+                        hint := Text {
+                            horizontal-stretch: 1;
+                            text: T.tr("Click_the_messages_you_would_like_to_send_by_email");
+                            font-size: 13px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Text { text: T.tr("To_users"); font-size: 14px; color: Theme.dark; }
+                UserTags {
+                    users: MailForm.users;
+                    remove(username) => { MailForm.remove(username); }
+                }
+                RcInput {
+                    icon: "at";
+                    placeholder: T.tr("Username_Placeholder");
+                    text <=> MailForm.query;
+                    report-backspace: true;
+                    edited(text) => { MailForm.user-edited(text); }
+                    backspace => { MailForm.backspace(); }
+                }
+                SuggestList {
+                    suggestions: MailForm.suggestions;
+                    pick(username) => { MailForm.pick(username); }
+                }
+                Text { text: T.tr("To_additional_emails"); font-size: 14px; color: Theme.dark; }
+                VerticalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    for addr in MailForm.emails: Rectangle {
+                        height: 28px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Text {
+                                text: addr;
+                                font-size: 14px;
+                                color: Theme.dark;
+                                vertical-alignment: center;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            TouchArea {
+                                width: 20px;
+                                mouse-cursor: pointer;
+                                clicked => { MailForm.email-remove(addr); }
+                                Icon { y: 8px; width: 12px; height: 12px; name: "cross"; tint: Theme.gray; }
+                            }
+                        }
+                    }
+                }
+                RcInput {
+                    icon: "mail";
+                    placeholder: T.tr("Email_Placeholder_any");
+                    text <=> MailForm.email;
+                    report-backspace: true;
+                    commit-separators: true;
+                    commit(text) => { return MailForm.commit(text); }
+                    backspace => { MailForm.email-backspace(); }
+                }
+                Text { text: T.tr("Subject"); font-size: 14px; color: Theme.dark; }
+                RcInput {
+                    icon: "edit";
+                    text <=> MailForm.subject;
+                }
+                if MailForm.error != "": Text {
+                    text: MailForm.error;
+                    font-size: 13px;
+                    color: Theme.error;
+                    wrap: word-wrap;
+                }
+                for row in MailForm.picks: Rectangle {
+                    height: 40px;
+                    background: row.on ? #e8f2ff : (row-touch.has-hover ? Theme.gray-lightest : transparent);
+                    border-radius: 2px;
+                    Rectangle {
+                        width: 3px;
+                        height: 100%;
+                        background: row.on ? Theme.primary : transparent;
+                    }
+                    VerticalLayout {
+                        x: 10px;
+                        y: (parent.height - self.preferred-height) / 2;
+                        width: parent.width - 16px;
+                        spacing: 0px;
+                        Text {
+                            text: row.title;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: Theme.dark;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: row.body;
+                            font-size: 12px;
+                            color: Theme.gray;
+                            overflow: elide;
+                        }
+                    }
+                    row-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { MailForm.toggle(row.id); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            height: 48px;
+            RcButton {
+                text: T.tr("Cancel");
+                kind: "outline";
+                horizontal-stretch: 1;
+                clicked => { MailForm.cancel(); }
+            }
+            RcButton {
+                text: T.tr("Send");
+                horizontal-stretch: 1;
+                clicked => { MailForm.send(); }
+            }
+        }
+    }
+}

@@ -14,7 +14,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 8 | 5 | 10 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
-| Room header and flex tabs | 18 | 9 | 7 | 0 | 34 |
+| Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 34 | 3 | 8 | 0 | 45 |
 | Messages | 26 | 0 | 9 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 20 | 15 | 0 | 0 | 35 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 11 | 4 | 7 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **156** | **41** | **75** | **2** | **274** |
+| **Total** | **158** | **39** | **75** | **2** | **274** |
 
-156 of 272 in-scope rows are done (57%). 41 are partial. 75 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+158 of 272 in-scope rows are done (58%). 39 are partial. 75 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -45,7 +45,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 12. **Link previews** (partial). `message.urls` draws the 0.74.3 URL card (site, title, description, image) when `API_Embed` is on and the sender is not in `API_EmbedDisabledFor`. `collapseMediaByDefault` starts it collapsed. The X is the local `urls.N.collapsed` write from `room.js` `click .collapse-switch` (`ChatMessage` is `new Mongo.Collection(null)`, so there is no DDP method). It shows for the author when `Message_AllowEditing` is on, or for anyone with `edit-message`. `oembed.rs` `message_previews` / `collapse_update`, `view.rs` `link_previews`, `room.slint` `LinkPreviewView`. Still missing: `oembedHtml` iframes, audio and video players, the Sandstorm grain (`sandstormOffer`), and PhotoSwipe on a direct image URL.
 13. **Read receipts** (done). When `Message_Read_Receipt_Enabled` is on, every message shows the check (`receipt_mark`): blue when `unread` is absent, gray while it is set. The check hides while the row is hovered. Message info is the first menu row when `Message_Read_Receipt_Store_Users` is on and calls DDP `getReadReceipts({ messageId })`. The dialog lists each reader (real name when `UI_Use_Real_Name` is on) and moment `L LTS`. Both settings default off. `receipt.rs`, `main.rs` `open_receipts`, `room.slint`, `widgets.slint` `ReceiptDialog`.
 14. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
-15. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
+15. **Prune and mail-messages** (done). The header kebab opens Prune Messages and Mail Messages. Prune confirms, then calls DDP `cleanRoomHistory` in pages of 2000 with the 0.74.3 filters: newer/older date and time, users, inclusive, exclude pinned, and files only. Discussions are not a filter on 0.74.3. Mail calls DDP `mailMessages` with usernames, comma-joined emails, the subject, the language, and the selected message ids. `crates/zocket-protocol/src/prune.rs`, `crates/zocket-protocol/src/client.rs` `clean_room_history` / `mail_messages`, `crates/zocket-ui/src/main.rs`, `crates/zocket-ui/src/view.rs`, `crates/zocket-ui/ui/mail-prune.slint`.
 16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
 18. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
@@ -138,8 +138,8 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | Keyboard shortcut list | `keyboardShortcuts.html` | `flex` `"keyboard-shortcut-list"` | local | no | done |
 | Notifications | `push-notifications/client/tabBar.js` | `paint_alerts`, `save_alerts` | DDP `saveNotificationSettings` and the duration/audio methods | `notify.rs` | done |
 | OTR (DMs, when enabled) | `packages/rocketchat-otr/client` | `otr.rs` start / refresh / end | `stream-notify-user` `otr`, DDP `sendMessage` `t:otr` | `otr.rs` | done |
-| Mail messages | `channel-settings-mail-messages` | flex note only | mailer methods not called | no | partial |
-| Prune messages | `rocketchat-ui-clean-history` `cleanRoomHistory` | flex note only | not called | `ddp.rs` bulk delete parse | partial |
+| Mail messages | `channel-settings-mail-messages` | `mail-prune.slint` `MailPanel`. The tab lists the messages loaded in the room; a click toggles that id. Send calls the mailer | DDP `mailMessages` | `prune.rs` | done |
+| Prune messages | `rocketchat-ui-clean-history` `cleanRoomHistory` | `mail-prune.slint` `PrunePanel`. Date range, users, inclusive, exclude pinned, files only. No discussions filter (not in 0.74.3) | DDP `cleanRoomHistory` | `prune.rs` | done |
 | Snippets tab | `message-snippet` `tabBar.js` | not in `header_actions` | — | no | missing |
 | Auto-translate tab | `autotranslate/client/lib/tabBar.js` | — | — | no | missing |
 | Livestream | `rocketchat-livestream/client/tabBar.js` | — | — | no | missing |
