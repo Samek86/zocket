@@ -8,6 +8,7 @@ import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, ReceiptDialog, ReceiptRow } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
+import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
@@ -15,7 +16,7 @@ import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileD
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -1809,7 +1810,7 @@ component NotificationsPanel inherits Rectangle {
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user" | "prune" | "mail"
     in property <string> kind;
     in property <UserInfoData> user;
     in property <string> otr-phase;
@@ -1938,6 +1939,18 @@ component FlexPanel inherits Rectangle {
             }
         }
         if root.kind == "invite": InvitePanel {
+            x: 24px;
+            y: 8px;
+            width: parent.width - 48px;
+            height: parent.height - 16px;
+        }
+        if root.kind == "prune": PrunePanel {
+            x: 24px;
+            y: 8px;
+            width: parent.width - 48px;
+            height: parent.height - 16px;
+        }
+        if root.kind == "mail": MailPanel {
             x: 24px;
             y: 8px;
             width: parent.width - 48px;
@@ -2078,7 +2091,7 @@ export component App inherits Window {
     in property <string> flex-id;
     in property <string> flex-title;
     in property <string> flex-icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "prune" | "mail"
     in property <string> flex-kind: "note";
     in property <string> flex-note;
     in property <string> flex-empty;
