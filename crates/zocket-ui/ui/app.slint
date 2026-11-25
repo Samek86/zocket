@@ -14,7 +14,7 @@ import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe,
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
-import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
+import { AdminNav, AdminPage, AdminUserFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
 
 export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
@@ -2625,6 +2625,44 @@ export component App inherits Window {
     callback admin-load-more();
     callback admin-room-type(string);
     callback admin-docs();
+    callback admin-pick-user(string);
+    callback admin-user-command(string);
+    in property <bool> admin-can-add;
+    in property <bool> admin-can-invite;
+    in property <string> admin-panel;
+    in property <string> admin-panel-title;
+    in property <string> admin-panel-icon;
+    in property <bool> admin-form-allowed;
+    in property <bool> admin-can-password;
+    in property <bool> admin-busy;
+    in property <[AdminAct]> admin-actions;
+    in property <[string]> admin-roles;
+    in property <[AdminRoleOpt]> admin-role-choices;
+    in property <[string]> admin-invited;
+    in property <string> admin-invited-lead;
+    in property <string> admin-invite-help;
+    in property <string> admin-info-name;
+    in property <string> admin-info-username;
+    in property <string> admin-info-status;
+    in property <string> admin-info-status-label;
+    in property <string> admin-info-email;
+    in property <string> admin-info-phone;
+    in property <string> admin-info-created;
+    in property <string> admin-info-login;
+    in property <string> admin-info-zone;
+    in property <string> admin-info-reason;
+    in property <[string]> admin-info-roles;
+    in property <AvatarData> admin-info-avatar;
+    // Form text lives here, not in the repaint, so IME preedit is kept.
+    in-out property <string> admin-name;
+    in-out property <string> admin-username;
+    in-out property <string> admin-email;
+    in-out property <string> admin-password;
+    in-out property <bool> admin-verified;
+    in-out property <bool> admin-require-change;
+    in-out property <bool> admin-join-default;
+    in-out property <bool> admin-welcome;
+    in-out property <string> admin-invite;
     callback create-cancel();
     callback create-toggle-private(bool);
     callback create-toggle-broadcast(bool);
@@ -3220,7 +3258,7 @@ export component App inherits Window {
         }
         if root.screen == "admin": AdminPage {
             x: Theme.sidebar-width;
-            width: parent.width - Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width - (root.admin-panel != "" ? Theme.flex-width : 0px);
             height: parent.height;
             page: root.admin-page;
             title: root.admin-title;
@@ -3242,11 +3280,55 @@ export component App inherits Window {
             room-channels: root.admin-room-channels;
             room-direct: root.admin-room-direct;
             room-groups: root.admin-room-groups;
+            can-add: root.admin-can-add;
+            can-invite: root.admin-can-invite;
             query-edited(text) => { root.admin-query-edited(text); }
             refresh => { root.admin-refresh(); }
             more => { root.admin-load-more(); }
             room-type(kind) => { root.admin-room-type(kind); }
             docs => { root.admin-docs(); }
+            pick-user(id) => { root.admin-pick-user(id); }
+            user-command(command) => { root.admin-user-command(command); }
+        }
+        if root.screen == "admin" && root.admin-panel != "": AdminUserFlex {
+            x: parent.width - Theme.flex-width;
+            width: Theme.flex-width;
+            height: parent.height;
+            mode: root.admin-panel;
+            title: root.admin-panel-title;
+            icon: root.admin-panel-icon;
+            allowed: root.admin-form-allowed;
+            can-password: root.admin-can-password;
+            busy: root.admin-busy;
+            unauthorized: root.admin-unauthorized-text;
+            actions: root.admin-actions;
+            roles: root.admin-roles;
+            choices: root.admin-role-choices;
+            invited: root.admin-invited;
+            invited-lead: root.admin-invited-lead;
+            invite-help: root.admin-invite-help;
+            info-name: root.admin-info-name;
+            info-username: root.admin-info-username;
+            info-status: root.admin-info-status;
+            info-status-label: root.admin-info-status-label;
+            info-email: root.admin-info-email;
+            info-phone: root.admin-info-phone;
+            info-created: root.admin-info-created;
+            info-login: root.admin-info-login;
+            info-zone: root.admin-info-zone;
+            info-reason: root.admin-info-reason;
+            info-roles: root.admin-info-roles;
+            info-avatar: root.admin-info-avatar;
+            name <=> root.admin-name;
+            username <=> root.admin-username;
+            email <=> root.admin-email;
+            password-text <=> root.admin-password;
+            verified <=> root.admin-verified;
+            require-change <=> root.admin-require-change;
+            join-default <=> root.admin-join-default;
+            welcome <=> root.admin-welcome;
+            invite <=> root.admin-invite;
+            user-command(command) => { root.admin-user-command(command); }
         }
 
         if root.screen == "directory": DirectoryPage {

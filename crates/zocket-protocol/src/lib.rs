@@ -40,9 +40,12 @@ pub use action_link::{
     action_link_params, action_links, client_action, jitsi_call_open, ActionLink, ClientAction,
 };
 pub use admin::{
-    admin_rooms, admin_users, duration_parts, format_bytes, group_settings, info_model,
-    number_format, room_subscription_types, setting_groups, AdminRoom, AdminUser, InfoLine,
-    InfoModel, SettingGroup, SettingLine, GROUP_LABELS,
+    admin_rooms, admin_user_actions, admin_users, delete_user_params, duration_parts, format_bytes,
+    group_settings, info_model, insert_or_update_user_params, invitation_emails, number_format,
+    random_password, room_subscription_types, send_invitation_email_params,
+    set_admin_status_params, set_user_active_status_params, setting_groups, user_role_options,
+    AdminActionPerms, AdminRoom, AdminUser, AdminUserAction, InfoLine, InfoModel, SettingGroup,
+    SettingLine, UserDraft, UserRoleOption, GROUP_LABELS,
 };
 
 pub use audio::{
