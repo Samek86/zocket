@@ -116,6 +116,9 @@ pub struct State {
     pub spotlight_loading: bool,
     pub avatars: HashMap<String, Option<slint::Image>>,
     pub images: HashMap<String, Option<slint::Image>>,
+    /// Image URLs the user asked to load after `autoImageLoad` was false.
+    /// Same role as `attachments[].downloadImages` in 0.74.3, kept in this process.
+    pub forced_images: HashSet<String>,
     pub typing: Vec<String>,
     /// Outbound `MsgTyping` for the open room's composer.
     pub typing_out: ComposerTyping,
@@ -328,6 +331,7 @@ impl State {
             spotlight_loading: false,
             avatars: HashMap::new(),
             images: HashMap::new(),
+            forced_images: HashSet::new(),
             typing: Vec::new(),
             typing_out: ComposerTyping::default(),
             composer_hold: 0,
@@ -1028,7 +1032,7 @@ fn wire(ui: &App, state: &Shared) {
     {
         let weak = ui.as_weak();
         let shared = state.clone();
-        ui.on_composer_key(move |key, shift, composing, caret| {
+        ui.on_composer_key(move |key, shift, control, alt, meta, composing, caret| {
             let Some(app) = weak.upgrade() else {
                 return 0;
             };
@@ -1046,9 +1050,18 @@ fn wire(ui: &App, state: &Shared) {
                 editing,
                 popup_open,
             ) {
-                editmsg::Arrow::Pass => {
-                    popup::on_key(&app, &shared, key.as_str(), shift, composing)
-                }
+                editmsg::Arrow::Pass => popup::on_key(
+                    &app,
+                    &shared,
+                    key.as_str(),
+                    compose::Modifiers {
+                        shift,
+                        control,
+                        alt,
+                        meta,
+                    },
+                    composing,
+                ),
                 editmsg::Arrow::Swallow => 2,
                 editmsg::Arrow::Older => {
                     step_edit(&app, &shared, true);
@@ -5102,6 +5115,45 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     let Some((image_url, title_link)) = attachment_fields(state, &id, index) else {
         return;
     };
+    let load_now = {
+        let st = state.borrow();
+        let flags = prefs::render_flags(&{
+            let mut merged = st.prefs.clone();
+            for (key, value) in &st.pref_edits {
+                merged.insert(key.clone(), value.clone());
+            }
+            merged
+        });
+        let attachment = st
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .and_then(|message| message.raw.pointer(&format!("/attachments/{index}")));
+        match attachment {
+            Some(attachment) => {
+                let collapsed = attachment.get("collapsed").and_then(|v| v.as_bool());
+                let download = attachment
+                    .get("downloadImages")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || st.forced_images.contains(&image_url);
+                gallery::image_paint(
+                    flags.auto_image_load,
+                    flags.collapse_media,
+                    collapsed,
+                    download,
+                ) == gallery::ImagePaint::ClickToLoad
+                    && !image_url.is_empty()
+            }
+            None => false,
+        }
+    };
+    if load_now {
+        state.borrow_mut().forced_images.insert(image_url);
+        view::fetch_images(state);
+        view::messages(ui, state);
+        return;
+    }
     if gallery::activate(&image_url) == gallery::Activate::Lightbox {
         open_lightbox(ui, state, &id, index);
         return;
@@ -5946,6 +5998,7 @@ fn save_preferences(ui: &App, state: &Shared) {
     }
     view::preferences(ui, state);
     view::sidebar(ui, state);
+    view::refresh_open_lists(ui, state);
     let uid = session.auth().user_id.clone();
     background(
         move || {

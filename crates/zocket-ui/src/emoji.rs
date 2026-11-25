@@ -586,6 +586,138 @@ fn ascii_colon(key: &str) -> bool {
     ASCII_COLON.binary_search(&key).is_ok()
 }
 
+/// emojione 2.2.6 `asciiList`, the build Rocket.Chat 0.74.3 loads
+/// (`emojione:emojione@2.2.6`). Values are the unicode scalar `toImage` draws
+/// when `emojione.ascii` is on.
+const ASCII_FACES: &[(&str, u32)] = &[
+    ("<3", 0x2764),
+    ("</3", 0x1f494),
+    (":')", 0x1f602),
+    (":'-)", 0x1f602),
+    (":D", 0x1f603),
+    (":-D", 0x1f603),
+    ("=D", 0x1f603),
+    (":)", 0x1f642),
+    (":-)", 0x1f642),
+    ("=]", 0x1f642),
+    ("=)", 0x1f642),
+    (":]", 0x1f642),
+    ("':)", 0x1f605),
+    ("':-)", 0x1f605),
+    ("'=)", 0x1f605),
+    ("':D", 0x1f605),
+    ("':-D", 0x1f605),
+    ("'=D", 0x1f605),
+    (">:)", 0x1f606),
+    (">;)", 0x1f606),
+    (">:-)", 0x1f606),
+    (">=)", 0x1f606),
+    (";)", 0x1f609),
+    (";-)", 0x1f609),
+    ("*-)", 0x1f609),
+    ("*)", 0x1f609),
+    (";-]", 0x1f609),
+    (";]", 0x1f609),
+    (";D", 0x1f609),
+    (";^)", 0x1f609),
+    ("':(", 0x1f613),
+    ("':-(", 0x1f613),
+    ("'=(", 0x1f613),
+    (":*", 0x1f618),
+    (":-*", 0x1f618),
+    ("=*", 0x1f618),
+    (":^*", 0x1f618),
+    (">:P", 0x1f61c),
+    ("X-P", 0x1f61c),
+    ("x-p", 0x1f61c),
+    (">:[", 0x1f61e),
+    (":-(", 0x1f61e),
+    (":(", 0x1f61e),
+    (":-[", 0x1f61e),
+    (":[", 0x1f61e),
+    ("=(", 0x1f61e),
+    (">:(", 0x1f620),
+    (">:-(", 0x1f620),
+    (":@", 0x1f620),
+    (":'(", 0x1f622),
+    (":'-(", 0x1f622),
+    (";(", 0x1f622),
+    (";-(", 0x1f622),
+    (">.<", 0x1f623),
+    ("D:", 0x1f628),
+    (":$", 0x1f633),
+    ("=$", 0x1f633),
+    ("#-)", 0x1f635),
+    ("#)", 0x1f635),
+    ("%-)", 0x1f635),
+    ("%)", 0x1f635),
+    ("X)", 0x1f635),
+    ("X-)", 0x1f635),
+    ("*\\0/*", 0x1f646),
+    ("\\0/", 0x1f646),
+    ("*\\O/*", 0x1f646),
+    ("\\O/", 0x1f646),
+    ("O:-)", 0x1f607),
+    ("0:-3", 0x1f607),
+    ("0:3", 0x1f607),
+    ("0:-)", 0x1f607),
+    ("0:)", 0x1f607),
+    ("0;^)", 0x1f607),
+    ("O:)", 0x1f607),
+    ("O;-)", 0x1f607),
+    ("O=)", 0x1f607),
+    ("0;-)", 0x1f607),
+    ("O:-3", 0x1f607),
+    ("O:3", 0x1f607),
+    ("B-)", 0x1f60e),
+    ("B)", 0x1f60e),
+    ("8)", 0x1f60e),
+    ("8-)", 0x1f60e),
+    ("B-D", 0x1f60e),
+    ("8-D", 0x1f60e),
+    ("-_-", 0x1f611),
+    ("-__-", 0x1f611),
+    ("-___-", 0x1f611),
+    (">:\\", 0x1f615),
+    (">:/", 0x1f615),
+    (":-/", 0x1f615),
+    (":-.", 0x1f615),
+    (":/", 0x1f615),
+    (":\\", 0x1f615),
+    ("=/", 0x1f615),
+    ("=\\", 0x1f615),
+    (":L", 0x1f615),
+    ("=L", 0x1f615),
+    (":P", 0x1f61b),
+    (":-P", 0x1f61b),
+    ("=P", 0x1f61b),
+    (":-p", 0x1f61b),
+    (":p", 0x1f61b),
+    ("=p", 0x1f61b),
+    (":-Þ", 0x1f61b),
+    (":Þ", 0x1f61b),
+    (":þ", 0x1f61b),
+    (":-þ", 0x1f61b),
+    (":-b", 0x1f61b),
+    (":b", 0x1f61b),
+    ("d:", 0x1f61b),
+    (":-O", 0x1f62e),
+    (":O", 0x1f62e),
+    (":-o", 0x1f62e),
+    (":o", 0x1f62e),
+    ("O_O", 0x1f62e),
+    (">:O", 0x1f62e),
+    (":-X", 0x1f636),
+    (":X", 0x1f636),
+    (":-#", 0x1f636),
+    (":#", 0x1f636),
+    ("=X", 0x1f636),
+    ("=x", 0x1f636),
+    (":x", 0x1f636),
+    (":-x", 0x1f636),
+    ("=#", 0x1f636),
+];
+
 const ASCII_COLON: &[&str] = &[
     ":#", ":$", ":'(", ":')", ":'-(", ":'-)", ":(", ":)", ":*", ":-#", ":-(", ":-)", ":-*", ":-.",
     ":-/", ":-D", ":-O", ":-P", ":-X", ":-[", ":-b", ":-o", ":-p", ":-x", ":-Þ", ":-þ", ":/", ":@",
@@ -605,6 +737,60 @@ pub fn match_unicode(text: &str) -> Option<(usize, u8, u8)> {
     let (end, name_idx) = best?;
     let name = &cat.names[name_idx];
     Some((end, name.col, name.row))
+}
+
+fn ascii_tokens() -> &'static [(&'static str, char)] {
+    use std::sync::OnceLock;
+    static TOKENS: OnceLock<Vec<(&'static str, char)>> = OnceLock::new();
+    TOKENS.get_or_init(|| {
+        let mut tokens: Vec<_> = ASCII_FACES
+            .iter()
+            .filter_map(|(text, point)| char::from_u32(*point).map(|ch| (*text, ch)))
+            .collect();
+        tokens.sort_by_key(|(text, _)| std::cmp::Reverse(text.len()));
+        tokens
+    })
+}
+
+/// `emojione.toImage` when `ascii` is on. A face is replaced only when it is
+/// at the start or after whitespace, and the next character is whitespace,
+/// the end, or one of `! , . ?`. The same rule as `regAscii` in emojione 2.2.6.
+/// `convertAsciiEmoji` defaults to true; callers pass `text` through unchanged
+/// when the preference is false.
+pub fn convert_ascii(text: &str) -> String {
+    let tokens = ascii_tokens();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        let boundary = index == 0
+            || text[..index]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_whitespace());
+        if boundary {
+            if let Some((len, face)) = tokens.iter().find_map(|(token, face)| {
+                let rest = text.get(index..)?;
+                if !rest.starts_with(token) {
+                    return None;
+                }
+                let after = index + token.len();
+                let ok = match text[after..].chars().next() {
+                    None => true,
+                    Some(ch) if ch.is_whitespace() || matches!(ch, '!' | ',' | '.' | '?') => true,
+                    Some(_) => false,
+                };
+                ok.then_some((token.len(), *face))
+            }) {
+                out.push(face);
+                index += len;
+                continue;
+            }
+        }
+        let ch = text[index..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    out
 }
 
 const RECENT_CAP: usize = 40;
@@ -907,8 +1093,8 @@ pub fn decode_custom(
 #[cfg(test)]
 mod tests {
     use super::{
-        cells_for_category, cells_for_search, decode_custom, glyph, match_unicode, popup_emoji,
-        resolve, set_custom, shortcode, tabs, Shortcode, ASCII_COLON,
+        cells_for_category, cells_for_search, convert_ascii, decode_custom, glyph, match_unicode,
+        popup_emoji, resolve, set_custom, shortcode, tabs, Shortcode, ASCII_COLON,
     };
     use zocket_protocol::CustomEmoji;
 
@@ -1072,6 +1258,32 @@ mod tests {
         );
         let hidpi = cell_image_at(i32::from(col), i32::from(row), JUMBO_PX, 2.0);
         assert_eq!((hidpi.size().width, hidpi.size().height), (88, 88));
+    }
+
+    #[test]
+    fn ascii_faces_convert_only_on_a_boundary() {
+        assert_eq!(convert_ascii("hello :)"), "hello 🙂");
+        assert_eq!(convert_ascii("hello :-)"), "hello 🙂");
+        assert_eq!(convert_ascii(":D"), "😃");
+        assert_eq!(convert_ascii("  <3  "), "  ❤  ");
+        assert_eq!(convert_ascii("</3"), "💔");
+        assert_eq!(convert_ascii("no:)yes"), "no:)yes");
+        assert_eq!(convert_ascii("x:) "), "x:) ");
+        assert_eq!(convert_ascii("end :)."), "end 🙂.");
+        assert_eq!(convert_ascii("end :),"), "end 🙂,");
+        assert_eq!(convert_ascii("end :)!"), "end 🙂!");
+        assert_eq!(convert_ascii("end :)?"), "end 🙂?");
+        assert_eq!(convert_ascii("end :):"), "end :):");
+        assert_eq!(convert_ascii("a :) b :("), "a 🙂 b 😞");
+        assert_eq!(convert_ascii("http://x"), "http://x");
+        assert_eq!(convert_ascii("see :/ here"), "see 😕 here");
+        assert_eq!(convert_ascii("hi :d"), "hi :d");
+        assert_eq!(convert_ascii("hi :P"), "hi 😛");
+        assert_eq!(convert_ascii("a</3"), "a</3");
+        assert_eq!(convert_ascii("(:)"), "(:)");
+        assert_eq!(convert_ascii("\n:)\n"), "\n🙂\n");
+        assert_eq!(convert_ascii("-___-"), "😑");
+        assert_eq!(convert_ascii("plain text"), "plain text");
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
