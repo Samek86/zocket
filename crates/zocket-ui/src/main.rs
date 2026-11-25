@@ -139,6 +139,11 @@ pub struct State {
     pub edit_saved: String,
     /// Unsaved bodies while stepping through own messages (`records[id].draft`).
     pub edit_drafts: HashMap<String, String>,
+    /// Composer reply or quote (`input.data('reply')`). None when the preview is closed.
+    pub reply: Option<zocket_protocol::ReplyDraft>,
+    /// Bumps when Message info opens or closes, so a late `getReadReceipts` is ignored.
+    pub receipt_gen: u64,
+    pub receipts: Option<ReceiptsOpen>,
     pub confirm: Option<(String, String)>,
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
@@ -194,6 +199,13 @@ pub struct State {
     /// In-flight `rooms.upload` calls drawn as `.upload-progress` rows.
     pub uploads: Vec<upload::Live>,
     pub upload_seq: i32,
+}
+
+/// Message info dialog (`readReceipts.js`). `gen` matches `State::receipt_gen`.
+pub struct ReceiptsOpen {
+    pub gen: u64,
+    pub loading: bool,
+    pub rows: Vec<zocket_protocol::ReadReceipt>,
 }
 
 /// Administration (`adminFlex`, Info, Users, Rooms, settings groups).
@@ -344,6 +356,9 @@ impl State {
             editing: None,
             edit_saved: String::new(),
             edit_drafts: HashMap::new(),
+            reply: None,
+            receipt_gen: 0,
+            receipts: None,
             confirm: None,
             emoji_for: String::new(),
             emoji_category: 0,
@@ -1445,6 +1460,12 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_cancel_edit, |ui, state| {
         escape_edit(&ui, state);
     });
+    on!(ui, state, on_cancel_reply, |ui, state| {
+        clear_reply(&ui, state, true);
+    });
+    on!(ui, state, on_receipt_close, |ui, state| {
+        close_receipts(&ui, state);
+    });
     on!(ui, state, on_close_flex, |ui, state| {
         close_room_forms(&ui, state);
         state.borrow_mut().flex.clear();
@@ -1900,6 +1921,8 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Accounts_TwoFactorAuthentication_Enabled",
     "Message_AllowUnrecognizedSlashCommand",
     "InternalHubot_Username",
+    "Message_Read_Receipt_Enabled",
+    "Message_Read_Receipt_Store_Users",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -2587,7 +2610,8 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     if ui.get_lightbox_open() {
         close_lightbox(ui, state);
     }
-    if state.borrow().selected != id {
+    let switched = state.borrow().selected != id;
+    if switched {
         record::cancel(ui, state);
         close_room_forms(ui, state);
         let previous = state.borrow().selected.clone();
@@ -2599,6 +2623,11 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     }
     {
         let mut st = state.borrow_mut();
+        if switched {
+            st.reply = None;
+            st.receipt_gen = st.receipt_gen.wrapping_add(1);
+            st.receipts = None;
+        }
         st.selected = id.clone();
         st.messages.clear();
         st.typing.clear();
@@ -3414,11 +3443,22 @@ fn ask_delete(ui: &App, state: &Shared, id: &str) {
 
 fn send_message(ui: &App, state: &Shared, text: String) {
     popup::close(ui, state);
+    // `chatMessages.send` trims the field to decide whether to send, then
+    // prepends the permalink. A blank field leaves the preview in place.
+    let text = text.trim_end().to_string();
+    let text = if zocket_protocol::composer_has_text(&text) {
+        let text = prefixed_reply(state, &text);
+        if state.borrow().reply.is_some() {
+            clear_reply(ui, state, false);
+        }
+        text
+    } else {
+        text
+    };
     if state.borrow().editing.is_some() {
-        submit_edit(ui, state, text.trim_end().to_string());
+        submit_edit(ui, state, text);
         return;
     }
-    let text = text.trim_end().to_string();
     if !text.trim().is_empty() {
         let room = state.borrow().selected.clone();
         let notices = state.borrow_mut().typing_out.send(&room);
@@ -4824,11 +4864,16 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
                 st.editing = None;
                 st.edit_saved.clear();
                 st.edit_drafts.clear();
+                st.reply = None;
+                st.receipt_gen = st.receipt_gen.wrapping_add(1);
+                st.receipts = None;
                 st.loaded = false;
                 st.gallery = gallery::Open::default();
             }
             ui.set_lightbox_open(false);
             ui.set_editing(false);
+            ui.set_reply_open(false);
+            ui.set_receipt_open(false);
             ui.set_password_field("".into());
             if !username.is_empty() {
                 ui.set_username_field(username.into());
@@ -4903,20 +4948,9 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
     let message = state.borrow().messages.iter().find(|m| m.id == id).cloned();
     let Some(message) = message else { return };
     let link = permalink(&state.borrow(), &id);
-    let me = state.borrow().my_username();
     match action {
-        "reply" => {
-            let mut text = format!("[ ]({link}) ");
-            if message.username != me {
-                text.push_str(&format!("@{} ", message.username));
-            }
-            let _hold = hold_composer(state);
-            ui.invoke_set_composer(text.into());
-        }
-        "quote" => {
-            let _hold = hold_composer(state);
-            ui.invoke_set_composer(format!("[ ]({link}) ").into());
-        }
+        "reply" | "quote" => begin_reply(ui, state, &message, action == "reply"),
+        "info" => open_receipts(ui, state, id),
         "permalink" | "copy" => {
             let text = if action == "copy" {
                 message.text.clone()
@@ -4930,6 +4964,112 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         "delete" => ask_delete(ui, state, &id),
         other => message_call(state, other, id),
     }
+}
+
+/// `reply-message` / `quote-message`: store the message and show the preview.
+/// The permalink is added in `send`, not written into the field.
+fn begin_reply(ui: &App, state: &Shared, message: &ChatMessage, mention: bool) {
+    let (kind, room_id) = {
+        let st = state.borrow();
+        let kind = st
+            .room()
+            .map(|room| room.kind.clone())
+            .unwrap_or_else(|| "c".into());
+        let room_id = if message.room_id.is_empty() {
+            st.selected.clone()
+        } else {
+            message.room_id.clone()
+        };
+        (kind, room_id)
+    };
+    state.borrow_mut().reply = Some(zocket_protocol::ReplyDraft {
+        message_id: message.id.clone(),
+        room_id,
+        room_kind: kind,
+        author: message.username.clone(),
+        text: message.text.clone(),
+        mention,
+    });
+    view::paint_reply(ui, state);
+    ui.invoke_focus_composer();
+}
+
+fn clear_reply(ui: &App, state: &Shared, focus: bool) {
+    state.borrow_mut().reply = None;
+    view::paint_reply(ui, state);
+    if focus {
+        ui.invoke_focus_composer();
+    }
+}
+
+/// `chatMessages.send` prefix. The field text is unchanged when there is no reply.
+fn prefixed_reply(state: &Shared, input: &str) -> String {
+    let st = state.borrow();
+    let Some(draft) = st.reply.as_ref() else {
+        return input.to_string();
+    };
+    let link = permalink(&st, &draft.message_id);
+    let me = st.my_username();
+    zocket_protocol::reply_message(input, Some(draft), &link, &me)
+}
+
+fn open_receipts(ui: &App, state: &Shared, id: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.receipt_gen = st.receipt_gen.wrapping_add(1);
+        let gen = st.receipt_gen;
+        st.receipts = Some(ReceiptsOpen {
+            gen,
+            loading: true,
+            rows: Vec::new(),
+        });
+        gen
+    };
+    view::paint_receipts(ui, state);
+    view::fetch_avatars(state);
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .get_read_receipts(&id)
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_receipts,
+    );
+}
+
+fn finish_receipts(ui: &App, state: &Shared, (gen, result): (u64, Result<Value, String>)) {
+    let still = state
+        .borrow()
+        .receipts
+        .as_ref()
+        .is_some_and(|open| open.gen == gen);
+    if !still {
+        return;
+    }
+    let rows = result
+        .as_ref()
+        .map(zocket_protocol::parse_read_receipts)
+        .unwrap_or_default();
+    if let Some(open) = state.borrow_mut().receipts.as_mut() {
+        open.loading = false;
+        open.rows = rows;
+    }
+    view::paint_receipts(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn close_receipts(ui: &App, state: &Shared) {
+    let mut st = state.borrow_mut();
+    st.receipt_gen = st.receipt_gen.wrapping_add(1);
+    st.receipts = None;
+    drop(st);
+    view::paint_receipts(ui, state);
 }
 
 /// The server half of the message menu, as 0.74.3 `MessageAction` calls it.
