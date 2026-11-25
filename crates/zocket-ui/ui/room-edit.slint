@@ -1,0 +1,540 @@
+// Room info edit (`channelSettingsEditing`) and invite (`inviteUsers`).
+// Text stays in the field, including an IME preedit. Rust reads it on save.
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { Icon } from "icons.slint";
+import { Avatar, RcButton, RcInput, RcSwitch } from "widgets.slint";
+import { UserChip } from "pages.slint";
+
+export global RoomForm {
+    in-out property <bool> open: false;
+    in-out property <bool> busy: false;
+
+    in property <bool> show-name: false;
+    in property <bool> name-on: false;
+    in-out property <string> name;
+    in property <string> name-was;
+    in property <string> name-hint;
+    in property <string> name-error;
+
+    in property <bool> show-topic: false;
+    in property <bool> topic-on: false;
+    in-out property <string> topic;
+    in property <string> topic-was;
+
+    in property <bool> show-announcement: false;
+    in property <bool> announcement-on: false;
+    in-out property <string> announcement;
+    in property <string> announcement-was;
+
+    in property <bool> show-description: false;
+    in property <bool> description-on: false;
+    in-out property <string> description;
+    in property <string> description-was;
+
+    in property <bool> show-type: false;
+    in property <bool> type-on: false;
+    in-out property <bool> is-private: false;
+    in property <bool> private-was: false;
+
+    in property <bool> show-read-only: false;
+    in property <bool> read-only-on: false;
+    in-out property <bool> read-only: false;
+    in property <bool> read-only-was: false;
+
+    in property <bool> show-react: false;
+    in property <bool> react-on: false;
+    in-out property <bool> react: false;
+    in property <bool> react-was: false;
+
+    in property <bool> show-archived: false;
+    in property <bool> archived-on: false;
+    in-out property <bool> archived: false;
+    in property <bool> archived-was: false;
+
+    in property <bool> show-system: false;
+    in property <bool> system-on: false;
+    in-out property <bool> system: true;
+    in property <bool> system-was: true;
+
+    in property <bool> show-encrypted: false;
+    in property <bool> encrypted-on: false;
+    in-out property <bool> encrypted: false;
+    in property <bool> encrypted-was: false;
+
+    in property <bool> show-broadcast: false;
+    in property <bool> broadcast: false;
+
+    in property <bool> show-join: false;
+    in property <bool> join-on: false;
+    in-out property <string> join-code;
+    in property <string> join-was;
+
+    in property <bool> show-retention: false;
+    in property <bool> retention-on: false;
+    in-out property <string> retention: "default";
+    in property <string> retention-was: "default";
+    in property <bool> retention-global: false;
+    in property <bool> override-on: false;
+    in-out property <bool> retention-override: false;
+    in property <bool> override-was: false;
+    in-out property <string> age;
+    in property <string> age-was;
+    in property <string> age-max: "30";
+    in-out property <bool> exclude: false;
+    in property <bool> exclude-was: false;
+    in-out property <bool> files-only: false;
+    in property <bool> files-only-was: false;
+    in property <string> docs;
+
+    callback name-edited(string);
+    callback save();
+    callback cancel();
+    callback retention-menu();
+
+    public function revert() {
+        root.name = root.name-was;
+        root.topic = root.topic-was;
+        root.announcement = root.announcement-was;
+        root.description = root.description-was;
+        root.is-private = root.private-was;
+        root.read-only = root.read-only-was;
+        root.react = root.react-was;
+        root.archived = root.archived-was;
+        root.system = root.system-was;
+        root.encrypted = root.encrypted-was;
+        root.join-code = root.join-was;
+        root.retention = root.retention-was;
+        root.retention-override = root.override-was;
+        root.age = root.age-was;
+        root.exclude = root.exclude-was;
+        root.files-only = root.files-only-was;
+    }
+}
+
+export global InviteForm {
+    in-out property <string> query;
+    in property <[UserChip]> members;
+    in property <[UserChip]> suggestions;
+    in property <bool> busy: false;
+    callback edited(string);
+    callback pick(string);
+    callback remove(string);
+    callback backspace();
+    callback add();
+    callback cancel();
+}
+
+component EditLine inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> changed;
+    in property <bool> enabled: true;
+    in-out property <string> text;
+    callback edited(string);
+    spacing: 4px;
+    padding-top: 10px;
+    Text {
+        text: root.changed ? root.label + " *" : root.label;
+        font-size: 14px;
+        color: Theme.dark;
+    }
+    RcInput {
+        text <=> root.text;
+        read-only: !root.enabled;
+        edited(text) => { root.edited(text); }
+    }
+}
+
+component DoubleSwitch inherits Rectangle {
+    in property <string> left-title;
+    in property <string> left-detail;
+    in property <string> right-title;
+    in property <string> right-detail;
+    in property <bool> changed;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    height: max(left-col.preferred-height, right-col.preferred-height) + 8px;
+    left-col := VerticalLayout {
+        y: 4px;
+        width: (parent.width - 52px) / 2;
+        spacing: 2px;
+        Text {
+            text: root.changed ? root.left-title + " *" : root.left-title;
+            font-size: 14px;
+            color: root.checked ? Theme.gray : Theme.dark;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.left-detail;
+            font-size: 12px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+    }
+    RcSwitch {
+        x: (parent.width - self.width) / 2;
+        y: 6px;
+        checked <=> root.checked;
+        enabled: root.enabled;
+    }
+    right-col := VerticalLayout {
+        x: parent.width / 2 + 26px;
+        y: 4px;
+        width: (parent.width - 52px) / 2;
+        spacing: 2px;
+        Text {
+            text: root.right-title;
+            font-size: 14px;
+            color: root.checked ? Theme.dark : Theme.gray;
+            wrap: word-wrap;
+            horizontal-alignment: right;
+        }
+        Text {
+            text: root.right-detail;
+            font-size: 12px;
+            color: Theme.gray;
+            wrap: word-wrap;
+            horizontal-alignment: right;
+        }
+    }
+}
+
+component FlagSwitch inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> changed;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    height: max(28px, col.preferred-height) + 8px;
+    RcSwitch {
+        y: 4px;
+        checked <=> root.checked;
+        enabled: root.enabled;
+    }
+    col := VerticalLayout {
+        x: 48px;
+        y: 2px;
+        width: parent.width - 48px;
+        spacing: 2px;
+        Text {
+            text: root.changed ? root.title + " *" : root.title;
+            font-size: 14px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            font-size: 12px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// The scrolling half of channelSettingsEditing. Buttons stay outside, in RoomInfoPanel.
+export component RoomEditFields inherits VerticalLayout {
+    spacing: 0px;
+    alignment: start;
+    property <string> retention-label: RoomForm.retention == "enabled" ? T.tr("enabled") : RoomForm.retention == "disabled" ? T.tr("disabled") : (RoomForm.retention-global ? T.tr("enabled") : T.tr("disabled")) + " (" + T.tr("default") + ")";
+
+    if RoomForm.show-name: VerticalLayout {
+        spacing: 0px;
+        EditLine {
+            label: T.tr("Name");
+            changed: RoomForm.name != RoomForm.name-was;
+            enabled: RoomForm.name-on && !RoomForm.busy;
+            text <=> RoomForm.name;
+            edited(text) => { RoomForm.name-edited(text); }
+        }
+        if RoomForm.name-error != "": Text {
+            text: RoomForm.name-error;
+            font-size: 12px;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+        if RoomForm.name-hint != "": Text {
+            text: RoomForm.name-hint;
+            font-size: 12px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+    }
+    if RoomForm.show-topic: EditLine {
+        label: T.tr("Topic");
+        changed: RoomForm.topic != RoomForm.topic-was;
+        enabled: RoomForm.topic-on && !RoomForm.busy;
+        text <=> RoomForm.topic;
+    }
+    if RoomForm.show-announcement: EditLine {
+        label: T.tr("Announcement");
+        changed: RoomForm.announcement != RoomForm.announcement-was;
+        enabled: RoomForm.announcement-on && !RoomForm.busy;
+        text <=> RoomForm.announcement;
+    }
+    if RoomForm.show-description: EditLine {
+        label: T.tr("Description");
+        changed: RoomForm.description != RoomForm.description-was;
+        enabled: RoomForm.description-on && !RoomForm.busy;
+        text <=> RoomForm.description;
+    }
+    if RoomForm.show-type: VerticalLayout {
+        padding-top: 12px;
+        spacing: 0px;
+        Rectangle { height: 1px; background: Theme.gray-light; }
+        DoubleSwitch {
+            left-title: T.tr("Public");
+            left-detail: T.tr("Everyone_can_access_this_channel");
+            right-title: T.tr("Private");
+            right-detail: T.tr("Just_invited_people_can_access_this_channel");
+            changed: RoomForm.is-private != RoomForm.private-was;
+            enabled: RoomForm.type-on && !RoomForm.busy;
+            checked <=> RoomForm.is-private;
+        }
+    }
+    if RoomForm.show-read-only: VerticalLayout {
+        padding-top: 8px;
+        spacing: 0px;
+        Rectangle { height: 1px; background: Theme.gray-light; }
+        DoubleSwitch {
+            left-title: T.tr("Collaborative");
+            left-detail: T.tr("All_users_in_the_channel_can_write_new_messages");
+            right-title: T.tr("Read_only");
+            right-detail: T.tr("Only_authorized_users_can_write_new_messages");
+            changed: RoomForm.read-only != RoomForm.read-only-was;
+            enabled: RoomForm.read-only-on && !RoomForm.busy;
+            checked <=> RoomForm.read-only;
+        }
+    }
+    if RoomForm.show-react: VerticalLayout {
+        padding-top: 8px;
+        spacing: 0px;
+        Rectangle { height: 1px; background: Theme.gray-light; }
+        DoubleSwitch {
+            left-title: T.tr("React_when_read_only");
+            left-detail: T.tr("React_when_read_only");
+            right-title: T.tr("Disallow_reacting");
+            right-detail: T.tr("Disallow_reacting_Description");
+            changed: RoomForm.react != RoomForm.react-was;
+            enabled: RoomForm.react-on && !RoomForm.busy;
+            checked <=> RoomForm.react;
+        }
+    }
+    if RoomForm.show-archived: FlagSwitch {
+        title: T.tr("Room_archivation_state_true");
+        detail: "";
+        changed: RoomForm.archived != RoomForm.archived-was;
+        enabled: RoomForm.archived-on && !RoomForm.busy;
+        checked <=> RoomForm.archived;
+    }
+    if RoomForm.show-system: FlagSwitch {
+        title: T.tr("System_messages");
+        detail: "";
+        changed: RoomForm.system != RoomForm.system-was;
+        enabled: RoomForm.system-on && !RoomForm.busy;
+        checked <=> RoomForm.system;
+    }
+    if RoomForm.show-encrypted: FlagSwitch {
+        title: T.tr("Encrypted");
+        detail: "";
+        changed: RoomForm.encrypted != RoomForm.encrypted-was;
+        enabled: RoomForm.encrypted-on && !RoomForm.busy;
+        checked <=> RoomForm.encrypted;
+    }
+    if RoomForm.show-broadcast: FlagSwitch {
+        title: T.tr("Broadcast_channel");
+        detail: T.tr("Broadcast_channel_Description");
+        changed: false;
+        enabled: false;
+        checked: RoomForm.broadcast;
+    }
+    if RoomForm.show-join: VerticalLayout {
+        padding-top: 8px;
+        spacing: 0px;
+        Rectangle { height: 1px; background: Theme.gray-light; }
+        EditLine {
+            label: T.tr("Password");
+            changed: RoomForm.join-code != RoomForm.join-was;
+            enabled: RoomForm.join-on && !RoomForm.busy;
+            text <=> RoomForm.join-code;
+        }
+    }
+    if RoomForm.show-retention: VerticalLayout {
+        padding-top: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            height: 24px;
+            Icon { y: 4px; width: 16px; height: 16px; name: "trash"; tint: Theme.dark; }
+            Text {
+                text: T.tr("Prune");
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            height: 32px;
+            Text {
+                text: T.tr("RetentionPolicyRoom_Enabled") + ":";
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            choice := HorizontalLayout {
+                x: parent.width - self.preferred-width;
+                width: self.preferred-width;
+                spacing: 4px;
+                alignment: center;
+                Text {
+                    text: root.retention-label;
+                    font-size: 14px;
+                    color: RoomForm.retention-on ? Theme.primary : Theme.gray;
+                    vertical-alignment: center;
+                }
+                Icon { y: 8px; width: 14px; height: 14px; name: "arrow-down"; tint: Theme.dark; }
+            }
+            TouchArea {
+                enabled: RoomForm.retention-on && !RoomForm.busy;
+                mouse-cursor: pointer;
+                clicked => { RoomForm.retention-menu(); }
+            }
+        }
+        if RoomForm.retention == "enabled": FlagSwitch {
+            title: T.tr("RetentionPolicyRoom_OverrideGlobal");
+            detail: "";
+            changed: RoomForm.retention-override != RoomForm.override-was;
+            enabled: RoomForm.override-on && !RoomForm.busy;
+            checked <=> RoomForm.retention-override;
+        }
+        if RoomForm.retention == "enabled" && RoomForm.retention-override: VerticalLayout {
+            spacing: 0px;
+            if RoomForm.docs != "": Text {
+                text: RoomForm.docs;
+                font-size: 12px;
+                color: Theme.alert-light;
+                wrap: word-wrap;
+            }
+            EditLine {
+                label: T.tf("RetentionPolicyRoom_MaxAge", "max", RoomForm.age-max);
+                changed: RoomForm.age != RoomForm.age-was;
+                enabled: RoomForm.retention-on && !RoomForm.busy;
+                text <=> RoomForm.age;
+            }
+            FlagSwitch {
+                title: T.tr("RetentionPolicyRoom_ExcludePinned");
+                detail: "";
+                changed: RoomForm.exclude != RoomForm.exclude-was;
+                enabled: RoomForm.retention-on && !RoomForm.busy;
+                checked <=> RoomForm.exclude;
+            }
+            FlagSwitch {
+                title: T.tr("RetentionPolicyRoom_FilesOnly");
+                detail: "";
+                changed: RoomForm.files-only != RoomForm.files-only-was;
+                enabled: RoomForm.retention-on && !RoomForm.busy;
+                checked <=> RoomForm.files-only;
+            }
+        }
+    }
+    Rectangle { height: 12px; }
+}
+
+export component InvitePanel inherits Rectangle {
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: T.tr("Invite_Users");
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.dark;
+        }
+        if InviteForm.members.length > 0: VerticalLayout {
+            spacing: 4px;
+            alignment: start;
+            for member in InviteForm.members: Rectangle {
+                height: 32px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: center;
+                    Avatar { width: 24px; height: 24px; size: 24px; data: member.avatar; }
+                    Text {
+                        text: "@" + member.username;
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    TouchArea {
+                        width: 24px;
+                        mouse-cursor: pointer;
+                        clicked => { InviteForm.remove(member.username); }
+                        Icon { y: 10px; width: 12px; height: 12px; name: "cross"; tint: Theme.gray; }
+                    }
+                }
+            }
+        }
+        RcInput {
+            icon: "at";
+            placeholder: T.tr("Username_Placeholder");
+            text <=> InviteForm.query;
+            report-backspace: true;
+            edited(text) => { InviteForm.edited(text); }
+            backspace => { InviteForm.backspace(); }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: max(list.preferred-height, 1px);
+            list := VerticalLayout {
+                spacing: 0px;
+                alignment: start;
+                for user in InviteForm.suggestions: Rectangle {
+                    height: 40px;
+                    background: pick.has-hover ? Theme.gray-lightest : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 8px;
+                        alignment: center;
+                        Avatar { width: 28px; height: 28px; size: 28px; data: user.avatar; }
+                        Text {
+                            text: user.name != "" ? user.name : user.username;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "@" + user.username;
+                            font-size: 13px;
+                            color: Theme.gray;
+                            vertical-alignment: center;
+                        }
+                    }
+                    pick := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { InviteForm.pick(user.username); }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            height: 48px;
+            RcButton {
+                text: T.tr("Cancel");
+                kind: "outline";
+                horizontal-stretch: 1;
+                clicked => { InviteForm.cancel(); }
+            }
+            RcButton {
+                text: T.tr("Add_users");
+                horizontal-stretch: 1;
+                enabled: InviteForm.members.length > 0 && !InviteForm.busy;
+                clicked => { InviteForm.add(); }
+            }
+        }
+    }
+}

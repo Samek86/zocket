@@ -8,9 +8,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
-    admin_rooms, admin_users, attachment_media, group_settings, header_actions, info_model,
-    local_spotlight, merge_spotlight, setting_groups, sidebar as group, InfoLine, MediaKind,
-    Rc0743Session, Room, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    admin_rooms, admin_users, attachment_media, edit_fields, group_settings, header_actions,
+    info_model, initial_draft, local_spotlight, merge_spotlight, room_facts, setting_groups,
+    sidebar as group, EditFields, InfoLine, MediaKind, Rc0743Session, Room, RoomDraft,
+    RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub,
+    UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, t, tf};
@@ -536,7 +538,7 @@ pub fn header(ui: &App, state: &Shared) {
     if st.flex == "otr" {
         ui.set_otr_phase(crate::otr::phase(&st).into());
     }
-    let actions = header_actions(&room.kind, &st.header_context());
+    let actions = room_header_actions(&st, room);
     let bar: Vec<HeaderAction> = actions
         .iter()
         .filter(|action| !action.in_more)
@@ -1227,6 +1229,7 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
 fn flex_kind(id: &str) -> &'static str {
     match id {
         "channel-settings" => "room",
+        "addUsers" => "invite",
         "members-list" => "members",
         "uploaded-files-list" => "files",
         "rocket-search" => "search",
@@ -1281,8 +1284,14 @@ pub fn flex(ui: &App, state: &Shared) {
                 )
                 .into(),
             );
-            let can_invite = room.as_ref().is_some_and(|room| room.kind != "d")
-                && (st.can("add-user-to-any-c-room") || st.can("add-user-to-joined-room"));
+            let can_invite = room.as_ref().is_some_and(|room| {
+                let in_room = room
+                    .sub
+                    .get("rid")
+                    .and_then(|value| value.as_str())
+                    .is_some();
+                zocket_protocol::can_add_users(&room.kind, in_room, &room_perms(&st))
+            });
             ui.set_flex_can_invite(can_invite);
         }
         "keyboard-shortcut-list" => {
@@ -1337,7 +1346,7 @@ pub fn flex(ui: &App, state: &Shared) {
             ui.set_flex_open(true);
             return;
         }
-        "addUsers" => ui.set_flex_note(t(lang, "Choose_users").into()),
+        "addUsers" => {}
         "mail-messages" => ui.set_flex_note(t(lang, "Mail_Messages_Instructions").into()),
         "clean-history" => ui.set_flex_note(t(lang, "Prune_Warning_all").into()),
         _ => ui.set_flex_note("".into()),
@@ -1345,6 +1354,7 @@ pub fn flex(ui: &App, state: &Shared) {
     drop(st);
     match id.as_str() {
         "members-list" => paint_members(ui, state),
+        "addUsers" => paint_invite(ui, state),
         "uploaded-files-list" => paint_files(ui, state),
         "starred-messages" | "pinned-messages" | "mentions" | "rocket-search" => {
             paint_flex_messages(ui, state);
@@ -1640,6 +1650,309 @@ fn room_info(st: &crate::State, room: &Room) -> RoomInfoData {
         can_leave,
         can_delete: st.can("delete-c") || st.can("delete-p"),
     }
+}
+
+/// Invite picker (`inviteUsers`) and the room-edit snapshot taken when Edit opens.
+#[derive(Default)]
+pub struct InviteView {
+    pub members: Vec<Value>,
+    pub suggestions: Vec<Value>,
+    pub gen: u64,
+    pub busy: bool,
+}
+
+#[derive(Clone)]
+pub struct RoomEditSession {
+    pub facts: RoomFacts,
+    pub perms: RoomPerms,
+    pub policy: RoomPolicy,
+    pub pending: Vec<RoomEditCall>,
+}
+
+/// Header buttons for the open room. Add users follows `addUsersToRoom`,
+/// which is stricter than the single `HeaderContext` flag.
+fn room_header_actions(st: &crate::State, room: &Room) -> Vec<zocket_protocol::HeaderAction> {
+    let mut context = st.header_context();
+    let in_room = room
+        .sub
+        .get("rid")
+        .and_then(|value| value.as_str())
+        .is_some();
+    context.can_add_users = zocket_protocol::can_add_users(&room.kind, in_room, &room_perms(st));
+    header_actions(&room.kind, &context)
+}
+
+pub fn room_perms(st: &crate::State) -> RoomPerms {
+    RoomPerms {
+        edit_room: st.can("edit-room"),
+        create_c: st.can("create-c"),
+        create_p: st.can("create-p"),
+        set_readonly: st.can("set-readonly"),
+        set_react_when_readonly: st.can("set-react-when-readonly"),
+        archive_room: st.can("archive-room"),
+        unarchive_room: st.can("unarchive-room"),
+        edit_retention: st.can("edit-room-retention-policy"),
+        edit_privileged: st.can("edit-privileged-setting"),
+        admin: st.is_admin(),
+        add_joined: st.can("add-user-to-joined-room"),
+        add_any_c: st.can("add-user-to-any-c-room"),
+        add_any_p: st.can("add-user-to-any-p-room"),
+    }
+}
+
+pub fn room_policy(st: &crate::State) -> RoomPolicy {
+    RoomPolicy {
+        allow_special_chars: st.setting_bool("UI_Allow_room_names_with_special_chars", false),
+        name_validation: st.setting_str("UTF8_Names_Validation", "[0-9a-zA-Z-_.]+"),
+        e2e_enabled: st.setting_bool("E2E_Enable", false),
+        retention_enabled: setting_flag(st, "RetentionPolicy_Enabled"),
+        applies_channels: setting_flag(st, "RetentionPolicy_AppliesToChannels"),
+        applies_groups: setting_flag(st, "RetentionPolicy_AppliesToGroups"),
+        applies_dms: setting_flag(st, "RetentionPolicy_AppliesToDMs"),
+        max_age_channels: setting_days(st, "RetentionPolicy_MaxAge_Channels"),
+        max_age_groups: setting_days(st, "RetentionPolicy_MaxAge_Groups"),
+        max_age_dms: setting_days(st, "RetentionPolicy_MaxAge_DMs"),
+    }
+}
+
+fn setting_flag(st: &crate::State, key: &str) -> bool {
+    match st.settings.get(key) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) => value == "true" || value == "1",
+        Some(Value::Number(value)) => value.as_i64() == Some(1),
+        _ => false,
+    }
+}
+
+fn setting_days(st: &crate::State, key: &str) -> i64 {
+    st.settings
+        .get(key)
+        .map(|value| crate::editmsg::minutes_setting(Some(value)))
+        .unwrap_or(30)
+}
+
+/// The room the edit form was opened on. `rooms.get` supplies the document.
+pub fn facts_for(room: &Room) -> RoomFacts {
+    let mut facts = room_facts(&room.kind, &room.name, &room.room);
+    facts.id = room.id.clone();
+    facts
+}
+
+pub fn show_room_form(
+    ui: &App,
+    draft: &RoomDraft,
+    fields: &EditFields,
+    policy: &RoomPolicy,
+    facts: &RoomFacts,
+) {
+    let form = ui.global::<crate::RoomForm>();
+    form.set_busy(false);
+    form.set_show_name(fields.name.show);
+    form.set_name_on(fields.name.edit);
+    form.set_name(draft.name.clone().into());
+    form.set_name_was(draft.name.clone().into());
+    form.set_name_hint("".into());
+    form.set_name_error("".into());
+    form.set_show_topic(fields.topic.show);
+    form.set_topic_on(fields.topic.edit);
+    form.set_topic(draft.topic.clone().into());
+    form.set_topic_was(draft.topic.clone().into());
+    form.set_show_announcement(fields.announcement.show);
+    form.set_announcement_on(fields.announcement.edit);
+    form.set_announcement(draft.announcement.clone().into());
+    form.set_announcement_was(draft.announcement.clone().into());
+    form.set_show_description(fields.description.show);
+    form.set_description_on(fields.description.edit);
+    form.set_description(draft.description.clone().into());
+    form.set_description_was(draft.description.clone().into());
+    form.set_show_type(fields.kind.show);
+    form.set_type_on(fields.kind.edit);
+    form.set_is_private(draft.private);
+    form.set_private_was(draft.private);
+    form.set_show_read_only(fields.read_only.show);
+    form.set_read_only_on(fields.read_only.edit);
+    form.set_read_only(draft.read_only);
+    form.set_read_only_was(draft.read_only);
+    form.set_show_react(fields.react.show);
+    form.set_react_on(fields.react.edit);
+    form.set_react(draft.react_when_read_only);
+    form.set_react_was(draft.react_when_read_only);
+    form.set_show_archived(fields.archived.show);
+    form.set_archived_on(fields.archived.edit);
+    form.set_archived(draft.archived);
+    form.set_archived_was(draft.archived);
+    form.set_show_system(fields.system_messages.show);
+    form.set_system_on(fields.system_messages.edit);
+    form.set_system(draft.system_messages);
+    form.set_system_was(draft.system_messages);
+    form.set_show_encrypted(fields.encrypted.show);
+    form.set_encrypted_on(fields.encrypted.edit);
+    form.set_encrypted(draft.encrypted);
+    form.set_encrypted_was(draft.encrypted);
+    form.set_show_broadcast(fields.broadcast.show);
+    form.set_broadcast(facts.broadcast);
+    form.set_show_join(fields.join_code.show);
+    form.set_join_on(fields.join_code.edit);
+    form.set_join_code(draft.join_code.clone().into());
+    form.set_join_was(draft.join_code.clone().into());
+    form.set_show_retention(fields.retention.show);
+    form.set_retention_on(fields.retention.edit);
+    form.set_retention(draft.retention.clone().into());
+    form.set_retention_was(draft.retention.clone().into());
+    form.set_retention_global(policy.retention_applies(&facts.kind));
+    form.set_override_on(fields.retention_override.edit);
+    form.set_retention_override(draft.retention_override);
+    form.set_override_was(draft.retention_override);
+    form.set_age(draft.retention_max_age.clone().into());
+    form.set_age_was(draft.retention_max_age.clone().into());
+    form.set_age_max(policy.max_age(&facts.kind).to_string().into());
+    form.set_exclude(draft.retention_exclude_pinned);
+    form.set_exclude_was(draft.retention_exclude_pinned);
+    form.set_files_only(draft.retention_files_only);
+    form.set_files_only_was(draft.retention_files_only);
+    form.set_open(true);
+}
+
+pub fn current_draft(ui: &App) -> RoomDraft {
+    let form = ui.global::<crate::RoomForm>();
+    RoomDraft {
+        name: form.get_name().into(),
+        topic: form.get_topic().into(),
+        announcement: form.get_announcement().into(),
+        description: form.get_description().into(),
+        private: form.get_is_private(),
+        read_only: form.get_read_only(),
+        react_when_read_only: form.get_react(),
+        archived: form.get_archived(),
+        system_messages: form.get_system(),
+        encrypted: form.get_encrypted(),
+        join_code: form.get_join_code().into(),
+        retention: form.get_retention().into(),
+        retention_override: form.get_retention_override(),
+        retention_max_age: form.get_age().into(),
+        retention_exclude_pinned: form.get_exclude(),
+        retention_files_only: form.get_files_only(),
+    }
+}
+
+pub fn baseline_draft(ui: &App) -> RoomDraft {
+    let form = ui.global::<crate::RoomForm>();
+    RoomDraft {
+        name: form.get_name_was().into(),
+        topic: form.get_topic_was().into(),
+        announcement: form.get_announcement_was().into(),
+        description: form.get_description_was().into(),
+        private: form.get_private_was(),
+        read_only: form.get_read_only_was(),
+        react_when_read_only: form.get_react_was(),
+        archived: form.get_archived_was(),
+        system_messages: form.get_system_was(),
+        encrypted: form.get_encrypted_was(),
+        join_code: form.get_join_was().into(),
+        retention: form.get_retention_was().into(),
+        retention_override: form.get_override_was(),
+        retention_max_age: form.get_age_was().into(),
+        retention_exclude_pinned: form.get_exclude_was(),
+        retention_files_only: form.get_files_only_was(),
+    }
+}
+
+/// After a call succeeds, the field's committed value is what is on screen
+/// (or the normalized name / age the server was given).
+pub fn commit_room_field(ui: &App, call: &RoomEditCall) {
+    let form = ui.global::<crate::RoomForm>();
+    match call.field {
+        "name" => {
+            let saved = call
+                .params
+                .get(2)
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            form.set_name(saved.clone().into());
+            form.set_name_was(saved.into());
+            form.set_name_hint("".into());
+            form.set_name_error("".into());
+        }
+        "topic" => form.set_topic_was(form.get_topic()),
+        "announcement" => form.set_announcement_was(form.get_announcement()),
+        "description" => form.set_description_was(form.get_description()),
+        "kind" => form.set_private_was(form.get_is_private()),
+        "read_only" => form.set_read_only_was(form.get_read_only()),
+        "react" => form.set_react_was(form.get_react()),
+        "archived" => form.set_archived_was(form.get_archived()),
+        "system" => form.set_system_was(form.get_system()),
+        "encrypted" => form.set_encrypted_was(form.get_encrypted()),
+        "join" => form.set_join_was(form.get_join_code()),
+        "retention" => form.set_retention_was(form.get_retention()),
+        "override" => form.set_override_was(form.get_retention_override()),
+        "age" => {
+            let saved = call
+                .params
+                .get(2)
+                .and_then(|value| value.as_i64())
+                .map(|days| days.to_string())
+                .unwrap_or_else(|| form.get_age().to_string());
+            form.set_age(saved.clone().into());
+            form.set_age_was(saved.into());
+        }
+        "exclude" => form.set_exclude_was(form.get_exclude()),
+        "files" => form.set_files_only_was(form.get_files_only()),
+        _ => {}
+    }
+}
+
+pub fn close_room_form(ui: &App) {
+    let form = ui.global::<crate::RoomForm>();
+    form.set_open(false);
+    form.set_busy(false);
+}
+
+pub fn paint_invite(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let form = ui.global::<crate::InviteForm>();
+    form.set_members(model(user_chips(&st, &st.invite.members)));
+    form.set_suggestions(model(user_chips(&st, &st.invite.suggestions)));
+    form.set_busy(st.invite.busy);
+}
+
+pub fn plain_html(text: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => inside = true,
+            '>' if inside => inside = false,
+            _ if !inside => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn begin_room_edit(ui: &App, state: &Shared) {
+    let Some(room) = state.borrow().room().cloned() else {
+        return;
+    };
+    let (perms, policy, lang) = {
+        let st = state.borrow();
+        (room_perms(&st), room_policy(&st), st.lang.clone())
+    };
+    let facts = facts_for(&room);
+    let draft = initial_draft(&facts, &policy);
+    let fields = edit_fields(&facts, &perms, &policy);
+    {
+        let mut st = state.borrow_mut();
+        st.room_edit = Some(RoomEditSession {
+            facts: facts.clone(),
+            perms,
+            policy: policy.clone(),
+            pending: Vec::new(),
+        });
+    }
+    show_room_form(ui, &draft, &fields, &policy, &facts);
+    let form = ui.global::<crate::RoomForm>();
+    form.set_docs(plain_html(&t(&lang, "RetentionPolicyRoom_ReadTheDocs")).into());
 }
 
 fn paint_members(ui: &App, state: &Shared) {
@@ -2687,7 +3000,7 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
         "more" => st
             .room()
             .map(|room| {
-                header_actions(&room.kind, &st.header_context())
+                room_header_actions(&st, room)
                     .into_iter()
                     .filter(|action| action.in_more)
                     .map(|action| {
@@ -2725,6 +3038,32 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
                 ));
             }
             items
+        }
+        "retention" => {
+            let choice = ui.global::<crate::RoomForm>().get_retention().to_string();
+            vec![
+                item(
+                    "item",
+                    "retention:default",
+                    t(lang, "Default"),
+                    "",
+                    choice == "default",
+                ),
+                item(
+                    "item",
+                    "retention:enabled",
+                    t(lang, "Enabled"),
+                    "",
+                    choice == "enabled",
+                ),
+                item(
+                    "item",
+                    "retention:disabled",
+                    t(lang, "Disabled"),
+                    "",
+                    choice == "disabled",
+                ),
+            ]
         }
         "message" => message_items(&st),
         other => {
