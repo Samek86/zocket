@@ -80,6 +80,7 @@ fn message(
         reactions: model(Vec::new()),
         otr: "".into(),
         receipt: "".into(),
+        ..Default::default()
     }
 }
 

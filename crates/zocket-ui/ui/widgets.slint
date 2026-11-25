@@ -505,6 +505,99 @@ export component UploadDialog inherits Rectangle {
     }
 }
 
+// Share location (`modal.open` of the static map). No warning icon: `type` is unset.
+// Confirm is `t('Send')`. Cancel is `t('Cancel')`. Enter confirms, Escape cancels.
+export component LocationDialog inherits FocusScope {
+    in property <string> title;
+    in property <bool> has-image;
+    in property <image> preview;
+    in property <string> send-label;
+    in property <string> cancel-label;
+    callback result(bool);
+    init => { root.focus(); }
+    key-pressed(event) => {
+        if InputFocus.composing {
+            return reject;
+        }
+        if event.text == Key.Escape {
+            root.result(false);
+            return accept;
+        }
+        if event.text == Key.Return || event.text == "\n" {
+            root.result(true);
+            return accept;
+        }
+        reject
+    }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #0000007f;
+    }
+    TouchArea { clicked => { root.result(false); } }
+    Rectangle {
+        x: (root.width - 500px) / 2;
+        y: (root.height - self.height) / 2;
+        width: 500px;
+        height: body.preferred-height;
+        background: #ffffff;
+        border-radius: 2px;
+        TouchArea {}
+        body := VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                height: 52px;
+                Text {
+                    text: root.title;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                TouchArea {
+                    width: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.result(false); }
+                    Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+                }
+            }
+            if root.has-image: Image {
+                height: 250px;
+                source: root.preview;
+                image-fit: contain;
+            }
+            Rectangle {
+                height: 60px;
+                background: Theme.gray-lightest;
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+                    alignment: space-between;
+                    TouchArea {
+                        width: cancel.preferred-width + 24px;
+                        mouse-cursor: pointer;
+                        clicked => { root.result(false); }
+                        cancel := Text {
+                            text: root.cancel-label;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    RcButton {
+                        width: max(64px, self.min-width);
+                        text: root.send-label;
+                        kind: "primary";
+                        clicked => { root.result(true); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // `.rc-modal` (modal.css): 440px card, title row with close, icon, text,
 // and a gray footer with cancel and confirm.
 export component Modal inherits Rectangle {

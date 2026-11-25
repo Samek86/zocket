@@ -15,7 +15,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Login, session, shell | 10 | 4 | 9 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
-| Composer, popups, shortcuts | 34 | 3 | 8 | 0 | 45 |
+| Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
 | Messages | 26 | 0 | 9 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 20 | 15 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 11 | 4 | 7 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **160** | **38** | **74** | **2** | **274** |
+| **Total** | **162** | **38** | **72** | **2** | **274** |
 
-160 of 272 in-scope rows are done (59%). 38 are partial. 74 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+162 of 272 in-scope rows are done (60%). 38 are partial. 72 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -44,7 +44,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 11. **Send-on-Enter modes** (done). `sendOnEnter` (`Accounts_Default_User_Preferences_sendOnEnter`, default `normal`) is read by `compose.rs` `enter_action`. `normal` sends on Enter and inserts a newline on Shift, Ctrl, Alt, or Meta+Enter. `alternative` swaps those. `desktop` follows `normal` because this client is a desktop (`Meteor.Device.isDesktop()`). Enter during an IME preedit still confirms the composition and does not send (`room.slint` returns `reject` while `preedit-text` is set).
 12. **Link previews** (partial). `message.urls` draws the 0.74.3 URL card (site, title, description, image) when `API_Embed` is on and the sender is not in `API_EmbedDisabledFor`. `collapseMediaByDefault` starts it collapsed. The X is the local `urls.N.collapsed` write from `room.js` `click .collapse-switch` (`ChatMessage` is `new Mongo.Collection(null)`, so there is no DDP method). It shows for the author when `Message_AllowEditing` is on, or for anyone with `edit-message`. `oembed.rs` `message_previews` / `collapse_update`, `view.rs` `link_previews`, `room.slint` `LinkPreviewView`. Still missing: `oembedHtml` iframes, audio and video players, the Sandstorm grain (`sandstormOffer`), and PhotoSwipe on a direct image URL.
 13. **Read receipts** (done). When `Message_Read_Receipt_Enabled` is on, every message shows the check (`receipt_mark`): blue when `unread` is absent, gray while it is set. The check hides while the row is hovered. Message info is the first menu row when `Message_Read_Receipt_Store_Users` is on and calls DDP `getReadReceipts({ messageId })`. The dialog lists each reader (real name when `UI_Use_Real_Name` is on) and moment `L LTS`. Both settings default off. `receipt.rs`, `main.rs` `open_receipts`, `room.slint`, `widgets.slint` `ReceiptDialog`.
-14. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
+14. **Video message, location, drag-and-drop** (partial). Dropping files on the room opens the same upload preview as Computer (`room.js` `dropped .dropzone-overlay`, `dropzone.rs`, `dropfile.rs`). Share location is My location on the `+` menu when `MapView_Enabled` and `MapView_GMapsAPIKey` are set and GeoClue has a fix. Send calls DDP `sendMessage` with `location: { type: "Point", coordinates: [lng, lat] }`. The row is the static map, or the `Shared_Location` link when the key is empty (`location.rs`, `mapview.js`). Video stays a notice. 0.74.3 opens `VRecDialog`, records `video/webm` with `MediaRecorder`, and passes the blob to `fileUpload` as `Video record.webm`. This client has no camera capture, so the item does not record. It is listed only when `FileUpload_Enabled`, `Message_VideoRecorderEnabled`, and the whitelist allow `video/webm` or `video/*` (`video.rs`).
 15. **Prune and mail-messages** (done). The header kebab opens Prune Messages and Mail Messages. Prune confirms, then calls DDP `cleanRoomHistory` in pages of 2000 with the 0.74.3 filters: newer/older date and time, users, inclusive, exclude pinned, and files only. Discussions are not a filter on 0.74.3. Mail calls DDP `mailMessages` with usernames, comma-joined emails, the subject, the language, and the selected message ids. `crates/zocket-protocol/src/prune.rs`, `crates/zocket-protocol/src/client.rs` `clean_room_history` / `mail_messages`, `crates/zocket-ui/src/main.rs`, `crates/zocket-ui/src/view.rs`, `crates/zocket-ui/ui/mail-prune.slint`.
 16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
@@ -189,11 +189,11 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | `/slackbridge-import` | `rocketchat-slackbridge/client` | listed when `commands.list` returns it | DDP `slashCommand` | `popup.rs` | done |
 | `+` Computer upload | `messageBoxActions.js` `file-upload` | `upload::pick` | REST `POST /api/v1/rooms.upload/:rid` | `upload.rs` | done |
 | Multiple files | `messageBoxActions.js` `multiple` | one file | same | no | partial |
-| Drop files on the room | `fileUpload.js` drop | no drop zone | — | no | missing |
+| Drop files on the room | `room.js` `dropped .dropzone-overlay` | `dropfile.rs` overlay, `upload::enqueue_paths` | REST `rooms.upload` | `dropzone.rs` | done |
 | Paste image | `messageBox.js` clipboard files | `paste.rs` | REST `rooms.upload` | `paste.rs` | done |
 | Audio message (mic) | `messageBox__audioMessage` | `record.rs` | REST `rooms.upload` | `audio.rs` | done |
-| Video message | `messageBoxActions.js` `video-message` | menu item, notice only | — | no | partial |
-| Share location | `messageBoxActions.js` `share-location` | not in the menu | DDP `sendMessage` `location` | no | missing |
+| Video message | `messageBoxActions.js` `video-message`, `VRecDialog` | menu item when the setting condition passes; the click is a notice. No camera / `MediaRecorder`, so it does not upload a webm | — | `video.rs` | partial |
+| Share location | `messageBoxActions.js` `share-location`, `mapview.js` | `location.rs` dialog. The menu needs MapView and a GeoClue fix | DDP `sendMessage` `location` | `location.rs` | done |
 | WebDAV from the `+` menu | `rocketchat-webdav/client/startup/messageBoxActions.js` | — | — | no | missing |
 
 Typing `/` at the start of the composer opens the command popup (`messagePopupSlashCommand`: bold `/name`, the params hint, italic description on the right). Up and Down move, Tab or Enter or a click inserts `/name `, Escape closes. Keys are ignored during an IME preedit. A known command calls DDP `slashCommand` with `{ cmd, params, msg: { _id, rid, msg } }`. `Message_AllowUnrecognizedSlashCommand` defaults to false, so an unknown name (or a command the user may not run) is a local message from `InternalHubot_Username` (`rocket.cat`) using the `No_such_command` string. When that setting is true, the text is sent as a normal message. A lone `/` or `/ cmd` does not match the command pattern and is always sent as text. `/open` is the only `clientOnly` command in 0.74.3. `/me` and the ascii-art commands are server commands (`clientOnly` is false); the server callback rewrites the text and calls `sendMessage`.

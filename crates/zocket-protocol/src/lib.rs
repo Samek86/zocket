@@ -10,10 +10,12 @@ mod audio;
 mod client;
 mod ddp;
 mod directory;
+mod dropzone;
 mod emoji;
 mod group;
 mod history;
 mod host;
+mod location;
 mod logout;
 mod notify;
 mod oembed;
@@ -28,6 +30,7 @@ mod spotlight;
 mod totp;
 mod typing;
 mod upload;
+mod video;
 
 pub use admin::{
     admin_rooms, admin_users, duration_parts, format_bytes, group_settings, info_model,
@@ -50,6 +53,9 @@ pub use directory::{
     browse_channels_params, channel_name, create_room_params, directory_path, parse_browse_page,
     BrowsePage, BrowseQuery, ChannelName,
 };
+pub use dropzone::{
+    drag_accepts, over_room, preview_order, show_overlay, user_can_drop, RoomColumn,
+};
 pub use emoji::{
     emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
 };
@@ -67,6 +73,10 @@ pub use history::{
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,
     validate_server, AddedHost, HostFailure, InfoRequest,
+};
+pub use location::{
+    location_params, maps_link, message_point, preview_map, share_available, shared_place,
+    GeoPoint, SharedPlace,
 };
 pub use logout::{
     drop_messagebox_drafts, is_messagebox_draft, logout_calls, messagebox_key, meteor_user,
@@ -131,6 +141,7 @@ pub use upload::{
     progress_label, upload_mime, Media, MediaKind, Transfer, UploadBlock, UploadPolicy, UploadSpec,
     CANCELLED, DEFAULT_WHITELIST,
 };
+pub use video::{composer_actions, video_message_visible, ComposerEntry};
 
 use std::fmt;
 
