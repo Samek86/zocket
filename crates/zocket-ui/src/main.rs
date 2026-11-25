@@ -6,6 +6,7 @@ mod brand;
 mod compose;
 mod copy;
 mod desktop;
+mod dropfile;
 mod editmsg;
 mod emoji;
 mod flow;
@@ -14,6 +15,7 @@ mod gallery;
 mod hosts;
 mod i18n;
 mod icons;
+mod location;
 mod markdown;
 mod memory;
 mod offscreen;
@@ -213,6 +215,12 @@ pub struct State {
     /// In-flight `rooms.upload` calls drawn as `.upload-progress` rows.
     pub uploads: Vec<upload::Live>,
     pub upload_seq: i32,
+    /// Latest GeoClue fix. `None` until MapView can watch, matching
+    /// `RocketChat.Geolocation` staying `false`.
+    pub geo: Option<zocket_protocol::GeoPoint>,
+    pub geo_watch: bool,
+    /// The share-location dialog. `rid` is the room the menu was opened in.
+    pub location: Option<location::LocationDraft>,
 }
 
 /// Message info dialog (`readReceipts.js`). `gen` matches `State::receipt_gen`.
@@ -437,6 +445,9 @@ impl State {
             upload_draft: None,
             uploads: Vec::new(),
             upload_seq: 0,
+            geo: None,
+            geo_watch: false,
+            location: None,
         }
     }
 
@@ -643,7 +654,7 @@ impl State {
 pub type Shared = Rc<RefCell<State>>;
 
 thread_local! {
-    static CONTEXT: RefCell<Option<(slint::Weak<App>, Shared)>> = const { RefCell::new(None) };
+    pub(crate) static CONTEXT: RefCell<Option<(slint::Weak<App>, Shared)>> = const { RefCell::new(None) };
     /// Last laid-out y and height of the highlighted row, so a late content height can recenter it.
     static ANCHOR: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
     /// Control, Command, Shift. `KeyEvent` in this winit build has no modifiers.
@@ -949,6 +960,8 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = weak.upgrade() {
                 poll(&ui, &poller);
                 upload::tick(&ui, &poller);
+                dropfile::sync(&ui, &poller);
+                location::ensure_watch(&poller);
                 view::reflow(&ui, &poller);
                 if ui.get_lightbox_open() {
                     paint_lightbox(&ui, &poller);
@@ -987,6 +1000,20 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     ui.set_ctrl_held(held);
                     view::servers(&ui, &shared);
                 }
+            }
+            winit::event::WindowEvent::CursorMoved { position, .. } => {
+                let scale = ui.window().scale_factor();
+                dropfile::move_cursor(
+                    &ui,
+                    &shared,
+                    position.x as f32 / scale,
+                    position.y as f32 / scale,
+                );
+            }
+            winit::event::WindowEvent::HoveredFile(_) => dropfile::hover(&ui, &shared),
+            winit::event::WindowEvent::HoveredFileCancelled => dropfile::cancel(&ui),
+            winit::event::WindowEvent::DroppedFile(path) => {
+                dropfile::dropped(&ui, &shared, path.clone());
             }
             winit::event::WindowEvent::Focused(false) => {
                 set_key_mods(false, false, false);
@@ -1465,6 +1492,13 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_upload_dismiss, |ui, state| {
         upload::dismiss(&ui, state);
     });
+    on!(ui, state, on_location_result, |ui, state, ok| {
+        if ok {
+            location::confirm(&ui, state);
+        } else {
+            location::dismiss(&ui, state);
+        }
+    });
     on!(ui, state, on_upload_stop, |ui, state, id| {
         upload::stop(&ui, state, id);
     });
@@ -1475,7 +1509,7 @@ fn wire(ui: &App, state: &Shared) {
             state,
             "composer",
             x - strip,
-            (y - 160.0).max(0.0),
+            (y - 210.0).max(0.0),
             true,
         );
     });
@@ -1514,6 +1548,21 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_open_attachment, |ui, state, id, index| {
         open_attachment(&ui, state, id.to_string(), index as usize);
+    });
+    on!(ui, state, on_open_location, |ui, state, url| {
+        let _ = state;
+        let url = url.to_string();
+        if url.starts_with("https://") || url.starts_with("http://") {
+            background(
+                move || opener::open(&url).map_err(|err| err.to_string()),
+                |ui, _state, result| {
+                    if let Err(err) = result {
+                        notice(ui, err);
+                    }
+                },
+            );
+        }
+        let _ = ui;
     });
     on!(ui, state, on_preview, |ui, state, id, index, action| {
         preview_action(
@@ -3932,7 +3981,7 @@ fn push_local(ui: &App, state: &Shared, message: ChatMessage) {
     }
 }
 
-fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
+pub(crate) fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
     let follow = ui.invoke_is_at_bottom();
     let shown = {
         let mut st = state.borrow_mut();
@@ -5808,6 +5857,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         "unread-on-top" => toggle("sidebarShowUnread", false),
         "computer" => upload::pick(ui, state),
         "video-message" => notice(ui, i18n::t(&state.borrow().lang, "Video_message")),
+        "share-location" => location::open(ui, state),
         "administration" => open_admin(ui, state),
         _ => {}
     }

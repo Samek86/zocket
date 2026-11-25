@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, ReceiptDialog, ReceiptRow } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, ReceiptDialog, ReceiptRow } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
@@ -2146,6 +2146,11 @@ export component App inherits Window {
     callback upload-send();
     callback upload-dismiss();
     callback upload-stop(int);
+    in-out property <bool> drop-over: false;
+    in-out property <bool> location-open: false;
+    in property <bool> location-has-image: false;
+    in property <image> location-image;
+    callback location-result(bool);
     in property <bool> editing;
     in property <bool> reply-open: false;
     in property <string> reply-author;
@@ -2254,6 +2259,7 @@ export component App inherits Window {
     callback copy-all();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
+    callback open-location(string);
     callback preview(string, int, string);
     callback react(string, string);
     callback message-action(string, string, length, length);
@@ -2606,6 +2612,7 @@ export component App inherits Window {
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }
                 save-attachment(id, index) => { root.save-attachment(id, index); }
+                open-location(url) => { root.open-location(url); }
                 preview(id, index, action) => { root.preview(id, index, action); }
                 play-audio(id, index) => { root.play-audio(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
@@ -3045,6 +3052,42 @@ export component App inherits Window {
         check => { root.about-check(); }
         auto-changed(on) => { root.about-auto-changed(on); }
         close => { root.about-open = false; }
+    }
+
+    if root.drop-over: Rectangle {
+        width: 100%;
+        height: 100%;
+        // `.background-transparent-darkest` is rgba(17, 12, 12, 0.5). The label is 42px.
+        background: #110c0c80;
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(parent.width - 48px, drop-label.preferred-width + 80px);
+            height: drop-label.preferred-height + 80px;
+            background: #110c0c80;
+            border-radius: 10px;
+            drop-label := Text {
+                x: 40px;
+                y: 40px;
+                width: parent.width - 80px;
+                text: T.tr("Drop_to_upload_file");
+                font-size: 42px;
+                color: #ffffff;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    if root.location-open: LocationDialog {
+        width: root.width;
+        height: root.height;
+        title: T.tr("Share_Location_Title");
+        has-image: root.location-has-image;
+        preview: root.location-image;
+        send-label: T.tr("Send");
+        cancel-label: T.tr("Cancel");
+        result(ok) => { root.location-result(ok); }
     }
 
     if root.upload-open: UploadDialog {

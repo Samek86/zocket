@@ -165,6 +165,13 @@ export struct Msg {
     // "" hides it. "read" is the blue check. "unread" is the gray check.
     // `message.html` `.read-receipt`, when `Message_Read_Receipt_Enabled` is on.
     receipt: string,
+    // `mapview.js`. Empty href hides the block. No key draws `location-label`.
+    location-href: string,
+    location-label: string,
+    location-image: image,
+    location-has-image: bool,
+    location-width: length,
+    location-height: length,
 }
 
 export struct HeaderAction {
@@ -670,6 +677,7 @@ component MessageView inherits Rectangle {
     callback copy-all();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
+    callback open-location(string);
     callback play-audio(string, int);
     // Message id, `urls` index, "open" | "hide" | "expand" | "load".
     callback preview(string, int, string);
@@ -944,6 +952,27 @@ component MessageView inherits Rectangle {
                     }
                 }
             }
+            if root.msg.location-href != "": Rectangle {
+                width: root.msg.location-has-image ? root.msg.location-width : place.preferred-width;
+                height: root.msg.location-has-image ? root.msg.location-height : 22px;
+                if root.msg.location-has-image: Image {
+                    width: root.msg.location-width;
+                    height: root.msg.location-height;
+                    source: root.msg.location-image;
+                    image-fit: contain;
+                }
+                place := Text {
+                    visible: !root.msg.location-has-image;
+                    text: root.msg.location-label;
+                    font-size: 14px;
+                    color: Theme.link;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-location(root.msg.location-href); }
+                }
+            }
             for item in root.msg.previews: LinkPreviewView {
                 data: item;
                 act(action) => { root.preview(root.msg.id, item.index, action); }
@@ -1061,6 +1090,7 @@ export component MessageList inherits Rectangle {
     callback copy-all();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
+    callback open-location(string);
     callback play-audio(string, int);
     callback preview(string, int, string);
     callback react(string, string);
@@ -1161,6 +1191,7 @@ export component MessageList inherits Rectangle {
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
             save-attachment(id, index) => { root.save-attachment(id, index); }
+            open-location(url) => { root.open-location(url); }
             preview(id, index, action) => { root.preview(id, index, action); }
             load-more => { root.load-more(); }
             playing-id: root.playing-id;

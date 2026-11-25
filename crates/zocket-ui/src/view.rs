@@ -8,12 +8,13 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
-    admin_rooms, admin_users, attachment_media, can_hide_preview, edit_fields, embed_enabled,
-    group_settings, header_actions, image_box, info_model, initial_draft, local_spotlight,
-    merge_spotlight, message_previews, resolve_prune, room_facts, setting_groups, sidebar as group,
-    Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields,
-    PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy,
-    Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    admin_rooms, admin_users, attachment_media, can_hide_preview, composer_actions, edit_fields,
+    embed_enabled, group_settings, header_actions, image_box, info_model, initial_draft,
+    local_spotlight, merge_spotlight, message_point, message_previews, resolve_prune, room_facts,
+    setting_groups, share_available, shared_place, sidebar as group, video_message_visible, Clock,
+    EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan,
+    Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
+    SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
@@ -903,6 +904,7 @@ pub fn messages(ui: &App, state: &Shared) {
             reactions: model(reactions(message, &me, scale)),
             otr: otr_mark.into(),
             receipt: receipt_of(&st, &message.raw),
+            ..location_fields(&st, &message.raw)
         });
     }
     if st.history_next {
@@ -2966,6 +2968,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             reactions: model(Vec::<Reaction>::new()),
             otr: otr_mark.into(),
             receipt: receipt_of(st, &message.raw),
+            ..location_fields(st, &message.raw)
         });
     }
     out
@@ -3353,6 +3356,53 @@ fn title(label: String) -> PopItem {
     item("title", "", label, "", false)
 }
 
+/// `messageBox.actions.get()` for the `+` menu: video, Computer, My location.
+fn composer_menu(st: &crate::State) -> Vec<PopItem> {
+    let lang = st.lang.as_str();
+    let upload = st.setting_bool("FileUpload_Enabled", true);
+    let video = video_message_visible(
+        upload,
+        st.setting_bool("Message_VideoRecorderEnabled", true),
+        &st.setting_str("FileUpload_MediaTypeWhiteList", DEFAULT_WHITELIST),
+    );
+    let location = share_available(
+        st.setting_bool("MapView_Enabled", false),
+        &st.setting_str("MapView_GMapsAPIKey", ""),
+        st.geo,
+    );
+    composer_actions(upload, video, location)
+        .into_iter()
+        .map(|entry| {
+            if entry.kind == "title" {
+                title(t(lang, entry.label))
+            } else {
+                item("item", entry.id, t(lang, entry.label), entry.icon, false)
+            }
+        })
+        .collect()
+}
+
+/// `mapview.js`: a static map when the key is set, otherwise the Shared Location link.
+fn location_fields(st: &crate::State, raw: &Value) -> Msg {
+    let mut msg = Msg::default();
+    let Some(point) = message_point(raw) else {
+        return msg;
+    };
+    let place = shared_place(point, &st.setting_str("MapView_GMapsAPIKey", ""));
+    msg.location_href = place.href.into();
+    msg.location_width = 250.0;
+    msg.location_height = 250.0;
+    if place.image.is_empty() {
+        msg.location_label = t(&st.lang, "Shared_Location").into();
+    } else {
+        msg.location_has_image = true;
+        if let Some(Some(image)) = st.images.get(&place.image) {
+            msg.location_image = image.clone();
+        }
+    }
+    msg
+}
+
 /// Icon names this module passes to the sidebar toolbar and popovers.
 #[cfg(test)]
 pub const ICONS_USED: &[&str] = &[
@@ -3374,6 +3424,7 @@ pub const ICONS_USED: &[&str] = &[
     "eye-off",
     "customize",
     "video",
+    "map-pin",
     "computer",
     "info-circled",
     "team",
@@ -3536,30 +3587,7 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
                     .collect()
             })
             .unwrap_or_default(),
-        "composer" => {
-            let mut items = vec![
-                title(t(lang, "Create_new")),
-                item(
-                    "item",
-                    "video-message",
-                    t(lang, "Video_message"),
-                    "video",
-                    false,
-                ),
-            ];
-            // `messageBoxActions.js` shows Computer only when uploads are enabled.
-            if st.setting_bool("FileUpload_Enabled", true) {
-                items.push(title(t(lang, "Add_files_from")));
-                items.push(item(
-                    "item",
-                    "computer",
-                    t(lang, "Computer"),
-                    "computer",
-                    false,
-                ));
-            }
-            items
-        }
+        "composer" => composer_menu(&st),
         "retention" => {
             let choice = ui.global::<crate::RoomForm>().get_retention().to_string();
             vec![
@@ -4544,6 +4572,22 @@ fn image_should_load(st: &crate::State, attachment: &Value, flags: prefs::Render
     ) == crate::gallery::ImagePaint::Show
 }
 
+/// A static map is 250×250. Cap a larger bitmap at 500px on the long edge.
+fn decode_map(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let long = width.max(height);
+    if long > 500 {
+        let scale = 500.0 / long as f32;
+        return Some(emoji::scale_rgba(
+            &image,
+            ((width as f32) * scale).round().max(1.0) as u32,
+            ((height as f32) * scale).round().max(1.0) as u32,
+        ));
+    }
+    Some(image)
+}
+
 /// Scale a preview image down to 200px on the long edge. Larger bitmaps are refused.
 fn decode_preview(bytes: &[u8]) -> Option<image::RgbaImage> {
     if bytes.is_empty() || bytes.len() > zocket_protocol::PREVIEW_IMAGE_CAP {
@@ -4577,7 +4621,7 @@ pub fn fetch_images(state: &Shared) {
     let Some(session) = crate::session(state) else {
         return;
     };
-    let (wanted, previews) = {
+    let (wanted, previews, maps) = {
         let mut st = state.borrow_mut();
         let flags = prefs::render_flags(&merged_prefs(&st));
         let urls: Vec<String> = st
@@ -4598,6 +4642,24 @@ pub fn fetch_images(state: &Shared) {
             .into_iter()
             .filter(|url| !st.images.contains_key(url))
             .collect();
+        let key = st.setting_str("MapView_GMapsAPIKey", "");
+        let mut maps = Vec::new();
+        if !key.is_empty() {
+            for message in st.messages.iter().chain(st.flex_messages.iter()) {
+                let Some(point) = message_point(&message.raw) else {
+                    continue;
+                };
+                let url = shared_place(point, &key).image;
+                if url.is_empty()
+                    || st.images.contains_key(&url)
+                    || wanted.iter().any(|item| item == &url)
+                    || maps.iter().any(|item: &String| item == &url)
+                {
+                    continue;
+                }
+                maps.push(url);
+            }
+        }
         let policy = embed_policy(&st, flags);
         let mut previews = Vec::new();
         for message in st.messages.iter().chain(st.flex_messages.iter()) {
@@ -4615,12 +4677,12 @@ pub fn fetch_images(state: &Shared) {
                 }
             }
         }
-        for url in wanted.iter().chain(previews.iter()) {
+        for url in wanted.iter().chain(previews.iter()).chain(maps.iter()) {
             st.images.insert(url.clone(), None);
         }
-        (wanted, previews)
+        (wanted, previews, maps)
     };
-    if wanted.is_empty() && previews.is_empty() {
+    if wanted.is_empty() && previews.is_empty() && maps.is_empty() {
         return;
     }
     background(
@@ -4658,6 +4720,16 @@ pub fn fetch_images(state: &Shared) {
                     continue;
                 };
                 let Some(image) = decode_preview(&bytes) else {
+                    continue;
+                };
+                let (w, h) = image.dimensions();
+                found.push((url, Pixels::clone_from_slice(image.as_raw(), w, h)));
+            }
+            for url in maps {
+                let Ok(bytes) = session.fetch_preview_image(&url) else {
+                    continue;
+                };
+                let Some(image) = decode_map(&bytes) else {
                     continue;
                 };
                 let (w, h) = image.dimensions();
