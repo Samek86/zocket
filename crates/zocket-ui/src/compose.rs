@@ -1,7 +1,39 @@
 //! What the composer should do with Enter.
 //!
+//! Rocket.Chat 0.74.3 reads `sendOnEnter` (`chatMessages.keydown`, falling
+//! back to `Accounts_Default_User_Preferences_sendOnEnter`, which is
+//! `normal`). `normal` sends on Enter and inserts a newline when Shift, Ctrl,
+//! Alt, or Meta is held. `alternative` swaps those. `desktop` follows `normal`
+//! when `Meteor.Device.isDesktop()` is true, which it is for this client.
+//!
 //! The IME owns Enter while a composition is open. Confirming a candidate
 //! must not also send the message.
+
+/// Account preference `sendOnEnter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnterMode {
+    /// Enter sends. A modifier plus Enter inserts a newline. Also the unset value.
+    Normal,
+    /// Enter inserts a newline. A modifier plus Enter sends.
+    Alternative,
+    /// `normal` on a desktop, `alternative` everywhere else.
+    Desktop,
+}
+
+/// Shift, Ctrl, Alt, or the Meta key. 0.74.3 treats any of them as `withModifier`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub meta: bool,
+}
+
+impl Modifiers {
+    fn any(self) -> bool {
+        self.shift || self.control || self.alt || self.meta
+    }
+}
 
 /// What to do when the composer sees the Return key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,33 +50,71 @@ pub enum EnterAction {
 ///
 /// Ordinary characters and IME input must reach the text field. Returning
 /// `accept` from the Slint `key-pressed` handler consumes the key, so a
-/// letter never appears. Only a plain Enter is consumed, and that sends.
+/// letter never appears. Enter is consumed only to send or to insert the
+/// newline 0.74.3 writes itself (`insertNewLine`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerKey {
     /// The field (or the IME) handles the key. Do not send.
     PassThrough,
-    /// Plain Enter. Send the current text and do not also insert a newline.
+    /// Send the current text and do not also insert a newline.
     Send,
+    /// Enter should insert `\n` at the caret and not send.
+    InsertNewline,
+}
+
+/// `normal`, `alternative`, and `desktop`. Anything else, including empty, is `normal`.
+pub fn enter_mode(raw: &str) -> EnterMode {
+    match raw {
+        "alternative" => EnterMode::Alternative,
+        "desktop" => EnterMode::Desktop,
+        _ => EnterMode::Normal,
+    }
+}
+
+/// `true` when Enter alone sends. `desktop` is active only on a desktop client.
+pub fn send_on_enter_active(mode: EnterMode, is_desktop: bool) -> bool {
+    match mode {
+        EnterMode::Normal => true,
+        EnterMode::Alternative => false,
+        EnterMode::Desktop => is_desktop,
+    }
+}
+
+/// `composing` is true while the IME has a preedit. That wins over every mode.
+pub fn enter_action(
+    mode: EnterMode,
+    mods: Modifiers,
+    composing: bool,
+    is_desktop: bool,
+) -> EnterAction {
+    if composing {
+        return EnterAction::ConfirmComposition;
+    }
+    let active = send_on_enter_active(mode, is_desktop);
+    let sending = (active && !mods.any()) || (!active && mods.any());
+    if sending {
+        EnterAction::Send
+    } else {
+        EnterAction::InsertNewline
+    }
 }
 
 /// `enter` is true for the Return key. Any other key, including keys typed
 /// during an IME preedit, is passed through.
-pub fn composer_key(enter: bool, shift: bool, composing: bool) -> ComposerKey {
-    if enter_action(shift, composing) == EnterAction::Send && enter {
-        ComposerKey::Send
-    } else {
-        ComposerKey::PassThrough
+pub fn composer_key(
+    enter: bool,
+    mode: EnterMode,
+    mods: Modifiers,
+    composing: bool,
+    is_desktop: bool,
+) -> ComposerKey {
+    if !enter {
+        return ComposerKey::PassThrough;
     }
-}
-
-/// `shift` is the Shift modifier. `composing` is true while the IME has a preedit.
-pub fn enter_action(shift: bool, composing: bool) -> EnterAction {
-    if composing {
-        EnterAction::ConfirmComposition
-    } else if shift {
-        EnterAction::InsertNewline
-    } else {
-        EnterAction::Send
+    match enter_action(mode, mods, composing, is_desktop) {
+        EnterAction::Send => ComposerKey::Send,
+        EnterAction::InsertNewline => ComposerKey::InsertNewline,
+        EnterAction::ConfirmComposition => ComposerKey::PassThrough,
     }
 }
 
@@ -87,47 +157,207 @@ fn clamp_boundary(text: &str, offset: i32) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{composer_key, enter_action, ComposerKey, EnterAction};
+    use super::{
+        composer_key, enter_action, enter_mode, send_on_enter_active, ComposerKey, EnterAction,
+        EnterMode, Modifiers,
+    };
 
-    #[test]
-    fn enter_sends_when_idle() {
-        assert_eq!(enter_action(false, false), EnterAction::Send);
+    fn mods(shift: bool, control: bool, alt: bool, meta: bool) -> Modifiers {
+        Modifiers {
+            shift,
+            control,
+            alt,
+            meta,
+        }
+    }
+
+    fn action(
+        mode: EnterMode,
+        shift: bool,
+        control: bool,
+        alt: bool,
+        meta: bool,
+        composing: bool,
+    ) -> EnterAction {
+        enter_action(mode, mods(shift, control, alt, meta), composing, true)
     }
 
     #[test]
-    fn shift_enter_inserts_a_newline() {
-        assert_eq!(enter_action(true, false), EnterAction::InsertNewline);
+    fn preference_values_map_to_the_three_modes() {
+        assert_eq!(enter_mode(""), EnterMode::Normal);
+        assert_eq!(enter_mode("normal"), EnterMode::Normal);
+        assert_eq!(enter_mode("other"), EnterMode::Normal);
+        assert_eq!(enter_mode("alternative"), EnterMode::Alternative);
+        assert_eq!(enter_mode("desktop"), EnterMode::Desktop);
+    }
+
+    #[test]
+    fn desktop_mode_sends_on_enter_only_on_a_desktop() {
+        assert!(send_on_enter_active(EnterMode::Normal, false));
+        assert!(!send_on_enter_active(EnterMode::Alternative, true));
+        assert!(send_on_enter_active(EnterMode::Desktop, true));
+        assert!(!send_on_enter_active(EnterMode::Desktop, false));
+    }
+
+    #[test]
+    fn normal_enter_sends_and_any_modifier_inserts_a_newline() {
+        assert_eq!(
+            action(EnterMode::Normal, false, false, false, false, false),
+            EnterAction::Send
+        );
+        assert_eq!(
+            action(EnterMode::Normal, true, false, false, false, false),
+            EnterAction::InsertNewline
+        );
+        assert_eq!(
+            action(EnterMode::Normal, false, true, false, false, false),
+            EnterAction::InsertNewline
+        );
+        assert_eq!(
+            action(EnterMode::Normal, false, false, true, false, false),
+            EnterAction::InsertNewline
+        );
+        assert_eq!(
+            action(EnterMode::Normal, false, false, false, true, false),
+            EnterAction::InsertNewline
+        );
+    }
+
+    #[test]
+    fn alternative_enter_inserts_a_newline_and_a_modifier_sends() {
+        assert_eq!(
+            action(EnterMode::Alternative, false, false, false, false, false),
+            EnterAction::InsertNewline
+        );
+        assert_eq!(
+            action(EnterMode::Alternative, true, false, false, false, false),
+            EnterAction::Send
+        );
+        assert_eq!(
+            action(EnterMode::Alternative, false, true, false, false, false),
+            EnterAction::Send
+        );
+        assert_eq!(
+            action(EnterMode::Alternative, false, false, true, false, false),
+            EnterAction::Send
+        );
+        assert_eq!(
+            action(EnterMode::Alternative, false, false, false, true, false),
+            EnterAction::Send
+        );
+    }
+
+    #[test]
+    fn desktop_mode_matches_normal_on_this_client() {
+        assert_eq!(
+            action(EnterMode::Desktop, false, false, false, false, false),
+            EnterAction::Send
+        );
+        assert_eq!(
+            action(EnterMode::Desktop, true, false, false, false, false),
+            EnterAction::InsertNewline
+        );
+        assert_eq!(
+            enter_action(EnterMode::Desktop, Modifiers::default(), false, false),
+            EnterAction::InsertNewline
+        );
+        assert_eq!(
+            enter_action(
+                EnterMode::Desktop,
+                mods(true, false, false, false),
+                false,
+                false
+            ),
+            EnterAction::Send
+        );
     }
 
     #[test]
     fn enter_during_composition_only_confirms() {
-        assert_eq!(enter_action(false, true), EnterAction::ConfirmComposition);
-    }
-
-    #[test]
-    fn shift_enter_during_composition_still_confirms() {
-        assert_eq!(enter_action(true, true), EnterAction::ConfirmComposition);
+        assert_eq!(
+            action(EnterMode::Normal, false, false, false, false, true),
+            EnterAction::ConfirmComposition
+        );
+        assert_eq!(
+            action(EnterMode::Alternative, true, false, false, false, true),
+            EnterAction::ConfirmComposition
+        );
+        assert_eq!(
+            action(EnterMode::Desktop, false, true, false, false, true),
+            EnterAction::ConfirmComposition
+        );
     }
 
     #[test]
     fn letters_reach_the_field() {
-        assert_eq!(composer_key(false, false, false), ComposerKey::PassThrough);
+        assert_eq!(
+            composer_key(false, EnterMode::Normal, Modifiers::default(), false, true),
+            ComposerKey::PassThrough
+        );
     }
 
     #[test]
     fn preedit_keys_reach_the_ime() {
-        assert_eq!(composer_key(false, false, true), ComposerKey::PassThrough);
-        assert_eq!(composer_key(true, false, true), ComposerKey::PassThrough);
+        assert_eq!(
+            composer_key(false, EnterMode::Normal, Modifiers::default(), true, true),
+            ComposerKey::PassThrough
+        );
+        assert_eq!(
+            composer_key(true, EnterMode::Normal, Modifiers::default(), true, true),
+            ComposerKey::PassThrough
+        );
+        assert_eq!(
+            composer_key(
+                true,
+                EnterMode::Alternative,
+                mods(true, false, false, false),
+                true,
+                true
+            ),
+            ComposerKey::PassThrough
+        );
     }
 
     #[test]
-    fn shift_enter_reaches_the_field_as_a_newline() {
-        assert_eq!(composer_key(true, true, false), ComposerKey::PassThrough);
+    fn newline_enter_is_inserted_instead_of_sent() {
+        assert_eq!(
+            composer_key(
+                true,
+                EnterMode::Normal,
+                mods(true, false, false, false),
+                false,
+                true
+            ),
+            ComposerKey::InsertNewline
+        );
+        assert_eq!(
+            composer_key(
+                true,
+                EnterMode::Alternative,
+                Modifiers::default(),
+                false,
+                true
+            ),
+            ComposerKey::InsertNewline
+        );
     }
 
     #[test]
-    fn plain_enter_sends() {
-        assert_eq!(composer_key(true, false, false), ComposerKey::Send);
+    fn plain_enter_sends_in_normal_mode() {
+        assert_eq!(
+            composer_key(true, EnterMode::Normal, Modifiers::default(), false, true),
+            ComposerKey::Send
+        );
+        assert_eq!(
+            composer_key(
+                true,
+                EnterMode::Alternative,
+                mods(false, true, false, false),
+                false,
+                true
+            ),
+            ComposerKey::Send
+        );
     }
 
     #[test]

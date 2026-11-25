@@ -15,17 +15,17 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Login, session, shell | 8 | 5 | 10 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 18 | 9 | 7 | 0 | 34 |
-| Composer, popups, shortcuts | 33 | 4 | 8 | 0 | 45 |
+| Composer, popups, shortcuts | 34 | 3 | 8 | 0 | 45 |
 | Messages | 22 | 2 | 11 | 2 | 37 |
-| Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
+| Account (preferences, profile, security, tokens) | 20 | 15 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
-| Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
+| Files, markdown, emoji, previews | 11 | 3 | 8 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **143** | **50** | **79** | **2** | **274** |
+| **Total** | **152** | **42** | **78** | **2** | **274** |
 
-143 of 272 in-scope rows are done (53%). 50 are partial. 79 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+152 of 272 in-scope rows are done (56%). 42 are partial. 78 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -40,8 +40,8 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
 8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
 9. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
-10. **Preferences that are saved and then ignored** (partial). Clock, message view mode, hide usernames, hide avatars, hide flex tab, collapse media, auto-load images, ASCII emoji, highlights, auto-away, idle limit, room counter, save-mobile-bandwidth, Enter behavior, don't-ask list, and the data download buttons. See Account.
-11. **Send-on-Enter modes** (partial). Enter always sends. `alternative` and the account value are not read.
+10. **Preferences that are saved and then ignored** (partial). Clock, hide usernames, hide message avatars, ASCII emoji, collapse media, and auto-load images now apply (`i18n.rs` `message_time`, `room.slint` `hide-usernames` / `hide-avatars`, `emoji.rs` `convert_ascii`, `gallery.rs` `image_paint`). Still ignored: message view mode (one density), hide flex tab (the tab still opens), highlights (messages are not highlighted), auto-away (no idle timer), idle time limit (saved, not read), room counter (not drawn), save-mobile-bandwidth (0.74.3 applies it only when `Meteor.Device.isPhone()`; this desktop client does not hide images for it), the don't-ask list (empty box; Remove shows the download notice), and Download / Export my data (notice only, no `requestDataDownload`).
+11. **Send-on-Enter modes** (done). `sendOnEnter` (`Accounts_Default_User_Preferences_sendOnEnter`, default `normal`) is read by `compose.rs` `enter_action`. `normal` sends on Enter and inserts a newline on Shift, Ctrl, Alt, or Meta+Enter. `alternative` swaps those. `desktop` follows `normal` because this client is a desktop (`Meteor.Device.isDesktop()`). Enter during an IME preedit still confirms the composition and does not send (`room.slint` returns `reject` while `preedit-text` is set).
 12. **Link previews** (missing). No oEmbed widget.
 13. **Read receipts** (missing). No check mark and no Message info dialog.
 14. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
@@ -152,7 +152,7 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | --- | --- | --- | --- | --- | --- |
 | Enter sends | `chatMessages.js` `keydown` | `compose.rs` `enter_action` | REST `POST /api/v1/chat.sendMessage` | `compose.rs` | done |
 | Shift+Enter newline | same | `enter_action` | — | `compose.rs` | done |
-| Enter behavior preference | `sendOnEnter` normal / alternative / desktop | not read | — | prefs typed only | partial |
+| Enter behavior preference | `chatMessages.js` `keydown` `sendOnEnter` | `compose.rs` `enter_action` | — | `compose.rs` | done |
 | IME: Enter confirms preedit | `messageBox` | `compose.rs` `ConfirmComposition` | — | `compose.rs` | done |
 | Escape leaves edit | `chatMessages.js` `keydown` 27 | `escape_edit` | — | `editmsg.rs` | done |
 | Up at caret start edits last own message | `toPrevMessage` | `begin_edit` | — | `editmsg.rs` | done |
@@ -261,18 +261,18 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Mobile default | saved | `notify.rs` | done |
 | Email mode | saved | no | done |
 | Unread tray icon alert | `present.rs` `tray_summary` | `notify.rs` | done |
-| Message time format | saved, message times ignore `clockMode` | typed only | partial |
+| Message time format | `i18n.rs` `message_time`: `0` is localized `LT`, `1` is `h:mm A`, `2` is `H:mm` | `i18n.rs` | done |
 | Use emojis | gates the `:` popup only (`popup.rs`) | `popup.rs` | partial |
-| Convert ASCII emoji | saved, not applied | no | partial |
-| Auto-load images | saved, not applied | no | partial |
-| Save mobile bandwidth | saved, not applied | no | partial |
-| Collapse embedded media | saved, not applied | no | partial |
-| Hide usernames | saved, not applied | no | partial |
+| Convert ASCII emoji | `emoji.rs` `convert_ascii` before layout; default on | `emoji.rs` | done |
+| Auto-load images | off shows `click to load` (`gallery.rs` `image_paint`); a click sets `forced_images` and fetches | `gallery.rs` | done |
+| Save mobile bandwidth | 0.74.3 applies it only on a phone (`Meteor.Device.isPhone()`); this desktop client does not hide images for it | no | partial |
+| Collapse embedded media | images and audio start collapsed (`gallery.rs` `image_paint`); the per-message collapse switch is still the missing row below | `gallery.rs` | done |
+| Hide usernames | `room.slint` hides the name and `@username`; the time stays | `prefs.rs` | done |
 | Hide roles | `view.rs` hides badges | `view.rs` | done |
 | Hide flex tab | saved, the tab still opens | no | partial |
-| Hide avatars (messages) | saved; `sidebarHideAvatar` is a different switch and does work | no | partial |
+| Hide avatars (messages) | `room.slint` `hide-avatars` hides the picture; the 36px slot stays | `prefs.rs` | done |
 | Message view mode | saved, one density | typed only | partial |
-| Enter behavior | saved, composer ignores it | typed only | partial |
+| Enter behavior | `compose.rs` `enter_action` reads `sendOnEnter` | `compose.rs` | done |
 | Room counter on the sidebar | saved, not drawn | no | partial |
 | Highlights | saved, messages are not highlighted | typed only | partial |
 | New room sound | plays `none` / `door`; custom `audioAssets` are not listed | `notify.rs` `message_sound` | partial |
@@ -346,7 +346,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Jumbo emoji | message CSS | `flow.rs` big flag | — | no | done |
 | Custom emoji | `listEmojiCustom`, `/emoji-custom/` | `emoji.rs` | DDP `listEmojiCustom` | `emoji.rs` | partial |
 | Custom emoji live add/remove | `updateEmojiCustom` / `deleteEmojiCustom` | not subscribed | — | no | missing |
-| ASCII emoji conversion | preference + emoji parser | not applied | — | no | missing |
+| ASCII emoji conversion | `emojiParser` + emojione `ascii` | `emoji.rs` `convert_ascii` | — | `emoji.rs` | done |
 | oEmbed / link preview | `packages/rocketchat-oembed/client` | not drawn | — | no | missing |
 | KaTeX | `rocketchat-katex` | — | — | no | missing |
 | Highlight words | `rocketchat-highlight-words` | — | — | no | missing |
