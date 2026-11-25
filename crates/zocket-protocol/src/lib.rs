@@ -15,6 +15,7 @@ mod group;
 mod history;
 mod host;
 mod notify;
+mod oembed;
 mod otr;
 mod presence;
 mod receipt;
@@ -72,6 +73,11 @@ pub use notify::{
     tray_tooltip, AudioNotice, CloseAction, DesktopNotice, DesktopPlan, NotificationCall,
     SubscriptionChange, TrayMark, TraySummary, UnreadRoom,
 };
+pub use oembed::{
+    apply_collapse, apply_download_images, can_hide_preview, collapse_update,
+    download_images_update, embed_enabled, image_box, keep_local_url_state, message_previews,
+    EmbedPolicy, Preview, PreviewKind, PREVIEW_IMAGE_CAP,
+};
 pub use otr::{
     both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
 };
@@ -127,6 +133,8 @@ pub trait Session: Send + Sync {
     fn post_json(&self, path: &str, body: Value) -> Result<Value, Error>;
     /// `GET` raw bytes and the content type (avatars, assets, file downloads).
     fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error>;
+    /// GET an oEmbed image. External hosts are fetched with no session headers.
+    fn fetch_preview_image(&self, url: &str) -> Result<Vec<u8>, Error>;
     /// `POST /api/v1/rooms.upload/:rid` as multipart.
     fn upload(
         &self,
