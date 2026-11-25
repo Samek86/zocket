@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, ReceiptDialog, ReceiptRow } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot } from "room.slint";
@@ -15,7 +15,7 @@ import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileD
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2122,6 +2122,14 @@ export component App inherits Window {
     callback upload-dismiss();
     callback upload-stop(int);
     in property <bool> editing;
+    in property <bool> reply-open: false;
+    in property <string> reply-author;
+    in property <string> reply-text;
+    callback cancel-reply();
+    in property <bool> receipt-open: false;
+    in property <bool> receipt-loading: false;
+    in property <[ReceiptRow]> receipt-rows;
+    callback receipt-close();
     in property <string> hover-id;
 
     in property <[PrefRow]> pref-rows;
@@ -2556,7 +2564,7 @@ export component App inherits Window {
             property <length> banner: root.header.announcement != "" ? 40px : 0px;
             list := MessageList {
                 y: 64px + room.banner;
-                height: room.height - 64px - room.banner - 98px;
+                height: room.height - 64px - room.banner - composer.height;
                 messages: root.messages;
                 highlight-id: root.highlight-id;
                 hide-usernames: root.hide-usernames;
@@ -2753,13 +2761,17 @@ export component App inherits Window {
                 action(id, x) => { root.header-action(id, x + room.x); }
             }
             composer := Composer {
-                y: room.height - 98px;
+                y: room.height - self.height;
                 width: room.width;
                 placeholder: T.tr("Message");
                 read-only: root.read-only;
                 read-only-label: root.read-only-label;
                 typing: root.typing;
                 editing: root.editing;
+                reply-open: root.reply-open;
+                reply-author: root.reply-author;
+                reply-text: root.reply-text;
+                cancel-reply => { root.cancel-reply(); }
                 otr: root.otr-live;
                 audio-phase: root.audio-phase;
                 audio-time: root.audio-time;
@@ -3037,6 +3049,18 @@ export component App inherits Window {
         input-placeholder: T.tr("Enter_authentication_code");
         codes: root.modal-codes;
         result(ok) => { root.modal-result(ok); }
+    }
+
+    if root.receipt-open: ReceiptDialog {
+        width: root.width;
+        height: root.height;
+        title: T.tr("Message_info");
+        heading: T.tr("Read_by") + ":";
+        loading-label: T.tr("Loading...");
+        close-label: T.tr("Close");
+        loading: root.receipt-loading;
+        rows: root.receipt-rows;
+        close => { root.receipt-close(); }
     }
 
     lightbox := Lightbox {
