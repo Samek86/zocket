@@ -306,6 +306,50 @@ pub fn rows(prefs: &Map<String, Value>, lang: &str) -> Vec<PrefRow> {
     out
 }
 
+/// Rendering flags for the saved preferences this client applies.
+///
+/// Missing booleans follow `Accounts_Default_User_Preferences_*` in 0.74.3:
+/// ASCII conversion and auto-load images default on; hide usernames, hide
+/// avatars, and collapse media default off. `clockMode` `0` is the server
+/// `Message_TimeFormat` (localized `LT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderFlags {
+    pub hide_usernames: bool,
+    pub hide_avatars: bool,
+    pub convert_ascii: bool,
+    pub auto_image_load: bool,
+    pub collapse_media: bool,
+    /// `0` default, `1` 12-hour, `2` 24-hour.
+    pub clock_mode: i64,
+}
+
+fn flag(prefs: &Map<String, Value>, key: &str, default: bool) -> bool {
+    match prefs.get(key) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(text)) if text == "true" || text == "false" => text == "true",
+        _ => default,
+    }
+}
+
+fn clock_number(prefs: &Map<String, Value>) -> i64 {
+    match prefs.get("clockMode") {
+        Some(Value::Number(number)) => number.as_i64().unwrap_or(0),
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub fn render_flags(prefs: &Map<String, Value>) -> RenderFlags {
+    RenderFlags {
+        hide_usernames: flag(prefs, "hideUsernames", false),
+        hide_avatars: flag(prefs, "hideAvatars", false),
+        convert_ascii: flag(prefs, "convertAsciiEmoji", true),
+        auto_image_load: flag(prefs, "autoImageLoad", true),
+        collapse_media: flag(prefs, "collapseMediaByDefault", false),
+        clock_mode: clock_number(prefs),
+    }
+}
+
 /// The value `saveUserPreferences` expects for a key edited as text.
 pub fn typed(key: &str, raw: &str) -> Value {
     match key {
@@ -332,7 +376,7 @@ pub fn typed(key: &str, raw: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{rows, typed};
+    use super::{render_flags, rows, typed};
     use serde_json::json;
 
     #[test]
@@ -358,5 +402,43 @@ mod tests {
         assert_eq!(typed("enableAutoAway", "false"), json!(false));
         assert_eq!(typed("highlights", "a, b\nc"), json!(["a", "b", "c"]));
         assert_eq!(typed("sendOnEnter", "desktop"), json!("desktop"));
+    }
+
+    #[test]
+    fn saved_message_preferences_use_the_0743_defaults() {
+        let empty = json!({});
+        let flags = render_flags(empty.as_object().unwrap());
+        assert!(!flags.hide_usernames);
+        assert!(!flags.hide_avatars);
+        assert!(flags.convert_ascii);
+        assert!(flags.auto_image_load);
+        assert!(!flags.collapse_media);
+        assert_eq!(flags.clock_mode, 0);
+
+        let saved = json!({
+            "hideUsernames": true,
+            "hideAvatars": true,
+            "convertAsciiEmoji": false,
+            "autoImageLoad": false,
+            "collapseMediaByDefault": true,
+            "clockMode": 2
+        });
+        let flags = render_flags(saved.as_object().unwrap());
+        assert!(flags.hide_usernames);
+        assert!(flags.hide_avatars);
+        assert!(!flags.convert_ascii);
+        assert!(!flags.auto_image_load);
+        assert!(flags.collapse_media);
+        assert_eq!(flags.clock_mode, 2);
+
+        let text = json!({
+            "hideUsernames": "true",
+            "convertAsciiEmoji": "false",
+            "clockMode": "1"
+        });
+        let flags = render_flags(text.as_object().unwrap());
+        assert!(flags.hide_usernames);
+        assert!(!flags.convert_ascii);
+        assert_eq!(flags.clock_mode, 1);
     }
 }

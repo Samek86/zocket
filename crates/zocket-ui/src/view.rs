@@ -733,11 +733,32 @@ fn minutes(ts: &str) -> i64 {
     i18n::local(ts).map(|time| time.timestamp()).unwrap_or(0)
 }
 
+fn apply_render_flags(ui: &App, st: &crate::State) -> prefs::RenderFlags {
+    let flags = prefs::render_flags(&merged_prefs(st));
+    ui.set_hide_usernames(flags.hide_usernames);
+    ui.set_hide_message_avatars(flags.hide_avatars);
+    flags
+}
+
+fn clock_mode(flags: prefs::RenderFlags) -> i18n::ClockMode {
+    i18n::clock_mode(Some(&serde_json::Value::from(flags.clock_mode)))
+}
+
+fn with_ascii(flags: prefs::RenderFlags, text: &str) -> String {
+    if flags.convert_ascii {
+        emoji::convert_ascii(text)
+    } else {
+        text.to_string()
+    }
+}
+
 pub fn messages(ui: &App, state: &Shared) {
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
     let scale = ui_scale(ui);
     let st = state.borrow();
+    let flags = apply_render_flags(ui, &st);
+    let clock = clock_mode(flags);
     let lang = st.lang.as_str();
     let me = st.my_username();
     let real = real_names(&st);
@@ -778,7 +799,10 @@ pub fn messages(ui: &App, state: &Shared) {
         let uid = text(&message.raw, "/u/_id");
         let system_body = system_text(lang, message);
         let system = system_body.is_some();
-        let (shown, otr_mark) = crate::otr::shown(&st, message);
+        let (mut shown, otr_mark) = crate::otr::shown(&st, message);
+        if !system && flags.convert_ascii {
+            shown = emoji::convert_ascii(&shown);
+        }
         let sequential = match previous {
             Some(prev) => {
                 !new_day
@@ -837,7 +861,7 @@ pub fn messages(ui: &App, state: &Shared) {
             .as_ref()
             .map(|lines| flow::height(lines))
             .unwrap_or(0.0);
-        let attachment_rows = attachments(&st, message, &mention_ctx, column, scale);
+        let attachment_rows = attachments(&st, message, &mention_ctx, column, scale, flags);
         let (body, plain) = match &system_body {
             Some(template) => (markdown::system(template), strip_em(template)),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
@@ -857,7 +881,7 @@ pub fn messages(ui: &App, state: &Shared) {
             } else {
                 "".into()
             },
-            time: i18n::time(lang, &message.ts).into(),
+            time: i18n::message_time(lang, &message.ts, clock).into(),
             avatar: avatar_for(&st, &message.username),
             roles: model(roles),
             body: slint::StyledText::from_markdown(&body)
@@ -904,8 +928,10 @@ fn attachments(
     mention_ctx: &markdown::Mentions,
     column: f32,
     scale: f32,
+    flags: prefs::RenderFlags,
 ) -> Vec<Attachment> {
     let lang = st.lang.as_str();
+    let clock = clock_mode(flags);
     message
         .raw
         .get("attachments")
@@ -915,7 +941,27 @@ fn attachments(
         .map(|a| {
             if let Some(media) = attachment_media(a) {
                 let title = format!("{}: {}", t(lang, "Attachment_File_Uploaded"), media.title);
+                let collapsed = a.get("collapsed").and_then(|v| v.as_bool());
+                let download = a
+                    .get("downloadImages")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                    || st.forced_images.contains(&media.image_url);
+                let paint = crate::gallery::image_paint(
+                    flags.auto_image_load,
+                    flags.collapse_media,
+                    collapsed,
+                    download,
+                );
                 match media.kind {
+                    MediaKind::Audio if paint == crate::gallery::ImagePaint::Collapsed => {
+                        Attachment {
+                            kind: "file".into(),
+                            title: title.into(),
+                            description: media.description.into(),
+                            ..Default::default()
+                        }
+                    }
                     MediaKind::Audio => Attachment {
                         kind: "audio".into(),
                         title: title.into(),
@@ -923,6 +969,23 @@ fn attachments(
                         description: media.description.into(),
                         ..Default::default()
                     },
+                    MediaKind::Image if paint == crate::gallery::ImagePaint::Collapsed => {
+                        Attachment {
+                            kind: "file".into(),
+                            title: title.into(),
+                            description: media.description.into(),
+                            ..Default::default()
+                        }
+                    }
+                    MediaKind::Image if paint == crate::gallery::ImagePaint::ClickToLoad => {
+                        Attachment {
+                            kind: "click".into(),
+                            title: title.into(),
+                            text: "click to load".into(),
+                            description: media.description.into(),
+                            ..Default::default()
+                        }
+                    }
                     MediaKind::Image => {
                         let image = st.images.get(&media.image_url).and_then(|i| i.clone());
                         let (mut w, mut h) = (
@@ -964,7 +1027,7 @@ fn attachments(
                 }
             } else {
                 let author = text(a, "/author_name");
-                let quote = text(a, "/text");
+                let quote = with_ascii(flags, &text(a, "/text"));
                 let quote_width = (column - 15.0).max(40.0);
                 let flowed = flow::layout(&quote, mention_ctx, quote_width);
                 let flow_height = flowed
@@ -977,7 +1040,9 @@ fn attachments(
                     author_avatar: avatar::data(&author, None),
                     time: a
                         .get("ts")
-                        .map(|ts| i18n::time(lang, &zocket_protocol::ts_string(Some(ts))))
+                        .map(|ts| {
+                            i18n::message_time(lang, &zocket_protocol::ts_string(Some(ts)), clock)
+                        })
                         .unwrap_or_default()
                         .into(),
                     text: quote.into(),
@@ -2390,10 +2455,17 @@ pub(crate) fn file_kind(mime: &str) -> (&'static str, &'static str) {
     ("generic", "file-generic")
 }
 
+pub fn refresh_open_lists(ui: &App, state: &Shared) {
+    messages(ui, state);
+    paint_flex_messages(ui, state);
+    fetch_images(state);
+}
+
 fn paint_flex_messages(ui: &App, state: &Shared) {
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
     let st = state.borrow();
+    let _flags = apply_render_flags(ui, &st);
     let id = st.flex.clone();
     let lang = st.lang.as_str();
     let empty_key = match id.as_str() {
@@ -2424,6 +2496,8 @@ fn paint_flex_messages(ui: &App, state: &Shared) {
 /// The same rows the room list draws, at the flex tab's column width (400 − 120).
 fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
     let scale = ui_scale(ui);
+    let flags = prefs::render_flags(&merged_prefs(st));
+    let clock = clock_mode(flags);
     let lang = st.lang.as_str();
     let me = st.my_username();
     let real = real_names(st);
@@ -2456,7 +2530,10 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             pattern,
         };
         let system_body = system_text(lang, message);
-        let (shown, otr_mark) = crate::otr::shown(st, message);
+        let (mut shown, otr_mark) = crate::otr::shown(st, message);
+        if system_body.is_none() && flags.convert_ascii {
+            shown = emoji::convert_ascii(&shown);
+        }
         let flowed = system_body
             .is_none()
             .then(|| flow::layout(&shown, &mention_ctx, column))
@@ -2484,7 +2561,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             } else {
                 "".into()
             },
-            time: i18n::time(lang, &message.ts).into(),
+            time: i18n::message_time(lang, &message.ts, clock).into(),
             avatar: avatar_for(st, &message.username),
             roles: model(visible_roles(st, &uid)),
             body: slint::StyledText::from_markdown(&body)
@@ -4014,6 +4091,27 @@ pub fn fetch_avatars(state: &Shared) {
     );
 }
 
+fn image_should_load(st: &crate::State, attachment: &Value, flags: prefs::RenderFlags) -> bool {
+    let Some(media) = attachment_media(attachment) else {
+        return false;
+    };
+    if media.kind != MediaKind::Image || media.image_url.is_empty() {
+        return false;
+    }
+    let collapsed = attachment.get("collapsed").and_then(|v| v.as_bool());
+    let download = attachment
+        .get("downloadImages")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || st.forced_images.contains(&media.image_url);
+    crate::gallery::image_paint(
+        flags.auto_image_load,
+        flags.collapse_media,
+        collapsed,
+        download,
+    ) == crate::gallery::ImagePaint::Show
+}
+
 /// Downloads image attachments for the open room.
 pub fn fetch_images(state: &Shared) {
     let Some(session) = crate::session(state) else {
@@ -4021,6 +4119,7 @@ pub fn fetch_images(state: &Shared) {
     };
     let wanted: Vec<String> = {
         let mut st = state.borrow_mut();
+        let flags = prefs::render_flags(&merged_prefs(&st));
         let urls: Vec<String> = st
             .messages
             .iter()
@@ -4031,6 +4130,7 @@ pub fn fetch_images(state: &Shared) {
                     .cloned()
                     .unwrap_or_default()
             })
+            .filter(|attachment| image_should_load(&st, attachment, flags))
             .map(|a| text(&a, "/image_url"))
             .filter(|url| !url.is_empty())
             .collect();

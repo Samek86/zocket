@@ -96,6 +96,35 @@ pub fn activate(image_url: &str) -> Activate {
     }
 }
 
+/// How an image or audio attachment is drawn.
+///
+/// `messageAttachment.js`: `mediaCollapsed` is `attachments[].collapsed` when
+/// that field is set, otherwise `collapseMediaByDefault === true`. `loadImage`
+/// is false when `autoImageLoad === false` unless `downloadImages` is true
+/// (the click-to-load flag). Collapse wins, matching the template: the
+/// click-to-load block sits inside `unless mediaCollapsed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImagePaint {
+    Show,
+    Collapsed,
+    ClickToLoad,
+}
+
+pub fn image_paint(
+    auto_load: bool,
+    collapse_default: bool,
+    collapsed: Option<bool>,
+    download_images: bool,
+) -> ImagePaint {
+    if collapsed.unwrap_or(collapse_default) {
+        return ImagePaint::Collapsed;
+    }
+    if !download_images && !auto_load {
+        return ImagePaint::ClickToLoad;
+    }
+    ImagePaint::Show
+}
+
 /// Image attachments in list order (oldest first, the order `loadHistory` is
 /// stored), then attachment order inside one message.
 pub fn room_images(messages: &[ChatMessage]) -> Vec<Item> {
@@ -369,12 +398,32 @@ fn finite(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        activate, drag_by, file_name, fit_scale, paint, room_images, show_nav, step, toggled_zoom,
-        wheel_zoom, Activate, Frame, ViewGeom, MARGIN,
+        activate, drag_by, file_name, fit_scale, image_paint, paint, room_images, show_nav, step,
+        toggled_zoom, wheel_zoom, Activate, Frame, ImagePaint, ViewGeom, MARGIN,
     };
     use image::{Rgba, RgbaImage};
     use serde_json::json;
     use zocket_protocol::ChatMessage;
+
+    #[test]
+    fn image_prefs_collapse_before_the_click_to_load_placeholder() {
+        assert_eq!(image_paint(true, false, None, false), ImagePaint::Show);
+        assert_eq!(
+            image_paint(false, false, None, false),
+            ImagePaint::ClickToLoad
+        );
+        assert_eq!(image_paint(false, false, None, true), ImagePaint::Show);
+        assert_eq!(image_paint(true, true, None, false), ImagePaint::Collapsed);
+        assert_eq!(image_paint(false, true, None, false), ImagePaint::Collapsed);
+        assert_eq!(
+            image_paint(true, true, Some(false), false),
+            ImagePaint::Show
+        );
+        assert_eq!(
+            image_paint(false, false, Some(true), true),
+            ImagePaint::Collapsed
+        );
+    }
 
     fn message(id: &str, attachments: serde_json::Value) -> ChatMessage {
         ChatMessage {

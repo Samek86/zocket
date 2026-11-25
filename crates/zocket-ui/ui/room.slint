@@ -473,6 +473,22 @@ component AttachmentView inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        if root.data.kind == "click": Rectangle {
+            height: 48px;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-file(); }
+                Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: 48px;
+                    text: root.data.text == "" ? "click to load" : root.data.text;
+                    font-size: 14px;
+                    color: Theme.link;
+                    vertical-alignment: center;
+                }
+            }
+        }
         if root.data.kind == "image": Rectangle {
             width: root.data.image-width;
             height: root.data.image-height;
@@ -516,6 +532,10 @@ component MessageView inherits Rectangle {
     in property <string> more-label;
     in property <string> loading-label;
     in property <bool> force-hover;
+    // `hideUsernames` / `hideAvatars` on the message list. The 36px slot stays
+    // so row geometry does not move when avatars are hidden.
+    in property <bool> hide-usernames: false;
+    in property <bool> hide-avatars: false;
     callback load-more();
     // Message id. Opens the user-info tab for that row's author.
     callback user-clicked(string);
@@ -530,7 +550,8 @@ component MessageView inherits Rectangle {
     property <bool> is-pad: root.msg.id == "__pad";
     property <bool> is-banner: root.is-start || root.is-more || root.is-pad;
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
-    property <bool> show-avatar: !root.msg.sequential && !root.is-banner;
+    property <bool> avatar-slot: !root.msg.sequential && !root.is-banner;
+    property <bool> show-avatar: root.avatar-slot && !root.hide-avatars;
     function report-anchor() {
         if !root.anchored || root.height < 1px {
             return;
@@ -657,17 +678,17 @@ component MessageView inherits Rectangle {
             spacing: 10px;
             alignment: start;
             cross-axis-alignment: start;
-            if root.show-avatar: Rectangle {
+            if root.avatar-slot: Rectangle {
                 width: 36px;
                 height: 36px;
                 vertical-stretch: 0;
-                Avatar {
+                if root.show-avatar: Avatar {
                     width: 36px;
                     height: 36px;
                     size: 36px;
                     data: root.msg.avatar;
                 }
-                TouchArea {
+                if root.show-avatar: TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.user-clicked(root.msg.id); }
                 }
@@ -699,14 +720,14 @@ component MessageView inherits Rectangle {
                     names := HorizontalLayout {
                         spacing: 4px;
                         alignment: start;
-                        Text {
+                        if !root.hide-usernames: Text {
                             text: root.msg.name;
                             font-size: 14px;
                             font-weight: 700;
                             color: Theme.text;
                             vertical-alignment: center;
                         }
-                        if root.msg.username != "": Text {
+                        if !root.hide-usernames && root.msg.username != "": Text {
                             text: "@" + root.msg.username;
                             font-size: 13px;
                             color: Theme.text-light;
@@ -869,6 +890,8 @@ export component MessageList inherits Rectangle {
     in property <string> more-label;
     in property <string> loading-label;
     in property <string> hover-id;
+    in property <bool> hide-usernames: false;
+    in property <bool> hide-avatars: false;
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
@@ -961,6 +984,8 @@ export component MessageList inherits Rectangle {
         }
         for msg in root.messages: MessageView {
             msg: msg;
+            hide-usernames: root.hide-usernames;
+            hide-avatars: root.hide-avatars;
             start-label: root.start-label;
             more-label: root.more-label;
             loading-label: root.loading-label;
@@ -1030,9 +1055,10 @@ export component Composer inherits Rectangle {
     in property <[PopupRow]> popup-rows;
     out property <string> text: field.text;
     callback cancel-edit();
-    // Key text, Shift, whether a preedit is open, and the caret in UTF-8 bytes.
-    // 0 passes the key to the field, 1 sends, 2 means the key was consumed.
-    callback composer-key(string, bool, bool, int) -> int;
+    // Key text, Shift, Ctrl, Alt, Meta, whether a preedit is open, and the caret
+    // in UTF-8 bytes. 0 passes the key to the field, 1 sends, 2 consumes the
+    // key, 3 inserts a newline at the caret.
+    callback composer-key(string, bool, bool, bool, bool, bool, int) -> int;
     callback composer-edited(string, int, bool);
     callback popup-pick(int);
     callback popup-hover(int);
@@ -1180,12 +1206,18 @@ export component Composer inherits Rectangle {
                         return accept;
                     }
                 }
-                let action = root.composer-key(event.text, event.modifiers.shift, false, self.cursor-position-byte-offset);
+                let action = root.composer-key(event.text, event.modifiers.shift, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, false, self.cursor-position-byte-offset);
                 if action == 2 {
                     return accept;
                 }
                 if event.text == Key.Escape && root.editing {
                     root.cancel-edit();
+                    return accept;
+                }
+                if action == 3 {
+                    let edited = root.splice(self.text, self.cursor-position-byte-offset, "\n");
+                    self.text = edited.text;
+                    self.set-selection-offsets(edited.caret, edited.caret);
                     return accept;
                 }
                 if action == 1 {

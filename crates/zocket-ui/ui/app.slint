@@ -1533,6 +1533,8 @@ component FilesPanel inherits Rectangle {
 // RocketSearch: the provider hint, the search field, then the same message rows.
 component SearchPanel inherits Rectangle {
     in property <[Msg]> messages;
+    in property <bool> hide-usernames: false;
+    in property <bool> hide-avatars: false;
     in property <string> hint;
     in property <string> empty;
     in property <bool> searched;
@@ -1575,6 +1577,8 @@ component SearchPanel inherits Rectangle {
         width: 100%;
         height: max(0px, root.height - self.y);
         messages: root.messages;
+        hide-usernames: root.hide-usernames;
+        hide-avatars: root.hide-avatars;
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
     }
@@ -1583,6 +1587,8 @@ component SearchPanel inherits Rectangle {
 // starred, pinned and mentions: the room message template inside the flex tab.
 component MessageFlex inherits Rectangle {
     in property <[Msg]> messages;
+    in property <bool> hide-usernames: false;
+    in property <bool> hide-avatars: false;
     in property <string> empty;
     callback user-clicked(string);
     callback message-action(string, string, length, length);
@@ -1601,6 +1607,8 @@ component MessageFlex inherits Rectangle {
         width: 100%;
         height: max(0px, root.height - self.y);
         messages: root.messages;
+        hide-usernames: root.hide-usernames;
+        hide-avatars: root.hide-avatars;
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
     }
@@ -1811,6 +1819,8 @@ component FlexPanel inherits Rectangle {
     in property <[MemberRow]> members;
     in property <[FileRow]> files;
     in property <[Msg]> messages;
+    in property <bool> hide-usernames: false;
+    in property <bool> hide-avatars: false;
     in property <[FlexRow]> rows;
     in property <[NotifyRow]> notify-rows;
     in property <bool> notify-dirty;
@@ -1898,6 +1908,8 @@ component FlexPanel inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 messages: root.messages;
+                hide-usernames: root.hide-usernames;
+                hide-avatars: root.hide-avatars;
                 hint: root.note;
                 user-clicked(id) => { root.message-user(id); }
                 message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
@@ -1943,6 +1955,8 @@ component FlexPanel inherits Rectangle {
             width: parent.width;
             height: parent.height;
             messages: root.messages;
+            hide-usernames: root.hide-usernames;
+            hide-avatars: root.hide-avatars;
             empty: root.empty;
             user-clicked(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
@@ -2027,6 +2041,8 @@ export component App inherits Window {
     in property <[ToolButton]> tools;
     in property <string> view-mode: "condensed";
     in property <bool> hide-avatar;
+    in property <bool> hide-usernames: false;
+    in property <bool> hide-message-avatars: false;
     in property <AvatarData> me;
     in property <string> my-status: "online";
     in-out property <bool> searching;
@@ -2172,7 +2188,7 @@ export component App inherits Window {
     callback header-action(string, length);
     callback popover-picked(string);
     callback submit-message(string);
-    callback composer-key(string, bool, bool, int) -> int;
+    callback composer-key(string, bool, bool, bool, bool, bool, int) -> int;
     callback composer-edited(string, int, bool);
     callback popup-pick(int);
     callback popup-hover(int);
@@ -2543,6 +2559,8 @@ export component App inherits Window {
                 height: room.height - 64px - room.banner - 98px;
                 messages: root.messages;
                 highlight-id: root.highlight-id;
+                hide-usernames: root.hide-usernames;
+                hide-avatars: root.hide-message-avatars;
                 start-label: T.tr("Start_of_conversation");
                 more-label: T.tr("Load_more");
                 loading-label: T.tr("Loading...");
@@ -2750,7 +2768,7 @@ export component App inherits Window {
                 popup-title: root.popup-title;
                 popup-rows: root.popup-rows;
                 cancel-edit => { root.cancel-edit(); }
-                composer-key(key, shift, composing, caret) => { return root.composer-key(key, shift, composing, caret); }
+                composer-key(key, shift, control, alt, meta, composing, caret) => { return root.composer-key(key, shift, control, alt, meta, composing, caret); }
                 composer-edited(text, caret, composing) => { root.composer-edited(text, caret, composing); }
                 popup-pick(index) => { root.popup-pick(index); }
                 popup-hover(index) => { root.popup-hover(index); }
@@ -2784,6 +2802,8 @@ export component App inherits Window {
             user: root.user-info;
             files: root.flex-files;
             messages: root.flex-messages;
+            hide-usernames: root.hide-usernames;
+            hide-avatars: root.hide-message-avatars;
             rows: root.flex-rows;
             notify-rows: root.notify-rows;
             notify-dirty: root.notify-dirty;
