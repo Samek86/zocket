@@ -20,12 +20,12 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Account (preferences, profile, security, tokens) | 20 | 15 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
-| Files, markdown, emoji, previews | 11 | 3 | 8 | 0 | 22 |
+| Files, markdown, emoji, previews | 11 | 4 | 7 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **156** | **40** | **76** | **2** | **274** |
+| **Total** | **156** | **41** | **75** | **2** | **274** |
 
-156 of 272 in-scope rows are done (57%). 40 are partial. 76 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+156 of 272 in-scope rows are done (57%). 41 are partial. 75 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -42,7 +42,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 9. **Reply and quote chrome** (done). Reply and Quote store the message and show the preview (username, message text, cancel cross) above the field. Send prepends `[ ](permalink) ` and, for a reply outside a direct message to someone else, `@username `, the same string as `chatMessages.send`. A blank field does not send and leaves the preview. `reply.rs` `reply_message`, `main.rs` `begin_reply`, `room.slint` `reply-preview`. The preview text is the message body, not a second flowed chip layout.
 10. **Preferences that are saved and then ignored** (partial). Clock, hide usernames, hide message avatars, ASCII emoji, collapse media, and auto-load images now apply (`i18n.rs` `message_time`, `room.slint` `hide-usernames` / `hide-avatars`, `emoji.rs` `convert_ascii`, `gallery.rs` `image_paint`). Still ignored: message view mode (one density), hide flex tab (the tab still opens), highlights (messages are not highlighted), auto-away (no idle timer), idle time limit (saved, not read), room counter (not drawn), save-mobile-bandwidth (0.74.3 applies it only when `Meteor.Device.isPhone()`; this desktop client does not hide images for it), the don't-ask list (empty box; Remove shows the download notice), and Download / Export my data (notice only, no `requestDataDownload`).
 11. **Send-on-Enter modes** (done). `sendOnEnter` (`Accounts_Default_User_Preferences_sendOnEnter`, default `normal`) is read by `compose.rs` `enter_action`. `normal` sends on Enter and inserts a newline on Shift, Ctrl, Alt, or Meta+Enter. `alternative` swaps those. `desktop` follows `normal` because this client is a desktop (`Meteor.Device.isDesktop()`). Enter during an IME preedit still confirms the composition and does not send (`room.slint` returns `reject` while `preedit-text` is set).
-12. **Link previews** (missing). No oEmbed widget.
+12. **Link previews** (partial). `message.urls` draws the 0.74.3 URL card (site, title, description, image) when `API_Embed` is on and the sender is not in `API_EmbedDisabledFor`. `collapseMediaByDefault` starts it collapsed. The X is the local `urls.N.collapsed` write from `room.js` `click .collapse-switch` (`ChatMessage` is `new Mongo.Collection(null)`, so there is no DDP method). It shows for the author when `Message_AllowEditing` is on, or for anyone with `edit-message`. `oembed.rs` `message_previews` / `collapse_update`, `view.rs` `link_previews`, `room.slint` `LinkPreviewView`. Still missing: `oembedHtml` iframes, audio and video players, the Sandstorm grain (`sandstormOffer`), and PhotoSwipe on a direct image URL.
 13. **Read receipts** (done). When `Message_Read_Receipt_Enabled` is on, every message shows the check (`receipt_mark`): blue when `unread` is absent, gray while it is set. The check hides while the row is hovered. Message info is the first menu row when `Message_Read_Receipt_Store_Users` is on and calls DDP `getReadReceipts({ messageId })`. The dialog lists each reader (real name when `UI_Use_Real_Name` is on) and moment `L LTS`. Both settings default off. `receipt.rs`, `main.rs` `open_receipts`, `room.slint`, `widgets.slint` `ReceiptDialog`.
 14. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
 15. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
@@ -347,7 +347,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Custom emoji | `listEmojiCustom`, `/emoji-custom/` | `emoji.rs` | DDP `listEmojiCustom` | `emoji.rs` | partial |
 | Custom emoji live add/remove | `updateEmojiCustom` / `deleteEmojiCustom` | not subscribed | — | no | missing |
 | ASCII emoji conversion | `emojiParser` + emojione `ascii` | `emoji.rs` `convert_ascii` | — | `emoji.rs` | done |
-| oEmbed / link preview | `packages/rocketchat-oembed/client` | not drawn | — | no | missing |
+| oEmbed / link preview | `packages/rocketchat-oembed/client` `oembedUrlWidget`, `message.js` `hasOembed`, `room.js` `click .collapse-switch` | `oembed.rs` `message_previews`, `room.slint` `LinkPreviewView`. The X writes `urls.N.collapsed` locally (`collapse_update`); `API_Embed` and `collapseMediaByDefault` are honored | local minimongo `$set`, not a DDP method | `oembed.rs` | partial |
 | KaTeX | `rocketchat-katex` | — | — | no | missing |
 | Highlight words | `rocketchat-highlight-words` | — | — | no | missing |
 | Quote attachment block | `message-attachments` | permalink markdown only | — | no | partial |

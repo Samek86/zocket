@@ -100,6 +100,22 @@ export struct MsgLine {
     h: length,
 }
 
+// One `message.urls` preview (`oembedUrlWidget` / the image widget).
+export struct LinkPreview {
+    index: int,
+    url: string,
+    site: string,
+    title: string,
+    description: string,
+    image: image,
+    image-width: length,
+    image-height: length,
+    // "card" | "image" | "collapsed" | "click"
+    kind: string,
+    // The hide X. The author (when editing is allowed) or `edit-message`.
+    can-hide: bool,
+}
+
 export struct Attachment {
     // "file", "image", "quote"
     kind: string,
@@ -141,6 +157,8 @@ export struct Msg {
     edited-by: string,
     edited-avatar: AvatarData,
     attachments: [Attachment],
+    // `message.urls` oEmbed cards, drawn above attachments.
+    previews: [LinkPreview],
     reactions: [Reaction],
     // "" | "otr" | "ack". The key sits on the name line; ack is green.
     otr: string,
@@ -518,6 +536,133 @@ component AttachmentView inherits Rectangle {
     }
 }
 
+// `oembedUrlWidget.html`: a blockquote with a 2px bar, the site, a bold title,
+// one ellipsized description line, and a 60px (or 200px) image.
+component LinkPreviewView inherits Rectangle {
+    in property <LinkPreview> data;
+    // "open" | "hide" | "expand" | "load"
+    callback act(string);
+    property <bool> collapsed: root.data.kind == "collapsed";
+    property <bool> click: root.data.kind == "click";
+    property <bool> picture: root.data.kind == "image";
+    vertical-stretch: 0;
+    height: 4px + card.preferred-height;
+
+    card := Rectangle {
+        y: 4px;
+        width: 100%;
+        height: row.preferred-height;
+        row := HorizontalLayout {
+            width: 100%;
+            spacing: 8px;
+            alignment: start;
+            Rectangle {
+                width: 2px;
+                background: #00000026;
+            }
+            if root.collapsed: Rectangle {
+                height: 22px;
+                horizontal-stretch: 1;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.act("expand"); }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Text {
+                            text: "›";
+                            font-size: 16px;
+                            color: Theme.text-light;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.data.site != "" ? root.data.site : root.data.title;
+                            font-size: 14px;
+                            color: #aaaaaa;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+            if !root.collapsed: Rectangle {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    width: 100%;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    padding-right: root.data.can-hide ? 22px : 3px;
+                    spacing: 2px;
+                    alignment: start;
+                    if root.click: Text {
+                        text: "click to load";
+                        font-size: 14px;
+                        color: Theme.link;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("load"); }
+                        }
+                    }
+                    if !root.click && root.data.image-height > 0px: Rectangle {
+                        width: root.data.image-width;
+                        height: root.data.image-height;
+                        clip: true;
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.data.image;
+                            image-fit: contain;
+                            image-rendering: smooth;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("open"); }
+                        }
+                    }
+                    if !root.picture && root.data.site != "": Text {
+                        text: root.data.site;
+                        font-size: 14px;
+                        color: #aaaaaa;
+                        overflow: elide;
+                    }
+                    if !root.picture && root.data.title != "": Text {
+                        text: root.data.title;
+                        font-size: 14px;
+                        font-weight: 700;
+                        color: Theme.link;
+                        wrap: word-wrap;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("open"); }
+                        }
+                    }
+                    if !root.picture && root.data.description != "": Text {
+                        text: root.data.description;
+                        font-size: 14px;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        if !root.collapsed && root.data.can-hide: TouchArea {
+            x: parent.width - 20px;
+            y: 6px;
+            width: 16px;
+            height: 16px;
+            mouse-cursor: pointer;
+            clicked => { root.act("hide"); }
+            Icon {
+                width: 12px;
+                height: 12px;
+                name: "cross";
+                tint: Theme.gray;
+            }
+        }
+    }
+}
+
 component MessageView inherits Rectangle {
     in property <Msg> msg;
     in property <length> list-width;
@@ -526,6 +671,8 @@ component MessageView inherits Rectangle {
     callback open-attachment(string, int);
     callback save-attachment(string, int);
     callback play-audio(string, int);
+    // Message id, `urls` index, "open" | "hide" | "expand" | "load".
+    callback preview(string, int, string);
     callback react(string, string);
     in property <string> playing-id;
     in property <float> play-progress;
@@ -797,6 +944,10 @@ component MessageView inherits Rectangle {
                     }
                 }
             }
+            for item in root.msg.previews: LinkPreviewView {
+                data: item;
+                act(action) => { root.preview(root.msg.id, item.index, action); }
+            }
             for attachment[index] in root.msg.attachments: VerticalLayout {
                 padding-top: 4px;
                 AttachmentView {
@@ -911,6 +1062,7 @@ export component MessageList inherits Rectangle {
     callback open-attachment(string, int);
     callback save-attachment(string, int);
     callback play-audio(string, int);
+    callback preview(string, int, string);
     callback react(string, string);
     in property <string> playing-id;
     in property <float> play-progress;
@@ -1009,6 +1161,7 @@ export component MessageList inherits Rectangle {
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
             save-attachment(id, index) => { root.save-attachment(id, index); }
+            preview(id, index, action) => { root.preview(id, index, action); }
             load-more => { root.load-more(); }
             playing-id: root.playing-id;
             play-progress: root.play-progress;

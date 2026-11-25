@@ -1362,6 +1362,15 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_open_attachment, |ui, state, id, index| {
         open_attachment(&ui, state, id.to_string(), index as usize);
     });
+    on!(ui, state, on_preview, |ui, state, id, index, action| {
+        preview_action(
+            &ui,
+            state,
+            id.to_string(),
+            index as usize,
+            action.to_string(),
+        );
+    });
     on!(ui, state, on_save_attachment, |ui, state, id, index| {
         save_attachment(&ui, state, id.to_string(), index as usize);
     });
@@ -1923,6 +1932,8 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "InternalHubot_Username",
     "Message_Read_Receipt_Enabled",
     "Message_Read_Receipt_Store_Users",
+    "API_Embed",
+    "API_EmbedDisabledFor",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -5251,6 +5262,114 @@ fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, 
     Some((image_url, title_link))
 }
 
+fn preview_action(ui: &App, state: &Shared, id: String, index: usize, action: String) {
+    if action == "open" {
+        let url = preview_url(state, &id, index);
+        if url.starts_with("https://") || url.starts_with("http://") {
+            background(
+                move || opener::open(&url).map_err(|err| err.to_string()),
+                |ui, _state, result| {
+                    if let Err(err) = result {
+                        notice(ui, err);
+                    }
+                },
+            );
+        }
+        return;
+    }
+    let allowed = {
+        let st = state.borrow();
+        st.messages
+            .iter()
+            .chain(st.flex_messages.iter())
+            .find(|message| message.id == id)
+            .is_some_and(|message| may_hide_preview(&st, message))
+    };
+    let changed = {
+        let mut st = state.borrow_mut();
+        let room = patch_preview(&mut st.messages, &id, index, &action, allowed);
+        let flex = patch_preview(&mut st.flex_messages, &id, index, &action, allowed);
+        room || flex
+    };
+    if !changed {
+        return;
+    }
+    view::messages(ui, state);
+    if ui.get_flex_open() {
+        view::flex(ui, state);
+    }
+    if action != "hide" {
+        view::fetch_images(state);
+    }
+}
+
+fn patch_preview(
+    list: &mut [ChatMessage],
+    id: &str,
+    index: usize,
+    action: &str,
+    allowed: bool,
+) -> bool {
+    let mut changed = false;
+    for message in list {
+        if message.id != id {
+            continue;
+        }
+        changed |= match action {
+            // `data-collapsed` was false; the update stores true.
+            "hide" if allowed => zocket_protocol::apply_collapse(&mut message.raw, index, false),
+            // The collapsed row's switch stores false.
+            "expand" => zocket_protocol::apply_collapse(&mut message.raw, index, true),
+            "load" => {
+                let url = message
+                    .raw
+                    .pointer(&format!("/urls/{index}/url"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                zocket_protocol::apply_download_images(&mut message.raw, &url)
+            }
+            _ => false,
+        };
+    }
+    changed
+}
+
+fn preview_url(state: &Shared, id: &str, index: usize) -> String {
+    let st = state.borrow();
+    st.messages
+        .iter()
+        .chain(st.flex_messages.iter())
+        .find(|message| message.id == id)
+        .and_then(|message| {
+            message
+                .raw
+                .pointer(&format!("/urls/{index}/url"))
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
+fn may_hide_preview(st: &State, message: &ChatMessage) -> bool {
+    let my_id = st
+        .me
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let author_id = message
+        .raw
+        .pointer("/u/_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let own = editmsg::is_own(author_id, &message.username, my_id, &st.my_username());
+    zocket_protocol::can_hide_preview(
+        own,
+        st.setting_bool("Message_AllowEditing", true),
+        st.can("edit-message"),
+    )
+}
+
 fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     let Some((image_url, title_link)) = attachment_fields(state, &id, index) else {
         return;
@@ -6455,13 +6574,27 @@ fn poll(ui: &App, state: &Shared) {
                 }
                 presence_dirty = true;
             }
-            LiveEvent::Message(message) => {
+            LiveEvent::Message(mut message) => {
                 if let Some(room) = st.rooms.iter_mut().find(|room| room.id == message.room_id) {
                     zocket_protocol::note_message(room, &message.ts, &message.text);
                     sidebar_dirty = true;
                 }
                 let id = message.id.clone();
                 let in_room = message.room_id == st.selected;
+                let previous = st
+                    .messages
+                    .iter()
+                    .find(|item| item.id == message.id)
+                    .map(|item| item.raw.clone())
+                    .or_else(|| {
+                        st.flex_messages
+                            .iter()
+                            .find(|item| item.id == message.id)
+                            .map(|item| item.raw.clone())
+                    });
+                if let Some(previous) = previous.as_ref() {
+                    zocket_protocol::keep_local_url_state(previous, &mut message.raw);
+                }
                 if in_room && accept_stream_message(st.history_next) {
                     let inserted =
                         zocket_protocol::upsert_message(&mut st.messages, message.clone());
