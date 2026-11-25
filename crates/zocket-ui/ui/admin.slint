@@ -5,7 +5,7 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Icon, Avatar, AvatarData, RcButton, RcInput } from "widgets.slint";
+import { Icon, Avatar, AvatarData, RcButton, RcInput, RcSwitch } from "widgets.slint";
 
 export struct AdminNavItem {
     id: string,
@@ -24,6 +24,7 @@ export struct AdminLine {
 }
 
 export struct AdminUserRow {
+    id: string,
     name: string,
     username: string,
     email: string,
@@ -31,7 +32,20 @@ export struct AdminUserRow {
     status: string,
     status-label: string,
     active: bool,
+    selected: bool,
     avatar: AvatarData,
+}
+
+export struct AdminAct {
+    id: string,
+    icon: string,
+    label: string,
+    alert: bool,
+}
+
+export struct AdminRoleOpt {
+    id: string,
+    label: string,
 }
 
 export struct AdminRoomRow {
@@ -253,8 +267,9 @@ component KeyValue inherits Rectangle {
 
 component UserRow inherits Rectangle {
     in property <AdminUserRow> data;
+    callback picked(string);
     height: 48px;
-    background: touch.has-hover ? Theme.gray-lightest : transparent;
+    background: root.data.selected ? #e7f0fe : (touch.has-hover ? Theme.gray-lightest : transparent);
     property <color> ink: root.data.active ? Theme.darkest : Theme.gray;
     HorizontalLayout {
         padding-left: 4px;
@@ -323,7 +338,10 @@ component UserRow inherits Rectangle {
             overflow: elide;
         }
     }
-    touch := TouchArea {}
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.data.id); }
+    }
 }
 
 component RoomRow inherits Rectangle {
@@ -520,11 +538,15 @@ export component AdminPage inherits Rectangle {
     in property <bool> room-channels;
     in property <bool> room-direct;
     in property <bool> room-groups;
+    in property <bool> can-add;
+    in property <bool> can-invite;
     callback query-edited(string);
     callback refresh();
     callback more();
     callback room-type(string);
     callback docs();
+    callback pick-user(string);
+    callback user-command(string);
     background: #ffffff;
 
     VerticalLayout {
@@ -547,6 +569,15 @@ export component AdminPage inherits Rectangle {
                 color: Theme.darkest;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+            if !root.unauthorized && root.page == "users" && root.can-invite: RcButton {
+                text: T.tr("Invite_Users");
+                kind: "secondary";
+                clicked => { root.user-command("invite"); }
+            }
+            if !root.unauthorized && root.page == "users" && root.can-add: RcButton {
+                text: T.tr("Add_User");
+                clicked => { root.user-command("add"); }
             }
             if root.can-refresh: RcButton {
                 text: T.tr("Refresh");
@@ -654,7 +685,10 @@ export component AdminPage inherits Rectangle {
                     if line.kind == "head": SectionHead { text: line.label; }
                     if line.kind == "row": KeyValue { label: line.label; value: line.value; }
                 }
-                for user in root.users: UserRow { data: user; }
+                for user in root.users: UserRow {
+                    data: user;
+                    picked(id) => { root.pick-user(id); }
+                }
                 for room in root.rooms: RoomRow { data: room; }
                 for setting in root.settings: SettingRow { data: setting; }
                 if root.has-more && !root.loading: TouchArea {
@@ -670,6 +704,420 @@ export component AdminPage inherits Rectangle {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
+                }
+            }
+        }
+    }
+}
+
+component Labeled inherits VerticalLayout {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> secret;
+    in-out property <string> text;
+    spacing: 4px;
+    Text {
+        height: 16px;
+        text: root.label;
+        font-size: 12px;
+        color: Theme.gray;
+        vertical-alignment: center;
+    }
+    RcInput {
+        icon: root.icon;
+        secret: root.secret;
+        text <=> root.text;
+    }
+}
+
+component SwitchLine inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> on;
+    height: 32px;
+    RcSwitch {
+        y: 6px;
+        checked <=> root.on;
+    }
+    Text {
+        x: 48px;
+        width: parent.width - 48px;
+        height: 100%;
+        text: root.text;
+        font-size: 14px;
+        color: Theme.dark;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+component RoleChip inherits Rectangle {
+    in property <string> role;
+    callback remove();
+    height: 28px;
+    horizontal-stretch: 0;
+    width: label.preferred-width + 36px;
+    background: #e0e0e0;
+    border-radius: 2px;
+    label := Text {
+        x: 8px;
+        width: self.preferred-width;
+        height: 100%;
+        text: root.role;
+        font-size: 13px;
+        color: Theme.dark;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        x: parent.width - 24px;
+        width: 24px;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.remove(); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "×";
+            font-size: 16px;
+            color: Theme.gray;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The admin users flex tab: invite (`adminInviteUser`), add/edit (`userEdit`
+// via `adminUserEdit`) and user info (`adminUserInfo` / `userInfo`). Text
+// fields stay on this side so a Japanese preedit is not rewritten.
+export component AdminUserFlex inherits Rectangle {
+    in property <string> mode;
+    in property <string> title;
+    in property <string> icon;
+    in property <bool> allowed;
+    in property <bool> can-password;
+    in property <bool> busy;
+    in property <string> unauthorized;
+    in property <[AdminAct]> actions;
+    in property <[string]> roles;
+    in property <[AdminRoleOpt]> choices;
+    in property <[string]> invited;
+    in property <string> invited-lead;
+    in property <string> invite-help;
+    in property <string> info-name;
+    in property <string> info-username;
+    in property <string> info-status;
+    in property <string> info-status-label;
+    in property <string> info-email;
+    in property <string> info-phone;
+    in property <string> info-created;
+    in property <string> info-login;
+    in property <string> info-zone;
+    in property <string> info-reason;
+    in property <[string]> info-roles;
+    in property <AvatarData> info-avatar;
+    in-out property <string> name;
+    in-out property <string> username;
+    in-out property <string> email;
+    in-out property <string> password-text;
+    in-out property <bool> verified;
+    in-out property <bool> require-change;
+    in-out property <bool> join-default;
+    in-out property <bool> welcome;
+    in-out property <string> invite;
+    callback user-command(string);
+    background: #ffffff;
+
+    Rectangle {
+        width: 1px;
+        height: 100%;
+        background: Theme.gray-light;
+    }
+    VerticalLayout {
+        x: 1px;
+        width: parent.width - 1px;
+        height: 100%;
+        spacing: 0;
+        Rectangle {
+            height: 64px;
+            Icon {
+                x: 16px;
+                y: 21px;
+                width: 22px;
+                height: 22px;
+                name: root.icon;
+                tint: Theme.dark;
+            }
+            Text {
+                x: 46px;
+                width: parent.width - 96px;
+                height: 64px;
+                text: root.title;
+                font-size: 16px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                x: parent.width - 44px;
+                y: 22px;
+                width: 20px;
+                height: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.user-command("close"); }
+                Text {
+                    width: 20px;
+                    height: 20px;
+                    text: "×";
+                    font-size: 22px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height + 8px;
+            body := VerticalLayout {
+                width: parent.width;
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                if root.mode == "info": VerticalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    HorizontalLayout {
+                        alignment: center;
+                        height: 80px;
+                        Avatar {
+                            width: 72px;
+                            height: 72px;
+                            size: 72px;
+                            data: root.info-avatar;
+                        }
+                    }
+                    Text {
+                        text: root.info-name;
+                        font-size: 20px;
+                        color: Theme.dark;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.info-username != "": Text {
+                        text: "@" + root.info-username;
+                        font-size: 13px;
+                        color: Theme.gray;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        height: 22px;
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            y: 7px;
+                            border-radius: 4px;
+                            background: Theme.status-color(root.info-status);
+                        }
+                        Text {
+                            text: root.info-status-label;
+                            font-size: 13px;
+                            color: Theme.gray;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for action in root.actions: Rectangle {
+                        height: 36px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.user-command(action.id); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            padding-left: 2px;
+                            alignment: center;
+                            Icon {
+                                width: 18px;
+                                height: 18px;
+                                y: 1px;
+                                name: action.icon;
+                                tint: action.alert ? Theme.error : Theme.dark;
+                            }
+                            Text {
+                                text: action.label;
+                                font-size: 14px;
+                                color: action.alert ? Theme.error : Theme.dark;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        background: #f7f8fa;
+                        border-radius: 2px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            alignment: start;
+                            if root.info-roles.length > 0: VerticalLayout {
+                                spacing: 4px;
+                                Text { text: "Roles"; font-size: 10px; color: Theme.gray; }
+                                for role in root.info-roles: Text {
+                                    text: role;
+                                    font-size: 14px;
+                                    color: Theme.dark;
+                                    height: 20px;
+                                }
+                            }
+                            if root.info-email != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "Email address"; font-size: 10px; color: Theme.gray; }
+                                Text { text: root.info-email; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+                            }
+                            if root.info-phone != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "Phone number"; font-size: 10px; color: Theme.gray; }
+                                Text { text: root.info-phone; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+                            }
+                            if root.info-created != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: T.tr("Created_at"); font-size: 10px; color: Theme.gray; }
+                                Text { text: root.info-created; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+                            }
+                            if root.info-login != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: T.tr("Last_login"); font-size: 10px; color: Theme.gray; }
+                                Text { text: root.info-login; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+                            }
+                            if root.info-reason != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: T.tr("Reason_To_Join"); font-size: 10px; color: Theme.gray; }
+                                Text { text: root.info-reason; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+                            }
+                            if root.info-zone != "": VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "Timezone"; font-size: 10px; color: Theme.gray; }
+                                Text { text: root.info-zone; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+                if (root.mode == "add" || root.mode == "edit") && !root.allowed: Text {
+                    text: root.unauthorized;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                if (root.mode == "add" || root.mode == "edit") && root.allowed: VerticalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Labeled { label: T.tr("Name"); text <=> root.name; }
+                    Labeled { label: T.tr("Username"); icon: "at"; text <=> root.username; }
+                    Labeled { label: T.tr("Email"); icon: "mail"; text <=> root.email; }
+                    SwitchLine { text: T.tr("Verified"); on <=> root.verified; }
+                    if root.can-password: VerticalLayout {
+                        spacing: 6px;
+                        Text { text: T.tr("Password"); font-size: 12px; color: Theme.gray; height: 16px; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            RcInput {
+                                horizontal-stretch: 1;
+                                icon: "key";
+                                secret: true;
+                                text <=> root.password-text;
+                            }
+                            RcButton {
+                                text: T.tr("Random");
+                                clicked => { root.user-command("random"); }
+                            }
+                        }
+                        SwitchLine { text: T.tr("Require_password_change"); on <=> root.require-change; }
+                    }
+                    Text { text: T.tr("Roles"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    for role in root.roles: RoleChip {
+                        role: role;
+                        remove => { root.user-command("role-" + role); }
+                    }
+                    Text { text: T.tr("Add_Role"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    if root.choices.length == 0: Text {
+                        text: T.tr("Select_role");
+                        font-size: 14px;
+                        color: Theme.gray;
+                        height: 24px;
+                    }
+                    for choice in root.choices: Rectangle {
+                        height: 28px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.user-command("role+" + choice.id); }
+                        }
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: choice.label;
+                            font-size: 14px;
+                            color: Theme.primary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.mode == "add": SwitchLine { text: T.tr("Join_default_channels"); on <=> root.join-default; }
+                    if root.mode == "add": SwitchLine { text: T.tr("Send_welcome_email"); on <=> root.welcome; }
+                }
+                if root.mode == "invite": VerticalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text {
+                        text: T.tr("Send_invitation_email");
+                        font-size: 16px;
+                        color: Theme.dark;
+                    }
+                    Text {
+                        text: root.invite-help;
+                        font-size: 14px;
+                        color: Theme.gray;
+                        wrap: word-wrap;
+                    }
+                    RcInput {
+                        area: true;
+                        text <=> root.invite;
+                    }
+                    if root.invited.length > 0: Text {
+                        text: root.invited-lead;
+                        font-size: 14px;
+                        color: #51a351;
+                        wrap: word-wrap;
+                    }
+                    for email in root.invited: Text {
+                        text: email;
+                        font-size: 14px;
+                        color: Theme.dark;
+                        height: 22px;
+                    }
+                }
+            }
+        }
+        if root.mode == "add" || root.mode == "edit" || root.mode == "invite": Rectangle {
+            height: 64px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                alignment: center;
+                RcButton {
+                    kind: "secondary";
+                    text: T.tr("Cancel");
+                    clicked => { root.user-command("cancel"); }
+                }
+                if root.mode == "invite": RcButton {
+                    text: T.tr("Send");
+                    enabled: !root.busy;
+                    clicked => { root.user-command("send"); }
+                }
+                if root.mode == "add" || root.mode == "edit": RcButton {
+                    text: T.tr("Save");
+                    enabled: !root.busy && root.allowed;
+                    clicked => { root.user-command("save"); }
                 }
             }
         }

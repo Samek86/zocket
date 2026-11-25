@@ -285,6 +285,19 @@ pub struct AdminView {
     pub settings_ready: bool,
     pub info_gen: u64,
     pub settings_gen: u64,
+    /// "", "invite", "add", "info" or "edit". The text fields stay in Slint.
+    pub panel: String,
+    pub selected_id: String,
+    pub selected: Value,
+    pub form_roles: Vec<String>,
+    pub role_docs: Vec<Value>,
+    pub roles_ready: bool,
+    pub roles_gen: u64,
+    pub invited: Vec<String>,
+    pub pending_invites: Vec<String>,
+    pub busy: bool,
+    pub write_gen: u64,
+    pub detail_gen: u64,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -339,6 +352,18 @@ impl AdminView {
             settings_ready: false,
             info_gen: 0,
             settings_gen: 0,
+            panel: String::new(),
+            selected_id: String::new(),
+            selected: Value::Null,
+            form_roles: Vec::new(),
+            role_docs: Vec::new(),
+            roles_ready: false,
+            roles_gen: 0,
+            invited: Vec::new(),
+            pending_invites: Vec::new(),
+            busy: false,
+            write_gen: 0,
+            detail_gen: 0,
         }
     }
 }
@@ -1733,6 +1758,12 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "admin-delete" {
+            if ok {
+                run_admin_delete(&ui, state, &id);
+            }
+            return;
+        }
         if !ok {
             return;
         }
@@ -2165,6 +2196,12 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_admin_docs, |_ui, _state| {
         let _ = opener::open(view::oplog_docs_url());
+    });
+    on!(ui, state, on_admin_pick_user, |ui, state, id| {
+        open_admin_user(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_admin_user_command, |ui, state, command| {
+        admin_user_command(&ui, state, command.to_string());
     });
     on!(ui, state, on_create_cancel, |ui, state| {
         let _ = state;
@@ -9374,6 +9411,10 @@ fn open_admin(ui: &App, state: &Shared) {
         st.admin.settings_ready = false;
         st.admin.info_gen += 1;
         st.admin.settings_gen += 1;
+        st.admin.panel.clear();
+        st.admin.selected_id.clear();
+        st.admin.selected = Value::Null;
+        st.admin.detail_gen += 1;
     }
     ui.set_admin_query(String::new().into());
     ui.set_admin_settings_query(String::new().into());
@@ -9390,6 +9431,7 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
             "group" => {
                 st.admin.page = "group".into();
                 st.admin.group = id;
+                st.admin.panel.clear();
                 None
             }
             "page" if id == "users" => {
@@ -9398,6 +9440,10 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.user_limit = 50;
                 st.admin.users_ready = false;
                 st.admin.users_gen += 1;
+                st.admin.panel.clear();
+                st.admin.selected_id.clear();
+                st.admin.selected = Value::Null;
+                st.admin.detail_gen += 1;
                 Some("users")
             }
             "page" if id == "rooms" => {
@@ -9407,10 +9453,12 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.room_limit = 50;
                 st.admin.rooms_ready = false;
                 st.admin.rooms_gen += 1;
+                st.admin.panel.clear();
                 Some("rooms")
             }
             "page" => {
                 st.admin.page = id;
+                st.admin.panel.clear();
                 None
             }
             _ => None,
@@ -9421,7 +9469,10 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
     }
     view::admin(ui, state);
     match reload {
-        Some("users") => load_admin_users(state),
+        Some("users") => {
+            load_admin_users(state);
+            load_admin_roles(state);
+        }
         Some("rooms") => load_admin_rooms(state),
         _ => {}
     }
@@ -9674,6 +9725,576 @@ fn finish_admin_settings(ui: &App, state: &Shared, loaded: (u64, Result<Value, S
     }
 }
 
+fn admin_user_command(ui: &App, state: &Shared, command: String) {
+    if state.borrow().admin.busy && !matches!(command.as_str(), "close" | "cancel") {
+        return;
+    }
+    match command.as_str() {
+        "add" => open_admin_add(ui, state),
+        "invite" => open_admin_invite(ui, state),
+        "close" => close_admin_panel(ui, state),
+        "cancel" => cancel_admin_panel(ui, state),
+        "edit" => open_admin_edit(ui, state),
+        "save" => save_admin_user(ui, state),
+        "send" => send_admin_invite(ui, state),
+        "random" => ui.set_admin_password(zocket_protocol::random_password().into()),
+        "delete" => confirm_admin_delete(ui, state),
+        "admin" => set_admin_flag(ui, state, true),
+        "unadmin" => set_admin_flag(ui, state, false),
+        "activate" => set_admin_active(ui, state, true),
+        "deactivate" => set_admin_active(ui, state, false),
+        other => {
+            if let Some(role) = other.strip_prefix("role+") {
+                change_admin_role(ui, state, role, true);
+            } else if let Some(role) = other.strip_prefix("role-") {
+                change_admin_role(ui, state, role, false);
+            }
+        }
+    }
+}
+
+fn open_admin_user(ui: &App, state: &Shared, id: String) {
+    if state.borrow().admin.busy || state.borrow().admin.page != "users" {
+        return;
+    }
+    let doc = state
+        .borrow()
+        .admin
+        .users
+        .iter()
+        .find(|doc| json_id(doc) == id)
+        .cloned();
+    let Some(doc) = doc else {
+        return;
+    };
+    let username = json_str(&doc, "username");
+    {
+        let mut st = state.borrow_mut();
+        st.admin.selected_id = id;
+        st.admin.selected = doc;
+        st.admin.panel = "info".into();
+        st.admin.detail_gen = st.admin.detail_gen.wrapping_add(1);
+    }
+    view::admin(ui, state);
+    refresh_admin_user(state, &username);
+    load_admin_roles(state);
+}
+
+fn open_admin_add(ui: &App, state: &Shared) {
+    if !state.borrow().can("create-user") {
+        return;
+    }
+    ui.set_admin_name(String::new().into());
+    ui.set_admin_username(String::new().into());
+    ui.set_admin_email(String::new().into());
+    ui.set_admin_password(String::new().into());
+    ui.set_admin_verified(false);
+    ui.set_admin_require_change(true);
+    ui.set_admin_join_default(true);
+    ui.set_admin_welcome(true);
+    {
+        let mut st = state.borrow_mut();
+        st.admin.form_roles.clear();
+        st.admin.panel = "add".into();
+        st.admin.selected_id.clear();
+    }
+    view::admin(ui, state);
+    load_admin_roles(state);
+}
+
+fn open_admin_invite(ui: &App, state: &Shared) {
+    if !state.borrow().can("bulk-register-user") {
+        return;
+    }
+    ui.set_admin_invite(String::new().into());
+    {
+        let mut st = state.borrow_mut();
+        st.admin.invited.clear();
+        st.admin.panel = "invite".into();
+    }
+    view::admin(ui, state);
+}
+
+fn open_admin_edit(ui: &App, state: &Shared) {
+    if !state.borrow().can("edit-other-user-info") {
+        return;
+    }
+    let doc = state.borrow().admin.selected.clone();
+    if json_id(&doc).is_empty() {
+        return;
+    }
+    let (email, verified) = primary_email(&doc);
+    ui.set_admin_name(json_str(&doc, "name").into());
+    ui.set_admin_username(json_str(&doc, "username").into());
+    ui.set_admin_email(email.into());
+    ui.set_admin_password(String::new().into());
+    ui.set_admin_verified(verified);
+    ui.set_admin_require_change(
+        doc.get("requirePasswordChange")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    ui.set_admin_join_default(false);
+    ui.set_admin_welcome(false);
+    {
+        let mut st = state.borrow_mut();
+        st.admin.form_roles = json_strings(&doc, "roles");
+        st.admin.panel = "edit".into();
+    }
+    view::admin(ui, state);
+    load_admin_roles(state);
+}
+
+fn close_admin_panel(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.admin.panel.clear();
+        st.admin.detail_gen = st.admin.detail_gen.wrapping_add(1);
+    }
+    view::admin(ui, state);
+}
+
+fn cancel_admin_panel(ui: &App, state: &Shared) {
+    if state.borrow().admin.panel == "edit" {
+        state.borrow_mut().admin.panel = "info".into();
+        view::admin(ui, state);
+    } else {
+        close_admin_panel(ui, state);
+    }
+}
+
+fn change_admin_role(ui: &App, state: &Shared, role: &str, add: bool) {
+    if role.is_empty() {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        if add {
+            if st.admin.form_roles.iter().any(|have| have == role) {
+                return;
+            }
+            st.admin.form_roles.push(role.to_string());
+        } else if let Some(index) = st.admin.form_roles.iter().position(|have| have == role) {
+            st.admin.form_roles.remove(index);
+        } else {
+            return;
+        }
+    }
+    view::admin(ui, state);
+}
+
+fn save_admin_user(ui: &App, state: &Shared) {
+    let creating = state.borrow().admin.panel == "add";
+    if creating && !state.borrow().can("create-user") {
+        return;
+    }
+    if !creating && !state.borrow().can("edit-other-user-info") {
+        return;
+    }
+    let can_password = state.borrow().can("edit-other-user-password");
+    let name = ui.get_admin_name().to_string();
+    let username = ui.get_admin_username().to_string();
+    let email = ui.get_admin_email().to_string();
+    let password = if can_password {
+        ui.get_admin_password().to_string()
+    } else {
+        String::new()
+    };
+    let require_password_change = can_password && ui.get_admin_require_change();
+    let (id, current, roles) = {
+        let st = state.borrow();
+        let id = if creating {
+            String::new()
+        } else {
+            st.admin.selected_id.clone()
+        };
+        let current = if creating {
+            Value::Null
+        } else {
+            st.admin.selected.clone()
+        };
+        (id, current, st.admin.form_roles.clone())
+    };
+    let draft = zocket_protocol::UserDraft {
+        id: &id,
+        name: &name,
+        username: &username,
+        email: &email,
+        verified: ui.get_admin_verified(),
+        password: &password,
+        require_password_change,
+        join_default_channels: ui.get_admin_join_default(),
+        send_welcome_email: ui.get_admin_welcome(),
+        roles: &roles,
+    };
+    match zocket_protocol::insert_or_update_user_params(&draft, &current) {
+        Err(missing) => {
+            let lang = state.borrow().lang.clone();
+            let text = missing
+                .iter()
+                .map(|field| {
+                    i18n::tf(
+                        &lang,
+                        "error-the-field-is-required",
+                        &[("field", &i18n::t(&lang, field))],
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            notice(ui, text);
+        }
+        Ok(params) => admin_method(
+            ui,
+            state,
+            "insertOrUpdateUser",
+            params,
+            "save",
+            if creating { "add" } else { "edit" },
+        ),
+    }
+}
+
+fn send_admin_invite(ui: &App, state: &Shared) {
+    if !state.borrow().can("bulk-register-user") {
+        return;
+    }
+    let emails = zocket_protocol::invitation_emails(&ui.get_admin_invite());
+    if emails.is_empty() {
+        notice(
+            ui,
+            i18n::t(&state.borrow().lang, "Send_invitation_email_error"),
+        );
+        return;
+    }
+    state.borrow_mut().admin.pending_invites = emails.clone();
+    admin_method(
+        ui,
+        state,
+        "sendInvitationEmail",
+        zocket_protocol::send_invitation_email_params(&emails),
+        "invite",
+        "",
+    );
+}
+
+fn confirm_admin_delete(ui: &App, state: &Shared) {
+    if !state.borrow().can("delete-user") {
+        return;
+    }
+    let id = state.borrow().admin.selected_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    let erasure = state
+        .borrow()
+        .setting_str("Message_ErasureType", "Delete");
+    let key = format!("Delete_User_Warning_{erasure}");
+    let warning = i18n::t(&lang, &key);
+    let warning = if warning == key {
+        i18n::t(&lang, "Delete_User_Warning_Delete")
+    } else {
+        warning
+    };
+    show_modal(
+        ui,
+        state,
+        "admin-delete",
+        &i18n::t(&lang, "Are_you_sure"),
+        &warning,
+        &i18n::t(&lang, "Yes_delete_it"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("admin-delete".into(), id));
+}
+
+fn run_admin_delete(ui: &App, state: &Shared, id: &str) {
+    if id.is_empty() || !state.borrow().can("delete-user") {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "deleteUser",
+        zocket_protocol::delete_user_params(id),
+        "delete",
+        id,
+    );
+}
+
+fn set_admin_active(ui: &App, state: &Shared, active: bool) {
+    if !state.borrow().can("edit-other-user-active-status") {
+        return;
+    }
+    let id = state.borrow().admin.selected_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "setUserActiveStatus",
+        zocket_protocol::set_user_active_status_params(&id, active),
+        "active",
+        if active { "true" } else { "false" },
+    );
+}
+
+fn set_admin_flag(ui: &App, state: &Shared, admin: bool) {
+    if !state.borrow().can("assign-admin-role") {
+        return;
+    }
+    let id = state.borrow().admin.selected_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "setAdminStatus",
+        zocket_protocol::set_admin_status_params(&id, admin),
+        "admin",
+        if admin { "true" } else { "false" },
+    );
+}
+
+struct AdminWrote {
+    gen: u64,
+    kind: String,
+    detail: String,
+    result: Result<Value, String>,
+}
+
+fn admin_method(ui: &App, state: &Shared, method: &str, params: Value, kind: &str, detail: &str) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.admin.busy = true;
+        st.admin.write_gen = st.admin.write_gen.wrapping_add(1);
+        st.admin.write_gen
+    };
+    view::admin(ui, state);
+    let method = method.to_string();
+    let kind = kind.to_string();
+    let detail = detail.to_string();
+    background(
+        move || AdminWrote {
+            gen,
+            kind,
+            detail,
+            result: session.call(&method, params).map_err(|err| err.to_string()),
+        },
+        finish_admin_write,
+    );
+}
+
+fn method_accepted(value: &Value) -> bool {
+    !matches!(value, Value::Null | Value::Bool(false))
+}
+
+fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
+    if state.borrow().session.is_none() || state.borrow().admin.write_gen != wrote.gen {
+        return;
+    }
+    state.borrow_mut().admin.busy = false;
+    let lang = state.borrow().lang.clone();
+    let mut reload = false;
+    match &wrote.result {
+        Err(err) => notice(ui, err.clone()),
+        Ok(value) if !method_accepted(value) => {}
+        Ok(_) => match wrote.kind.as_str() {
+            "save" => {
+                let added = wrote.detail == "add";
+                notice(
+                    ui,
+                    i18n::t(
+                        &lang,
+                        if added {
+                            "User_added_successfully"
+                        } else {
+                            "User_updated_successfully"
+                        },
+                    ),
+                );
+                if added {
+                    state.borrow_mut().admin.panel.clear();
+                } else {
+                    state.borrow_mut().admin.panel = "info".into();
+                }
+                reload = true;
+            }
+            "delete" => {
+                notice(ui, i18n::t(&lang, "User_has_been_deleted"));
+                let mut st = state.borrow_mut();
+                st.admin.panel.clear();
+                st.admin.selected_id.clear();
+                st.admin.selected = Value::Null;
+                reload = true;
+            }
+            "active" => {
+                notice(
+                    ui,
+                    i18n::t(
+                        &lang,
+                        if wrote.detail == "true" {
+                            "User_has_been_activated"
+                        } else {
+                            "User_has_been_deactivated"
+                        },
+                    ),
+                );
+                reload = true;
+            }
+            "admin" => {
+                notice(
+                    ui,
+                    i18n::t(
+                        &lang,
+                        if wrote.detail == "true" {
+                            "User_is_now_an_admin"
+                        } else {
+                            "User_is_no_longer_an_admin"
+                        },
+                    ),
+                );
+                reload = true;
+            }
+            "invite" => {
+                let pending = state.borrow().admin.pending_invites.clone();
+                state.borrow_mut().admin.invited = pending;
+                ui.set_admin_invite(String::new().into());
+            }
+            _ => {}
+        },
+    }
+    view::admin(ui, state);
+    if reload {
+        reload_admin_users(state);
+    }
+}
+
+fn reload_admin_users(state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.admin.users_gen = st.admin.users_gen.wrapping_add(1);
+    }
+    load_admin_users(state);
+}
+
+fn refresh_admin_user(state: &Shared, username: &str) {
+    if username.is_empty() {
+        return;
+    }
+    let gen = state.borrow().admin.detail_gen;
+    let Some(session) = session(state) else {
+        return;
+    };
+    let username = username.to_string();
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("fullUserData", json!([username, 1]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_user_detail,
+    );
+}
+
+fn finish_admin_user_detail(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().session.is_none() || state.borrow().admin.detail_gen != loaded.0 {
+        return;
+    }
+    if let Ok(docs) = loaded.1 {
+        let id = state.borrow().admin.selected_id.clone();
+        if let Some(doc) = docs.into_iter().find(|doc| json_id(doc) == id) {
+            state.borrow_mut().admin.selected = doc;
+            view::admin(ui, state);
+        }
+    }
+}
+
+fn load_admin_roles(state: &Shared) {
+    if state.borrow().admin.roles_ready {
+        return;
+    }
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.admin.roles_gen = st.admin.roles_gen.wrapping_add(1);
+        st.admin.roles_gen
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("roles", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_roles,
+    );
+}
+
+fn finish_admin_roles(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().session.is_none() || state.borrow().admin.roles_gen != loaded.0 {
+        return;
+    }
+    if let Ok(docs) = loaded.1 {
+        let mut st = state.borrow_mut();
+        st.admin.role_docs = docs;
+        st.admin.roles_ready = true;
+    }
+    view::admin(ui, state);
+}
+
+fn json_id(doc: &Value) -> String {
+    json_str(doc, "_id")
+}
+
+fn json_str(doc: &Value, key: &str) -> String {
+    doc.get(key)
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn json_strings(doc: &Value, key: &str) -> Vec<String> {
+    doc.get(key)
+        .and_then(|value| value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .filter(|value| !value.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn primary_email(doc: &Value) -> (String, bool) {
+    let email = doc.pointer("/emails/0");
+    let address = email
+        .and_then(|value| value.get("address"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    let verified = email
+        .and_then(|value| value.get("verified"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    (address, verified)
+}
+
 fn load_admin_users(state: &Shared) {
     let (filter, limit, gen) = {
         let st = state.borrow();
@@ -9706,6 +10327,14 @@ fn finish_admin_users(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>,
     let error = match loaded.1 {
         Ok(docs) => {
             let mut st = state.borrow_mut();
+            if !st.admin.selected_id.is_empty() {
+                if let Some(doc) = docs
+                    .iter()
+                    .find(|doc| json_id(doc) == st.admin.selected_id)
+                {
+                    st.admin.selected = doc.clone();
+                }
+            }
             st.admin.users = docs;
             st.admin.users_ready = true;
             None
