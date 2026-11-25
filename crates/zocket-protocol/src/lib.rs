@@ -5,6 +5,7 @@
 //! editing, DDP `listEmojiCustom` for custom emoji, and a DDP websocket for
 //! `stream-room-messages` and `stream-notify-user`.
 
+mod action_link;
 mod admin;
 mod audio;
 mod client;
@@ -26,12 +27,17 @@ mod receipt;
 mod reply;
 mod room_edit;
 mod slash;
+mod snippet;
 mod spotlight;
 mod totp;
+mod translate;
 mod typing;
 mod upload;
 mod video;
 
+pub use action_link::{
+    action_link_params, action_links, client_action, jitsi_call_open, ActionLink, ClientAction,
+};
 pub use admin::{
     admin_rooms, admin_users, duration_parts, format_bytes, group_settings, info_model,
     number_format, room_subscription_types, setting_groups, AdminRoom, AdminUser, InfoLine,
@@ -122,6 +128,11 @@ pub use slash::{
     client_slash_commands, commands_list_path, merge_commands, meteor_id, parse_commands_list,
     slash_command_call, slash_command_params, slash_invocation, SlashCommand, SlashMessage,
 };
+pub use snippet::{
+    decode_uri_component, encode_uri_component, parse_snippet_link, show_snippet_action,
+    snippet_body, snippet_created_text, snippet_download_path, snippet_message_params,
+    snippet_name_error, snippet_system,
+};
 pub use spotlight::{
     local_spotlight, merge_spotlight, parse_spotlight_rooms, parse_spotlight_users,
     spotlight_direct_names, spotlight_room_params, spotlight_scope, spotlight_sidebar_params,
@@ -131,6 +142,13 @@ pub use spotlight::{
 pub use totp::{
     backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,
     login_payload, totp_rejected, totp_setup, TotpSetup,
+};
+pub use translate::{
+    language_allowed, language_name, parse_languages, save_settings_params, selected_language,
+    show_translate_action, show_translate_tab, show_translated_mark, show_translation,
+    stream_translation, supported_languages_params, target_language, toggle_action,
+    translate_attachments, translate_message_params, translated_body, translation_text,
+    StreamTranslate, SupportedLanguage, Toggle,
 };
 pub use typing::{
     is_own_typing, shown_name, typing_method_message, typing_params, ComposerTyping, TypingNotice,

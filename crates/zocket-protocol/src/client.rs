@@ -251,6 +251,17 @@ impl Rc0743Session {
         self.message_publication("pinnedMessages", room_id)
     }
 
+    /// `snippetedMessages`: messages in the room with `snippeted: true`.
+    pub fn snippeted(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
+        self.message_publication("snippetedMessages", room_id)
+    }
+
+    /// `snippetedMessage`: one snippet, for `/snippet/:id/:name`.
+    pub fn snippet_message(&self, id: &str) -> Result<Option<Value>, Error> {
+        let docs = self.subscribe("snippetedMessage", json!([id]))?;
+        Ok(docs.into_iter().next())
+    }
+
     fn message_publication(&self, name: &str, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
         let docs = self.subscribe(name, json!([room_id, 50]))?;
         let mut messages: Vec<ChatMessage> = docs.iter().map(message_from_value).collect();

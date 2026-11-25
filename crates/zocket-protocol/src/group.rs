@@ -200,13 +200,19 @@ pub struct HeaderContext {
     pub can_mail: bool,
     pub can_prune: bool,
     pub can_add_users: bool,
+    /// `Message_AllowSnippeting`. The snippet flex tab is removed when it is off.
+    pub allow_snippets: bool,
+    /// `AutoTranslate_Enabled` and the `auto-translate` permission.
+    pub allow_autotranslate: bool,
 }
 
 /// `RocketChat.TabBar` buttons in `order`, filtered by room type and permission.
 /// The bar shows the first four; the rest sit behind the kebab (`TabBar.size` = 4).
 pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> {
     let direct = kind == "d";
-    let candidates: [(&'static str, &'static str, &'static str, bool); 13] = [
+    // Tab order is `TabBar.addButton` `order`, then package load order for ties.
+    // Auto-translate (order 20) is registered before snippets (also 20).
+    let candidates: Vec<(&str, &str, &str, bool)> = vec![
         ("channel-settings", "Room_Info", "info-circled", true),
         ("rocket-search", "Search_Messages", "magnifier", true),
         ("user-info", "User_Info", "user", direct),
@@ -234,6 +240,18 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
         ("mail-messages", "Mail_Messages", "mail", context.can_mail),
         ("pinned-messages", "Pinned_Messages", "pin", true),
         ("otr", "OTR", "key", direct && context.otr_enabled),
+        (
+            "autotranslate",
+            "Auto_Translate",
+            "language",
+            context.allow_autotranslate,
+        ),
+        (
+            "snippeted-messages",
+            "snippet-message",
+            "code",
+            context.allow_snippets,
+        ),
         (
             "push-notifications",
             "Notifications_Preferences",
@@ -697,6 +715,7 @@ mod tests {
             can_mail: true,
             can_prune: true,
             can_add_users: true,
+            ..HeaderContext::default()
         };
         let actions = header_actions("c", &context);
         let bar: Vec<&str> = actions
@@ -727,6 +746,37 @@ mod tests {
                 "clean-history"
             ]
         );
+
+        let mut with_tools = context.clone();
+        with_tools.allow_autotranslate = true;
+        with_tools.allow_snippets = true;
+        let more: Vec<&str> = header_actions("c", &with_tools)
+            .iter()
+            .filter(|action| action.in_more)
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(
+            more,
+            [
+                "uploaded-files-list",
+                "mentions",
+                "starred-messages",
+                "keyboard-shortcut-list",
+                "mail-messages",
+                "pinned-messages",
+                "autotranslate",
+                "snippeted-messages",
+                "push-notifications",
+                "clean-history"
+            ]
+        );
+        let direct: Vec<&str> = header_actions("d", &with_tools)
+            .iter()
+            .map(|action| action.id)
+            .collect();
+        assert!(direct
+            .windows(2)
+            .any(|pair| pair == ["autotranslate", "snippeted-messages"]));
     }
 
     fn base_menu(kind: &str) -> RoomMenuRoom {

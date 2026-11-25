@@ -754,6 +754,173 @@ fn with_ascii(flags: prefs::RenderFlags, text: &str) -> String {
     }
 }
 
+/// System lines, including the snippet link and the video-call types that
+/// carry action links. `(markdown, plain)`.
+fn system_render(lang: &str, message: &zocket_protocol::ChatMessage) -> Option<(String, String)> {
+    if message.kind == "message_snippeted" {
+        let name = text(&message.raw, "/snippetName");
+        let id = text(&message.raw, "/snippetId");
+        return Some(zocket_protocol::snippet_system(
+            &t(lang, "Snippeted_a_message"),
+            &name,
+            &id,
+        ));
+    }
+    if message.kind == "jitsi_call_started" {
+        let line = t(lang, "Started_a_video_call");
+        return Some((markdown::system(&line), line));
+    }
+    if message.kind == "livechat_video_call" {
+        let line = t(lang, "New_videocall_request");
+        return Some((markdown::system(&line), line));
+    }
+    let template = system_text(lang, message)?;
+    Some((markdown::system(&template), strip_em(&template)))
+}
+
+pub(crate) fn account_language(st: &crate::State) -> String {
+    let from_user = text(&st.me, "/language");
+    if !from_user.is_empty() {
+        return from_user;
+    }
+    let from_pref = st.pref_str("language", "");
+    if !from_pref.is_empty() {
+        return from_pref;
+    }
+    st.lang.clone()
+}
+
+fn room_autotranslate<'a>(st: &'a crate::State, room_id: &str) -> (bool, &'a str) {
+    let id = if room_id.is_empty() {
+        st.selected.as_str()
+    } else {
+        room_id
+    };
+    let room = st.rooms.iter().find(|room| room.id == id);
+    let on = room
+        .and_then(|room| room.sub.get("autoTranslate"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let language = room
+        .and_then(|room| room.sub.get("autoTranslateLanguage"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    (on, language)
+}
+
+struct TranslateChrome {
+    body: Option<String>,
+    translated: bool,
+    translating: bool,
+    /// Attachment text swapped in. `None` keeps the stored document.
+    raw: Option<serde_json::Value>,
+}
+
+fn translate_chrome(
+    st: &crate::State,
+    message: &zocket_protocol::ChatMessage,
+    system: bool,
+) -> TranslateChrome {
+    let enabled = st.setting_bool("AutoTranslate_Enabled", false) && st.can("auto-translate");
+    if !enabled {
+        return TranslateChrome {
+            body: None,
+            translated: false,
+            translating: false,
+            raw: None,
+        };
+    }
+    let uid = text(&st.me, "/_id");
+    let me = st.my_username();
+    let own = crate::editmsg::is_own(&text(&message.raw, "/u/_id"), &message.username, &uid, &me);
+    let (room_on, preference) = room_autotranslate(st, &message.room_id);
+    let language = zocket_protocol::target_language(
+        preference,
+        &account_language(st),
+        &st.translate_languages,
+    );
+    let inverse = st.translate_inverse.contains(&message.id);
+    let fetching = st.translate_fetching.contains(&message.id);
+    let has = zocket_protocol::translation_text(&message.raw, &language).is_some();
+    let translated =
+        zocket_protocol::show_translated_mark(true, own, system, fetching, room_on, inverse, has);
+    let body = zocket_protocol::translated_body(
+        true,
+        own,
+        system,
+        room_on,
+        inverse,
+        &message.raw,
+        &language,
+    );
+    let rewrite = !system && (own || zocket_protocol::show_translation(room_on, inverse));
+    let raw = rewrite.then(|| zocket_protocol::translate_attachments(&message.raw, &language, &me));
+    TranslateChrome {
+        body,
+        translated,
+        translating: fetching && translated,
+        raw,
+    }
+}
+
+fn action_icon(class: &str) -> String {
+    let name = class.trim();
+    if name.is_empty() {
+        return String::new();
+    }
+    let name = name.strip_prefix("icon-").unwrap_or(name);
+    let name = match name {
+        "videocam" => "video",
+        "cancel" => "cross",
+        other => other,
+    };
+    if crate::icons::exists(name) {
+        name.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn link_rows(message: &zocket_protocol::ChatMessage, lang: &str) -> Vec<crate::MsgAction> {
+    zocket_protocol::action_links(&message.raw)
+        .into_iter()
+        .map(|link| {
+            let label = if link.label_key.is_empty() {
+                link.label
+            } else {
+                t(lang, &link.label_key)
+            };
+            crate::MsgAction {
+                id: link.id.into(),
+                label: label.into(),
+                icon: action_icon(&link.icon).into(),
+            }
+        })
+        .collect()
+}
+
+fn snippet_caption(lang: &str, message: &zocket_protocol::ChatMessage, list: bool) -> SharedString {
+    if !list {
+        return SharedString::default();
+    }
+    let name = text(&message.raw, "/snippetName");
+    if name.is_empty() {
+        return SharedString::default();
+    }
+    format!("{}: {name}", t(lang, "Snippet_name")).into()
+}
+
+fn room_subscribed(st: &crate::State, room_id: &str) -> bool {
+    let id = if room_id.is_empty() {
+        st.selected.as_str()
+    } else {
+        room_id
+    };
+    st.rooms
+        .iter()
+        .any(|room| room.id == id && room.sub.is_object())
+}
+
 pub fn messages(ui: &App, state: &Shared) {
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
@@ -799,9 +966,13 @@ pub fn messages(ui: &App, state: &Shared) {
         let new_day = day != previous_day;
         previous_day = day.clone();
         let uid = text(&message.raw, "/u/_id");
-        let system_body = system_text(lang, message);
-        let system = system_body.is_some();
+        let rendered = system_render(lang, message);
+        let system = rendered.is_some();
         let (mut shown, otr_mark) = crate::otr::shown(&st, message);
+        let chrome = translate_chrome(&st, message, system);
+        if chrome.body.is_some() && otr_mark.is_empty() {
+            shown = chrome.body.clone().unwrap_or_default();
+        }
         if !system && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
@@ -855,7 +1026,7 @@ pub fn messages(ui: &App, state: &Shared) {
             pattern,
         };
         let column = text_column(ui);
-        let flowed = system_body
+        let flowed = rendered
             .is_none()
             .then(|| flow::layout(&shown, &mention_ctx, column))
             .flatten();
@@ -863,9 +1034,15 @@ pub fn messages(ui: &App, state: &Shared) {
             .as_ref()
             .map(|lines| flow::height(lines))
             .unwrap_or(0.0);
-        let attachment_rows = attachments(&st, message, &mention_ctx, column, scale, flags);
-        let (body, plain) = match &system_body {
-            Some(template) => (markdown::system(template), strip_em(template)),
+        let attachment_overlay = chrome.raw.as_ref().map(|raw| zocket_protocol::ChatMessage {
+            raw: raw.clone(),
+            ..message.clone()
+        });
+        let attachment_source = attachment_overlay.as_ref().unwrap_or(message);
+        let attachment_rows =
+            attachments(&st, attachment_source, &mention_ctx, column, scale, flags);
+        let (body, plain) = match &rendered {
+            Some((markdown, plain)) => (markdown.clone(), plain.clone()),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
         };
         let roles = visible_roles(&st, &uid);
@@ -904,6 +1081,10 @@ pub fn messages(ui: &App, state: &Shared) {
             reactions: model(reactions(message, &me, scale)),
             otr: otr_mark.into(),
             receipt: receipt_of(&st, &message.raw),
+            links: model(link_rows(message, lang)),
+            translated: chrome.translated,
+            translating: chrome.translating,
+            snippet_label: SharedString::default(),
             ..location_fields(&st, &message.raw)
         });
     }
@@ -942,6 +1123,22 @@ pub fn paint_reply(ui: &App, state: &Shared) {
         ui.set_reply_author(SharedString::default());
         ui.set_reply_text(SharedString::default());
     }
+}
+
+/// `/snippet/:id/:name` replaces the room center.
+pub fn paint_snippet(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let Some(open) = st.snippet.as_ref() else {
+        ui.set_snippet_open(false);
+        return;
+    };
+    let username = open.username.clone();
+    ui.set_snippet_open(true);
+    ui.set_snippet_user(username.clone().into());
+    ui.set_snippet_file(open.name.clone().into());
+    ui.set_snippet_added(open.when.clone().into());
+    ui.set_snippet_body(open.body.clone().into());
+    ui.set_snippet_avatar(avatar_for(&st, &username));
 }
 
 /// Message info (`readReceipts.html`).
@@ -1332,6 +1529,8 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
         "mentions" => ("Mentions", "at"),
         "starred-messages" => ("Starred_Messages", "star"),
         "pinned-messages" => ("Pinned_Messages", "pin"),
+        "snippeted-messages" => ("snippet-message", "code"),
+        "autotranslate" => ("Auto_Translate", "language"),
         "keyboard-shortcut-list" => ("Keyboard_Shortcuts_Title", "keyboard"),
         "push-notifications" => ("Notifications_Preferences", "bell"),
         "otr" => ("OTR", "key"),
@@ -1350,6 +1549,7 @@ pub enum FlexPayload {
     Members { total: i64, records: Vec<Value> },
     Files(Vec<Value>),
     User(Box<UserProfile>),
+    Languages(Vec<zocket_protocol::SupportedLanguage>),
 }
 
 /// Loads the open flex tab off the UI thread.
@@ -1365,6 +1565,7 @@ pub fn load_flex(
     query: &str,
     show_all: bool,
     username: &str,
+    user_language: &str,
 ) -> (String, String, FlexPayload) {
     let payload = match id {
         "members-list" => session
@@ -1390,6 +1591,17 @@ pub fn load_flex(
             .pinned(&room.id)
             .map(FlexPayload::Messages)
             .unwrap_or(FlexPayload::Messages(Vec::new())),
+        "snippeted-messages" => session
+            .snippeted(&room.id)
+            .map(FlexPayload::Messages)
+            .unwrap_or(FlexPayload::Messages(Vec::new())),
+        "autotranslate" => session
+            .call(
+                "autoTranslate.getSupportedLanguages",
+                zocket_protocol::supported_languages_params(user_language),
+            )
+            .map(|value| FlexPayload::Languages(zocket_protocol::parse_languages(&value)))
+            .unwrap_or(FlexPayload::Languages(Vec::new())),
         "rocket-search" => {
             if query.trim().is_empty() {
                 FlexPayload::None
@@ -1441,6 +1653,10 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
             state.borrow_mut().flex_profile = Some(*profile);
             paint_user(ui, state);
         }
+        FlexPayload::Languages(languages) => {
+            state.borrow_mut().translate_languages = languages;
+            flex(ui, state);
+        }
         FlexPayload::None => {}
     }
 }
@@ -1452,7 +1668,8 @@ fn flex_kind(id: &str) -> &'static str {
         "members-list" => "members",
         "uploaded-files-list" => "files",
         "rocket-search" => "search",
-        "starred-messages" | "pinned-messages" | "mentions" => "messages",
+        "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages" => "messages",
+        "autotranslate" => "translate",
         "push-notifications" => "notifications",
         "otr" => "otr",
         "user-info" => "user",
@@ -1574,6 +1791,7 @@ pub fn flex(ui: &App, state: &Shared) {
             ui.set_flex_open(true);
             return;
         }
+        "autotranslate" => paint_translate(ui, &st),
         _ => ui.set_flex_note("".into()),
     }
     drop(st);
@@ -1581,12 +1799,65 @@ pub fn flex(ui: &App, state: &Shared) {
         "members-list" => paint_members(ui, state),
         "addUsers" => paint_invite(ui, state),
         "uploaded-files-list" => paint_files(ui, state),
-        "starred-messages" | "pinned-messages" | "mentions" | "rocket-search" => {
+        "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages"
+        | "rocket-search" => {
             paint_flex_messages(ui, state);
         }
         _ => {}
     }
     ui.set_flex_open(true);
+}
+
+fn paint_translate(ui: &App, st: &crate::State) {
+    let (room_on, preference) = st
+        .room()
+        .map(|room| {
+            let on = room
+                .sub
+                .get("autoTranslate")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let language = room
+                .sub
+                .get("autoTranslateLanguage")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            (on, language.to_string())
+        })
+        .unwrap_or((false, String::new()));
+    let selected = if preference.is_empty() {
+        zocket_protocol::selected_language(&account_language(st), &st.translate_languages)
+    } else {
+        zocket_protocol::selected_language(&preference, &st.translate_languages)
+    };
+    let name = if selected.is_empty() {
+        preference
+    } else {
+        let found = zocket_protocol::language_name(&selected, &st.translate_languages);
+        if found.is_empty() {
+            selected.clone()
+        } else {
+            found
+        }
+    };
+    let draft = if st.translate_draft.is_empty() {
+        selected
+    } else {
+        st.translate_draft.clone()
+    };
+    ui.set_translate_on(room_on);
+    ui.set_translate_language(name.into());
+    ui.set_translate_editing(st.translate_editing);
+    let rows: Vec<crate::LangChoice> = st
+        .translate_languages
+        .iter()
+        .map(|language| crate::LangChoice {
+            code: language.code.clone().into(),
+            name: language.name.clone().into(),
+            on: language.code == draft,
+        })
+        .collect();
+    ui.set_translate_languages(model(rows));
 }
 
 /// The editable room notification form (`pushNotificationsFlexTab`).
@@ -2857,13 +3128,16 @@ fn paint_flex_messages(ui: &App, state: &Shared) {
     let empty_key = match id.as_str() {
         "starred-messages" => "No_starred_messages",
         "pinned-messages" => "No_pinned_messages",
+        "snippeted-messages" => "No_snippet_messages",
         "mentions" => "No_mentions_found",
         "rocket-search" => "No_results_found",
         _ => "",
     };
     let show_empty = match id.as_str() {
         "rocket-search" => st.flex_loaded && !st.flex_query.trim().is_empty(),
-        "starred-messages" | "pinned-messages" | "mentions" => st.flex_loaded,
+        "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages" => {
+            st.flex_loaded
+        }
         _ => false,
     };
     ui.set_flex_empty(
@@ -2915,12 +3189,17 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             use_real_name: real,
             pattern,
         };
-        let system_body = system_text(lang, message);
+        let rendered = system_render(lang, message);
+        let system = rendered.is_some();
         let (mut shown, otr_mark) = crate::otr::shown(st, message);
-        if system_body.is_none() && flags.convert_ascii {
+        let chrome = translate_chrome(st, message, system);
+        if chrome.body.is_some() && otr_mark.is_empty() {
+            shown = chrome.body.clone().unwrap_or_default();
+        }
+        if !system && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
-        let flowed = system_body
+        let flowed = rendered
             .is_none()
             .then(|| flow::layout(&shown, &mention_ctx, column))
             .flatten();
@@ -2928,8 +3207,8 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             .as_ref()
             .map(|lines| flow::height(lines))
             .unwrap_or(0.0);
-        let (body, plain) = match &system_body {
-            Some(template) => (markdown::system(template), strip_em(template)),
+        let (body, plain) = match &rendered {
+            Some((markdown, plain)) => (markdown.clone(), plain.clone()),
             None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
         };
         let display = if real && !message.name.is_empty() {
@@ -2938,7 +3217,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             message.username.clone()
         };
         let uid = text(&message.raw, "/u/_id");
-        let (edited, edited_by, edited_avatar) = editor_of(st, &message.raw, system_body.is_some());
+        let (edited, edited_by, edited_avatar) = editor_of(st, &message.raw, system);
         out.push(Msg {
             id: message.id.clone().into(),
             name: display.into(),
@@ -2956,7 +3235,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             flow: flowed.is_some(),
             lines: model(message_lines(flowed.unwrap_or_default(), scale)),
             flow_height,
-            system: system_body.is_some(),
+            system,
             sequential: false,
             day: if new_day { day.into() } else { "".into() },
             first_unread: false,
@@ -2968,6 +3247,10 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             reactions: model(Vec::<Reaction>::new()),
             otr: otr_mark.into(),
             receipt: receipt_of(st, &message.raw),
+            links: model(link_rows(message, lang)),
+            translated: chrome.translated,
+            translating: chrome.translating,
+            snippet_label: snippet_caption(lang, message, st.flex == "snippeted-messages"),
             ..location_fields(st, &message.raw)
         });
     }
@@ -3275,6 +3558,53 @@ mod message_menu_tests {
             .find(|item| item.id == "msg:info")
             .unwrap();
         assert_eq!(info.label.as_str(), "メッセージ情報");
+    }
+
+    #[test]
+    fn snippet_and_translate_rows_follow_the_setting_and_permission() {
+        let mut st = state(false, None, "en");
+        assert!(!ids(&st)
+            .iter()
+            .any(|id| id == "msg:snippet" || id == "msg:translate"));
+        st.settings
+            .insert("Message_AllowSnippeting".into(), json!(true));
+        st.permissions.insert("snippet-message".into());
+        let labels = ids(&st);
+        let quote = labels.iter().position(|id| id == "msg:quote").unwrap();
+        let star = labels.iter().position(|id| id == "msg:star").unwrap();
+        let snippet = labels.iter().position(|id| id == "msg:snippet").unwrap();
+        assert!(quote < snippet && snippet < star);
+        assert_eq!(
+            message_items(&st)
+                .into_iter()
+                .find(|item| item.id == "msg:snippet")
+                .unwrap()
+                .label
+                .as_str(),
+            "Snippet"
+        );
+
+        let mut own = state(true, None, "ja");
+        own.settings
+            .insert("AutoTranslate_Enabled".into(), json!(true));
+        own.permissions.insert("auto-translate".into());
+        assert!(!ids(&own).iter().any(|id| id == "msg:translate"));
+        let mut other = state(false, None, "ja");
+        other
+            .settings
+            .insert("AutoTranslate_Enabled".into(), json!(true));
+        other.permissions.insert("auto-translate".into());
+        let labels = ids(&other);
+        assert_eq!(labels.last().map(String::as_str), Some("msg:translate"));
+        assert_eq!(
+            message_items(&other)
+                .into_iter()
+                .find(|item| item.id == "msg:translate")
+                .unwrap()
+                .label
+                .as_str(),
+            "元に戻す/翻訳済み"
+        );
     }
 
     #[test]
@@ -3787,6 +4117,26 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
     ));
     items.push(item("item", "msg:copy", t(lang, "Copy"), "copy", false));
     items.push(item("item", "msg:quote", t(lang, "Quote"), "quote", false));
+    let snippeted = message
+        .raw
+        .get("snippeted")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if zocket_protocol::show_snippet_action(
+        st.setting_bool("Message_AllowSnippeting", false),
+        st.can("snippet-message"),
+        room_subscribed(st, &message.room_id),
+        snippeted,
+    ) {
+        // The button label is the literal `Snippet`. It is not an i18n key.
+        items.push(item(
+            "item",
+            "msg:snippet",
+            t(lang, "Snippet"),
+            "code",
+            false,
+        ));
+    }
     if st.setting_bool("Message_AllowStarring", true) {
         items.push(if starred {
             item(
@@ -3829,6 +4179,19 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
             "msg:unread",
             t(lang, "Mark_as_unread"),
             "flag",
+            false,
+        ));
+    }
+    if zocket_protocol::show_translate_action(
+        st.setting_bool("AutoTranslate_Enabled", false),
+        st.can("auto-translate"),
+        mine,
+    ) {
+        items.push(item(
+            "item",
+            "msg:translate",
+            t(lang, "Toggle_original_translated"),
+            "language",
             false,
         ));
     }
