@@ -210,12 +210,16 @@ export component RcInput inherits Rectangle {
     in property <bool> read-only;
     // When set, Enter confirms the field only if the IME has no preedit.
     in property <bool> submit-on-enter: false;
-    // Backspace on an empty field, with no preedit, removes a tag above the input.
+    // Enter, Tab, and comma call `commit` when there is no preedit. A true
+    // result consumes the key (a valid email tag). A false result inserts it.
+    in property <bool> commit-separators: false;
+    // Backspace or Delete on an empty field, with no preedit, removes a tag.
     in property <bool> report-backspace: false;
     in-out property <string> text;
     callback edited(string);
     callback accepted(string);
     callback submitted(string);
+    callback commit(string) -> bool;
     callback backspace();
     height: 40px;
     border-width: 2px;
@@ -261,13 +265,20 @@ export component RcInput inherits Rectangle {
                 InputFocus.composing = false;
             }
         }
-        // Enter during a preedit belongs to the IME. Consuming it only when the
-        // field asked to submit keeps the login field's `accepted` path intact.
+        // Enter, Tab, and Backspace during a preedit belong to the IME.
         key-pressed(event) => {
-            if root.report-backspace && event.text == Key.Backspace && self.text == "" && self.preedit-text == "" {
+            if self.preedit-text != "" {
+                reject
+            } else if root.report-backspace && self.text == "" && (event.text == Key.Backspace || event.text == Key.Delete) {
                 root.backspace();
                 accept
-            } else if root.submit-on-enter && event.text == "\n" && self.preedit-text == "" {
+            } else if root.commit-separators && (event.text == "\n" || event.text == "," || event.text == Key.Tab) {
+                if root.commit(self.text) {
+                    accept
+                } else {
+                    reject
+                }
+            } else if root.submit-on-enter && event.text == "\n" {
                 root.submitted(self.text);
                 accept
             } else {

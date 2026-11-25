@@ -10,19 +10,19 @@ use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_rooms, admin_users, attachment_media, can_hide_preview, edit_fields, embed_enabled,
     group_settings, header_actions, image_box, info_model, initial_draft, local_spotlight,
-    merge_spotlight, message_previews, room_facts, setting_groups, sidebar as group, EditFields,
-    EmbedPolicy, InfoLine, MediaKind, PreviewKind, Rc0743Session, Room, RoomDraft, RoomEditCall,
-    RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile,
-    DEFAULT_WHITELIST,
+    merge_spotlight, message_previews, resolve_prune, room_facts, setting_groups, sidebar as group,
+    Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields,
+    PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy,
+    Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
-use crate::i18n::{self, t, tf};
+use crate::i18n::{self, sprintf, t, tf};
 use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, AdminLine, AdminNavItem, AdminRoomRow,
     AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow,
-    FlexRow, HeaderAction, LinkPreview, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem,
-    ProfileData, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared,
-    TokenRow, ToolButton, UserChip, UserInfoData,
+    FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece,
+    NotifyRow, PopItem, ProfileData, PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData,
+    RoomRow, ServerEntry, Shared, TokenRow, ToolButton, UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -921,6 +921,7 @@ pub fn messages(ui: &App, state: &Shared) {
     typing(ui, state);
     paint_reply(ui, state);
     paint_receipts(ui, state);
+    refresh_tools(ui, state);
 }
 
 /// `.reply-preview`: author username and the message text, above the field.
@@ -1453,6 +1454,8 @@ fn flex_kind(id: &str) -> &'static str {
         "push-notifications" => "notifications",
         "otr" => "otr",
         "user-info" => "user",
+        "mail-messages" => "mail",
+        "clean-history" => "prune",
         _ => "note",
     }
 }
@@ -1563,8 +1566,12 @@ pub fn flex(ui: &App, state: &Shared) {
             return;
         }
         "addUsers" => {}
-        "mail-messages" => ui.set_flex_note(t(lang, "Mail_Messages_Instructions").into()),
-        "clean-history" => ui.set_flex_note(t(lang, "Prune_Warning_all").into()),
+        "mail-messages" | "clean-history" => {
+            drop(st);
+            refresh_tools(ui, state);
+            ui.set_flex_open(true);
+            return;
+        }
         _ => ui.set_flex_note("".into()),
     }
     drop(st);
@@ -1877,6 +1884,26 @@ pub struct InviteView {
     pub busy: bool,
 }
 
+/// Prune form tags. The date fields live on `PruneForm` so an IME preedit is kept.
+#[derive(Default)]
+pub struct PruneView {
+    pub users: Vec<Value>,
+    pub suggestions: Vec<Value>,
+    pub gen: u64,
+}
+
+/// Mail form tags and the message ids chosen for `mailMessages`.
+#[derive(Default)]
+pub struct MailView {
+    pub users: Vec<Value>,
+    pub suggestions: Vec<Value>,
+    pub emails: Vec<String>,
+    pub messages: Vec<String>,
+    pub error: String,
+    pub gen: u64,
+    pub busy: bool,
+}
+
 #[derive(Clone)]
 pub struct RoomEditSession {
     pub facts: RoomFacts,
@@ -2130,6 +2157,221 @@ pub fn paint_invite(ui: &App, state: &Shared) {
     form.set_members(model(user_chips(&st, &st.invite.members)));
     form.set_suggestions(model(user_chips(&st, &st.invite.suggestions)));
     form.set_busy(st.invite.busy);
+}
+
+/// `Date.getTimezoneOffset`: minutes west of UTC.
+pub fn js_offset_minutes() -> i32 {
+    let east = chrono::Local::now().offset().local_minus_utc();
+    -(east / 60)
+}
+
+pub fn begin_prune(ui: &App) {
+    let form = ui.global::<PruneForm>();
+    form.set_newer_date("".into());
+    form.set_newer_time("".into());
+    form.set_older_date("".into());
+    form.set_older_time("".into());
+    form.set_query("".into());
+    form.set_inclusive(false);
+    form.set_exclude_pinned(false);
+    form.set_files_only(false);
+    form.set_phase("form".into());
+    form.set_count("0".into());
+}
+
+pub fn begin_mail(ui: &App, state: &Shared) {
+    let subject = {
+        let st = state.borrow();
+        let room = st
+            .room()
+            .map(|room| room_label(&st, room))
+            .unwrap_or_default();
+        sprintf(&st.lang, "Mail_Messages_Subject", &[&room])
+    };
+    let form = ui.global::<MailForm>();
+    form.set_query("".into());
+    form.set_email("".into());
+    form.set_subject(subject.into());
+}
+
+/// Warning and validation text from `cleanHistory.js`.
+pub fn prune_banner(
+    lang: &str,
+    fields: &PruneFields,
+    room: &str,
+    offset_minutes: i32,
+) -> (String, String) {
+    let plan = resolve_prune(fields, offset_minutes);
+    let kind = if fields.files_only {
+        t(lang, "files")
+    } else {
+        t(lang, "messages")
+    };
+    let newer = clock_text(lang, &plan.newer, offset_minutes);
+    let older = clock_text(lang, &plan.older, offset_minutes);
+    let (key, args): (&str, Vec<&str>) = match plan.span {
+        PruneSpan::All => ("Prune_Warning_all", vec![&kind, room]),
+        PruneSpan::After => ("Prune_Warning_after", vec![&kind, room, &newer]),
+        PruneSpan::Before => ("Prune_Warning_before", vec![&kind, room, &older]),
+        PruneSpan::Between => ("Prune_Warning_between", vec![&kind, room, &newer, &older]),
+    };
+    let mut warning = sprintf(lang, key, &args);
+    if fields.exclude_pinned {
+        warning.push(' ');
+        warning.push_str(&t(lang, "except_pinned"));
+    }
+    if !fields.users.is_empty() {
+        let names = fields.users.join(", ");
+        warning.push(' ');
+        warning.push_str(&sprintf(lang, "if_they_are_from", &[&names]));
+    }
+    let error = match plan.error {
+        Some(PruneError::NewerExceedsOlder) => t(lang, "Newer_than_may_not_exceed_Older_than"),
+        Some(PruneError::InvalidDate) => t(lang, "error-invalid-date"),
+        None => String::new(),
+    };
+    (warning, error)
+}
+
+fn clock_text(lang: &str, clock: &Clock, offset_minutes: i32) -> String {
+    match clock {
+        Clock::At(ms) => zocket_protocol::moment_llt(lang, *ms, offset_minutes),
+        Clock::Invalid => "Invalid date".into(),
+        Clock::Empty => String::new(),
+    }
+}
+
+pub fn read_prune_fields(ui: &App, state: &Shared) -> PruneFields {
+    let users = {
+        let st = state.borrow();
+        chip_names(&st.prune.users)
+    };
+    let form = ui.global::<PruneForm>();
+    PruneFields {
+        newer_date: form.get_newer_date().to_string(),
+        newer_time: form.get_newer_time().to_string(),
+        older_date: form.get_older_date().to_string(),
+        older_time: form.get_older_time().to_string(),
+        users,
+        inclusive: form.get_inclusive(),
+        exclude_pinned: form.get_exclude_pinned(),
+        files_only: form.get_files_only(),
+    }
+}
+
+fn chip_names(users: &[Value]) -> Vec<String> {
+    users
+        .iter()
+        .filter_map(|user| {
+            user.get("username")
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+pub fn paint_prune(ui: &App, state: &Shared) {
+    let fields = read_prune_fields(ui, state);
+    let (lang, users, suggestions, room) = {
+        let st = state.borrow();
+        let room = st
+            .room()
+            .map(|room| prune_room_label(&st, room))
+            .unwrap_or_default();
+        (
+            st.lang.clone(),
+            user_chips(&st, &st.prune.users),
+            user_chips(&st, &st.prune.suggestions),
+            room,
+        )
+    };
+    let (warning, error) = prune_banner(&lang, &fields, &room, js_offset_minutes());
+    let form = ui.global::<PruneForm>();
+    form.set_warning(warning.into());
+    form.set_error(error.into());
+    form.set_users(model(users));
+    form.set_suggestions(model(suggestions));
+}
+
+fn prune_room_label(st: &crate::State, room: &Room) -> String {
+    let name = room
+        .room
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if !name.is_empty() {
+        format!("#{name}")
+    } else {
+        let who = room_label(st, room);
+        tf(&st.lang, "conversation_with_s", &[("name", &who)])
+    }
+}
+
+pub fn paint_mail(ui: &App, state: &Shared) {
+    let (users, suggestions, emails, picks, selected, error) = {
+        let st = state.borrow();
+        let picks = st
+            .messages
+            .iter()
+            .filter(|message| !message.id.is_empty())
+            .map(|message| {
+                let title = if message.name.is_empty() {
+                    format!("@{}", message.username)
+                } else if message.username.is_empty() {
+                    message.name.clone()
+                } else {
+                    format!("{} (@{})", message.name, message.username)
+                };
+                MailPick {
+                    id: message.id.clone().into(),
+                    title: title.into(),
+                    body: message.text.replace('\n', " ").into(),
+                    on: st.mail.messages.iter().any(|id| id == &message.id),
+                }
+            })
+            .collect::<Vec<_>>();
+        let selected = st.mail.messages.len() as i32;
+        (
+            user_chips(&st, &st.mail.users),
+            user_chips(&st, &st.mail.suggestions),
+            st.mail.emails.clone(),
+            picks,
+            selected,
+            st.mail.error.clone(),
+        )
+    };
+    let form = ui.global::<MailForm>();
+    form.set_users(model(users));
+    form.set_suggestions(model(suggestions));
+    form.set_emails(model(
+        emails
+            .into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    ));
+    form.set_picks(model(picks));
+    form.set_selected(selected);
+    form.set_selected_label(format!("{selected} Messages selected").into());
+    form.set_error(error.into());
+}
+
+/// Keep the mail list in step with the messages loaded in the room.
+pub fn refresh_tools(ui: &App, state: &Shared) {
+    let flex = state.borrow().flex.clone();
+    if flex == "mail-messages" {
+        {
+            let mut st = state.borrow_mut();
+            let live: HashSet<String> = st
+                .messages
+                .iter()
+                .map(|message| message.id.clone())
+                .collect();
+            st.mail.messages.retain(|id| live.contains(id));
+        }
+        paint_mail(ui, state);
+    } else if flex == "clean-history" {
+        paint_prune(ui, state);
+    }
 }
 
 pub fn plain_html(text: &str) -> String {
@@ -4633,6 +4875,75 @@ pub fn pick_emoji(ui: &App, state: &Shared, name: String) {
 pub fn save_emoji_prefs(state: &Shared) {
     let st = state.borrow();
     emoji::save_prefs(st.emoji_tone, &st.emoji_recent);
+}
+
+#[cfg(test)]
+mod prune_banner_tests {
+    use super::prune_banner;
+    use zocket_protocol::PruneFields;
+
+    fn blank() -> PruneFields {
+        PruneFields {
+            newer_date: String::new(),
+            newer_time: String::new(),
+            older_date: String::new(),
+            older_time: String::new(),
+            users: Vec::new(),
+            inclusive: false,
+            exclude_pinned: false,
+            files_only: false,
+        }
+    }
+
+    #[test]
+    fn warnings_follow_clean_history_js() {
+        let mut fields = blank();
+        let (en, err) = prune_banner("en", &fields, "#general", -540);
+        assert_eq!(err, "");
+        assert_eq!(en, "This will delete all Messages in #general!");
+        let (ja, _) = prune_banner("ja", &fields, "#general", -540);
+        assert_eq!(ja, "#generalのすべてのメッセージが削除されます!");
+
+        fields.files_only = true;
+        let (en, _) = prune_banner("en", &fields, "#general", -540);
+        assert_eq!(en, "This will delete all files in #general!");
+        fields.files_only = false;
+
+        fields.exclude_pinned = true;
+        fields.users = vec!["alice".into()];
+        let (en, _) = prune_banner("en", &fields, "#general", -540);
+        assert_eq!(
+            en,
+            "This will delete all Messages in #general! (except those that are pinned) (if they are from alice)"
+        );
+        let (ja, _) = prune_banner("ja", &fields, "#general", -540);
+        assert_eq!(
+            ja,
+            "#generalのすべてのメッセージが削除されます!  (ピン留めされているものを除く)  (aliceからのものである場合)"
+        );
+
+        fields.users.clear();
+        fields.exclude_pinned = false;
+        fields.newer_date = "2019-03-15".into();
+        fields.newer_time = "14:30".into();
+        let (en, _) = prune_banner("en", &fields, "#general", -540);
+        assert_eq!(
+            en,
+            "This will delete all Messages in #general after 03/15/2019 2:30 PM."
+        );
+        let (ja, _) = prune_banner("ja", &fields, "#general", -540);
+        assert_eq!(
+            ja,
+            "#generalの2019/03/15 14:30以降のメッセージが削除されます。"
+        );
+
+        fields.newer_time.clear();
+        fields.older_date = "2019-03-01".into();
+        let (_, err) = prune_banner("en", &fields, "#general", -540);
+        assert_eq!(err, "\"Newer than\" may not exceed \"Older than\"");
+        let (_, err) = prune_banner("ja", &fields, "#general", -540);
+        assert_eq!(err, "「より新しい」は「より古い」を超えてはならない");
+    }
 }
 
 #[cfg(test)]
