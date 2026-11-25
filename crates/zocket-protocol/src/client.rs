@@ -645,6 +645,10 @@ impl Session for Rc0743Session {
         crate::upload::fetch_file(&self.http, &self.auth, path)
     }
 
+    fn fetch_preview_image(&self, url: &str) -> Result<Vec<u8>, Error> {
+        crate::oembed::fetch_preview_image(&self.http, &self.auth, url)
+    }
+
     fn upload(
         &self,
         room_id: &str,

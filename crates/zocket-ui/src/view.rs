@@ -8,20 +8,21 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
-    admin_rooms, admin_users, attachment_media, edit_fields, group_settings, header_actions,
-    info_model, initial_draft, local_spotlight, merge_spotlight, room_facts, setting_groups,
-    sidebar as group, EditFields, InfoLine, MediaKind, Rc0743Session, Room, RoomDraft,
-    RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub,
-    UserProfile, DEFAULT_WHITELIST,
+    admin_rooms, admin_users, attachment_media, can_hide_preview, edit_fields, embed_enabled,
+    group_settings, header_actions, image_box, info_model, initial_draft, local_spotlight,
+    merge_spotlight, message_previews, room_facts, setting_groups, sidebar as group, EditFields,
+    EmbedPolicy, InfoLine, MediaKind, PreviewKind, Rc0743Session, Room, RoomDraft, RoomEditCall,
+    RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile,
+    DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, t, tf};
 use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, AdminLine, AdminNavItem, AdminRoomRow,
     AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow,
-    FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData,
-    Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow,
-    ToolButton, UserChip, UserInfoData,
+    FlexRow, HeaderAction, LinkPreview, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem,
+    ProfileData, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared,
+    TokenRow, ToolButton, UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -898,6 +899,7 @@ pub fn messages(ui: &App, state: &Shared) {
             edited_by,
             edited_avatar,
             attachments: model(attachment_rows),
+            previews: model(link_previews(&st, message, flags, column)),
             reactions: model(reactions(message, &me, scale)),
             otr: otr_mark.into(),
             receipt: receipt_of(&st, &message.raw),
@@ -1107,6 +1109,90 @@ fn attachments(
                     flow_height,
                     ..Default::default()
                 }
+            }
+        })
+        .collect()
+}
+
+fn embed_policy(st: &crate::State, flags: prefs::RenderFlags) -> EmbedPolicy {
+    EmbedPolicy {
+        api_embed: embed_enabled(st.settings.get("API_Embed")),
+        disabled_for: st.setting_str("API_EmbedDisabledFor", ""),
+        collapse_media: flags.collapse_media,
+        auto_image_load: flags.auto_image_load,
+    }
+}
+
+fn viewer_can_hide(st: &crate::State, message: &zocket_protocol::ChatMessage) -> bool {
+    let my_id = st
+        .me
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let author_id = message
+        .raw
+        .pointer("/u/_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let own = crate::editmsg::is_own(author_id, &message.username, my_id, &st.my_username());
+    can_hide_preview(
+        own,
+        st.setting_bool("Message_AllowEditing", true),
+        st.can("edit-message"),
+    )
+}
+
+fn link_previews(
+    st: &crate::State,
+    message: &zocket_protocol::ChatMessage,
+    flags: prefs::RenderFlags,
+    column: f32,
+) -> Vec<LinkPreview> {
+    let policy = embed_policy(st, flags);
+    let can_hide = viewer_can_hide(st, message);
+    message_previews(&message.raw, &policy)
+        .into_iter()
+        .map(|preview| {
+            let kind = if preview.collapsed {
+                "collapsed"
+            } else if preview.click_to_load {
+                "click"
+            } else if preview.kind == PreviewKind::Image {
+                "image"
+            } else {
+                "card"
+            };
+            let cached = st
+                .images
+                .get(&preview.image)
+                .and_then(|image| image.clone());
+            let show_slot = !preview.image.is_empty()
+                && !preview.collapsed
+                && !preview.click_to_load
+                && (cached.is_some() || preview.kind == PreviewKind::Image);
+            let (width, height) = if show_slot {
+                let (pixel_w, pixel_h) = cached
+                    .as_ref()
+                    .map(|image| {
+                        let size = image.size();
+                        (size.width, size.height)
+                    })
+                    .unwrap_or((0, 0));
+                image_box(pixel_w, pixel_h, preview.image_cap, column.max(1.0))
+            } else {
+                (0.0, 0.0)
+            };
+            LinkPreview {
+                index: preview.index as i32,
+                url: preview.url.into(),
+                site: preview.site.into(),
+                title: preview.title.into(),
+                description: preview.description.into(),
+                image: cached.unwrap_or_default(),
+                image_width: width,
+                image_height: height,
+                kind: kind.into(),
+                can_hide,
             }
         })
         .collect()
@@ -2634,6 +2720,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             edited_by,
             edited_avatar,
             attachments: model(Vec::<Attachment>::new()),
+            previews: model(link_previews(st, message, flags, column)),
             reactions: model(Vec::<Reaction>::new()),
             otr: otr_mark.into(),
             receipt: receipt_of(st, &message.raw),
@@ -4215,12 +4302,40 @@ fn image_should_load(st: &crate::State, attachment: &Value, flags: prefs::Render
     ) == crate::gallery::ImagePaint::Show
 }
 
-/// Downloads image attachments for the open room.
+/// Scale a preview image down to 200px on the long edge. Larger bitmaps are refused.
+fn decode_preview(bytes: &[u8]) -> Option<image::RgbaImage> {
+    if bytes.is_empty() || bytes.len() > zocket_protocol::PREVIEW_IMAGE_CAP {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let long = width.max(height);
+    if long > 200 {
+        let scale = 200.0 / long as f32;
+        Some(emoji::scale_rgba(
+            &image,
+            ((width as f32) * scale).round().max(1.0) as u32,
+            ((height as f32) * scale).round().max(1.0) as u32,
+        ))
+    } else {
+        Some(image)
+    }
+}
+
+/// Downloads image attachments and expanded link-preview images for the open room.
 pub fn fetch_images(state: &Shared) {
     let Some(session) = crate::session(state) else {
         return;
     };
-    let wanted: Vec<String> = {
+    let (wanted, previews) = {
         let mut st = state.borrow_mut();
         let flags = prefs::render_flags(&merged_prefs(&st));
         let urls: Vec<String> = st
@@ -4241,17 +4356,34 @@ pub fn fetch_images(state: &Shared) {
             .into_iter()
             .filter(|url| !st.images.contains_key(url))
             .collect();
-        for url in &wanted {
+        let policy = embed_policy(&st, flags);
+        let mut previews = Vec::new();
+        for message in st.messages.iter().chain(st.flex_messages.iter()) {
+            for preview in message_previews(&message.raw, &policy) {
+                if preview.collapsed || preview.click_to_load || preview.image.is_empty() {
+                    continue;
+                }
+                if st.images.contains_key(&preview.image)
+                    || wanted.iter().any(|url| url == &preview.image)
+                {
+                    continue;
+                }
+                if !previews.iter().any(|url: &String| url == &preview.image) {
+                    previews.push(preview.image);
+                }
+            }
+        }
+        for url in wanted.iter().chain(previews.iter()) {
             st.images.insert(url.clone(), None);
         }
-        wanted
+        (wanted, previews)
     };
-    if wanted.is_empty() {
+    if wanted.is_empty() && previews.is_empty() {
         return;
     }
     background(
         move || {
-            wanted
+            let mut found = wanted
                 .into_iter()
                 .filter_map(|url| {
                     let (_, bytes) = session.get_bytes(&url).ok()?;
@@ -4278,7 +4410,18 @@ pub fn fetch_images(state: &Shared) {
                     let (w, h) = image.dimensions();
                     Some((url, Pixels::clone_from_slice(image.as_raw(), w, h)))
                 })
-                .collect::<Vec<(String, Pixels)>>()
+                .collect::<Vec<(String, Pixels)>>();
+            for url in previews {
+                let Ok(bytes) = session.fetch_preview_image(&url) else {
+                    continue;
+                };
+                let Some(image) = decode_preview(&bytes) else {
+                    continue;
+                };
+                let (w, h) = image.dimensions();
+                found.push((url, Pixels::clone_from_slice(image.as_raw(), w, h)));
+            }
+            found
         },
         |ui, state, found| {
             if found.is_empty() {
