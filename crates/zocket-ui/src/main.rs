@@ -160,6 +160,10 @@ pub struct State {
     pub directory: DirectoryView,
     pub create: CreateView,
     pub invite: view::InviteView,
+    /// Prune Messages tags. Dates stay on the Slint form.
+    pub prune: view::PruneView,
+    /// Mail Messages tags and the selected message ids.
+    pub mail: view::MailView,
     /// Edit form opened from room info. `None` while the info view is showing.
     pub room_edit: Option<view::RoomEditSession>,
     pub alerts: Option<view::RoomAlerts>,
@@ -389,6 +393,8 @@ impl State {
                 user_gen: 0,
             },
             invite: view::InviteView::default(),
+            prune: view::PruneView::default(),
+            mail: view::MailView::default(),
             room_edit: None,
             alerts: None,
             alerts_saved: None,
@@ -1457,6 +1463,8 @@ fn wire(ui: &App, state: &Shared) {
             submit_totp_code(&ui, state, "2fa:regenerateCodes", code);
         } else if kind == "mark-all" {
             mark_all_read(&ui, state);
+        } else if kind == "prune" {
+            run_prune(&ui, state);
         } else if kind == "login-totp" {
             let code = code.trim().to_string();
             if code.is_empty() {
@@ -1477,7 +1485,13 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_close_flex, |ui, state| {
         close_room_forms(&ui, state);
-        state.borrow_mut().flex.clear();
+        let mut st = state.borrow_mut();
+        st.flex.clear();
+        st.mail = view::MailView {
+            gen: st.mail.gen.wrapping_add(1),
+            ..view::MailView::default()
+        };
+        drop(st);
         ui.set_flex_open(false);
     });
     on!(ui, state, on_flex_search_edited, |ui, state, text| {
@@ -1591,6 +1605,7 @@ fn wire(ui: &App, state: &Shared) {
             ui.set_flex_open(false);
         });
     }
+    wire_prune_mail(ui, state);
     on!(ui, state, on_jump_unread, |ui, state| {
         let _ = state;
         ui.invoke_scroll_to_top();
@@ -2667,6 +2682,22 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
             })
         });
         st.unread_bar = bar.unwrap_or_default();
+    }
+    if switched && state.borrow().flex == "mail-messages" {
+        let gen = state.borrow().mail.gen.wrapping_add(1);
+        state.borrow_mut().mail = view::MailView {
+            gen,
+            ..view::MailView::default()
+        };
+        view::begin_mail(ui, state);
+    }
+    if switched && state.borrow().flex == "clean-history" {
+        let gen = state.borrow().prune.gen.wrapping_add(1);
+        state.borrow_mut().prune = view::PruneView {
+            gen,
+            ..view::PruneView::default()
+        };
+        view::begin_prune(ui);
     }
     ui.set_screen("main".into());
     ui.set_room_open(true);
@@ -3937,6 +3968,29 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
     if state.borrow().flex == "addUsers" {
         ui.global::<InviteForm>().set_query("".into());
     }
+    let flex_now = state.borrow().flex.clone();
+    if flex_now == "clean-history" {
+        let gen = state.borrow().prune.gen.wrapping_add(1);
+        state.borrow_mut().prune = view::PruneView {
+            gen,
+            ..view::PruneView::default()
+        };
+        view::begin_prune(ui);
+    }
+    if flex_now == "mail-messages" {
+        let gen = state.borrow().mail.gen.wrapping_add(1);
+        state.borrow_mut().mail = view::MailView {
+            gen,
+            ..view::MailView::default()
+        };
+        view::begin_mail(ui, state);
+    } else if !flex_now.is_empty() {
+        let gen = state.borrow().mail.gen.wrapping_add(1);
+        state.borrow_mut().mail = view::MailView {
+            gen,
+            ..view::MailView::default()
+        };
+    }
     if state.borrow().flex.is_empty() {
         ui.set_flex_open(false);
         return;
@@ -4701,6 +4755,561 @@ fn finish_invite_add(ui: &App, state: &Shared, added: AddedUsers) {
         Err(err) => notice(ui, err),
     }
     view::paint_invite(ui, state);
+}
+
+struct PeopleSuggest {
+    gen: u64,
+    users: Result<Vec<Value>, String>,
+}
+
+fn username_rule(state: &Shared) -> String {
+    state
+        .borrow()
+        .setting_str("UTF8_Names_Validation", "[0-9a-zA-Z-_.]+")
+}
+
+fn wire_prune_mail(ui: &App, state: &Shared) {
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<PruneForm>().on_changed(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            view::paint_prune(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<PruneForm>().on_user_edited(move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            prune_user_edited(&ui, &shared, text.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<PruneForm>().on_pick(move |username| {
+            let Some(ui) = weak.upgrade() else { return };
+            prune_pick(&ui, &shared, username.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<PruneForm>().on_remove(move |username| {
+            let Some(ui) = weak.upgrade() else { return };
+            prune_remove(&ui, &shared, username.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<PruneForm>().on_backspace(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            prune_backspace(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<PruneForm>().on_prune(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ask_prune(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_user_edited(move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_user_edited(&ui, &shared, text.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_pick(move |username| {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_pick(&ui, &shared, username.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_remove(move |username| {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_remove(&ui, &shared, username.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_backspace(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_backspace(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_commit(move |text| {
+            let Some(ui) = weak.upgrade() else {
+                return false;
+            };
+            mail_commit(&ui, &shared, text.to_string())
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_email_backspace(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_email_backspace(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_email_remove(move |email| {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_email_remove(&ui, &shared, email.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_toggle(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_toggle(&ui, &shared, id.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_clear(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_reset_lists(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_cancel(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_reset_lists(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<MailForm>().on_send(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            mail_send(&ui, &shared);
+        });
+    }
+}
+
+fn people_suggest(
+    state: &Shared,
+    term: String,
+    exceptions: Vec<String>,
+    gen: u64,
+    flex: &'static str,
+    finish: fn(&App, &Shared, PeopleSuggest),
+) {
+    if term.is_empty() {
+        return;
+    }
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+        let current = shared.borrow();
+        let live = current.flex == flex
+            && if flex == "clean-history" {
+                current.prune.gen == gen
+            } else {
+                current.mail.gen == gen
+            };
+        drop(current);
+        if !live {
+            return;
+        }
+        let Some(session) = session(&shared) else {
+            return;
+        };
+        background(
+            move || PeopleSuggest {
+                gen,
+                users: session
+                    .user_autocomplete(&term, &exceptions)
+                    .map_err(|err| err.to_string()),
+            },
+            finish,
+        );
+    });
+}
+
+fn has_username(users: &[Value], username: &str) -> bool {
+    users
+        .iter()
+        .any(|user| user.get("username").and_then(|value| value.as_str()) == Some(username))
+}
+
+fn prune_user_edited(ui: &App, state: &Shared, text: String) {
+    let term = zocket_protocol::filter_username(&text, &username_rule(state));
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.prune.gen = st.prune.gen.wrapping_add(1);
+        if term.is_empty() {
+            st.prune.suggestions.clear();
+        }
+        st.prune.gen
+    };
+    view::paint_prune(ui, state);
+    people_suggest(
+        state,
+        term,
+        Vec::new(),
+        gen,
+        "clean-history",
+        finish_prune_suggest,
+    );
+}
+
+fn finish_prune_suggest(ui: &App, state: &Shared, suggest: PeopleSuggest) {
+    if state.borrow().prune.gen != suggest.gen || state.borrow().flex != "clean-history" {
+        return;
+    }
+    match suggest.users {
+        Ok(users) => state.borrow_mut().prune.suggestions = users,
+        Err(_) => state.borrow_mut().prune.suggestions.clear(),
+    }
+    view::paint_prune(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn prune_pick(ui: &App, state: &Shared, username: String) {
+    let chosen = state
+        .borrow()
+        .prune
+        .suggestions
+        .iter()
+        .find(|user| {
+            user.get("username").and_then(|value| value.as_str()) == Some(username.as_str())
+        })
+        .cloned();
+    let Some(user) = chosen else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        if !has_username(&st.prune.users, &username) {
+            st.prune.users.push(user);
+        }
+        st.prune.suggestions.clear();
+        st.prune.gen = st.prune.gen.wrapping_add(1);
+    }
+    ui.global::<PruneForm>().set_query("".into());
+    view::paint_prune(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn prune_remove(ui: &App, state: &Shared, username: String) {
+    state.borrow_mut().prune.users.retain(|user| {
+        user.get("username").and_then(|value| value.as_str()) != Some(username.as_str())
+    });
+    view::paint_prune(ui, state);
+}
+
+fn prune_backspace(ui: &App, state: &Shared) {
+    state.borrow_mut().prune.users.pop();
+    view::paint_prune(ui, state);
+}
+
+fn ask_prune(ui: &App, state: &Shared) {
+    if ui.global::<PruneForm>().get_phase() != "form" {
+        return;
+    }
+    view::paint_prune(ui, state);
+    if !ui.global::<PruneForm>().get_error().is_empty() {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "prune",
+        &i18n::t(&lang, "Are_you_sure"),
+        &i18n::t(&lang, "Prune_Modal"),
+        &i18n::t(&lang, "Yes_prune_them"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+}
+
+fn run_prune(ui: &App, state: &Shared) {
+    let fields = view::read_prune_fields(ui, state);
+    let plan = zocket_protocol::resolve_prune(&fields, view::js_offset_minutes());
+    let Some(call) = plan.call else {
+        view::paint_prune(ui, state);
+        return;
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room_id) = state.borrow().room().map(|room| room.id.clone()) else {
+        return;
+    };
+    let form = ui.global::<PruneForm>();
+    form.set_phase("busy".into());
+    form.set_count("0".into());
+    background(
+        move || {
+            session
+                .clean_room_history(&room_id, &call)
+                .map_err(|err| err.to_string())
+        },
+        finish_prune,
+    );
+}
+
+fn finish_prune(ui: &App, state: &Shared, result: Result<i64, String>) {
+    if state.borrow().flex != "clean-history" {
+        return;
+    }
+    match result {
+        Ok(count) => {
+            let form = ui.global::<PruneForm>();
+            form.set_phase("done".into());
+            form.set_count(count.to_string().into());
+        }
+        Err(err) => {
+            ui.global::<PruneForm>().set_phase("form".into());
+            notice(ui, err);
+            view::paint_prune(ui, state);
+        }
+    }
+}
+
+fn mail_user_edited(ui: &App, state: &Shared, text: String) {
+    let term = zocket_protocol::filter_username(&text, &username_rule(state));
+    let (gen, exceptions) = {
+        let mut st = state.borrow_mut();
+        st.mail.gen = st.mail.gen.wrapping_add(1);
+        if term.is_empty() {
+            st.mail.suggestions.clear();
+        }
+        let selected = st
+            .mail
+            .users
+            .iter()
+            .filter_map(|user| {
+                user.get("username")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            })
+            .collect::<Vec<_>>();
+        let me = st.my_username();
+        (
+            st.mail.gen,
+            zocket_protocol::mail_exceptions(&me, &selected),
+        )
+    };
+    view::paint_mail(ui, state);
+    people_suggest(
+        state,
+        term,
+        exceptions,
+        gen,
+        "mail-messages",
+        finish_mail_suggest,
+    );
+}
+
+fn finish_mail_suggest(ui: &App, state: &Shared, suggest: PeopleSuggest) {
+    if state.borrow().mail.gen != suggest.gen || state.borrow().flex != "mail-messages" {
+        return;
+    }
+    match suggest.users {
+        Ok(users) => state.borrow_mut().mail.suggestions = users,
+        Err(_) => state.borrow_mut().mail.suggestions.clear(),
+    }
+    view::paint_mail(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn mail_pick(ui: &App, state: &Shared, username: String) {
+    let chosen = state
+        .borrow()
+        .mail
+        .suggestions
+        .iter()
+        .find(|user| {
+            user.get("username").and_then(|value| value.as_str()) == Some(username.as_str())
+        })
+        .cloned();
+    let Some(user) = chosen else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        if !has_username(&st.mail.users, &username) {
+            st.mail.users.push(user);
+        }
+        st.mail.suggestions.clear();
+        st.mail.gen = st.mail.gen.wrapping_add(1);
+    }
+    ui.global::<MailForm>().set_query("".into());
+    view::paint_mail(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn mail_remove(ui: &App, state: &Shared, username: String) {
+    state.borrow_mut().mail.users.retain(|user| {
+        user.get("username").and_then(|value| value.as_str()) != Some(username.as_str())
+    });
+    view::paint_mail(ui, state);
+}
+
+fn mail_backspace(ui: &App, state: &Shared) {
+    state.borrow_mut().mail.users.pop();
+    view::paint_mail(ui, state);
+}
+
+fn mail_commit(ui: &App, state: &Shared, text: String) -> bool {
+    if !zocket_protocol::is_email(&text) {
+        return false;
+    }
+    state.borrow_mut().mail.emails.push(text);
+    ui.global::<MailForm>().set_email("".into());
+    view::paint_mail(ui, state);
+    true
+}
+
+fn mail_email_backspace(ui: &App, state: &Shared) {
+    state.borrow_mut().mail.emails.pop();
+    view::paint_mail(ui, state);
+}
+
+fn mail_email_remove(ui: &App, state: &Shared, email: String) {
+    state.borrow_mut().mail.emails.retain(|item| item != &email);
+    view::paint_mail(ui, state);
+}
+
+fn mail_toggle(ui: &App, state: &Shared, id: String) {
+    {
+        let mut st = state.borrow_mut();
+        if let Some(index) = st.mail.messages.iter().position(|message| message == &id) {
+            st.mail.messages.remove(index);
+        } else if st.messages.iter().any(|message| message.id == id) {
+            st.mail.messages.push(id);
+        }
+    }
+    view::paint_mail(ui, state);
+}
+
+fn mail_reset_lists(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.mail.users.clear();
+        st.mail.suggestions.clear();
+        st.mail.emails.clear();
+        st.mail.messages.clear();
+        st.mail.error.clear();
+        st.mail.gen = st.mail.gen.wrapping_add(1);
+    }
+    view::paint_mail(ui, state);
+}
+
+fn mail_block_text(lang: &str, block: &zocket_protocol::MailBlock) -> String {
+    match block {
+        zocket_protocol::MailBlock::MissingTo => i18n::t(lang, "Mail_Message_Missing_to"),
+        zocket_protocol::MailBlock::InvalidEmail(email) => {
+            i18n::sprintf(lang, "Mail_Message_Invalid_emails", &[email])
+        }
+        zocket_protocol::MailBlock::NoMessages => {
+            i18n::t(lang, "Mail_Message_No_messages_selected_select_all")
+        }
+    }
+}
+
+fn mail_send(ui: &App, state: &Shared) {
+    if state.borrow().mail.busy {
+        return;
+    }
+    let pending = ui.global::<MailForm>().get_email().to_string();
+    let subject = ui.global::<MailForm>().get_subject().to_string();
+    let (users, emails, messages, room_id, lang) = {
+        let st = state.borrow();
+        let Some(room) = st.room() else {
+            return;
+        };
+        (
+            st.mail
+                .users
+                .iter()
+                .filter_map(|user| {
+                    user.get("username")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                })
+                .collect::<Vec<_>>(),
+            st.mail.emails.clone(),
+            st.mail.messages.clone(),
+            room.id.clone(),
+            st.lang.clone(),
+        )
+    };
+    let prep = zocket_protocol::prepare_mail(&zocket_protocol::MailInput {
+        room_id: &room_id,
+        users: &users,
+        emails: &emails,
+        pending: &pending,
+        messages: &messages,
+        subject: &subject,
+        language: &lang,
+    });
+    {
+        let mut st = state.borrow_mut();
+        st.mail.emails = prep.emails.clone();
+        st.mail.error = prep
+            .outcome
+            .as_ref()
+            .err()
+            .map(|block| mail_block_text(&lang, block))
+            .unwrap_or_default();
+    }
+    if prep.clear_pending {
+        ui.global::<MailForm>().set_email("".into());
+    }
+    view::paint_mail(ui, state);
+    let Ok(draft) = prep.outcome else {
+        return;
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    state.borrow_mut().mail.busy = true;
+    background(
+        move || session.mail_messages(&draft).map_err(|err| err.to_string()),
+        finish_mail,
+    );
+}
+
+fn finish_mail(ui: &App, state: &Shared, result: Result<Value, String>) {
+    state.borrow_mut().mail.busy = false;
+    match result {
+        Ok(_) => {
+            let lang = state.borrow().lang.clone();
+            mail_reset_lists(ui, state);
+            notice(ui, i18n::t(&lang, "Your_email_has_been_queued_for_sending"));
+        }
+        Err(err) => {
+            notice(ui, err);
+            view::paint_mail(ui, state);
+        }
+    }
 }
 
 /// Room info buttons. Hide, leave and delete confirm first, as the 0.74.3

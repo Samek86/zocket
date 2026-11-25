@@ -49,6 +49,20 @@ pub fn tf(lang: &str, key: &str, args: &[(&str, &str)]) -> String {
     text
 }
 
+/// i18next sprintf: `%1$s` positional (highest index first), then leftover `%s`.
+pub fn sprintf(lang: &str, key: &str, args: &[&str]) -> String {
+    let mut text = t(lang, key);
+    for index in (0..args.len()).rev() {
+        text = text.replace(&format!("%{}$s", index + 1), args[index]);
+    }
+    for value in args {
+        if let Some(at) = text.find("%s") {
+            text.replace_range(at..at + 2, value);
+        }
+    }
+    text
+}
+
 pub fn os_language() -> &'static str {
     if let Ok(value) = std::env::var("ZOCKET_LANG") {
         return if value.to_lowercase().starts_with("ja") {

@@ -18,6 +18,7 @@ mod notify;
 mod oembed;
 mod otr;
 mod presence;
+mod prune;
 mod receipt;
 mod reply;
 mod room_edit;
@@ -84,6 +85,12 @@ pub use otr::{
 pub use presence::{
     apply_presence, parse_user_profile, parse_users_presence, presence_status, read_status,
     user_info_path, PresenceUpdate, UserProfile,
+};
+pub use prune::{
+    clean_room_history_params, drive_prune, filter_username, is_email, mail_exceptions,
+    mail_messages_params, moment_llt, prepare_mail, removed_count, resolve_prune,
+    run_clean_room_history, send_mail, CleanCall, Clock, MailBlock, MailDraft, MailInput, MailPrep,
+    PruneError, PruneFields, PrunePlan, PruneSpan, LATEST_MS, OLDEST_MS, PRUNE_LIMIT,
 };
 pub use receipt::{
     get_read_receipts_frame, get_read_receipts_params, message_unread, parse_read_receipts,

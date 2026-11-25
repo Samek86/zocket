@@ -390,6 +390,16 @@ impl Rc0743Session {
         self.call("unarchiveRoom", crate::room_id_params(room_id))
     }
 
+    /// DDP `cleanRoomHistory`, repeating while a page removes exactly 2000.
+    pub fn clean_room_history(&self, room_id: &str, call: &crate::CleanCall) -> Result<i64, Error> {
+        crate::run_clean_room_history(self, room_id, call)
+    }
+
+    /// DDP `mailMessages`.
+    pub fn mail_messages(&self, draft: &crate::MailDraft) -> Result<Value, Error> {
+        crate::send_mail(self, draft)
+    }
+
     /// DDP `addUsersToRoom({ rid, users })`. `users` are usernames.
     pub fn add_users_to_room(&self, room_id: &str, users: &[String]) -> Result<Value, Error> {
         self.call(
