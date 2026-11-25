@@ -8,10 +8,12 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
-    admin_rooms, admin_users, attachment_media, can_hide_preview, composer_actions, edit_fields,
+    admin_rooms, admin_user_actions, admin_users, attachment_media, can_hide_preview,
+    composer_actions, edit_fields,
     embed_enabled, group_settings, header_actions, image_box, info_model, initial_draft,
     local_spotlight, merge_spotlight, message_point, message_previews, resolve_prune, room_facts,
-    setting_groups, share_available, shared_place, sidebar as group, video_message_visible, Clock,
+    setting_groups, share_available, shared_place, sidebar as group, user_role_options,
+    video_message_visible, AdminActionPerms, Clock,
     EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan,
     Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
     SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
@@ -19,8 +21,9 @@ use zocket_protocol::{
 
 use crate::i18n::{self, sprintf, t, tf};
 use crate::{
-    avatar, background, emoji, flow, markdown, model, prefs, AdminLine, AdminNavItem, AdminRoomRow,
-    AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow,
+    avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminLine, AdminNavItem,
+    AdminRoleOpt, AdminRoomRow, AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow,
+    EmojiCell, EmojiTab, FileRow,
     FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece,
     NotifyRow, PopItem, ProfileData, PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData,
     RoomRow, ServerEntry, Shared, TokenRow, ToolButton, UserChip, UserInfoData,
@@ -4605,6 +4608,9 @@ pub fn admin(ui: &App, state: &Shared) {
     ui.set_admin_count(if loading { String::new() } else { count }.into());
     ui.set_admin_more(more && !unauthorized);
     ui.set_admin_loading(loading && !unauthorized);
+    ui.set_admin_can_add(st.can("create-user"));
+    ui.set_admin_can_invite(st.can("bulk-register-user"));
+    paint_admin_user(ui, &st);
 }
 
 fn nav_page(id: &str, icon: &str, label: String, selected: bool) -> AdminNavItem {
@@ -4690,6 +4696,192 @@ fn duration_text(lang: &str, raw: &str) -> String {
         .join(", ")
 }
 
+/// Paints the users flex tab. Name, email and the invite box are not written
+/// here: those `in-out` fields keep an open Japanese preedit.
+fn paint_admin_user(ui: &App, st: &crate::State) {
+    let lang = st.lang.as_str();
+    let panel = st.admin.panel.as_str();
+    ui.set_admin_panel(panel.into());
+    ui.set_admin_busy(st.admin.busy);
+    let (title_key, icon) = match panel {
+        "invite" => ("Invite_Users", "send"),
+        "add" => ("Add_User", "plus"),
+        "edit" => ("Edit", "edit"),
+        _ => ("User_Info", "user"),
+    };
+    ui.set_admin_panel_title(t(lang, title_key).into());
+    ui.set_admin_panel_icon(icon.into());
+    ui.set_admin_form_allowed(if panel == "add" {
+        st.can("create-user")
+    } else {
+        st.can("edit-other-user-info")
+    });
+    ui.set_admin_can_password(st.can("edit-other-user-password"));
+    ui.set_admin_invite_help(t(lang, "Send_invitation_email_info").into());
+    ui.set_admin_invited_lead(t(lang, "Send_invitation_email_success").into());
+    ui.set_admin_invited(model(
+        st.admin
+            .invited
+            .iter()
+            .map(|email| SharedString::from(email.as_str()))
+            .collect::<Vec<_>>(),
+    ));
+    ui.set_admin_roles(model(
+        st.admin
+            .form_roles
+            .iter()
+            .map(|role| SharedString::from(role.as_str()))
+            .collect::<Vec<_>>(),
+    ));
+    ui.set_admin_role_choices(model(
+        user_role_options(&st.admin.role_docs, &st.admin.form_roles)
+            .into_iter()
+            .map(|choice| AdminRoleOpt {
+                id: choice.id.into(),
+                label: choice.label.into(),
+            })
+            .collect::<Vec<_>>(),
+    ));
+
+    let user = &st.admin.selected;
+    let username = text(user, "/username");
+    let raw_name = text(user, "/name");
+    let status = if let Some(live) = st.presence.get(&username).filter(|_| !username.is_empty()) {
+        live.clone()
+    } else {
+        let raw = text(user, "/status");
+        if raw.is_empty() {
+            "offline".into()
+        } else {
+            raw
+        }
+    };
+    let full = st.can("view-full-other-user-info");
+    let address = text(user, "/emails/0/address");
+    let verified = user
+        .pointer("/emails/0/verified")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let email = if !full || address.is_empty() {
+        String::new()
+    } else if verified {
+        format!("{address} ✓")
+    } else {
+        address
+    };
+    let phone = if full {
+        text(user, "/phone/0/phoneNumber")
+    } else {
+        String::new()
+    };
+    let created_raw = zocket_protocol::ts_string(user.get("createdAt"));
+    let created = if full && !created_raw.is_empty() {
+        i18n::date_time(lang, &created_raw)
+    } else {
+        String::new()
+    };
+    let login_raw = zocket_protocol::ts_string(user.get("lastLogin"));
+    let login = if !created.is_empty() && !login_raw.is_empty() {
+        i18n::date_time(lang, &login_raw)
+    } else {
+        String::new()
+    };
+    let reason = if full
+        && st.setting_bool("Accounts_ManuallyApproveNewUsers", false)
+        && user.get("active").and_then(|value| value.as_bool()) == Some(false)
+    {
+        text(user, "/reason")
+    } else {
+        String::new()
+    };
+    let zone = match user.get("utcOffset") {
+        Some(value) if !value.is_null() => {
+            let hours = value
+                .as_f64()
+                .or_else(|| value.as_i64().map(|number| number as f64));
+            timezone_line(hours, lang)
+        }
+        _ => String::new(),
+    };
+    let role_ids = user
+        .get("roles")
+        .and_then(|value| value.as_array())
+        .map(|roles| {
+            roles
+                .iter()
+                .filter_map(|role| role.as_str().map(str::to_string))
+                .filter(|role| !role.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let info_roles = role_ids
+        .iter()
+        .filter_map(|id| admin_role_description(st, id))
+        .map(SharedString::from)
+        .collect::<Vec<_>>();
+    ui.set_admin_info_name(if raw_name.is_empty() {
+        t(lang, "Unnamed")
+    } else {
+        raw_name
+    }
+    .into());
+    ui.set_admin_info_username(username.clone().into());
+    ui.set_admin_info_status(status.clone().into());
+    ui.set_admin_info_status_label(status_label(lang, &status).into());
+    ui.set_admin_info_email(email.into());
+    ui.set_admin_info_phone(phone.into());
+    ui.set_admin_info_created(created.into());
+    ui.set_admin_info_login(login.into());
+    ui.set_admin_info_zone(zone.into());
+    ui.set_admin_info_reason(reason.into());
+    ui.set_admin_info_roles(model(info_roles));
+    ui.set_admin_info_avatar(avatar_for(st, &username));
+
+    let active = user
+        .get("active")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let is_admin = role_ids.iter().any(|role| role == "admin");
+    let actions = if panel == "info" {
+        admin_user_actions(
+            active,
+            is_admin,
+            AdminActionPerms {
+                edit: st.can("edit-other-user-info"),
+                delete: st.can("delete-user"),
+                assign_admin: st.can("assign-admin-role"),
+                set_active: st.can("edit-other-user-active-status"),
+            },
+        )
+    } else {
+        Vec::new()
+    };
+    ui.set_admin_actions(model(
+        actions
+            .into_iter()
+            .map(|action| AdminAct {
+                id: action.id.into(),
+                icon: action.icon.into(),
+                label: t(lang, action.label_key).into(),
+                alert: action.alert,
+            })
+            .collect::<Vec<_>>(),
+    ));
+}
+
+fn admin_role_description(st: &crate::State, id: &str) -> Option<String> {
+    if let Some(doc) = st
+        .admin
+        .role_docs
+        .iter()
+        .find(|doc| text(doc, "/_id") == id)
+    {
+        let description = text(doc, "/description");
+        return (!description.is_empty()).then_some(description);
+    }
+    role_label(id).map(str::to_string)
+}
+
 fn user_row(state: &crate::State, lang: &str, user: &zocket_protocol::AdminUser) -> AdminUserRow {
     let status = if user.status.is_empty() {
         "offline"
@@ -4697,6 +4889,10 @@ fn user_row(state: &crate::State, lang: &str, user: &zocket_protocol::AdminUser)
         user.status.as_str()
     };
     AdminUserRow {
+        id: user.id.clone().into(),
+        selected: state.admin.panel != "add"
+            && state.admin.panel != "invite"
+            && state.admin.selected_id == user.id,
         name: if user.name.is_empty() {
             user.username.clone()
         } else {

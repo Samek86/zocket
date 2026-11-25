@@ -49,7 +49,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (partial). Action links, snippets, and auto-translate are done. WebDAV (the `+` menu and Save to WebDAV) and KaTeX remain missing.
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
 18. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
-19. **Admin writes** (missing). Info, user list, room list, and read-only settings are in. Invite, add user, edit, permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, and import are not.
+19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. Permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, import, room edit, and `saveSettings` are not.
 20. **Livechat agent console** (missing). Every agent screen.
 
 ## Login, session, and shell
@@ -369,10 +369,10 @@ Custom emoji renders after `listEmojiCustom`. The `stream-notify-logged` updates
 | Screen | RC source | zocket | Call | Test | Status |
 | --- | --- | --- | --- | --- | --- |
 | Info | `adminInfo.js` | admin info page | DDP `getStatistics`, `instances/get`, `getServerInfo` | `admin.rs` | done |
-| Users list, search, 50-row window | `adminUsers.js` | admin users | publication `fullUserData` | `admin.rs` | partial |
-| Invite user | `adminUsers.js` `invite-user` | — | DDP `sendInvitationEmail` | no | missing |
-| Add / edit user | `adminUserEdit` | — | DDP `insertOrUpdateUser` | no | missing |
-| Admin user info | `adminUserInfo` | — | `getFullUserData` | no | missing |
+| Users list, search, 50-row window | `adminUsers.js` | admin users. A row opens user info | publication `fullUserData` | `admin.rs` | done |
+| Invite user | `adminUsers.js` `invite-user` | admin invite panel | DDP `sendInvitationEmail` | `admin.rs` | done |
+| Add / edit user | `adminUserEdit` `userEdit` | admin add and edit. Password and Random are the 0.74.3 reset | DDP `insertOrUpdateUser` | `admin.rs` | done |
+| Admin user info | `adminUserInfo` `userInfo` `userActions.js` | admin user info. Edit, delete, make or remove admin, activate or deactivate | publication `fullUserData`; DDP `deleteUser`, `setUserActiveStatus`, `setAdminStatus` | `admin.rs` | done |
 | Rooms list, type filter | `adminRooms.js` | admin rooms | publication `adminRooms` | `admin.rs` | partial |
 | Admin room info and edit | `adminRoomInfo` | — | `saveRoomSettings` | no | missing |
 | Make room default | `adminRooms.js` `make-default` | — | — | no | missing |
