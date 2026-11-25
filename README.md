@@ -5,7 +5,7 @@ zocket is a from-scratch desktop client for an existing Rocket.Chat server. The 
 ## Pinned versions
 
 - Server **0.74.3**, confirmed by `GET /api/info` (`{"version":"0.74.3"}`).
-- The official desktop app users run today is **2.17.11**. It loads the web client bundled in server 0.74.3. That web client is the behavior zocket has to match. `docs/parity-audit.md` is the feature-by-feature status (105 done, 55 partial, 112 missing against the 0.74.3 client). `docs/parity-matrix.md` uses those statuses. Protocol calls are in `docs/protocol-0.74.3.md`.
+- The official desktop app users run today is **2.17.11**. It loads the web client bundled in server 0.74.3. That web client is the behavior zocket has to match. `docs/parity-audit.md` is the feature-by-feature status (139 done, 51 partial, 82 missing against the 0.74.3 client). `docs/parity-matrix.md` uses those statuses. Protocol calls are in `docs/protocol-0.74.3.md`.
 
 ## Architecture
 

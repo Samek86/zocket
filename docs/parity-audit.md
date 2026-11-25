@@ -14,7 +14,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 8 | 5 | 10 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
-| Room header and flex tabs | 9 | 11 | 14 | 0 | 34 |
+| Room header and flex tabs | 17 | 9 | 8 | 0 | 34 |
 | Composer, popups, shortcuts | 33 | 4 | 8 | 0 | 45 |
 | Messages | 22 | 2 | 11 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **134** | **52** | **86** | **2** | **274** |
+| **Total** | **142** | **50** | **80** | **2** | **274** |
 
-134 of 272 in-scope rows are done (49%). 52 are partial. 86 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+142 of 272 in-scope rows are done (52%). 50 are partial. 80 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -34,8 +34,8 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 1. **Sidebar room menu** (done). The room-row kebab (`crates/zocket-ui/ui/sidebar.slint`) opens hide, mark read, mark unread, favorite, and leave (`group.rs` `room_menu`, `main.rs` `run_room_menu`). The calls are `hideRoom`, `readMessages`, `unreadMessages`, `toggleFavorite`, and `leaveRoom`.
 2. **Spotlight in the sidebar** (done). Ctrl+P / Ctrl+K opens the toolbar field. The list is the local subscriptions (unread, then `ls`, 20, excluding the open room; `#` channels, `@` direct messages) plus DDP `spotlight` when fewer than 20 match. A person opens or creates the DM. A room that is not subscribed is joined. `spotlight.rs` `spotlight_sidebar_params`, `client.rs` `spotlight_sidebar`, `main.rs` `open_spotlight`, `view.rs` `paint_spotlight`.
 3. **Mark all as read** (done). Shift+Esc and Ctrl+Esc ask `Clear_all_unreads_question`, then call `readMessages` for every open room with `alert` or `unread`. The shortcut does nothing when the unread badge is blank, and Escape while editing a message stays with the composer. `notify.rs` `mark_all_read_rids`, `ddp.rs` `read_messages_params`, `main.rs` `ask_mark_all_read`.
-4. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
-5. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
+4. **Add users** (done). The header and the members button open the invite tab. The field subscribes to `userAutocomplete` and Add calls DDP `addUsersToRoom`. `room_edit.rs` `add_users_to_room_params`, `client.rs` `add_users_to_room`, `main.rs` `invite_add`, `room-edit.slint` `InvitePanel`.
+5. **Room info edit** (done). Edit saves each changed field with DDP `saveRoomSettings` (name, topic, announcement, description, type, read-only, react-when-read-only, system messages, encryption, join code, retention). Archive confirms, then calls `archiveRoom` or `unarchiveRoom`. Permissions follow `channelSettings.js`. `room_edit.rs` `diff_room_edit`, `client.rs` `save_room_setting`, `view.rs` `begin_room_edit`, `main.rs` `save_room_edit`, `room-edit.slint` `RoomEditFields`.
 6. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
 7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
 8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
@@ -113,13 +113,13 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | --- | --- | --- | --- | --- | --- |
 | Room info panel | `channel-settings` `channelSettings.html` | `flex` `"channel-settings"` | room document already loaded | no | partial |
 | Room info: description, announcement, topic | `channelSettingsInfo` (announcement and topic are markdown) | plain text in `room_info` | — | no | partial |
-| Room info: edit | `channelSettings.js` `saveRoomSettings` | `flex_action` `"edit"` shows the word Edit | DDP `saveRoomSettings` not called | no | partial |
-| Fields inside edit: name, topic, announcement, description | `channelSettings.html` | not editable | `saveRoomSettings` | no | missing |
-| Private / read-only / react-when-read-only | `channelSettings.html` `t`, `ro`, `reactWhenReadOnly` | not editable | `saveRoomSettings` | no | missing |
-| Archive / unarchive | `channelSettings.html` `archived` | archived banner only | `archiveRoom` / `unarchiveRoom` | no | missing |
-| Encrypted switch | `channelSettings.html` `encrypted` | create-room flag only | `saveRoomSettings` | no | missing |
-| Join code | `channelSettings.html` `joinCode` | — | `saveRoomSettings` | no | missing |
-| Retention override | `channelSettings.html` retention fields | — | `saveRoomSettings` | no | missing |
+| Room info: edit | `channelSettings.js` `saveRoomSettings` | `view.rs` `begin_room_edit`, `main.rs` `save_room_edit` | DDP `saveRoomSettings` per changed field | `room_edit.rs` | done |
+| Fields inside edit: name, topic, announcement, description | `channelSettings.html` | `room-edit.slint` `RoomEditFields` | `saveRoomSettings` `roomName`, `roomTopic`, `roomAnnouncement`, `roomDescription` | `room_edit.rs` | done |
+| Private / read-only / react-when-read-only | `channelSettings.html` `t`, `ro`, `reactWhenReadOnly` | double switches, gated by `create-c` / `create-p`, `set-readonly`, `set-react-when-readonly` | `saveRoomSettings` `roomType`, `readOnly`, `reactWhenReadOnly` | `room_edit.rs` | done |
+| Archive / unarchive | `channelSettings.html` `archived` | archived switch confirms, then archives | DDP `archiveRoom` / `unarchiveRoom` | `room_edit.rs` | done |
+| Encrypted switch | `channelSettings.html` `encrypted` | edit switch when the room type allows it (`E2E_Enable` for groups and DMs) | `saveRoomSettings` `encrypted` | `room_edit.rs` | done |
+| Join code | `channelSettings.html` `joinCode` | Password field; `*****` until it is changed | `saveRoomSettings` `joinCode` | `room_edit.rs` | done |
+| Retention override | `channelSettings.html` retention fields | prune section when `RetentionPolicy_Enabled` and `edit-room-retention-policy` | `saveRoomSettings` `retentionEnabled`, `retentionOverrideGlobal`, `retentionMaxAge`, `retentionExcludePinned`, `retentionFilesOnly` | `room_edit.rs` | done |
 | Broadcast label | `channelSettingsInfo` | not shown | — | no | missing |
 | Hide room | `ChannelActions.js` `hideRoom` | `room_action` `"hide"` | DDP `hideRoom` | no | done |
 | Leave room | `leaveRoom` | `room_action` `"leave"` | DDP `leaveRoom` | no | done |
@@ -129,7 +129,7 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | User info (DM header) | `defaultTabBars.js` `user-info` | `open_flex` `"user-info"` | `fullUserData` / `users.info` | `presence.rs` | done |
 | Members list | `membersList.js` `getUsersOfRoom` | `load_flex` `"members-list"` | DDP `getUsersOfRoom` | `view.rs` roles | partial |
 | Online / all filter and counter | `membersList.js` | `on_flex_filter` | `getUsersOfRoom` | no | done |
-| Add users | `inviteUsers` `addUsersToRoom` | flex note `Choose_users` | not called | no | partial |
+| Add users | `inviteUsers` `addUsersToRoom` | `room-edit.slint` `InvitePanel`, `main.rs` `invite_add` | DDP `addUsersToRoom`, publication `userAutocomplete` | `room_edit.rs` | done |
 | Files list | `uploadedFilesList.js` | `load_flex` `"uploaded-files-list"` | publication `roomFilesWithSearchText` | no | done |
 | Mentions | `mentionsFlexTab.js` | `load_flex` `"mentions"` | publication `mentionedMessages` | no | partial |
 | Starred | `message-star` tab | `load_flex` `"starred-messages"` | publication `starredMessages` | no | partial |

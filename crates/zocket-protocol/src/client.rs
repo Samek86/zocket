@@ -363,7 +363,38 @@ impl Rc0743Session {
     ) -> Result<Vec<Value>, Error> {
         self.subscribe(
             "userAutocomplete",
-            json!([{ "term": term, "exceptions": exceptions }]),
+            crate::user_autocomplete_params(term, exceptions),
+        )
+    }
+
+    /// DDP `saveRoomSettings(rid, setting, value)`, one changed field.
+    pub fn save_room_setting(
+        &self,
+        room_id: &str,
+        setting: &str,
+        value: Value,
+    ) -> Result<Value, Error> {
+        self.call(
+            "saveRoomSettings",
+            crate::save_room_settings_params(room_id, setting, value),
+        )
+    }
+
+    /// DDP `archiveRoom`.
+    pub fn archive_room(&self, room_id: &str) -> Result<Value, Error> {
+        self.call("archiveRoom", crate::room_id_params(room_id))
+    }
+
+    /// DDP `unarchiveRoom`.
+    pub fn unarchive_room(&self, room_id: &str) -> Result<Value, Error> {
+        self.call("unarchiveRoom", crate::room_id_params(room_id))
+    }
+
+    /// DDP `addUsersToRoom({ rid, users })`. `users` are usernames.
+    pub fn add_users_to_room(&self, room_id: &str, users: &[String]) -> Result<Value, Error> {
+        self.call(
+            "addUsersToRoom",
+            crate::add_users_to_room_params(room_id, users),
         )
     }
 

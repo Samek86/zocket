@@ -145,6 +145,9 @@ pub struct State {
     pub body_width: f32,
     pub directory: DirectoryView,
     pub create: CreateView,
+    pub invite: view::InviteView,
+    /// Edit form opened from room info. `None` while the info view is showing.
+    pub room_edit: Option<view::RoomEditSession>,
     pub alerts: Option<view::RoomAlerts>,
     pub alerts_saved: Option<view::RoomAlerts>,
     pub toast_room: String,
@@ -357,6 +360,8 @@ impl State {
                 name_gen: 0,
                 user_gen: 0,
             },
+            invite: view::InviteView::default(),
+            room_edit: None,
             alerts: None,
             alerts_saved: None,
             toast_room: String::new(),
@@ -443,6 +448,13 @@ impl State {
 
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.contains(permission)
+    }
+
+    pub fn is_admin(&self) -> bool {
+        self.me
+            .get("roles")
+            .and_then(|value| value.as_array())
+            .is_some_and(|roles| roles.iter().any(|role| role.as_str() == Some("admin")))
     }
 
     pub fn sidebar_options(&self) -> SidebarOptions {
@@ -1359,6 +1371,14 @@ fn wire(ui: &App, state: &Shared) {
         if kind == "otr-info" {
             return;
         }
+        if kind == "room-archive" || kind == "room-unarchive" || kind == "room-default-type" {
+            if ok {
+                run_pending_room_edit(&ui, state);
+            } else {
+                skip_pending_room_edit(&ui, state);
+            }
+            return;
+        }
         if !ok {
             return;
         }
@@ -1402,6 +1422,7 @@ fn wire(ui: &App, state: &Shared) {
         escape_edit(&ui, state);
     });
     on!(ui, state, on_close_flex, |ui, state| {
+        close_room_forms(&ui, state);
         state.borrow_mut().flex.clear();
         ui.set_flex_open(false);
     });
@@ -1433,6 +1454,89 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_flex_action, |ui, state, id| {
         flex_action(&ui, state, id.to_string());
     });
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<RoomForm>().on_name_edited(move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            room_name_edited(&ui, &shared, text.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<RoomForm>().on_save(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            save_room_edit(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<RoomForm>().on_cancel(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            close_room_forms(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<RoomForm>().on_retention_menu(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let width = ui.window().size().width as f32 / ui.window().scale_factor();
+            view::open_popover(&ui, &shared, "retention", width - 280.0, 220.0, true);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<InviteForm>().on_edited(move |text| {
+            let Some(ui) = weak.upgrade() else { return };
+            invite_edited(&ui, &shared, text.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<InviteForm>().on_pick(move |username| {
+            let Some(ui) = weak.upgrade() else { return };
+            invite_pick(&ui, &shared, username.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<InviteForm>().on_remove(move |username| {
+            let Some(ui) = weak.upgrade() else { return };
+            invite_remove(&ui, &shared, username.to_string());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<InviteForm>().on_backspace(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            invite_backspace(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<InviteForm>().on_add(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            invite_add(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<InviteForm>().on_cancel(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            close_room_forms(&ui, &shared);
+            shared.borrow_mut().flex.clear();
+            ui.set_flex_open(false);
+        });
+    }
     on!(ui, state, on_jump_unread, |ui, state| {
         let _ = state;
         ui.invoke_scroll_to_top();
@@ -1742,6 +1846,13 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "UI_Allow_room_names_with_special_chars",
     "Accounts_Directory_DefaultView",
     "E2E_Enable",
+    "RetentionPolicy_Enabled",
+    "RetentionPolicy_AppliesToChannels",
+    "RetentionPolicy_AppliesToGroups",
+    "RetentionPolicy_AppliesToDMs",
+    "RetentionPolicy_MaxAge_Channels",
+    "RetentionPolicy_MaxAge_Groups",
+    "RetentionPolicy_MaxAge_DMs",
     "Accounts_TwoFactorAuthentication_Enabled",
     "Message_AllowUnrecognizedSlashCommand",
     "InternalHubot_Username",
@@ -2434,6 +2545,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     }
     if state.borrow().selected != id {
         record::cancel(ui, state);
+        close_room_forms(ui, state);
         let previous = state.borrow().selected.clone();
         leave_typing(state, &previous);
     }
@@ -3414,7 +3526,7 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex_user.clear();
             st.flex_profile = None;
         } else {
-            st.flex = id;
+            st.flex = id.clone();
             st.flex_user.clear();
             st.flex_profile = None;
             st.flex_query.clear();
@@ -3425,6 +3537,18 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex_member_total = 0;
             st.flex_files.clear();
         }
+        if st.flex != "channel-settings" {
+            st.room_edit = None;
+        }
+        if st.flex == "addUsers" {
+            st.invite = view::InviteView::default();
+        }
+    }
+    if state.borrow().flex != "channel-settings" {
+        view::close_room_form(ui);
+    }
+    if state.borrow().flex == "addUsers" {
+        ui.global::<InviteForm>().set_query("".into());
     }
     if state.borrow().flex.is_empty() {
         ui.set_flex_open(false);
@@ -3781,6 +3905,417 @@ fn on_room_action(ui: &App, state: &Shared, result: Result<(), String>) {
     reload(ui, state);
 }
 
+fn close_room_forms(ui: &App, state: &Shared) {
+    state.borrow_mut().room_edit = None;
+    view::close_room_form(ui);
+}
+
+fn room_name_edited(ui: &App, state: &Shared, text: String) {
+    let (allow, rule) = channel_rule(state);
+    let lang = state.borrow().lang.clone();
+    let form = ui.global::<RoomForm>();
+    let baseline = form.get_name_was().to_string();
+    if allow || text == baseline {
+        form.set_name_hint("".into());
+        form.set_name_error("".into());
+        return;
+    }
+    let parsed = zocket_protocol::channel_name(&text, false, &rule);
+    if parsed.value == baseline {
+        form.set_name_hint("".into());
+        form.set_name_error("".into());
+    } else if parsed.value.is_empty() || !parsed.valid {
+        let message = i18n::plain(&i18n::tf(
+            &lang,
+            "error-invalid-room-name",
+            &[("room_name", text.trim())],
+        ));
+        form.set_name_error(message.into());
+        form.set_name_hint("".into());
+    } else if parsed.value != text {
+        form.set_name_hint(parsed.value.into());
+        form.set_name_error("".into());
+    } else {
+        form.set_name_hint("".into());
+        form.set_name_error("".into());
+    }
+}
+
+struct RoomEditDone {
+    results: Vec<(zocket_protocol::RoomEditCall, Result<(), String>)>,
+    rooms: Option<Vec<Room>>,
+}
+
+fn save_room_edit(ui: &App, state: &Shared) {
+    let session_edit = state.borrow().room_edit.clone();
+    let Some(edit) = session_edit else {
+        return;
+    };
+    if ui.global::<RoomForm>().get_busy() {
+        return;
+    }
+    let plan = zocket_protocol::diff_room_edit(
+        &edit.facts,
+        &view::baseline_draft(ui),
+        &view::current_draft(ui),
+        &edit.perms,
+        &edit.policy,
+    );
+    let lang = state.borrow().lang.clone();
+    if let Some(name) = plan.name_error.as_deref() {
+        notice(
+            ui,
+            i18n::plain(&i18n::tf(
+                &lang,
+                "error-invalid-room-name",
+                &[("room_name", name)],
+            )),
+        );
+    } else if plan.denied {
+        notice(ui, i18n::t(&lang, "error-not-authorized"));
+    }
+    let mut now = Vec::new();
+    let mut later = Vec::new();
+    for call in plan.calls {
+        if call.confirm == zocket_protocol::RoomEditConfirm::None {
+            now.push(call);
+        } else {
+            later.push(call);
+        }
+    }
+    if let Some(edit) = state.borrow_mut().room_edit.as_mut() {
+        edit.pending = later;
+    }
+    if now.is_empty() {
+        ask_room_edit(ui, state);
+    } else {
+        run_room_calls(ui, state, now);
+    }
+}
+
+fn run_room_calls(ui: &App, state: &Shared, calls: Vec<zocket_protocol::RoomEditCall>) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    ui.global::<RoomForm>().set_busy(true);
+    background(
+        move || {
+            let mut results = Vec::new();
+            for call in calls {
+                let result = session
+                    .call(call.method, call.params.clone())
+                    .map(|_| ())
+                    .map_err(|err| err.to_string());
+                results.push((call, result));
+            }
+            RoomEditDone {
+                results,
+                rooms: session.rooms().ok(),
+            }
+        },
+        finish_room_edit,
+    );
+}
+
+fn finish_room_edit(ui: &App, state: &Shared, done: RoomEditDone) {
+    let lang = state.borrow().lang.clone();
+    let mut notes = Vec::new();
+    let mut errors = Vec::new();
+    for (call, result) in done.results {
+        match result {
+            Ok(()) => {
+                view::commit_room_field(ui, &call);
+                notes.push(i18n::t(&lang, call.toast));
+            }
+            Err(err) => errors.push(err),
+        }
+    }
+    if let Some(rooms) = done.rooms {
+        let rooms = adopt_rooms(state, rooms);
+        state.borrow_mut().rooms = rooms;
+        view::sidebar(ui, state);
+        view::header(ui, state);
+        if state.borrow().flex == "channel-settings" {
+            view::flex(ui, state);
+        }
+    }
+    if let Some(err) = errors.first() {
+        notice(ui, err.clone());
+    } else if notes.len() == 1 {
+        notice(ui, notes[0].clone());
+    } else if !notes.is_empty() {
+        notice(ui, notes.join(" "));
+    }
+    ask_room_edit(ui, state);
+}
+
+fn ask_room_edit(ui: &App, state: &Shared) {
+    let next = state
+        .borrow()
+        .room_edit
+        .as_ref()
+        .and_then(|edit| edit.pending.first().cloned());
+    let Some(call) = next else {
+        ui.global::<RoomForm>().set_busy(false);
+        return;
+    };
+    ui.global::<RoomForm>().set_busy(true);
+    let lang = state.borrow().lang.clone();
+    let (kind, title, text, confirm) = match call.confirm {
+        zocket_protocol::RoomEditConfirm::Archive => (
+            "room-archive",
+            i18n::t(&lang, "Are_you_sure"),
+            String::new(),
+            i18n::t(&lang, "Yes_archive_it"),
+        ),
+        zocket_protocol::RoomEditConfirm::Unarchive => (
+            "room-unarchive",
+            i18n::t(&lang, "Are_you_sure"),
+            String::new(),
+            i18n::t(&lang, "Yes_unarchive_it"),
+        ),
+        zocket_protocol::RoomEditConfirm::DefaultType => (
+            "room-default-type",
+            i18n::t(
+                &lang,
+                "Room_default_change_to_private_will_be_default_no_more",
+            ),
+            String::new(),
+            i18n::t(&lang, "Yes"),
+        ),
+        zocket_protocol::RoomEditConfirm::None => {
+            run_pending_room_edit(ui, state);
+            return;
+        }
+    };
+    show_modal(
+        ui,
+        state,
+        kind,
+        &title,
+        &text,
+        &confirm,
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+}
+
+fn run_pending_room_edit(ui: &App, state: &Shared) {
+    let call = state.borrow_mut().room_edit.as_mut().and_then(|edit| {
+        if edit.pending.is_empty() {
+            None
+        } else {
+            Some(edit.pending.remove(0))
+        }
+    });
+    if let Some(call) = call {
+        run_room_calls(ui, state, vec![call]);
+    } else {
+        ui.global::<RoomForm>().set_busy(false);
+    }
+}
+
+fn skip_pending_room_edit(ui: &App, state: &Shared) {
+    if let Some(edit) = state.borrow_mut().room_edit.as_mut() {
+        if !edit.pending.is_empty() {
+            edit.pending.remove(0);
+        }
+    }
+    ask_room_edit(ui, state);
+}
+
+struct InviteSuggest {
+    gen: u64,
+    users: Result<Vec<Value>, String>,
+}
+
+fn invite_term(state: &Shared, text: &str) -> String {
+    let (allow, rule) = channel_rule(state);
+    if allow {
+        text.to_string()
+    } else {
+        zocket_protocol::channel_name(text, false, &rule).value
+    }
+}
+
+fn invite_edited(ui: &App, state: &Shared, text: String) {
+    let term = invite_term(state, &text);
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.invite.gen += 1;
+        if term.trim().is_empty() {
+            st.invite.suggestions.clear();
+        }
+        st.invite.gen
+    };
+    if term.trim().is_empty() {
+        view::paint_invite(ui, state);
+        return;
+    }
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+        if weak.upgrade().is_none() || shared.borrow().invite.gen != gen {
+            return;
+        }
+        let Some(session) = session(&shared) else {
+            return;
+        };
+        let exceptions = {
+            let st = shared.borrow();
+            let mut names = vec![st.my_username()];
+            names.extend(st.invite.members.iter().filter_map(|user| {
+                user.get("username")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            }));
+            names
+        };
+        background(
+            move || InviteSuggest {
+                gen,
+                users: session
+                    .user_autocomplete(&term, &exceptions)
+                    .map_err(|err| err.to_string()),
+            },
+            finish_invite,
+        );
+    });
+}
+
+fn finish_invite(ui: &App, state: &Shared, suggest: InviteSuggest) {
+    if state.borrow().invite.gen != suggest.gen {
+        return;
+    }
+    match suggest.users {
+        Ok(users) => state.borrow_mut().invite.suggestions = users,
+        Err(err) => {
+            state.borrow_mut().invite.suggestions.clear();
+            notice(ui, err);
+        }
+    }
+    view::paint_invite(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn invite_pick(ui: &App, state: &Shared, username: String) {
+    let chosen = state
+        .borrow()
+        .invite
+        .suggestions
+        .iter()
+        .find(|user| {
+            user.get("username").and_then(|value| value.as_str()) == Some(username.as_str())
+        })
+        .cloned();
+    let Some(user) = chosen else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        let already = st.invite.members.iter().any(|member| {
+            member.get("username").and_then(|value| value.as_str()) == Some(username.as_str())
+        });
+        if !already {
+            st.invite.members.push(user);
+        }
+        st.invite.suggestions.clear();
+        st.invite.gen += 1;
+    }
+    ui.global::<InviteForm>().set_query("".into());
+    view::paint_invite(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn invite_remove(ui: &App, state: &Shared, username: String) {
+    state.borrow_mut().invite.members.retain(|member| {
+        member.get("username").and_then(|value| value.as_str()) != Some(username.as_str())
+    });
+    view::paint_invite(ui, state);
+}
+
+fn invite_backspace(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.invite.members.pop();
+        st.invite.gen += 1;
+    }
+    view::paint_invite(ui, state);
+}
+
+struct AddedUsers {
+    result: Result<(), String>,
+}
+
+fn invite_add(ui: &App, state: &Shared) {
+    if state.borrow().invite.busy {
+        return;
+    }
+    let Some(room) = state.borrow().room().cloned() else {
+        return;
+    };
+    let users: Vec<String> = state
+        .borrow()
+        .invite
+        .members
+        .iter()
+        .filter_map(|member| {
+            member
+                .get("username")
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
+        .collect();
+    if users.is_empty() {
+        return;
+    }
+    let perms = view::room_perms(&state.borrow());
+    let in_room = room
+        .sub
+        .get("rid")
+        .and_then(|value| value.as_str())
+        .is_some();
+    if !zocket_protocol::can_add_users(&room.kind, in_room, &perms) {
+        notice(ui, i18n::t(&state.borrow().lang, "error-not-authorized"));
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    state.borrow_mut().invite.busy = true;
+    view::paint_invite(ui, state);
+    let room_id = room.id.clone();
+    background(
+        move || AddedUsers {
+            result: session
+                .add_users_to_room(&room_id, &users)
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+        },
+        finish_invite_add,
+    );
+}
+
+fn finish_invite_add(ui: &App, state: &Shared, added: AddedUsers) {
+    state.borrow_mut().invite.busy = false;
+    match added.result {
+        Ok(()) => {
+            let mut st = state.borrow_mut();
+            st.invite.members.clear();
+            st.invite.suggestions.clear();
+            st.invite.gen += 1;
+            let lang = st.lang.clone();
+            drop(st);
+            ui.global::<InviteForm>().set_query("".into());
+            notice(ui, i18n::t(&lang, "Users_added"));
+        }
+        Err(err) => notice(ui, err),
+    }
+    view::paint_invite(ui, state);
+}
+
 /// Room info buttons. Hide, leave and delete confirm first, as the 0.74.3
 /// flex tab does, then call `hideRoom`, `leaveRoom` or `eraseRoom`.
 fn flex_action(ui: &App, state: &Shared, id: String) {
@@ -3791,7 +4326,7 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
         "otr-start" => otr::start(ui, state),
         "otr-refresh" => otr::refresh(ui, state),
         "otr-end" => otr::end(ui, state),
-        "edit" => notice(ui, i18n::t(&state.borrow().lang, "Edit")),
+        "edit" => view::begin_room_edit(ui, state),
         "hide" | "leave" | "delete" => {
             let lang = state.borrow().lang.clone();
             let (title, text, confirm) = match id.as_str() {
@@ -3834,6 +4369,10 @@ fn save_pref(state: &Shared, key: &str, value: Value) {
 }
 
 fn popover_action(ui: &App, state: &Shared, id: String) {
+    if let Some(value) = id.strip_prefix("retention:") {
+        ui.global::<RoomForm>().set_retention(value.into());
+        return;
+    }
     let kind = state.borrow().popover.clone();
     if let Some(room_id) = kind.strip_prefix("room:") {
         let room_id = room_id.to_string();

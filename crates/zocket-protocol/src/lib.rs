@@ -16,6 +16,7 @@ mod host;
 mod notify;
 mod otr;
 mod presence;
+mod room_edit;
 mod slash;
 mod spotlight;
 mod totp;
@@ -71,6 +72,12 @@ pub use otr::{
 pub use presence::{
     apply_presence, parse_user_profile, parse_users_presence, presence_status, read_status,
     user_info_path, PresenceUpdate, UserProfile,
+};
+pub use room_edit::{
+    add_users_to_room_params, can_add_users, diff_room_edit, edit_fields, initial_draft,
+    method_frame, room_facts, room_id_params, save_room_settings_params, user_autocomplete_params,
+    user_autocomplete_sub, EditFields, FieldGate, RoomDraft, RoomEditCall, RoomEditConfirm,
+    RoomEditPlan, RoomFacts, RoomPerms, RoomPolicy,
 };
 pub use slash::{
     client_slash_commands, commands_list_path, merge_commands, meteor_id, parse_commands_list,
