@@ -291,6 +291,11 @@ fn paint_groups(ui: &App, state: &Shared) {
                     section: true,
                     first,
                     label: t(&st.lang, &entry.label).into(),
+                    counter: if entry.count > 0 {
+                        entry.count.to_string().into()
+                    } else {
+                        "".into()
+                    },
                     ..Default::default()
                 };
                 first = false;
@@ -339,6 +344,7 @@ fn paint_groups(ui: &App, state: &Shared) {
                 status: status.into(),
                 avatar: avatar_for(&st, &key),
                 last_message: last.into(),
+                counter: "".into(),
             }
         })
         .collect();
@@ -496,6 +502,7 @@ fn spotlight_row(
         status: status.into(),
         avatar: avatar_for(&st, &key),
         last_message: last.into(),
+        counter: "".into(),
     }
 }
 
@@ -739,6 +746,7 @@ fn apply_render_flags(ui: &App, st: &crate::State) -> prefs::RenderFlags {
     let flags = prefs::render_flags(&merged_prefs(st));
     ui.set_hide_usernames(flags.hide_usernames);
     ui.set_hide_message_avatars(flags.hide_avatars);
+    ui.set_message_view_mode(flags.message_view_mode as i32);
     flags
 }
 
@@ -927,6 +935,7 @@ pub fn messages(ui: &App, state: &Shared) {
     let scale = ui_scale(ui);
     let st = state.borrow();
     let flags = apply_render_flags(ui, &st);
+    let highlights = prefs::highlight_words(&merged_prefs(&st));
     let clock = clock_mode(flags);
     let lang = st.lang.as_str();
     let me = st.my_username();
@@ -1028,7 +1037,7 @@ pub fn messages(ui: &App, state: &Shared) {
         let column = text_column(ui);
         let flowed = rendered
             .is_none()
-            .then(|| flow::layout(&shown, &mention_ctx, column))
+            .then(|| flow::layout_with(&shown, &mention_ctx, column, &highlights))
             .flatten();
         let flow_height = flowed
             .as_ref()
@@ -1481,6 +1490,7 @@ fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> {
                         big: piece.big,
                         indent: piece.indent,
                         trail: piece.trail,
+                        highlight: piece.highlight,
                     })
                     .collect(),
             ),
@@ -1493,7 +1503,8 @@ pub fn text_column(ui: &App) -> f32 {
     let width = ui.window().size().width as f32 / ui.window().scale_factor();
     let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
     let flex = if ui.get_flex_open() { 400.0 } else { 0.0 };
-    (width - strip - 280.0 - flex - 120.0).max(80.0)
+    let inset = prefs::message_inset(i64::from(ui.get_message_view_mode()));
+    (width - strip - 280.0 - flex - inset).max(80.0)
 }
 
 pub fn reflow(ui: &App, state: &Shared) {
@@ -3161,8 +3172,10 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
     let lang = st.lang.as_str();
     let me = st.my_username();
     let real = real_names(st);
-    // Message template: text starts at 70px and ends 50px from the panel edge.
-    let column = (ui.window().size().width as f32 / ui.window().scale_factor()).min(400.0) - 120.0;
+    // Message template inset: normal 120, cozy 90, compact 52.
+    let inset = prefs::message_inset(i64::from(ui.get_message_view_mode()));
+    let column = (ui.window().size().width as f32 / ui.window().scale_factor()).min(400.0) - inset;
+    let highlights = prefs::highlight_words(&merged_prefs(st));
     let mut out = Vec::new();
     let mut previous_day = String::new();
     for message in &st.flex_messages {
@@ -3201,7 +3214,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
         }
         let flowed = rendered
             .is_none()
-            .then(|| flow::layout(&shown, &mention_ctx, column))
+            .then(|| flow::layout_with(&shown, &mention_ctx, column, &highlights))
             .flatten();
         let flow_height = flowed
             .as_ref()
@@ -4280,7 +4293,8 @@ fn merged_prefs(st: &crate::State) -> Map<String, Value> {
 
 pub fn preferences(ui: &App, state: &Shared) {
     let st = state.borrow();
-    ui.set_pref_rows(model(prefs::rows(&merged_prefs(&st), &st.lang)));
+    let download = prefs::data_download_enabled(st.settings.get("UserData_EnableDownload"));
+    ui.set_pref_rows(model(prefs::rows(&merged_prefs(&st), &st.lang, download)));
 }
 
 pub fn profile(ui: &App, state: &Shared) {
