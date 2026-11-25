@@ -213,6 +213,7 @@ fn mention_message(id: &str, name: &str, text: &str, lines: Vec<crate::flow::Lin
         reactions: model(Vec::new()),
         otr: String::new().into(),
         receipt: String::new().into(),
+        ..Default::default()
     }
 }
 

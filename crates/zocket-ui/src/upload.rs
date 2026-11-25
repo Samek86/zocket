@@ -1,7 +1,8 @@
 //! Composer file picker, preview, and the `.upload-progress` bar.
 //!
 //! `messageBoxActions.js` adds Computer under `+` when `FileUpload_Enabled`
-//! is on. The action opens a file input (no drop zone). `fileUpload.js` then
+//! is on. The action opens a file input. A drop on the room calls the same
+//! `fileUpload` path (`dropfile.rs`). `fileUpload.js` then
 //! checks the type, size and emptiness, and asks for a name and description.
 //! UploadFS is not practical here, so the bytes go to `rooms.upload/:rid`.
 //! The bar is the `room.html` row: `[n%] name` and Cancel, which aborts the
@@ -94,6 +95,51 @@ fn load_paths(paths: &[std::path::PathBuf]) -> Pick {
         }
     }
     Pick::Files(files)
+}
+
+/// Files dropped on the room. The last one is previewed first (`files.pop()`).
+pub fn enqueue_paths(_ui: &App, _state: &Shared, paths: Vec<std::path::PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    background(
+        move || load_dropped(&paths),
+        |ui, state, loaded| match loaded {
+            Dropped::Files(files) => enqueue(ui, state, files),
+            Dropped::Failed(err) => notice(ui, err),
+        },
+    );
+}
+
+enum Dropped {
+    Files(Vec<Picked>),
+    Failed(String),
+}
+
+fn load_dropped(paths: &[std::path::PathBuf]) -> Dropped {
+    let mut files = Vec::new();
+    let mut error = None;
+    for path in paths {
+        let Some(name) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        match std::fs::read(path) {
+            Ok(bytes) => files.push(Picked {
+                mime: mime_from_name(&name).unwrap_or("").to_string(),
+                name,
+                bytes,
+            }),
+            Err(err) => error = Some(err.to_string()),
+        }
+    }
+    if files.is_empty() {
+        return Dropped::Failed(error.unwrap_or_else(|| "File empty".into()));
+    }
+    Dropped::Files(zocket_protocol::preview_order(files))
 }
 
 /// Clipboard image. Same preview and bar as a picked file.
