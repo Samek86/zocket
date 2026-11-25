@@ -209,10 +209,13 @@ export component RcInput inherits Rectangle {
     in property <bool> read-only;
     // When set, Enter confirms the field only if the IME has no preedit.
     in property <bool> submit-on-enter: false;
+    // Backspace on an empty field, with no preedit, removes a tag above the input.
+    in property <bool> report-backspace: false;
     in-out property <string> text;
     callback edited(string);
     callback accepted(string);
     callback submitted(string);
+    callback backspace();
     height: 40px;
     border-width: 2px;
     border-color: field.has-focus ? Theme.primary : Theme.gray-light;
@@ -260,7 +263,10 @@ export component RcInput inherits Rectangle {
         // Enter during a preedit belongs to the IME. Consuming it only when the
         // field asked to submit keeps the login field's `accepted` path intact.
         key-pressed(event) => {
-            if root.submit-on-enter && event.text == "\n" && self.preedit-text == "" {
+            if root.report-backspace && event.text == Key.Backspace && self.text == "" && self.preedit-text == "" {
+                root.backspace();
+                accept
+            } else if root.submit-on-enter && event.text == "\n" && self.preedit-text == "" {
                 root.submitted(self.text);
                 accept
             } else {
