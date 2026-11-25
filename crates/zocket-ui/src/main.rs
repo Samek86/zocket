@@ -156,6 +156,20 @@ pub struct State {
     /// Bumps when Message info opens or closes, so a late `getReadReceipts` is ignored.
     pub receipt_gen: u64,
     pub receipts: Option<ReceiptsOpen>,
+    /// Languages from `autoTranslate.getSupportedLanguages`.
+    pub translate_languages: Vec<zocket_protocol::SupportedLanguage>,
+    /// Message ids whose local `autoTranslateShowInverse` flag is set.
+    pub translate_inverse: HashSet<String>,
+    /// Message ids showing the fetching language icon.
+    pub translate_fetching: HashSet<String>,
+    /// Ids passed to `translateMessage` while the room switch is off.
+    pub translate_wait: HashSet<String>,
+    pub translate_editing: bool,
+    /// Language code highlighted in the flex-tab list before Save.
+    pub translate_draft: String,
+    /// `/snippet/:id/:name`. `None` while the room is showing.
+    pub snippet: Option<SnippetOpen>,
+    pub snippet_gen: u64,
     pub confirm: Option<(String, String)>,
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
@@ -221,6 +235,17 @@ pub struct State {
     pub geo_watch: bool,
     /// The share-location dialog. `rid` is the room the menu was opened in.
     pub location: Option<location::LocationDraft>,
+}
+
+/// Snippet page (`snippetPage`). `gen` drops a late publication.
+#[derive(Clone)]
+pub struct SnippetOpen {
+    pub gen: u64,
+    pub id: String,
+    pub name: String,
+    pub username: String,
+    pub when: String,
+    pub body: String,
 }
 
 /// Message info dialog (`readReceipts.js`). `gen` matches `State::receipt_gen`.
@@ -385,6 +410,14 @@ impl State {
             reply: None,
             receipt_gen: 0,
             receipts: None,
+            translate_languages: Vec::new(),
+            translate_inverse: HashSet::new(),
+            translate_fetching: HashSet::new(),
+            translate_wait: HashSet::new(),
+            translate_editing: false,
+            translate_draft: String::new(),
+            snippet: None,
+            snippet_gen: 0,
             confirm: None,
             emoji_for: String::new(),
             emoji_category: 0,
@@ -532,6 +565,9 @@ impl State {
             can_prune: self.can("clean-channel-history"),
             can_add_users: self.can("add-user-to-any-c-room")
                 || self.can("add-user-to-joined-room"),
+            allow_snippets: self.setting_bool("Message_AllowSnippeting", false),
+            allow_autotranslate: self.setting_bool("AutoTranslate_Enabled", false)
+                && self.can("auto-translate"),
         }
     }
 
@@ -600,6 +636,14 @@ impl State {
         self.reply = None;
         self.receipt_gen = self.receipt_gen.wrapping_add(1);
         self.receipts = None;
+        self.translate_languages.clear();
+        self.translate_inverse.clear();
+        self.translate_fetching.clear();
+        self.translate_wait.clear();
+        self.translate_editing = false;
+        self.translate_draft.clear();
+        self.snippet = None;
+        self.snippet_gen = self.snippet_gen.wrapping_add(1);
         self.confirm = None;
         self.emoji_for.clear();
         self.emoji_query.clear();
@@ -1564,6 +1608,50 @@ fn wire(ui: &App, state: &Shared) {
         }
         let _ = ui;
     });
+    on!(ui, state, on_action_link, |ui, state, id, link| {
+        run_action_link(&ui, state, id.to_string(), link.to_string());
+    });
+    on!(ui, state, on_open_link, |ui, state, url| {
+        open_message_link(&ui, state, url.to_string());
+    });
+    on!(ui, state, on_snippet_close, |ui, state| {
+        close_snippet(&ui, state);
+    });
+    on!(ui, state, on_snippet_download, |ui, state| {
+        download_snippet(&ui, state);
+    });
+    on!(ui, state, on_translate_toggle, |ui, state| {
+        save_translate(&ui, state, "autoTranslate", None);
+    });
+    on!(ui, state, on_translate_edit, |ui, state| {
+        {
+            let mut st = state.borrow_mut();
+            st.translate_editing = true;
+            st.translate_draft.clear();
+        }
+        view::flex(&ui, state);
+    });
+    on!(ui, state, on_translate_pick, |ui, state, code| {
+        state.borrow_mut().translate_draft = code.to_string();
+        view::flex(&ui, state);
+    });
+    on!(ui, state, on_translate_save, |ui, state| {
+        let code = state.borrow().translate_draft.clone();
+        if code.is_empty() {
+            state.borrow_mut().translate_editing = false;
+            view::flex(&ui, state);
+            return;
+        }
+        save_translate(&ui, state, "autoTranslateLanguage", Some(code));
+    });
+    on!(ui, state, on_translate_cancel, |ui, state| {
+        {
+            let mut st = state.borrow_mut();
+            st.translate_editing = false;
+            st.translate_draft.clear();
+        }
+        view::flex(&ui, state);
+    });
     on!(ui, state, on_preview, |ui, state, id, index, action| {
         preview_action(
             &ui,
@@ -1630,6 +1718,10 @@ fn wire(ui: &App, state: &Shared) {
             return;
         }
         if !ok {
+            return;
+        }
+        if kind == "snippet" {
+            submit_snippet(&ui, state, id, code);
             return;
         }
         if kind == "delete" {
@@ -2984,6 +3076,8 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
             st.reply = None;
             st.receipt_gen = st.receipt_gen.wrapping_add(1);
             st.receipts = None;
+            st.snippet_gen = st.snippet_gen.wrapping_add(1);
+            st.snippet = None;
         }
         st.selected = id.clone();
         st.messages.clear();
@@ -3035,6 +3129,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     view::sidebar(ui, state);
     view::header(ui, state);
     view::messages(ui, state);
+    view::paint_snippet(ui, state);
     if state.borrow().flex.is_empty() {
         ui.set_flex_open(false);
     } else {
@@ -4342,9 +4437,20 @@ fn reload_flex(_ui: &App, state: &Shared) {
     let query = st.flex_query.clone();
     let show_all = st.flex_show_all;
     let user = st.flex_user.clone();
+    let user_language = view::account_language(&st);
     drop(st);
     background(
-        move || view::load_flex(&session, &room, &flex, &query, show_all, &user),
+        move || {
+            view::load_flex(
+                &session,
+                &room,
+                &flex,
+                &query,
+                show_all,
+                &user,
+                &user_language,
+            )
+        },
         |ui, state, (flex, user, payload)| {
             let current = state.borrow();
             let same = current.flex == flex && (flex != "user-info" || current.flex_user == user);
@@ -5824,6 +5930,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_editing(false);
             ui.set_reply_open(false);
             ui.set_receipt_open(false);
+            ui.set_snippet_open(false);
             ui.set_popover_open(false);
             ui.set_emoji_open(false);
             ui.set_modal_open(false);
@@ -5918,7 +6025,502 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         }
         "edit" => begin_edit(ui, state, &id, true),
         "delete" => ask_delete(ui, state, &id),
+        "snippet" => ask_snippet(ui, state, &id),
+        "translate" => toggle_translation(ui, state, &id),
         other => message_call(state, other, id),
+    }
+}
+
+fn ask_snippet(ui: &App, state: &Shared, id: &str) {
+    show_modal(
+        ui,
+        state,
+        "snippet",
+        "Create a Snippet",
+        "The name of your snippet (with file extension):",
+        "OK",
+        "Cancel",
+        false,
+        true,
+        "",
+    );
+    ui.set_modal_placeholder("Snippet name".into());
+    state.borrow_mut().confirm = Some(("snippet".into(), id.to_string()));
+}
+
+fn submit_snippet(ui: &App, state: &Shared, id: String, filename: String) {
+    if let Some(error) = zocket_protocol::snippet_name_error(&filename) {
+        show_modal(
+            ui,
+            state,
+            "snippet",
+            "Create a Snippet",
+            error,
+            "OK",
+            "Cancel",
+            false,
+            true,
+            "",
+        );
+        ui.set_modal_placeholder("Snippet name".into());
+        state.borrow_mut().confirm = Some(("snippet".into(), id));
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let message = {
+        let st = state.borrow();
+        st.messages.iter().find(|message| message.id == id).cloned()
+    };
+    let Some(message) = message else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call(
+                    "snippetMessage",
+                    zocket_protocol::snippet_message_params(&message.raw, &filename),
+                )
+                .map(|_| (message, filename))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok((message, filename)) => {
+                if let Some(stored) = state
+                    .borrow_mut()
+                    .messages
+                    .iter_mut()
+                    .find(|item| item.id == message.id)
+                {
+                    let current = stored
+                        .raw
+                        .get("msg")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if let Some(obj) = stored.raw.as_object_mut() {
+                        obj.insert("snippeted".into(), json!(true));
+                        obj.insert("snippetName".into(), json!(filename.clone()));
+                        if !current.starts_with("```") {
+                            obj.insert("msg".into(), json!(format!("```{current}```")));
+                        }
+                    }
+                    if let Some(text) = stored.raw.get("msg").and_then(|value| value.as_str()) {
+                        stored.text = text.to_string();
+                    }
+                }
+                view::messages(ui, state);
+                notice(ui, zocket_protocol::snippet_created_text(&filename));
+            }
+            Err(err) => notice(ui, err),
+        },
+    );
+}
+
+fn toggle_translation(ui: &App, state: &Shared, id: &str) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let plan = {
+        let st = state.borrow();
+        let Some(message) = st.messages.iter().find(|message| message.id == id) else {
+            return;
+        };
+        let (room_on, preference) = st
+            .room()
+            .map(|room| {
+                (
+                    room.sub
+                        .get("autoTranslate")
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false),
+                    room.sub
+                        .get("autoTranslateLanguage")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            })
+            .unwrap_or((false, String::new()));
+        let _ = room_on;
+        let language = zocket_protocol::target_language(
+            &preference,
+            &view::account_language(&st),
+            &st.translate_languages,
+        );
+        let inverse = st.translate_inverse.contains(id);
+        let has = zocket_protocol::translation_text(&message.raw, &language).is_some();
+        let action = zocket_protocol::toggle_action(has, inverse, &language);
+        let raw = message.raw.clone();
+        (action, raw)
+    };
+    match plan.0 {
+        zocket_protocol::Toggle::Fetch { language } => {
+            state.borrow_mut().translate_fetching.insert(id.to_string());
+            state.borrow_mut().translate_wait.insert(id.to_string());
+            view::messages(ui, state);
+            let raw = plan.1;
+            let id = id.to_string();
+            background(
+                move || {
+                    session
+                        .call(
+                            "autoTranslate.translateMessage",
+                            zocket_protocol::translate_message_params(&raw, &language),
+                        )
+                        .map(|_| id)
+                        .map_err(|err| err.to_string())
+                },
+                |ui, state, result| {
+                    if let Err(err) = result {
+                        notice(ui, err);
+                    }
+                    view::messages(ui, state);
+                },
+            );
+        }
+        zocket_protocol::Toggle::ClearInverse => {
+            state.borrow_mut().translate_inverse.remove(id);
+            view::messages(ui, state);
+        }
+        zocket_protocol::Toggle::SetInverse => {
+            state.borrow_mut().translate_inverse.insert(id.to_string());
+            view::messages(ui, state);
+        }
+    }
+}
+
+fn run_action_link(ui: &App, state: &Shared, id: String, link_id: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (method_id, timeout) = {
+        let st = state.borrow();
+        let message = st
+            .messages
+            .iter()
+            .chain(st.flex_messages.iter())
+            .find(|message| message.id == id);
+        let Some(message) = message else {
+            return;
+        };
+        let method = zocket_protocol::action_links(&message.raw)
+            .into_iter()
+            .find(|link| link.id == link_id)
+            .map(|link| link.method_id)
+            .unwrap_or_default();
+        let room_id = if message.room_id.is_empty() {
+            st.selected.clone()
+        } else {
+            message.room_id.clone()
+        };
+        let timeout = st
+            .rooms
+            .iter()
+            .find(|room| room.id == room_id)
+            .and_then(|room| room.room.get("jitsiTimeout").cloned());
+        (method, timeout)
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    if zocket_protocol::client_action(&method_id, timeout.as_ref(), now)
+        == zocket_protocol::ClientAction::CallEnded
+    {
+        notice(ui, "Call Already Ended");
+    }
+    background(
+        move || {
+            session
+                .call(
+                    "actionLinkHandler",
+                    zocket_protocol::action_link_params(&link_id, &id),
+                )
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+}
+
+fn open_message_link(ui: &App, state: &Shared, url: String) {
+    let Some((id, name)) = zocket_protocol::parse_snippet_link(&url) else {
+        return;
+    };
+    open_snippet(ui, state, id, name);
+}
+
+fn open_snippet(ui: &App, state: &Shared, id: String, name: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.snippet_gen = st.snippet_gen.wrapping_add(1);
+        let gen = st.snippet_gen;
+        st.snippet = Some(SnippetOpen {
+            gen,
+            id: id.clone(),
+            name: name.clone(),
+            username: String::new(),
+            when: String::new(),
+            body: String::new(),
+        });
+        gen
+    };
+    view::paint_snippet(ui, state);
+    let lang = state.borrow().lang.clone();
+    let format = state.borrow().setting_str("Message_DateFormat", "LL");
+    background(
+        move || {
+            session
+                .snippet_message(&id)
+                .map(|doc| (gen, doc, lang, format, name))
+                .map_err(|err| err.to_string())
+        },
+        finish_snippet,
+    );
+}
+
+fn finish_snippet(
+    ui: &App,
+    state: &Shared,
+    result: Result<(u64, Option<Value>, String, String, String), String>,
+) {
+    let (gen, doc, lang, format, fallback_name) = match result {
+        Ok(value) => value,
+        Err(err) => {
+            notice(ui, err);
+            return;
+        }
+    };
+    let still = state
+        .borrow()
+        .snippet
+        .as_ref()
+        .is_some_and(|open| open.gen == gen);
+    if !still {
+        return;
+    }
+    let Some(doc) = doc else {
+        notice(ui, "error-invalid-message");
+        close_snippet(ui, state);
+        return;
+    };
+    let message = zocket_protocol::message_from_value(&doc);
+    let name = {
+        let stored = doc
+            .get("snippetName")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if stored.is_empty() {
+            fallback_name
+        } else {
+            stored.to_string()
+        }
+    };
+    let when = snippet_added(&lang, &message.ts, &format);
+    if let Some(open) = state.borrow_mut().snippet.as_mut() {
+        open.name = name;
+        open.username = message.username;
+        open.when = when;
+        open.body = zocket_protocol::snippet_body(&message.text);
+    }
+    view::paint_snippet(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn snippet_added(lang: &str, ts: &str, format: &str) -> String {
+    let date = match format {
+        "LLL" => i18n::date_time(lang, ts),
+        _ => i18n::day(lang, ts),
+    };
+    i18n::tf(lang, "Snippet_Added", &[("date", &date)])
+}
+
+fn close_snippet(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.snippet_gen = st.snippet_gen.wrapping_add(1);
+        st.snippet = None;
+    }
+    view::paint_snippet(ui, state);
+}
+
+fn download_snippet(_ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(open) = state.borrow().snippet.clone() else {
+        return;
+    };
+    background(
+        move || {
+            let path = zocket_protocol::snippet_download_path(&open.id, &open.name);
+            let (_, bytes) = session.get_bytes(&path).map_err(|err| err.to_string())?;
+            Ok::<_, String>((open.name, bytes))
+        },
+        |ui, _state, result| match result {
+            Ok((name, bytes)) => save_bytes(ui, name, bytes),
+            Err(err) => notice(ui, err),
+        },
+    );
+}
+
+fn save_translate(ui: &App, state: &Shared, field: &str, value: Option<String>) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (rid, value, default_language) = {
+        let st = state.borrow();
+        let Some(room) = st.room() else {
+            return;
+        };
+        let rid = room.id.clone();
+        let value = if field == "autoTranslate" {
+            let on = room
+                .sub
+                .get("autoTranslate")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if on {
+                "0".into()
+            } else {
+                "1".into()
+            }
+        } else {
+            value.unwrap_or_default()
+        };
+        if field == "autoTranslateLanguage"
+            && !zocket_protocol::language_allowed(&value, &st.translate_languages)
+        {
+            notice(
+                ui,
+                i18n::tf(&st.lang, "Invalid_setting_s", &[("s", &value)]),
+            );
+            return;
+        }
+        (rid, value, view::account_language(&st))
+    };
+    let field = field.to_string();
+    background(
+        move || {
+            session
+                .call(
+                    "autoTranslate.saveSettings",
+                    zocket_protocol::save_settings_params(&rid, &field, &value, &default_language),
+                )
+                .map(|_| (rid, field, value))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok((rid, field, value)) => {
+                apply_translate_setting(state, &rid, &field, &value);
+                view::messages(ui, state);
+                view::flex(ui, state);
+                view::header(ui, state);
+            }
+            Err(err) => notice(ui, err),
+        },
+    );
+}
+
+fn note_translation(st: &mut State, message: &ChatMessage) {
+    if !(st.setting_bool("AutoTranslate_Enabled", false) && st.can("auto-translate")) {
+        return;
+    }
+    let me_id = st
+        .me
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let author = message
+        .raw
+        .pointer("/u/_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let own = !author.is_empty() && author == me_id;
+    let room_id = if message.room_id.is_empty() {
+        st.selected.as_str()
+    } else {
+        message.room_id.as_str()
+    };
+    let room = st.rooms.iter().find(|room| room.id == room_id);
+    let room_on = room
+        .and_then(|room| room.sub.get("autoTranslate"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let preference = room
+        .and_then(|room| room.sub.get("autoTranslateLanguage"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let language = zocket_protocol::target_language(
+        preference,
+        &view::account_language(st),
+        &st.translate_languages,
+    );
+    let has = zocket_protocol::translation_text(&message.raw, &language).is_some();
+    let waiting = st.translate_wait.contains(&message.id);
+    let fetching = st.translate_fetching.contains(&message.id);
+    match zocket_protocol::stream_translation(
+        own,
+        room_on,
+        waiting,
+        fetching,
+        has,
+        !message.text.is_empty(),
+    ) {
+        zocket_protocol::StreamTranslate::Ignore => {}
+        zocket_protocol::StreamTranslate::MarkFetching => {
+            st.translate_fetching.insert(message.id.clone());
+        }
+        zocket_protocol::StreamTranslate::ClearFetching { set_inverse } => {
+            st.translate_fetching.remove(&message.id);
+            if set_inverse {
+                st.translate_inverse.insert(message.id.clone());
+                st.translate_wait.remove(&message.id);
+            }
+        }
+    }
+}
+
+fn apply_translate_setting(state: &Shared, rid: &str, field: &str, value: &str) {
+    let mut st = state.borrow_mut();
+    let default_language = view::account_language(&st);
+    if let Some(room) = st.rooms.iter_mut().find(|room| room.id == rid) {
+        if let Some(obj) = room.sub.as_object_mut() {
+            match field {
+                "autoTranslate" if value == "1" => {
+                    obj.insert("autoTranslate".into(), json!(true));
+                    if obj
+                        .get("autoTranslateLanguage")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        obj.insert("autoTranslateLanguage".into(), json!(default_language));
+                    }
+                }
+                "autoTranslate" => {
+                    obj.remove("autoTranslate");
+                }
+                "autoTranslateLanguage" => {
+                    obj.insert("autoTranslateLanguage".into(), json!(value));
+                }
+                _ => {}
+            }
+        }
+    }
+    if field == "autoTranslate" && value == "0" {
+        st.translate_inverse.clear();
+    }
+    if field == "autoTranslateLanguage" {
+        st.translate_editing = false;
+        st.translate_draft.clear();
     }
 }
 
@@ -6801,6 +7403,7 @@ pub fn show_modal(
     ui.set_modal_cancel(cancel.into());
     ui.set_modal_danger(danger);
     ui.set_modal_ask(ask);
+    ui.set_modal_placeholder("".into());
     ui.set_modal_input("".into());
     ui.set_modal_codes(codes.into());
     ui.set_modal_open(true);
@@ -7520,6 +8123,7 @@ fn poll(ui: &App, state: &Shared) {
                 presence_dirty = true;
             }
             LiveEvent::Message(mut message) => {
+                note_translation(&mut st, &message);
                 if let Some(room) = st.rooms.iter_mut().find(|room| room.id == message.room_id) {
                     zocket_protocol::note_message(room, &message.ts, &message.text);
                     sidebar_dirty = true;
@@ -7645,6 +8249,15 @@ fn poll(ui: &App, state: &Shared) {
             None => refresh = true,
             Some((name, has_ls, alert, unread, selected)) => {
                 sidebar_dirty = true;
+                if selected
+                    && (change.doc.get("autoTranslate").is_some()
+                        || change.doc.get("autoTranslateLanguage").is_some())
+                {
+                    changed = true;
+                    if state.borrow().flex == "autotranslate" {
+                        flex_dirty = true;
+                    }
+                }
                 present::maybe_new_room(ui, state, &change.room_id, &name, has_ls, alert);
                 let holding = view::suppress_auto_read(
                     state.borrow().unread_hold.as_deref(),

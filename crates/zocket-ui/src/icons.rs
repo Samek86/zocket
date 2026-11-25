@@ -8,7 +8,7 @@ use slint::ComponentHandle;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
-#[cfg(test)]
+/// True when the 0.74.3 sprite has a painted symbol with this id.
 pub fn exists(name: &str) -> bool {
     ICONS
         .iter()
@@ -160,6 +160,7 @@ mod tests {
                 can_mail: true,
                 can_prune: true,
                 can_add_users: true,
+                ..zocket_protocol::HeaderContext::default()
             };
             names.extend(
                 zocket_protocol::header_actions(kind, &context)

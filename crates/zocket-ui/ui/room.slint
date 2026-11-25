@@ -135,6 +135,13 @@ export struct Attachment {
     flow-height: length,
 }
 
+// One `.actionLinks` button. `id` is the key `actionLinkHandler` receives.
+export struct MsgAction {
+    id: string,
+    label: string,
+    icon: string,
+}
+
 export struct Msg {
     id: string,
     name: string,
@@ -172,6 +179,14 @@ export struct Msg {
     location-has-image: bool,
     location-width: length,
     location-height: length,
+    // `.actionLinks`, centered under the body.
+    links: [MsgAction],
+    // `showTranslated`: the language icon beside the time.
+    translated: bool,
+    // `autoTranslateFetching`.
+    translating: bool,
+    // Snippet flex tab only: "Snippet name: file". Empty hides it.
+    snippet-label: string,
 }
 
 export struct HeaderAction {
@@ -682,6 +697,10 @@ component MessageView inherits Rectangle {
     // Message id, `urls` index, "open" | "hide" | "expand" | "load".
     callback preview(string, int, string);
     callback react(string, string);
+    // Message id and the action-link key (`data-actionlink`).
+    callback action-link(string, string);
+    // A markdown link in the body. Snippet system messages use `snippet:`.
+    callback open-link(string);
     in property <string> playing-id;
     in property <float> play-progress;
     // Action id, message id, and the window position of the button for the popover.
@@ -904,6 +923,13 @@ component MessageView inherits Rectangle {
                     color: Theme.text-light;
                     vertical-alignment: center;
                 }
+                if root.msg.translated: Icon {
+                    y: 4px;
+                    width: 14px;
+                    height: 14px;
+                    name: root.msg.translating ? "loading" : "language";
+                    tint: Theme.primary;
+                }
                 if root.msg.edited: Icon {
                     y: 4px;
                     width: 16px;
@@ -919,6 +945,20 @@ component MessageView inherits Rectangle {
             }
             // About 2px between the name line and the body.
             Rectangle { height: root.msg.sequential ? 0px : 2px; }
+            if root.msg.snippet-label != "": Text {
+                width: root.text-width;
+                text: root.msg.snippet-label;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if root.msg.sequential && root.msg.translated: Icon {
+                width: 14px;
+                height: 14px;
+                name: root.msg.translating ? "loading" : "language";
+                tint: Theme.primary;
+            }
             // A URL is one word, and that word is the text's min-width. Pinning the
             // width makes the line the column wide, so overflow-wrap breaks the URL
             // and the row height counts every wrapped line.
@@ -929,6 +969,7 @@ component MessageView inherits Rectangle {
                 default-font-size: 14px;
                 link-color: Theme.link;
                 selectable: true;
+                link-clicked(url) => { root.open-link(url); }
             }
             // Each line is a box at the y the flow layout reserved. A repeated
             // row's preferred height is not what stacks these, so a chip cannot
@@ -986,6 +1027,39 @@ component MessageView inherits Rectangle {
                     open-file => { root.open-attachment(root.msg.id, index); }
                     save-file => { root.save-attachment(root.msg.id, index); }
                     play => { root.play-audio(root.msg.id, index); }
+                }
+            }
+            if root.msg.links.length > 0: HorizontalLayout {
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 4px;
+                alignment: center;
+                for link in root.msg.links: Rectangle {
+                    width: link-row.preferred-width;
+                    height: 28px;
+                    border-radius: 7px;
+                    link-row := HorizontalLayout {
+                        padding-left: 5px;
+                        padding-right: 5px;
+                        spacing: 4px;
+                        alignment: center;
+                        if link.icon != "": Icon {
+                            width: 16px;
+                            height: 16px;
+                            name: link.icon;
+                            tint: Theme.primary;
+                        }
+                        Text {
+                            text: link.label;
+                            font-size: 14px;
+                            color: Theme.primary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.action-link(root.msg.id, link.id); }
+                    }
                 }
             }
             if root.msg.reactions.length > 0: HorizontalLayout {
@@ -1094,6 +1168,8 @@ export component MessageList inherits Rectangle {
     callback play-audio(string, int);
     callback preview(string, int, string);
     callback react(string, string);
+    callback action-link(string, string);
+    callback open-link(string);
     in property <string> playing-id;
     in property <float> play-progress;
     callback load-more();
@@ -1198,6 +1274,8 @@ export component MessageList inherits Rectangle {
             play-progress: root.play-progress;
             play-audio(id, index) => { root.play-audio(id, index); }
             react(id, emoji) => { root.react(id, emoji); }
+            action-link(id, link) => { root.action-link(id, link); }
+            open-link(url) => { root.open-link(url); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
             user-clicked(id) => { root.user-clicked(id); }
             anchored: root.highlight-id != "" && msg.id == root.highlight-id;

@@ -10,13 +10,13 @@ import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcIn
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -33,6 +33,13 @@ export struct FlexRow {
     detail: string,
     avatar: AvatarData,
     has-avatar: bool,
+}
+
+// One language in the auto-translate flex tab.
+export struct LangChoice {
+    code: string,
+    name: string,
+    on: bool,
 }
 
 // One control on the 0.74.3 room notification form.
@@ -1548,6 +1555,8 @@ component SearchPanel inherits Rectangle {
     callback user-clicked(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
+    callback action-link(string, string);
+    callback open-link(string);
     // The panel is an `if` child. Without an explicit size it shrink-wraps and
     // the list collapses to a date band. The list is placed under the header
     // with the leftover height: a stretch factor inside this layout stayed at 0.
@@ -1588,6 +1597,8 @@ component SearchPanel inherits Rectangle {
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
         preview(id, index, action) => { root.preview(id, index, action); }
+        action-link(id, link) => { root.action-link(id, link); }
+        open-link(url) => { root.open-link(url); }
     }
 }
 
@@ -1600,6 +1611,8 @@ component MessageFlex inherits Rectangle {
     callback user-clicked(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
+    callback action-link(string, string);
+    callback open-link(string);
     width: 100%;
     height: 100%;
     if root.empty != "": Text {
@@ -1620,6 +1633,206 @@ component MessageFlex inherits Rectangle {
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
         preview(id, index, action) => { root.preview(id, index, action); }
+        action-link(id, link) => { root.action-link(id, link); }
+        open-link(url) => { root.open-link(url); }
+    }
+}
+
+// autoTranslateFlexTab: the switch saves immediately. The language row
+// edits in place, then Save calls `autoTranslate.saveSettings`.
+component TranslatePanel inherits Rectangle {
+    in property <bool> on;
+    in property <string> language;
+    in property <bool> editing;
+    in property <[LangChoice]> languages;
+    callback toggled();
+    callback edit();
+    callback pick(string);
+    callback save();
+    callback cancel();
+    width: 100%;
+    height: 100%;
+    VerticalLayout {
+        width: 100%;
+        spacing: 16px;
+        alignment: start;
+        HorizontalLayout {
+            height: 28px;
+            spacing: 12px;
+            Text {
+                text: T.tr("Automatic_Translation");
+                font-size: 14px;
+                font-weight: 700;
+                color: Theme.dark;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Rectangle {
+                width: 36px;
+                height: 20px;
+                border-radius: 10px;
+                background: root.on ? Theme.primary : Theme.gray-medium;
+                Rectangle {
+                    x: root.on ? 18px : 2px;
+                    y: 2px;
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 8px;
+                    background: #ffffff;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.toggled(); }
+                }
+            }
+        }
+        Text {
+            text: T.tr("Language");
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.dark;
+        }
+        if !root.editing: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: root.language;
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                width: 16px;
+                height: 16px;
+                mouse-cursor: pointer;
+                clicked => { root.edit(); }
+                Icon { width: 14px; height: 14px; name: "edit"; tint: Theme.gray; }
+            }
+        }
+        if root.editing: VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: T.tr("AutoTranslate_Change_Language_Description");
+                font-size: 13px;
+                color: Theme.gray;
+                wrap: word-wrap;
+            }
+            Flickable {
+                height: min(220px, langs.preferred-height);
+                content-height: langs.preferred-height;
+                langs := VerticalLayout {
+                    spacing: 0;
+                    alignment: start;
+                    for lang in root.languages: Rectangle {
+                        height: 32px;
+                        background: lang.on ? #f2f3f5 : transparent;
+                        Text {
+                            x: 8px;
+                            text: lang.name;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pick(lang.code); }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                RcButton {
+                    text: T.tr("Cancel");
+                    kind: "outline";
+                    clicked => { root.cancel(); }
+                }
+                RcButton {
+                    text: T.tr("Save");
+                    clicked => { root.save(); }
+                }
+            }
+        }
+    }
+}
+
+// `/snippet/:id/:name`. The route replaces the room center and hides the flex tab.
+component SnippetPage inherits Rectangle {
+    in property <string> username;
+    in property <string> filename;
+    in property <string> added;
+    in property <string> body;
+    in property <AvatarData> avatar;
+    callback close();
+    callback download();
+    background: #ffffff;
+    TouchArea { x: 16px; y: 16px; width: 28px; height: 28px; mouse-cursor: pointer; clicked => { root.close(); }
+        Icon { width: 20px; height: 20px; name: "back"; tint: Theme.dark; }
+    }
+    VerticalLayout {
+        x: 30px;
+        y: 56px;
+        width: parent.width - 60px;
+        height: parent.height - 72px;
+        spacing: 8px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+            Avatar { width: 36px; height: 36px; size: 36px; data: root.avatar; }
+            VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+                Text { text: root.username; font-size: 14px; color: Theme.dark; }
+                Text { text: root.filename; font-size: 14px; font-weight: 700; color: Theme.dark; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Text {
+                text: root.added;
+                font-size: 14px;
+                font-italic: true;
+                color: #a0a0a0;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            TouchArea {
+                width: download.preferred-width + 8px;
+                height: 24px;
+                mouse-cursor: pointer;
+                clicked => { root.download(); }
+                download := HorizontalLayout {
+                    spacing: 4px;
+                    alignment: center;
+                    Icon { width: 16px; height: 16px; name: "arrow-down"; tint: Theme.primary; }
+                    Text { text: T.tr("Download_Snippet"); font-size: 14px; color: Theme.primary; vertical-alignment: center; }
+                }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: code.preferred-height + 16px;
+            Rectangle {
+                y: 0;
+                width: parent.width;
+                height: code.preferred-height + 16px;
+                background: #f7f8fa;
+                border-radius: 2px;
+                code := Text {
+                    x: 8px;
+                    y: 8px;
+                    width: parent.width - 16px;
+                    text: root.body;
+                    font-size: 13px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+            }
+        }
     }
 }
 
@@ -1814,7 +2027,7 @@ component NotificationsPanel inherits Rectangle {
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user" | "prune" | "mail"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user" | "prune" | "mail" | "translate"
     in property <string> kind;
     in property <UserInfoData> user;
     in property <string> otr-phase;
@@ -1833,6 +2046,10 @@ component FlexPanel inherits Rectangle {
     in property <[FlexRow]> rows;
     in property <[NotifyRow]> notify-rows;
     in property <bool> notify-dirty;
+    in property <bool> translate-on;
+    in property <string> translate-language;
+    in property <bool> translate-editing;
+    in property <[LangChoice]> translate-languages;
     in-out property <string> query;
     callback close();
     callback search-edited(string);
@@ -1846,6 +2063,13 @@ component FlexPanel inherits Rectangle {
     callback message-user(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
+    callback action-link(string, string);
+    callback open-link(string);
+    callback translate-toggle();
+    callback translate-edit();
+    callback translate-pick(string);
+    callback translate-save();
+    callback translate-cancel();
     callback direct-message();
     callback user-action(string);
     callback view-all();
@@ -1924,6 +2148,8 @@ component FlexPanel inherits Rectangle {
                 user-clicked(id) => { root.message-user(id); }
                 message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
                 preview(id, index, action) => { root.preview(id, index, action); }
+                action-link(id, link) => { root.action-link(id, link); }
+                open-link(url) => { root.open-link(url); }
                 empty: root.empty;
                 searched: root.searched;
                 query <=> root.query;
@@ -1984,6 +2210,23 @@ component FlexPanel inherits Rectangle {
             user-clicked(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
             preview(id, index, action) => { root.preview(id, index, action); }
+            action-link(id, link) => { root.action-link(id, link); }
+            open-link(url) => { root.open-link(url); }
+        }
+        if root.kind == "translate": TranslatePanel {
+            x: 24px;
+            y: 8px;
+            width: parent.width - 48px;
+            height: parent.height - 16px;
+            on: root.translate-on;
+            language: root.translate-language;
+            editing: root.translate-editing;
+            languages: root.translate-languages;
+            toggled => { root.translate-toggle(); }
+            edit => { root.translate-edit(); }
+            pick(code) => { root.translate-pick(code); }
+            save => { root.translate-save(); }
+            cancel => { root.translate-cancel(); }
         }
     }
 }
@@ -2096,7 +2339,7 @@ export component App inherits Window {
     in property <string> flex-id;
     in property <string> flex-title;
     in property <string> flex-icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note" | "prune" | "mail"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "prune" | "mail" | "translate"
     in property <string> flex-kind: "note";
     in property <string> flex-note;
     in property <string> flex-empty;
@@ -2134,6 +2377,7 @@ export component App inherits Window {
     in property <string> modal-cancel;
     in property <bool> modal-danger;
     in property <bool> modal-ask: false;
+    in property <string> modal-placeholder;
     in-out property <string> modal-input;
     in property <string> modal-codes;
     in property <[UploadBar]> uploads;
@@ -2160,6 +2404,16 @@ export component App inherits Window {
     in property <bool> receipt-loading: false;
     in property <[ReceiptRow]> receipt-rows;
     callback receipt-close();
+    in property <bool> snippet-open: false;
+    in property <string> snippet-user;
+    in property <string> snippet-file;
+    in property <string> snippet-added;
+    in property <string> snippet-body;
+    in property <AvatarData> snippet-avatar;
+    in property <bool> translate-on: false;
+    in property <string> translate-language;
+    in property <bool> translate-editing: false;
+    in property <[LangChoice]> translate-languages;
     in property <string> hover-id;
 
     in property <[PrefRow]> pref-rows;
@@ -2262,6 +2516,8 @@ export component App inherits Window {
     callback open-location(string);
     callback preview(string, int, string);
     callback react(string, string);
+    callback action-link(string, string);
+    callback open-link(string);
     callback message-action(string, string, length, length);
     callback message-user(string);
     callback member-user(string);
@@ -2279,6 +2535,13 @@ export component App inherits Window {
     // Content y and height of the highlighted row.
     callback anchor-placed(length, length);
     callback flex-message-action(string, string, length, length);
+    callback snippet-close();
+    callback snippet-download();
+    callback translate-toggle();
+    callback translate-edit();
+    callback translate-pick(string);
+    callback translate-save();
+    callback translate-cancel();
     callback history-load-more();
     callback history-scrolled(length, length, length, length);
     callback mark-read();
@@ -2616,6 +2879,8 @@ export component App inherits Window {
                 preview(id, index, action) => { root.preview(id, index, action); }
                 play-audio(id, index) => { root.play-audio(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
+                action-link(id, link) => { root.action-link(id, link); }
+                open-link(url) => { root.open-link(url); }
                 load-more => { root.history-load-more(); }
                 scrolled(previous, y, visible, content) => { root.history-scrolled(previous, y, visible, content); }
                 action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
@@ -2854,6 +3119,10 @@ export component App inherits Window {
             rows: root.flex-rows;
             notify-rows: root.notify-rows;
             notify-dirty: root.notify-dirty;
+            translate-on: root.translate-on;
+            translate-language: root.translate-language;
+            translate-editing: root.translate-editing;
+            translate-languages: root.translate-languages;
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
@@ -2867,9 +3136,29 @@ export component App inherits Window {
             message-user(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.flex-message-action(kind, id, x - root.strip, y); }
             preview(id, index, action) => { root.preview(id, index, action); }
+            action-link(id, link) => { root.action-link(id, link); }
+            open-link(url) => { root.open-link(url); }
+            translate-toggle => { root.translate-toggle(); }
+            translate-edit => { root.translate-edit(); }
+            translate-pick(code) => { root.translate-pick(code); }
+            translate-save => { root.translate-save(); }
+            translate-cancel => { root.translate-cancel(); }
             direct-message => { root.direct-message(); }
             user-action(id) => { root.user-action(id); }
             view-all => { root.view-all(); }
+        }
+
+        if root.screen == "main" && root.snippet-open: SnippetPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            username: root.snippet-user;
+            filename: root.snippet-file;
+            added: root.snippet-added;
+            body: root.snippet-body;
+            avatar: root.snippet-avatar;
+            close => { root.snippet-close(); }
+            download => { root.snippet-download(); }
         }
 
         if root.screen == "account" && root.account-page == "preferences": PreferencesPage {
@@ -3118,7 +3407,7 @@ export component App inherits Window {
         danger: root.modal-danger;
         ask: root.modal-ask;
         input <=> root.modal-input;
-        input-placeholder: T.tr("Enter_authentication_code");
+        input-placeholder: root.modal-placeholder == "" ? T.tr("Enter_authentication_code") : root.modal-placeholder;
         codes: root.modal-codes;
         result(ok) => { root.modal-result(ok); }
     }
