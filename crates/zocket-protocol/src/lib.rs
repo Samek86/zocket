@@ -60,10 +60,10 @@ pub use host::{
 };
 pub use notify::{
     apply_marked_unread, apply_subscription, audio_notice, close_action, desktop_notice,
-    desktop_plan, effective_duration, message_sound, notification_call, play_audio,
-    should_play_new_room, strip_tags, subscription_change, tray_menu, tray_summary, tray_tooltip,
-    AudioNotice, CloseAction, DesktopNotice, DesktopPlan, NotificationCall, SubscriptionChange,
-    TrayMark, TraySummary,
+    desktop_plan, effective_duration, mark_all_read_rids, message_sound, notification_call,
+    play_audio, should_play_new_room, strip_tags, subscription_change, tray_menu, tray_summary,
+    tray_tooltip, AudioNotice, CloseAction, DesktopNotice, DesktopPlan, NotificationCall,
+    SubscriptionChange, TrayMark, TraySummary, UnreadRoom,
 };
 pub use otr::{
     both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
@@ -77,8 +77,10 @@ pub use slash::{
     slash_command_call, slash_command_params, slash_invocation, SlashCommand, SlashMessage,
 };
 pub use spotlight::{
-    parse_spotlight_rooms, parse_spotlight_users, spotlight_room_params, spotlight_user_params,
-    SpotlightRoom, SpotlightUser,
+    local_spotlight, merge_spotlight, parse_spotlight_rooms, parse_spotlight_users,
+    spotlight_direct_names, spotlight_room_params, spotlight_scope, spotlight_sidebar_params,
+    spotlight_user_params, SpotlightAction, SpotlightHit, SpotlightRoom, SpotlightScope,
+    SpotlightSelf, SpotlightSource, SpotlightSub, SpotlightUser,
 };
 pub use totp::{
     backup_codes, codes_remaining, format_backup_codes, is_totp_invalid, is_totp_required,

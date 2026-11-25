@@ -132,6 +132,9 @@ export component Sidebar inherits Rectangle {
     in property <bool> searching;
     in-out property <string> search-text;
     in property <string> search-placeholder;
+    in property <string> search-empty;
+    // Bumped to focus the field and select its text (`toolbar` onRendered).
+    in property <int> search-focus;
     // Tool id and the x of its button, for anchoring the popover.
     callback tool(string, length);
     callback avatar-clicked();
@@ -139,6 +142,8 @@ export component Sidebar inherits Rectangle {
     callback menu(string, length, length);
     callback search-edited(string);
     callback search-closed();
+    callback search-activate();
+    callback search-move(int);
     width: Theme.sidebar-width;
     background: Theme.dark;
     clip: true;
@@ -219,8 +224,19 @@ export component Sidebar inherits Rectangle {
             color: Theme.dark;
             single-line: true;
             edited => { root.search-edited(self.text); }
-            init => { self.focus(); }
             property <bool> tracked: false;
+            property <int> focus-seen: root.search-focus;
+            changed focus-seen => {
+                self.focus();
+                self.select-all();
+            }
+            init => {
+                self.focus();
+                self.select-all();
+            }
+            changed preedit-text => {
+                InputFocus.composing = self.preedit-text != "";
+            }
             changed has-focus => {
                 if self.has-focus && !tracked {
                     tracked = true;
@@ -229,7 +245,32 @@ export component Sidebar inherits Rectangle {
                 if !self.has-focus && tracked {
                     tracked = false;
                     InputFocus.field(false);
+                    InputFocus.composing = false;
                 }
+            }
+            // messagePopup: Up/Down move, Enter selects, Escape closes.
+            // A preedit owns those keys, the same way the composer does.
+            key-pressed(event) => {
+                if self.preedit-text != "" {
+                    return reject;
+                }
+                if event.text == Key.Escape {
+                    root.search-closed();
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    root.search-activate();
+                    return accept;
+                }
+                if event.text == Key.UpArrow {
+                    root.search-move(-1);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.search-move(1);
+                    return accept;
+                }
+                reject
             }
         }
         if search.text == "" && search.preedit-text == "": Text {
@@ -259,8 +300,18 @@ export component Sidebar inherits Rectangle {
     Flickable {
         y: 71px;
         width: 100%;
-        height: root.height - 71px - 48px;
+        // The spotlight list covers the footer (`rooms-list__toolbar-search`).
+        height: root.searching ? root.height - 71px : root.height - 71px - 48px;
         content-height: list.preferred-height;
+        if root.searching && root.rows.length == 0 && root.search-empty != "": Text {
+            x: 24px;
+            y: 12px;
+            width: parent.width - 48px;
+            text: root.search-empty;
+            font-size: 14px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
         list := VerticalLayout {
             alignment: start;
             for row in root.rows: Rectangle {
@@ -288,7 +339,9 @@ export component Sidebar inherits Rectangle {
     }
 
     // sidebar__footer: 48px, padding 12px 24px; the server's sidenav logo.
+    // Hidden while spotlight covers it.
     Image {
+        visible: !root.searching;
         x: 24px;
         y: root.height - 36px;
         width: 132px;
