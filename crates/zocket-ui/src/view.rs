@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_rooms, admin_users, attachment_media, group_settings, header_actions, info_model,
-    setting_groups, sidebar as group, InfoLine, MediaKind, Rc0743Session, Room, Session,
-    UserProfile, DEFAULT_WHITELIST,
+    local_spotlight, merge_spotlight, setting_groups, sidebar as group, InfoLine, MediaKind,
+    Rc0743Session, Room, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, t, tf};
@@ -259,9 +259,25 @@ fn avatar_key(room: &Room) -> String {
 
 pub fn sidebar(ui: &App, state: &Shared) {
     tools(ui, state);
+    let placeholder = {
+        let lang = state.borrow().lang.clone();
+        crate::shortcut::search_placeholder(&t(&lang, "Search"), cfg!(target_os = "macos"))
+    };
+    ui.set_search_placeholder(placeholder.into());
+    if ui.get_searching() {
+        paint_spotlight(ui, state);
+    } else {
+        paint_groups(ui, state);
+        ui.set_search_empty("".into());
+    }
+    servers(ui, state);
+    crate::present::refresh(ui, state);
+}
+
+fn paint_groups(ui: &App, state: &Shared) {
     let st = state.borrow();
     let options = st.sidebar_options();
-    let entries = group(&st.rooms, &st.filter, &options);
+    let entries = group(&st.rooms, "", &options);
     let mut first = true;
     let rows: Vec<RoomRow> = entries
         .into_iter()
@@ -323,9 +339,160 @@ pub fn sidebar(ui: &App, state: &Shared) {
         })
         .collect();
     ui.set_rooms(model(rows));
-    drop(st);
-    servers(ui, state);
-    crate::present::refresh(ui, state);
+}
+
+/// Subscriptions the toolbar search matches. Hidden rooms stay in the list.
+pub fn spotlight_subs(state: &crate::State) -> Vec<SpotlightSub> {
+    state
+        .rooms
+        .iter()
+        .map(|room| SpotlightSub {
+            sub_id: text(&room.sub, "/_id"),
+            rid: room.id.clone(),
+            kind: room.kind.clone(),
+            name: text(&room.sub, "/name"),
+            fname: text(&room.sub, "/fname"),
+            unread: room.unread,
+            mentions: room
+                .sub
+                .get("userMentions")
+                .and_then(|value| value.as_i64())
+                .unwrap_or(0) as i32,
+            alert: room.alert,
+            ls: zocket_protocol::ts_string(room.sub.get("ls")),
+            last_message: text(&room.room, "/lastMessage/msg"),
+            open: room.open,
+            hide_unread: room
+                .sub
+                .get("hideUnreadStatus")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            unread_alert: text(&room.sub, "/unreadAlert"),
+        })
+        .collect()
+}
+
+fn paint_spotlight(ui: &App, state: &Shared) {
+    let (hits, lang, real_names_on, special_names, store_last) = {
+        let st = state.borrow();
+        let opened = if ui.get_room_open() {
+            st.selected.as_str()
+        } else {
+            ""
+        };
+        let local = local_spotlight(&spotlight_subs(&st), &st.filter, opened);
+        let hits = if st.spotlight_query == st.filter && !st.spotlight_body.is_null() {
+            merge_spotlight(&local, &st.spotlight_body)
+        } else {
+            local
+        };
+        (
+            hits,
+            st.lang.clone(),
+            real_names(&st),
+            st.setting_bool("UI_Allow_room_names_with_special_chars", false),
+            st.setting_bool("Store_Last_Message", true),
+        )
+    };
+    let index = {
+        let key = state.borrow().spotlight_key.clone();
+        hits.iter().position(|hit| hit.key() == key).unwrap_or(0)
+    };
+    let empty = if hits.is_empty() {
+        let loading = state.borrow().spotlight_loading;
+        t(
+            &lang,
+            if loading {
+                "Loading..."
+            } else {
+                "No_results_found"
+            },
+        )
+    } else {
+        String::new()
+    };
+    let rows: Vec<RoomRow> = hits
+        .iter()
+        .enumerate()
+        .map(|(at, hit)| {
+            spotlight_row(
+                state,
+                hit,
+                at == index,
+                real_names_on,
+                special_names,
+                store_last,
+                &lang,
+            )
+        })
+        .collect();
+    {
+        let mut st = state.borrow_mut();
+        st.spotlight_index = if hits.is_empty() { 0 } else { index };
+        st.spotlight_key = hits
+            .get(st.spotlight_index)
+            .map(SpotlightHit::key)
+            .unwrap_or_default();
+        st.spotlight = hits;
+    }
+    ui.set_search_empty(empty.into());
+    ui.set_rooms(model(rows));
+}
+
+fn spotlight_row(
+    state: &Shared,
+    hit: &SpotlightHit,
+    selected: bool,
+    real_names_on: bool,
+    special_names: bool,
+    store_last: bool,
+    lang: &str,
+) -> RoomRow {
+    let use_fname = !hit.fname.is_empty()
+        && ((hit.kind == "d" && real_names_on) || (hit.kind != "d" && special_names));
+    let label = if use_fname {
+        hit.fname.clone()
+    } else if !hit.name.is_empty() {
+        hit.name.clone()
+    } else {
+        hit.fname.clone()
+    };
+    let st = state.borrow();
+    let status = if hit.kind == "d" {
+        st.presence
+            .get(&hit.name)
+            .cloned()
+            .unwrap_or_else(|| "offline".into())
+    } else {
+        String::new()
+    };
+    let key = if hit.kind == "d" {
+        hit.name.clone()
+    } else {
+        avatar::room_key(&hit.name)
+    };
+    let hidden = hit.hide_unread;
+    let last = if !hit.last_message.is_empty() {
+        hit.last_message.clone()
+    } else if store_last {
+        t(lang, "No_messages_yet")
+    } else {
+        String::new()
+    };
+    RoomRow {
+        section: false,
+        first: false,
+        id: hit.key().into(),
+        label: label.into(),
+        kind: hit.kind.clone().into(),
+        unread: if hidden { 0 } else { hit.unread },
+        mentions: if hidden { 0 } else { hit.mentions },
+        alert: !hidden && hit.alert,
+        selected,
+        status: status.into(),
+        avatar: avatar_for(&st, &key),
+        last_message: last.into(),
+    }
 }
 
 pub fn header(ui: &App, state: &Shared) {
@@ -1124,7 +1291,10 @@ pub fn flex(ui: &App, state: &Shared) {
                     "Keyboard_Shortcuts_Open_Channel_Slash_User_Search",
                     "Ctrl + p / Ctrl + k",
                 ),
-                ("Keyboard_Shortcuts_Mark_all_as_read", "Shift + Esc"),
+                (
+                    "Keyboard_Shortcuts_Mark_all_as_read",
+                    "Shift + Esc / Ctrl + Esc",
+                ),
                 ("Keyboard_Shortcuts_Edit_Previous_Message", "↑"),
                 (
                     "Keyboard_Shortcuts_Move_To_Beginning_Of_Message",
@@ -3388,6 +3558,15 @@ pub fn fetch_avatars(state: &Shared) {
             let username = text(user, "/username");
             if !username.is_empty() {
                 keys.insert(username);
+            }
+        }
+        for hit in &st.spotlight {
+            if hit.kind == "d" {
+                if !hit.name.is_empty() {
+                    keys.insert(hit.name.clone());
+                }
+            } else if !hit.name.is_empty() {
+                keys.insert(avatar::room_key(&hit.name));
             }
         }
         for row in &st.popup.rows {
