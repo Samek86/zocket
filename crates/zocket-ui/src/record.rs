@@ -201,7 +201,7 @@ pub fn toggle(ui: &App, state: &Shared, id: String, index: i32) {
     );
 }
 
-fn stop_playback(ui: &App, state: &Shared) {
+pub(crate) fn stop_playback(ui: &App, state: &Shared) {
     let (child, path) = {
         let mut st = state.borrow_mut();
         st.play_started = None;
