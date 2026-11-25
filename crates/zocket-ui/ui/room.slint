@@ -35,6 +35,8 @@ export struct MsgPiece {
     // Space markdown would trim, drawn as a gap before and after the run.
     indent: length,
     trail: length,
+    // `span.highlight-text` (`@selection-background`, lighten(#02acec, 30%)).
+    highlight: bool,
 }
 
 component MsgPieceView inherits Rectangle {
@@ -79,6 +81,15 @@ component MsgPieceView inherits Rectangle {
             color: root.piece.mention == "user" ? #13679a : #ffffff;
             vertical-alignment: center;
         }
+    }
+    // `.highlight-text`: padding 2px, radius `--border-radius` (2px).
+    if piece.highlight && piece.kind == "text": Rectangle {
+        x: piece.indent;
+        y: 3px;
+        width: max(0px, body.preferred-width);
+        height: 16px;
+        border-radius: 2px;
+        background: #89defe;
     }
     body := StyledText {
         visible: piece.kind == "text";
@@ -713,6 +724,8 @@ component MessageView inherits Rectangle {
     // so row geometry does not move when avatars are hidden.
     in property <bool> hide-usernames: false;
     in property <bool> hide-avatars: false;
+    // `messageViewMode`: 0 normal, 1 cozy, 2 compact (`room.js`).
+    in property <int> view-mode: 0;
     callback load-more();
     // Message id. Opens the user-info tab for that row's author.
     callback user-clicked(string);
@@ -727,7 +740,15 @@ component MessageView inherits Rectangle {
     property <bool> is-pad: root.msg.id == "__pad";
     property <bool> is-banner: root.is-start || root.is-more || root.is-pad;
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
-    property <bool> avatar-slot: !root.msg.sequential && !root.is-banner;
+    property <bool> compact: root.view-mode == 2;
+    property <bool> cozy: root.view-mode == 1;
+    // Compact keeps the avatar and the name on a grouped row (`.compact .sequential`).
+    property <bool> show-head: root.compact || !root.msg.sequential;
+    property <bool> avatar-slot: root.show-head && !root.is-banner;
+    property <length> avatar-px: root.compact ? 20px : 36px;
+    property <length> pad-left: root.compact ? 10px : 24px;
+    property <length> pad-right: root.compact ? 15px : (root.cozy ? 20px : 50px);
+    property <length> col-gap: root.compact ? 7px : 10px;
     property <bool> show-avatar: root.avatar-slot && !root.hide-avatars;
     function report-anchor() {
         if !root.anchored || root.height < 1px {
@@ -738,9 +759,11 @@ component MessageView inherits Rectangle {
     changed y => { root.report-anchor(); }
     changed height => { root.report-anchor(); }
     changed anchored => { root.report-anchor(); }
-    // `.message` text starts at x=70: 24px gutter + 36px avatar + 10px gap, and stops 50px from the right.
-    property <length> text-width: max(0px, root.width - 120px);
-    property <length> row-pad: root.msg.sequential ? 4px : 8px;
+    // Normal: 24 + 36 + 10 + 50. Cozy: right padding 20px. Compact: 10 + 20 + 7 + 15.
+    property <length> text-width: max(0px, root.width - root.pad-left - root.avatar-px - root.col-gap - root.pad-right);
+    property <length> head-h: root.compact ? 18px : 22px;
+    property <length> row-pad: root.compact ? 5px : (root.cozy ? 4px : (root.msg.sequential ? 4px : 8px));
+    property <length> row-bottom: root.compact ? 0px : (root.cozy ? 4px : (root.msg.sequential ? 4px : 8px));
     width: root.list-width;
     // The date band is `top-gap` once. The row under it is the avatar slot beside the text,
     // measured at `text-width`, so wrapped lines and the avatar are inside the height.
@@ -846,23 +869,23 @@ component MessageView inherits Rectangle {
             x: 0px;
             y: 0px;
             width: parent.width;
-            padding-left: 24px;
-            padding-right: 50px;
+            padding-left: root.pad-left;
+            padding-right: root.pad-right;
             padding-top: root.row-pad;
-            // 8px under a full row plus the next row's 8px is the ~16px gap.
-            // A grouped row keeps the 0.74.3 sequential padding (4px).
-            padding-bottom: root.msg.sequential ? 4px : 8px;
-            spacing: 10px;
+            // Normal keeps the tuned 8px under a full row. Cozy is 4px (`base_old.css`).
+            // Compact is `5px 15px 0 37px`.
+            padding-bottom: root.row-bottom;
+            spacing: root.col-gap;
             alignment: start;
             cross-axis-alignment: start;
             if root.avatar-slot: Rectangle {
-                width: 36px;
-                height: 36px;
+                width: root.avatar-px;
+                height: root.avatar-px;
                 vertical-stretch: 0;
                 if root.show-avatar: Avatar {
-                    width: 36px;
-                    height: 36px;
-                    size: 36px;
+                    width: root.avatar-px;
+                    height: root.avatar-px;
+                    size: root.avatar-px;
                     data: root.msg.avatar;
                 }
                 if root.show-avatar: TouchArea {
@@ -871,7 +894,7 @@ component MessageView inherits Rectangle {
                 }
             }
             if !root.show-avatar && !root.is-banner: Rectangle {
-                width: 36px;
+                width: root.avatar-px;
                 height: 0px;
                 vertical-stretch: 0;
             }
@@ -879,9 +902,9 @@ component MessageView inherits Rectangle {
                 width: root.text-width;
                 spacing: 0;
                 alignment: start;
-            if !root.msg.sequential: HorizontalLayout {
+            if root.show-head: HorizontalLayout {
                 width: root.text-width;
-                height: 22px;
+                height: root.head-h;
                 spacing: 4px;
                 alignment: start;
                 if root.msg.otr != "": Icon {
@@ -893,7 +916,7 @@ component MessageView inherits Rectangle {
                 }
                 Rectangle {
                     width: names.preferred-width;
-                    height: 22px;
+                    height: root.head-h;
                     names := HorizontalLayout {
                         spacing: 4px;
                         alignment: start;
@@ -916,7 +939,10 @@ component MessageView inherits Rectangle {
                         clicked => { root.user-clicked(root.msg.id); }
                     }
                 }
-                for role in root.msg.roles: RoleTag { text: role; }
+                for role in root.msg.roles: RoleTag {
+                    visible: !root.compact;
+                    text: role;
+                }
                 Text {
                     text: root.msg.time;
                     font-size: 12px;
@@ -943,8 +969,8 @@ component MessageView inherits Rectangle {
                     data: root.msg.edited-avatar;
                 }
             }
-            // About 2px between the name line and the body.
-            Rectangle { height: root.msg.sequential ? 0px : 2px; }
+            // Cozy and compact set `.body` margin-top to 0. Normal keeps 2px.
+            Rectangle { height: root.show-head && !root.cozy && !root.compact ? 2px : 0px; }
             if root.msg.snippet-label != "": Text {
                 width: root.text-width;
                 text: root.msg.snippet-label;
@@ -953,7 +979,9 @@ component MessageView inherits Rectangle {
                 color: Theme.text;
                 wrap: word-wrap;
             }
-            if root.msg.sequential && root.msg.translated: Icon {
+            // Grouped messages hide the name line, so the language icon sits here.
+            // Compact still shows that line (`show-head`), which already has the icon.
+            if root.msg.sequential && !root.show-head && root.msg.translated: Icon {
                 width: 14px;
                 height: 14px;
                 name: root.msg.translating ? "loading" : "language";
@@ -1160,6 +1188,7 @@ export component MessageList inherits Rectangle {
     in property <string> hover-id;
     in property <bool> hide-usernames: false;
     in property <bool> hide-avatars: false;
+    in property <int> view-mode: 0;
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
@@ -1258,6 +1287,7 @@ export component MessageList inherits Rectangle {
             msg: msg;
             hide-usernames: root.hide-usernames;
             hide-avatars: root.hide-avatars;
+            view-mode: root.view-mode;
             start-label: root.start-label;
             more-label: root.more-label;
             loading-label: root.loading-label;

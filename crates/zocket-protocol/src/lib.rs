@@ -14,6 +14,7 @@ mod directory;
 mod dropzone;
 mod emoji;
 mod group;
+mod highlight;
 mod history;
 mod host;
 mod location;
@@ -60,7 +61,8 @@ pub use directory::{
     BrowsePage, BrowseQuery, ChannelName,
 };
 pub use dropzone::{
-    drag_accepts, over_room, preview_order, show_overlay, user_can_drop, RoomColumn,
+    drag_accepts, hides_flex_on_click, over_room, preview_order, show_overlay, user_can_drop,
+    RoomColumn,
 };
 pub use emoji::{
     emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
@@ -72,6 +74,7 @@ pub use group::{
     sole_room_owner, toggle_favorite_params, unread_messages_params, HeaderAction, HeaderContext,
     RoomMenuEntry, RoomMenuRoom, SideEntry, SidebarOptions,
 };
+pub use highlight::{highlight_html, highlight_parts};
 pub use history::{
     accept_stream_message, jump_action, parse_surrounding, prepend_unique, surrounding_params,
     HistoryPage, HistoryWindow, Jump, SurroundingPage, HISTORY_LIMIT,

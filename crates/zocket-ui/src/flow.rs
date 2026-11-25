@@ -35,6 +35,8 @@ struct Span {
     big: bool,
     /// Canonical custom emoji name. Empty for an atlas glyph.
     custom: String,
+    /// `highlight-words`: this run is a highlight word.
+    highlight: bool,
 }
 
 impl Span {
@@ -52,6 +54,7 @@ impl Span {
             row: 0,
             big: false,
             custom: String::new(),
+            highlight: false,
         }
     }
 
@@ -75,6 +78,7 @@ impl Span {
             row,
             big: false,
             custom: String::new(),
+            highlight: false,
         }
     }
 
@@ -92,6 +96,7 @@ impl Span {
             row: 0,
             big: false,
             custom: String::new(),
+            highlight: false,
         }
     }
 
@@ -109,6 +114,7 @@ impl Span {
             row: 0,
             big: false,
             custom: String::new(),
+            highlight: false,
         }
     }
 }
@@ -151,6 +157,8 @@ pub struct Piece {
     pub indent: f32,
     /// Width of trailing spaces, reserved after the run for the same reason.
     pub trail: f32,
+    /// `span.highlight-text` background.
+    pub highlight: bool,
 }
 
 pub struct Line {
@@ -175,10 +183,26 @@ pub fn height(lines: &[Line]) -> f32 {
 /// `None` when the message has no chip and no emoji, so the caller keeps the
 /// single `StyledText` path.
 pub fn layout(text: &str, mentions: &Mentions, width: f32) -> Option<Vec<Line>> {
+    layout_with(text, mentions, width, &[])
+}
+
+/// [`layout`], and highlight words from `rocketchat-highlight-words`.
+/// A plain message is laid out here when a highlight matches, so the word can
+/// take the selection background. Link runs are left alone: the helper puts a
+/// word inside an `http(s)` URL back.
+pub fn layout_with(
+    text: &str,
+    mentions: &Mentions,
+    width: f32,
+    highlights: &[String],
+) -> Option<Vec<Line>> {
     let mut spans = parse_message(text, mentions);
-    if !spans
-        .iter()
-        .any(|span| span.kind != Kind::Text && span.kind != Kind::Break)
+    mark_highlights(&mut spans, highlights);
+    let marked = spans.iter().any(|span| span.highlight);
+    if !marked
+        && !spans
+            .iter()
+            .any(|span| span.kind != Kind::Text && span.kind != Kind::Break)
     {
         return None;
     }
@@ -196,6 +220,34 @@ pub fn layout(text: &str, mentions: &Mentions, width: f32) -> Option<Vec<Line>> 
         }
     }
     Some(place(wrap(&spans, width.max(40.0))))
+}
+
+fn mark_highlights(spans: &mut Vec<Span>, words: &[String]) {
+    if words.is_empty() {
+        return;
+    }
+    let mut out = Vec::with_capacity(spans.len());
+    for span in spans.drain(..) {
+        if span.kind != Kind::Text || span.link.is_some() {
+            out.push(span);
+            continue;
+        }
+        let parts = zocket_protocol::highlight_parts(&span.text, words);
+        if parts.len() == 1 && !parts[0].1 {
+            out.push(span);
+            continue;
+        }
+        for (text, on) in parts {
+            if text.is_empty() {
+                continue;
+            }
+            let mut piece = span.clone();
+            piece.text = text;
+            piece.highlight = on;
+            out.push(piece);
+        }
+    }
+    *spans = out;
 }
 
 fn place(mut lines: Vec<Line>) -> Vec<Line> {
@@ -648,6 +700,7 @@ fn finish_line(spans: &[Span]) -> Line {
             custom: span.custom.clone(),
             indent,
             trail,
+            highlight: span.highlight,
         });
     }
     if carry > 0.0 {
@@ -779,7 +832,7 @@ const BOLD: [u16; 128] = [
 
 #[cfg(test)]
 mod tests {
-    use super::layout;
+    use super::{layout, layout_with};
     use crate::markdown::Mentions;
 
     fn mentions(names: &[(String, String)], real: bool) -> Mentions<'_> {
@@ -1006,6 +1059,26 @@ mod tests {
         assert_eq!(shown[0].pieces[0].mention, "user");
         let real = layout("@alice hi", &mentions(&names, true), 400.0).unwrap();
         assert_eq!(real[0].pieces[0].text, "Alice");
+    }
+
+    #[test]
+    fn a_highlight_word_is_its_own_run_and_a_url_is_not() {
+        let words = vec!["foo".to_string()];
+        let lines = layout_with(
+            "here we go https://somedomain.com/here-some.foo/pulls more foo after",
+            &mentions(&[], false),
+            800.0,
+            &words,
+        )
+        .expect("highlight");
+        let marked: Vec<_> = lines
+            .iter()
+            .flat_map(|line| line.pieces.iter())
+            .filter(|piece| piece.highlight)
+            .map(|piece| piece.text.as_str())
+            .collect();
+        assert_eq!(marked, ["foo"]);
+        assert!(layout("plain text", &mentions(&[], false), 400.0).is_none());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod avatar;
+mod away;
 mod badge;
 mod brand;
 mod compose;
@@ -555,6 +556,7 @@ impl State {
             show_favorites: self.pref_bool("sidebarShowFavorites", true),
             group_by_type: self.pref_bool("sidebarGroupByType", true),
             sort_by_activity: self.pref_str("sidebarSortby", "alphabetical") == "activity",
+            room_counter: self.pref_bool("roomCounterSidebar", false),
         }
     }
 
@@ -1003,6 +1005,7 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(ui) = weak.upgrade() {
                 poll(&ui, &poller);
+                away::tick(&ui, &poller);
                 upload::tick(&ui, &poller);
                 dropfile::sync(&ui, &poller);
                 location::ensure_watch(&poller);
@@ -1047,6 +1050,7 @@ fn install_window_keys(ui: &App, state: &Shared) {
             }
             winit::event::WindowEvent::CursorMoved { position, .. } => {
                 let scale = ui.window().scale_factor();
+                away::note_activity();
                 dropfile::move_cursor(
                     &ui,
                     &shared,
@@ -1054,11 +1058,20 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     position.y as f32 / scale,
                 );
             }
+            winit::event::WindowEvent::MouseInput { state, button, .. } => {
+                use winit::event::{ElementState, MouseButton};
+                if *state == ElementState::Pressed && *button == MouseButton::Left {
+                    away::note_activity();
+                    maybe_hide_flex(&ui, &shared);
+                }
+            }
+            winit::event::WindowEvent::Touch(_) => away::note_activity(),
             winit::event::WindowEvent::HoveredFile(_) => dropfile::hover(&ui, &shared),
             winit::event::WindowEvent::HoveredFileCancelled => dropfile::cancel(&ui),
             winit::event::WindowEvent::DroppedFile(path) => {
                 dropfile::dropped(&ui, &shared, path.clone());
             }
+            winit::event::WindowEvent::Focused(true) => away::note_activity(),
             winit::event::WindowEvent::Focused(false) => {
                 set_key_mods(false, false, false);
                 if ui.get_ctrl_held() {
@@ -1074,6 +1087,9 @@ fn install_window_keys(ui: &App, state: &Shared) {
             winit::event::WindowEvent::KeyboardInput { event, .. } => {
                 use winit::event::ElementState;
                 use winit::keyboard::{Key, NamedKey};
+                if event.state == ElementState::Pressed {
+                    away::note_activity();
+                }
                 if event.state != ElementState::Pressed || event.repeat {
                     if event.state == ElementState::Released {
                         let (mut ctrl, mut meta, mut shift) = key_mods();
@@ -1772,15 +1788,7 @@ fn wire(ui: &App, state: &Shared) {
         close_receipts(&ui, state);
     });
     on!(ui, state, on_close_flex, |ui, state| {
-        close_room_forms(&ui, state);
-        let mut st = state.borrow_mut();
-        st.flex.clear();
-        st.mail = view::MailView {
-            gen: st.mail.gen.wrapping_add(1),
-            ..view::MailView::default()
-        };
-        drop(st);
-        ui.set_flex_open(false);
+        close_flex_tab(&ui, state);
     });
     on!(ui, state, on_flex_search_edited, |ui, state, text| {
         let id = {
@@ -1960,12 +1968,12 @@ fn wire(ui: &App, state: &Shared) {
             present::show_test(&ui, state);
             return;
         }
+        if key.as_str() == "downloadMyData" || key.as_str() == "exportMyData" {
+            request_data_download(&ui, state, key.as_str() == "exportMyData");
+            return;
+        }
         let lang = state.borrow().lang.clone();
-        let text = match key.as_str() {
-            "exportMyData" => i18n::t(&lang, "Export_My_Data"),
-            _ => i18n::t(&lang, "Download_My_Data"),
-        };
-        notice(&ui, text);
+        notice(&ui, i18n::t(&lang, "Download_My_Data"));
     });
     on!(ui, state, on_tray_visibility, |_ui, _state, shown| {
         present::set_visible(shown);
@@ -2237,6 +2245,7 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Message_Read_Receipt_Store_Users",
     "API_Embed",
     "API_EmbedDisabledFor",
+    "UserData_EnableDownload",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -5876,6 +5885,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             });
         }
         state.borrow_mut().me["status"] = json!(value);
+        state.borrow_mut().me["statusDefault"] = json!(value);
         view::me(ui, state);
         return;
     }
@@ -5894,6 +5904,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
     match id.as_str() {
         "account" => open_account(ui, state, "preferences".into()),
         "logout" => {
+            away::reset();
             let room = state.borrow().selected.clone();
             leave_typing(state, &room);
             record::cancel(ui, state);
@@ -7785,6 +7796,90 @@ fn save_alerts(_ui: &App, state: &Shared) {
             }
         },
     );
+}
+
+fn close_flex_tab(ui: &App, state: &Shared) {
+    close_room_forms(ui, state);
+    let mut st = state.borrow_mut();
+    st.flex.clear();
+    st.mail = view::MailView {
+        gen: st.mail.gen.wrapping_add(1),
+        ..view::MailView::default()
+    };
+    drop(st);
+    ui.set_flex_open(false);
+}
+
+/// `click .messages-container-main` while `hideFlexTab` is on.
+fn maybe_hide_flex(ui: &App, state: &Shared) {
+    if ui.get_screen() != "main"
+        || !ui.get_room_open()
+        || !ui.get_flex_open()
+        || ui.get_modal_open()
+        || ui.get_popover_open()
+        || ui.get_upload_open()
+        || ui.get_lightbox_open()
+        || ui.get_location_open()
+        || ui.get_receipt_open()
+        || ui.get_about_open()
+        || ui.get_drop_over()
+    {
+        return;
+    }
+    let hide = state.borrow().pref_bool("hideFlexTab", false);
+    let Some((x, y)) = dropfile::cursor() else {
+        return;
+    };
+    if zocket_protocol::hides_flex_on_click(hide, true, x, y, dropfile::room_column(ui), 64.0) {
+        close_flex_tab(ui, state);
+    }
+}
+
+fn request_data_download(_ui: &App, state: &Shared, full_export: bool) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call(
+                    "requestDataDownload",
+                    json!([{ "fullExport": full_export }]),
+                )
+                .map_err(|err| err.to_string())
+        },
+        show_download_result,
+    );
+}
+
+fn show_download_result(ui: &App, state: &Shared, result: Result<Value, String>) {
+    let lang = state.borrow().lang.clone();
+    match result {
+        Ok(value) => {
+            let Some((title, text)) = prefs::download_dialog(&value) else {
+                return;
+            };
+            let body = if text.is_empty() {
+                String::new()
+            } else {
+                i18n::t(&lang, text)
+            };
+            show_modal(
+                ui,
+                state,
+                "data-download",
+                &i18n::t(&lang, title),
+                &body,
+                &i18n::t(&lang, "Send"),
+                "",
+                false,
+                false,
+                "",
+            );
+            ui.set_modal_icon("modal-success".into());
+        }
+        Err(err) => notice(ui, err),
+    }
 }
 
 fn save_preferences(ui: &App, state: &Shared) {

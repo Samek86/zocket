@@ -17,15 +17,15 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
 | Messages | 29 | 0 | 6 | 2 | 37 |
-| Account (preferences, profile, security, tokens) | 20 | 15 | 0 | 0 | 35 |
+| Account (preferences, profile, security, tokens) | 28 | 7 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
-| Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
-| Files, markdown, emoji, previews | 11 | 4 | 7 | 0 | 22 |
+| Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
+| Files, markdown, emoji, previews | 12 | 4 | 6 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **165** | **38** | **69** | **2** | **274** |
+| **Total** | **175** | **29** | **68** | **2** | **274** |
 
-165 of 272 in-scope rows are done (61%). 38 are partial. 69 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+175 of 272 in-scope rows are done (64%). 29 are partial. 68 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -40,7 +40,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
 8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
 9. **Reply and quote chrome** (done). Reply and Quote store the message and show the preview (username, message text, cancel cross) above the field. Send prepends `[ ](permalink) ` and, for a reply outside a direct message to someone else, `@username `, the same string as `chatMessages.send`. A blank field does not send and leaves the preview. `reply.rs` `reply_message`, `main.rs` `begin_reply`, `room.slint` `reply-preview`. The preview text is the message body, not a second flowed chip layout.
-10. **Preferences that are saved and then ignored** (partial). Clock, hide usernames, hide message avatars, ASCII emoji, collapse media, and auto-load images now apply (`i18n.rs` `message_time`, `room.slint` `hide-usernames` / `hide-avatars`, `emoji.rs` `convert_ascii`, `gallery.rs` `image_paint`). Still ignored: message view mode (one density), hide flex tab (the tab still opens), highlights (messages are not highlighted), auto-away (no idle timer), idle time limit (saved, not read), room counter (not drawn), save-mobile-bandwidth (0.74.3 applies it only when `Meteor.Device.isPhone()`; this desktop client does not hide images for it), the don't-ask list (empty box; Remove shows the download notice), and Download / Export my data (notice only, no `requestDataDownload`).
+10. **Preferences that are saved and then ignored** (partial). Clock, hide usernames, hide message avatars, ASCII emoji, collapse media, auto-load images, message view mode, hide flex tab, highlights, auto-away, idle time limit, the room counter, and Download / Export my data now apply (`i18n.rs` `message_time`, `room.slint` `view-mode` / `hide-usernames` / `hide-avatars`, `emoji.rs` `convert_ascii`, `gallery.rs` `image_paint`, `flow.rs` `layout_with`, `away.rs`, `group.rs` `room_counter`, `main.rs` `request_data_download`). Still ignored: save-mobile-bandwidth (0.74.3 applies it only when `Meteor.Device.isPhone()`; this desktop client does not hide images for it) and the don't-ask list (empty box; Remove shows the download notice).
 11. **Send-on-Enter modes** (done). `sendOnEnter` (`Accounts_Default_User_Preferences_sendOnEnter`, default `normal`) is read by `compose.rs` `enter_action`. `normal` sends on Enter and inserts a newline on Shift, Ctrl, Alt, or Meta+Enter. `alternative` swaps those. `desktop` follows `normal` because this client is a desktop (`Meteor.Device.isDesktop()`). Enter during an IME preedit still confirms the composition and does not send (`room.slint` returns `reject` while `preedit-text` is set).
 12. **Link previews** (partial). `message.urls` draws the 0.74.3 URL card (site, title, description, image) when `API_Embed` is on and the sender is not in `API_EmbedDisabledFor`. `collapseMediaByDefault` starts it collapsed. The X is the local `urls.N.collapsed` write from `room.js` `click .collapse-switch` (`ChatMessage` is `new Mongo.Collection(null)`, so there is no DDP method). It shows for the author when `Message_AllowEditing` is on, or for anyone with `edit-message`. `oembed.rs` `message_previews` / `collapse_update`, `view.rs` `link_previews`, `room.slint` `LinkPreviewView`. Still missing: `oembedHtml` iframes, audio and video players, the Sandstorm grain (`sandstormOffer`), and PhotoSwipe on a direct image URL.
 13. **Read receipts** (done). When `Message_Read_Receipt_Enabled` is on, every message shows the check (`receipt_mark`): blue when `unread` is absent, gray while it is set. The check hides while the row is hovered. Message info is the first menu row when `Message_Read_Receipt_Store_Users` is on and calls DDP `getReadReceipts({ messageId })`. The dialog lists each reader (real name when `UI_Use_Real_Name` is on) and moment `L LTS`. Both settings default off. `receipt.rs`, `main.rs` `open_receipts`, `room.slint`, `widgets.slint` `ReceiptDialog`.
@@ -258,8 +258,8 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | --- | --- | --- | --- |
 | Language | yes, `en` and `ja` only (0.74.3 ships the full `rocketchat-i18n` list) | `prefs.rs` | partial |
 | Don't ask again list, Remove | empty box; Remove shows the download notice (`on_pref_pressed`) | no | partial |
-| Enable auto away | saved, no idle timer (`LoginPresence.js`) | typed only | partial |
-| Idle time limit | saved, not read | typed only | partial |
+| Enable auto away | `away.rs` runs the 2.3.0 idle timer when the preference is on (default on) | `away.rs` | done |
+| Idle time limit | seconds until `UserPresence:away`; missing or `0` uses 300 | `prefs.rs` `auto_away_ms` | done |
 | Test desktop notifications | `present.rs` `show_test` | no | done |
 | Enable desktop notifications (permission button) | no permission prompt (`notification.js` `getDesktopPermission`) | no | partial |
 | Notification duration | `present.rs` `effective_duration` | `notify.rs` | done |
@@ -275,18 +275,18 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Collapse embedded media | images and audio start collapsed (`gallery.rs` `image_paint`); the per-message collapse switch is still the missing row below | `gallery.rs` | done |
 | Hide usernames | `room.slint` hides the name and `@username`; the time stays | `prefs.rs` | done |
 | Hide roles | `view.rs` hides badges | `view.rs` | done |
-| Hide flex tab | saved, the tab still opens | no | partial |
+| Hide flex tab | a click in the message column below the header closes the open flex tab (`dropzone.rs` `hides_flex_on_click`). Default off | `dropzone.rs` | done |
 | Hide avatars (messages) | `room.slint` `hide-avatars` hides the picture; the 36px slot stays | `prefs.rs` | done |
-| Message view mode | saved, one density | typed only | partial |
+| Message view mode | `0` normal, `1` cozy, `2` compact (`room.slint` `view-mode`) | `prefs.rs` | done |
 | Enter behavior | `compose.rs` `enter_action` reads `sendOnEnter` | `compose.rs` | done |
-| Room counter on the sidebar | saved, not drawn | no | partial |
-| Highlights | saved, messages are not highlighted | typed only | partial |
+| Room counter on the sidebar | section badge when `roomCounterSidebar` is on (`group.rs` `count`) | `group.rs` | done |
+| Highlights | `highlight-words` wraps the word; a hit inside an http(s) URL is left plain (`flow.rs` `layout_with`) | `highlight.rs` | done |
 | New room sound | plays `none` / `door`; custom `audioAssets` are not listed | `notify.rs` `message_sound` | partial |
 | New message sound | plays `none` / `chime`; custom assets omitted | `notify.rs` | partial |
 | Mute focused conversations | `present.rs` `mute_focused` | `notify.rs` | done |
 | Sound volume | `sound::play` | no | done |
-| Download my data | button shows a notice | no | partial |
-| Export my data | button shows a notice | no | partial |
+| Download my data | `requestDataDownload` `{ fullExport: false }`, then the success modal | `prefs.rs` `download_dialog` | done |
+| Export my data | same method with `fullExport: true` | `prefs.rs` `download_dialog` | done |
 
 | Feature | RC source | zocket | Call | Test | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Set admin, activate, delete user, reset E2E key | `userActions.js` admin block | hidden on purpose (`userDetailShowAdmin`) | missing |
 | Set own status | DDP `UserPresence:setDefaultStatus` | no | done |
 | See others online / away / busy / offline | publication `activeUsers` | `presence.rs` | done |
-| Auto-away while idle | preference only; `LoginPresence.js` timer is not run | no | partial |
+| Auto-away while idle | `away.rs` calls `UserPresence:away` / `UserPresence:online` after the idle limit when `statusDefault` is online | `away.rs` | done |
 | User card fields | `fullUserData` in `paint_user` | `presence.rs` | done |
 
 ## Files, markdown, emoji, previews
@@ -355,7 +355,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | ASCII emoji conversion | `emojiParser` + emojione `ascii` | `emoji.rs` `convert_ascii` | — | `emoji.rs` | done |
 | oEmbed / link preview | `packages/rocketchat-oembed/client` `oembedUrlWidget`, `message.js` `hasOembed`, `room.js` `click .collapse-switch` | `oembed.rs` `message_previews`, `room.slint` `LinkPreviewView`. The X writes `urls.N.collapsed` locally (`collapse_update`); `API_Embed` and `collapseMediaByDefault` are honored | local minimongo `$set`, not a DDP method | `oembed.rs` | partial |
 | KaTeX | `rocketchat-katex` | — | — | no | missing |
-| Highlight words | `rocketchat-highlight-words` | — | — | no | missing |
+| Highlight words | `rocketchat-highlight-words` `highlightWords` | `highlight.rs` `highlight_html`, drawn in `room.slint` | — | `highlight.rs` | done |
 | Quote attachment block | `message-attachments` | permalink markdown only | — | no | partial |
 | Avatars | `server/startup/avatar.js` `GET /avatar/:username` | `avatar.rs`, `fetch_avatars` | `GET /avatar/:name` | `avatar.rs` color | partial |
 | Avatar changed by someone else | `client/notifications/updateAvatar.js` | not subscribed | — | no | missing |
