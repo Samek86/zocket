@@ -26,6 +26,7 @@ mod qr;
 mod record;
 mod scroll;
 mod secret;
+mod shortcut;
 mod sound;
 mod taskbar;
 mod upload;
@@ -48,7 +49,7 @@ use zocket_protocol::{
     mark_room_unread, prepend_unique, returns_home, room_warning_key, shown_name, sole_room_owner,
     AddedHost, BrowsePage, BrowseQuery, ChatMessage, ComposerTyping, HeaderContext, HistoryPage,
     HostFailure, LiveEvent, Rc0743Session, Room, Session, SidebarOptions, SlashCommand,
-    SlashMessage, HISTORY_LIMIT,
+    SlashMessage, SpotlightAction, SpotlightHit, SpotlightSelf, UnreadRoom, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -96,6 +97,17 @@ pub struct State {
     pub flex_profile: Option<zocket_protocol::UserProfile>,
     pub popover: String,
     pub filter: String,
+    /// Toolbar spotlight rows currently drawn. Empty when the field is closed.
+    pub spotlight: Vec<SpotlightHit>,
+    /// Last `spotlight` result merged into `spotlight`. Null until it returns.
+    pub spotlight_body: Value,
+    /// Query `spotlight_body` belongs to. A newer keystroke ignores the body.
+    pub spotlight_query: String,
+    pub spotlight_gen: u64,
+    pub spotlight_index: usize,
+    pub spotlight_key: String,
+    /// True while a sidebar `spotlight` call is in flight and the local list is empty.
+    pub spotlight_loading: bool,
     pub avatars: HashMap<String, Option<slint::Image>>,
     pub images: HashMap<String, Option<slint::Image>>,
     pub typing: Vec<String>,
@@ -295,6 +307,13 @@ impl State {
             flex_profile: None,
             popover: String::new(),
             filter: String::new(),
+            spotlight: Vec::new(),
+            spotlight_body: Value::Null,
+            spotlight_query: String::new(),
+            spotlight_gen: 0,
+            spotlight_index: 0,
+            spotlight_key: String::new(),
+            spotlight_loading: false,
             avatars: HashMap::new(),
             images: HashMap::new(),
             typing: Vec::new(),
@@ -454,6 +473,16 @@ pub type Shared = Rc<RefCell<State>>;
 
 thread_local! {
     static CONTEXT: RefCell<Option<(slint::Weak<App>, Shared)>> = const { RefCell::new(None) };
+    /// Control, Command, Shift. `KeyEvent` in this winit build has no modifiers.
+    static KEY_MODS: std::cell::Cell<(bool, bool, bool)> = const { std::cell::Cell::new((false, false, false)) };
+}
+
+fn key_mods() -> (bool, bool, bool) {
+    KEY_MODS.with(|mods| mods.get())
+}
+
+fn set_key_mods(ctrl: bool, meta: bool, shift: bool) {
+    KEY_MODS.with(|mods| mods.set((ctrl, meta, shift)));
 }
 
 /// Runs `work` on a worker thread and `done` on the UI thread with its result.
@@ -758,33 +787,64 @@ fn install_window_keys(ui: &App, state: &Shared) {
         };
         match event {
             winit::event::WindowEvent::ModifiersChanged(modifiers) => {
-                let held = modifiers.state().control_key();
+                let state = modifiers.state();
+                let held = state.control_key();
+                set_key_mods(held, state.super_key(), state.shift_key());
                 if ui.get_ctrl_held() != held {
                     ui.set_ctrl_held(held);
                     view::servers(&ui, &shared);
                 }
             }
             winit::event::WindowEvent::Focused(false) => {
+                set_key_mods(false, false, false);
                 if ui.get_ctrl_held() {
                     ui.set_ctrl_held(false);
                     view::servers(&ui, &shared);
                 }
             }
+            winit::event::WindowEvent::Ime(ime) => {
+                use winit::event::Ime;
+                let composing = matches!(ime, Ime::Preedit(text, _) if !text.is_empty());
+                ui.global::<InputFocus>().set_composing(composing);
+            }
             winit::event::WindowEvent::KeyboardInput { event, .. } => {
                 use winit::event::ElementState;
                 use winit::keyboard::{Key, NamedKey};
                 if event.state != ElementState::Pressed || event.repeat {
-                    if matches!(event.logical_key, Key::Named(NamedKey::Control))
-                        && event.state == ElementState::Released
-                    {
-                        ui.set_ctrl_held(false);
-                        view::servers(&ui, &shared);
+                    if event.state == ElementState::Released {
+                        let (mut ctrl, mut meta, mut shift) = key_mods();
+                        match &event.logical_key {
+                            Key::Named(NamedKey::Control) => {
+                                ctrl = false;
+                                ui.set_ctrl_held(false);
+                                view::servers(&ui, &shared);
+                            }
+                            Key::Named(NamedKey::Super) => meta = false,
+                            Key::Named(NamedKey::Shift) => shift = false,
+                            _ => {}
+                        }
+                        set_key_mods(ctrl, meta, shift);
                     }
                     return EventResult::Propagate;
                 }
-                if matches!(event.logical_key, Key::Named(NamedKey::Control)) {
-                    ui.set_ctrl_held(true);
-                    view::servers(&ui, &shared);
+                if matches!(
+                    event.logical_key,
+                    Key::Named(NamedKey::Control)
+                        | Key::Named(NamedKey::Super)
+                        | Key::Named(NamedKey::Shift)
+                ) {
+                    let (mut ctrl, mut meta, mut shift) = key_mods();
+                    match &event.logical_key {
+                        Key::Named(NamedKey::Control) => {
+                            ctrl = true;
+                            ui.set_ctrl_held(true);
+                            view::servers(&ui, &shared);
+                        }
+                        Key::Named(NamedKey::Super) => meta = true,
+                        Key::Named(NamedKey::Shift) => shift = true,
+                        _ => {}
+                    }
+                    set_key_mods(ctrl, meta, shift);
                     return EventResult::Propagate;
                 }
                 if ui.get_lightbox_open() {
@@ -815,6 +875,43 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     };
                     if handled {
                         return EventResult::PreventDefault;
+                    }
+                }
+                if !ui.get_lightbox_open() {
+                    let (ctrl, meta, shift) = key_mods();
+                    let composing = ui.global::<InputFocus>().get_composing();
+                    let key = match &event.logical_key {
+                        Key::Named(NamedKey::Escape) => "Escape",
+                        Key::Character(text) => text.as_str(),
+                        _ => "",
+                    };
+                    if !key.is_empty()
+                        && !matches!(ui.get_screen().as_str(), "login" | "add-server")
+                        && !ui.get_modal_open()
+                    {
+                        let editing = shared.borrow().editing.is_some();
+                        match shortcut::app_shortcut(
+                            key,
+                            ctrl || ui.get_ctrl_held(),
+                            meta,
+                            shift,
+                            composing,
+                            editing,
+                        ) {
+                            shortcut::AppShortcut::Spotlight => {
+                                open_spotlight(&ui, &shared);
+                                return EventResult::PreventDefault;
+                            }
+                            shortcut::AppShortcut::MarkAllRead => {
+                                if ask_mark_all_read(&ui, &shared) {
+                                    if ui.get_searching() {
+                                        close_search(&ui, &shared, true);
+                                    }
+                                    return EventResult::PreventDefault;
+                                }
+                            }
+                            shortcut::AppShortcut::Pass => {}
+                        }
                     }
                 }
                 let ctrl = ui.get_ctrl_held();
@@ -1009,14 +1106,19 @@ fn wire(ui: &App, state: &Shared) {
         let _ = slint::quit_event_loop();
     });
     on!(ui, state, on_open_room, |ui, state, id| {
-        open_room(&ui, state, id.to_string());
+        let id = id.to_string();
+        if ui.get_searching() && state.borrow().spotlight.iter().any(|hit| hit.key() == id) {
+            activate_spotlight(&ui, state, id);
+        } else {
+            open_room(&ui, state, id);
+        }
     });
     on!(ui, state, on_room_menu, |ui, state, id, x, y| {
         view::open_room_menu(&ui, state, id.to_string(), x, y);
     });
     on!(ui, state, on_tool, |ui, state, id, x| {
         match id.as_str() {
-            "search" => ui.set_searching(true),
+            "search" => open_spotlight(&ui, state),
             "directory" => open_directory(&ui, state),
             "create" => open_create(&ui, state),
             other => view::open_popover(&ui, state, other, x, 56.0, false),
@@ -1045,14 +1147,35 @@ fn wire(ui: &App, state: &Shared) {
         open_flex(&ui, state, "members-list".into());
     });
     on!(ui, state, on_search_edited, |ui, state, text| {
-        state.borrow_mut().filter = text.to_string();
-        view::sidebar(&ui, state);
+        if !ui.get_searching() {
+            return;
+        }
+        let text = text.to_string();
+        {
+            let mut st = state.borrow_mut();
+            if st.filter == text {
+                return;
+            }
+            st.filter = text;
+            st.spotlight_body = Value::Null;
+            st.spotlight_query.clear();
+        }
+        schedule_spotlight(&ui, state);
     });
     on!(ui, state, on_search_closed, |ui, state| {
-        ui.set_searching(false);
-        ui.set_search_text("".into());
-        state.borrow_mut().filter.clear();
-        view::sidebar(&ui, state);
+        close_search(&ui, state, true);
+    });
+    on!(ui, state, on_search_activate, |ui, state| {
+        let key = {
+            let st = state.borrow();
+            st.spotlight.get(st.spotlight_index).map(SpotlightHit::key)
+        };
+        if let Some(key) = key {
+            activate_spotlight(&ui, state, key);
+        }
+    });
+    on!(ui, state, on_search_move, |ui, state, delta| {
+        move_spotlight(&ui, state, delta);
     });
     on!(ui, state, on_favorite, |ui, state| {
         let target = state
@@ -1264,6 +1387,8 @@ fn wire(ui: &App, state: &Shared) {
             submit_totp_code(&ui, state, "2fa:disable", code);
         } else if kind == "2fa-regenerate" {
             submit_totp_code(&ui, state, "2fa:regenerateCodes", code);
+        } else if kind == "mark-all" {
+            mark_all_read(&ui, state);
         } else if kind == "login-totp" {
             let code = code.trim().to_string();
             if code.is_empty() {
@@ -6066,6 +6191,284 @@ fn open_listed_channel(ui: &App, state: &Shared, name: String) {
     );
 }
 
+fn open_spotlight(ui: &App, state: &Shared) {
+    if matches!(ui.get_screen().as_str(), "login" | "add-server") {
+        return;
+    }
+    if !ui.get_searching() {
+        ui.set_search_text("".into());
+        let mut st = state.borrow_mut();
+        st.filter.clear();
+        st.spotlight_body = Value::Null;
+        st.spotlight_query.clear();
+        st.spotlight_key.clear();
+    }
+    ui.set_searching(true);
+    ui.set_search_focus(ui.get_search_focus() + 1);
+    schedule_spotlight(ui, state);
+}
+
+fn close_search(ui: &App, state: &Shared, focus_composer: bool) {
+    {
+        let mut st = state.borrow_mut();
+        st.filter.clear();
+        st.spotlight.clear();
+        st.spotlight_body = Value::Null;
+        st.spotlight_query.clear();
+        st.spotlight_gen = st.spotlight_gen.wrapping_add(1);
+        st.spotlight_loading = false;
+        st.spotlight_key.clear();
+        st.spotlight_index = 0;
+    }
+    ui.set_searching(false);
+    ui.set_search_text("".into());
+    ui.set_search_empty("".into());
+    view::sidebar(ui, state);
+    if focus_composer && ui.get_room_open() {
+        ui.invoke_focus_composer();
+    }
+}
+
+fn move_spotlight(ui: &App, state: &Shared, delta: i32) {
+    let len = state.borrow().spotlight.len();
+    if len == 0 {
+        return;
+    }
+    let next = (state.borrow().spotlight_index as i32 + delta).rem_euclid(len as i32) as usize;
+    let key = state.borrow().spotlight[next].key();
+    {
+        let mut st = state.borrow_mut();
+        st.spotlight_index = next;
+        st.spotlight_key = key;
+    }
+    view::sidebar(ui, state);
+}
+
+fn schedule_spotlight(ui: &App, state: &Shared) {
+    let gen = {
+        let mut st = state.borrow_mut();
+        let local = local_hits(&st, ui);
+        st.spotlight_gen = st.spotlight_gen.wrapping_add(1);
+        st.spotlight_loading = local.is_empty();
+        st.spotlight_gen
+    };
+    view::sidebar(ui, state);
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if shared.borrow().spotlight_gen != gen || !ui.get_searching() {
+            return;
+        }
+        let (local_len, scope, me, names, query) = {
+            let st = shared.borrow();
+            let local = local_hits(&st, &ui);
+            let scope = zocket_protocol::spotlight_scope(&st.filter);
+            let me = SpotlightSelf {
+                id: st
+                    .me
+                    .get("_id")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                name: st.my_real_name(),
+                username: st.my_username(),
+            };
+            let names = zocket_protocol::spotlight_direct_names(&local);
+            (local.len(), scope, me, names, st.filter.clone())
+        };
+        if local_len >= 20 {
+            {
+                let mut st = shared.borrow_mut();
+                st.spotlight_loading = false;
+                st.spotlight_body = Value::Null;
+                st.spotlight_query = query;
+            }
+            view::sidebar(&ui, &shared);
+            return;
+        }
+        let Some(session) = session(&shared) else {
+            shared.borrow_mut().spotlight_loading = false;
+            view::sidebar(&ui, &shared);
+            return;
+        };
+        background(
+            move || SpotlightLoaded {
+                gen,
+                query,
+                body: session
+                    .spotlight_sidebar(&scope, &me, &names)
+                    .map_err(|err| err.to_string()),
+            },
+            finish_spotlight,
+        );
+    });
+}
+
+struct SpotlightLoaded {
+    gen: u64,
+    query: String,
+    body: Result<Value, String>,
+}
+
+fn finish_spotlight(ui: &App, state: &Shared, loaded: SpotlightLoaded) {
+    if state.borrow().spotlight_gen != loaded.gen || state.borrow().filter != loaded.query {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.spotlight_loading = false;
+        if let Ok(body) = loaded.body {
+            st.spotlight_body = body;
+            st.spotlight_query = loaded.query;
+        }
+    }
+    view::sidebar(ui, state);
+    view::fetch_avatars(state);
+}
+
+fn local_hits(state: &State, ui: &App) -> Vec<SpotlightHit> {
+    let opened = if ui.get_room_open() {
+        state.selected.as_str()
+    } else {
+        ""
+    };
+    zocket_protocol::local_spotlight(&view::spotlight_subs(state), &state.filter, opened)
+}
+
+fn activate_spotlight(ui: &App, state: &Shared, key: String) {
+    let hit = state
+        .borrow()
+        .spotlight
+        .iter()
+        .find(|hit| hit.key() == key)
+        .cloned();
+    let Some(hit) = hit else {
+        return;
+    };
+    close_search(ui, state, false);
+    match hit.action() {
+        SpotlightAction::Open { rid, reopen } => {
+            if reopen {
+                if let Some(session) = session(state) {
+                    session.reopen_room(&rid);
+                }
+                if let Some(room) = state
+                    .borrow_mut()
+                    .rooms
+                    .iter_mut()
+                    .find(|room| room.id == rid)
+                {
+                    room.open = true;
+                    if let Some(obj) = room.sub.as_object_mut() {
+                        obj.insert("open".into(), Value::Bool(true));
+                    }
+                }
+            }
+            open_room(ui, state, rid);
+        }
+        SpotlightAction::Direct { username } => open_person(ui, state, username),
+        SpotlightAction::Join { rid } => {
+            if state.borrow().rooms.iter().any(|room| room.id == rid) {
+                open_room(ui, state, rid);
+                return;
+            }
+            let Some(session) = session(state) else {
+                return;
+            };
+            background(
+                move || {
+                    session.join_room(&rid).map_err(|err| err.to_string())?;
+                    let rooms = session.rooms().map_err(|err| err.to_string())?;
+                    Ok((rid, rooms))
+                },
+                finish_open_room,
+            );
+        }
+    }
+}
+
+fn ask_mark_all_read(ui: &App, state: &Shared) -> bool {
+    let rooms = unread_rooms(state);
+    let pref = state.borrow().pref_bool("unreadAlert", true);
+    if zocket_protocol::mark_all_read_rids(&rooms, pref).is_empty() {
+        return false;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "mark-all",
+        &i18n::t(&lang, "Clear_all_unreads_question"),
+        "",
+        &i18n::t(&lang, "Yes_clear_all"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    true
+}
+
+fn mark_all_read(ui: &App, state: &Shared) {
+    let rooms = unread_rooms(state);
+    let pref = state.borrow().pref_bool("unreadAlert", true);
+    let rids = zocket_protocol::mark_all_read_rids(&rooms, pref);
+    if let Some(session) = session(state) {
+        for rid in &rids {
+            session.mark_read(rid);
+        }
+    }
+    let selected = state.borrow().selected.clone();
+    {
+        let mut st = state.borrow_mut();
+        for room in st.rooms.iter_mut() {
+            if rids.iter().any(|rid| rid == &room.id) {
+                room.unread = 0;
+                room.alert = false;
+                if let Some(obj) = room.sub.as_object_mut() {
+                    obj.insert("unread".into(), Value::from(0));
+                    obj.insert("alert".into(), Value::Bool(false));
+                }
+            }
+        }
+        if rids.iter().any(|rid| rid == &selected) {
+            st.unread_bar.clear();
+        }
+    }
+    if rids.iter().any(|rid| rid == &selected) {
+        ui.set_unread_bar("".into());
+    }
+    view::sidebar(ui, state);
+}
+
+fn unread_rooms(state: &Shared) -> Vec<UnreadRoom> {
+    state
+        .borrow()
+        .rooms
+        .iter()
+        .map(|room| UnreadRoom {
+            rid: room.id.clone(),
+            open: room.open,
+            alert: room.alert,
+            unread: room.unread,
+            hide_unread: room
+                .sub
+                .get("hideUnreadStatus")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            unread_alert: room
+                .sub
+                .get("unreadAlert")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+        })
+        .collect()
+}
+
 fn open_person(ui: &App, state: &Shared, username: String) {
     let existing = state.borrow().rooms.iter().find_map(|room| {
         (room.kind == "d"
@@ -6694,7 +7097,7 @@ mod screens {
             "sidebar-view-mode" => view::open_popover(ui, state, "view", tool_x(2.0), 56.0, false),
             "sidebar-sort" => view::open_popover(ui, state, "sort", tool_x(3.0), 56.0, false),
             "sidebar-options" => view::open_popover(ui, state, "options", tool_x(5.0), 56.0, false),
-            "sidebar-search" => ui.set_searching(true),
+            "sidebar-search" => open_spotlight(ui, state),
             "header-kebab-channel" | "header-kebab-direct" => {
                 view::open_popover(ui, state, "more", content - 31.0, 53.0, true)
             }

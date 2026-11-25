@@ -13,9 +13,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | | done | partial | missing | n/a | rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 8 | 5 | 10 | 0 | 23 |
-| Sidebar and directory | 17 | 1 | 2 | 0 | 20 |
+| Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 9 | 11 | 14 | 0 | 34 |
-| Composer, popups, shortcuts | 31 | 4 | 10 | 0 | 45 |
+| Composer, popups, shortcuts | 33 | 4 | 8 | 0 | 45 |
 | Messages | 22 | 2 | 11 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
@@ -23,15 +23,17 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| Mark read and mark unread | `readMessages` (`packages/rocketchat-ui-utils/client/lib/readMessages.js`). `unreadMessages` (`packages/rocketchat-message-mark-as-unread/server/unreadMessages.js`, client `popover.js` and `actionButton.js`). | partial. Opening the focused room calls `readMessages`. The message menu calls DDP `unreadMessages` with the message and returns home (`crates/zocket-protocol/src/ddp.rs`, `crates/zocket-ui/src/view.rs`). The sidebar room menu calls `readMessages` and `unreadMessages` (`group.rs`). Shift+Esc mark-all is not built. | 5 |
+| **Total** | **134** | **52** | **86** | **2** | **274** |
+
+134 of 272 in-scope rows are done (49%). 52 are partial. 86 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
 Missing and partial rows, usability first. This is the order later PRs should take. Admin and livechat sit at the end.
 
 1. **Sidebar room menu** (done). The room-row kebab (`crates/zocket-ui/ui/sidebar.slint`) opens hide, mark read, mark unread, favorite, and leave (`group.rs` `room_menu`, `main.rs` `run_room_menu`). The calls are `hideRoom`, `readMessages`, `unreadMessages`, `toggleFavorite`, and `leaveRoom`.
-2. **Spotlight in the sidebar** (partial). The toolbar field filters rooms already loaded. Ctrl+P / Ctrl+K and the people/rooms result list are not built.
-3. **Mark all as read** (missing). Shift+Esc does nothing. Opening a room does call `readMessages`.
+2. **Spotlight in the sidebar** (done). Ctrl+P / Ctrl+K opens the toolbar field. The list is the local subscriptions (unread, then `ls`, 20, excluding the open room; `#` channels, `@` direct messages) plus DDP `spotlight` when fewer than 20 match. A person opens or creates the DM. A room that is not subscribed is joined. `spotlight.rs` `spotlight_sidebar_params`, `client.rs` `spotlight_sidebar`, `main.rs` `open_spotlight`, `view.rs` `paint_spotlight`.
+3. **Mark all as read** (done). Shift+Esc and Ctrl+Esc ask `Clear_all_unreads_question`, then call `readMessages` for every open room with `alert` or `unread`. The shortcut does nothing when the unread badge is blank, and Escape while editing a message stays with the composer. `notify.rs` `mark_all_read_rids`, `ddp.rs` `read_messages_params`, `main.rs` `ask_mark_all_read`.
 4. **Add users** (partial). The header button opens a note. There is no user picker and no `addUsersToRoom`.
 5. **Room info edit** (partial). Name, topic, announcement, description, type, read-only, archive, encryption, join code, and retention are shown or listed in 0.74.3 and are not saved. Edit shows a notice.
 6. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
@@ -87,7 +89,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 | Group by type, favorites, unread on top | `sortlist.html` | `popover_action` `group-*`, `unread-on-top` | REST `users.setPreferences` | `group.rs` | done |
 | View mode extended / medium / condensed | `sidebarHeader.js` | `popover_action` `view-*` | REST `users.setPreferences` | no | done |
 | Hide avatars (sidebar) | `sidebarHeader.js` `sidebarHideAvatar` | `hide-avatars` | REST `users.setPreferences` | no | done |
-| Toolbar search filters the open list | `toolbar.js` `toolbarSearch` opens spotlight | `sidebar` filter string | local | `group.rs` `filter_matches_names` | partial |
+| Toolbar search opens spotlight | `toolbar.js` `toolbarSearch` | `main.rs` `open_spotlight`, result list over the rooms | DDP `spotlight` | `spotlight.rs` | done |
 | Directory | `views/app/directory.js` `browseChannels` | `open_directory` | DDP `browseChannels` | no | done |
 | Create channel / private group | `createChannel.js` | `open_create` | DDP `createChannel` / `createPrivateGroup`, `roomNameExists` | `directory.rs` params | done |
 | Create DM from directory | `createDirectMessage` | `open_person` | DDP `createDirectMessage` | no | done |
@@ -161,8 +163,8 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | `+:shortcode` reacts to the last message | `chatMessages.send` | sent as text | DDP `setReaction` | no | missing |
 | Per-room composer draft | `saveTextMessageBox` `localStorage` `messagebox_` | not stored | — | no | missing |
 | Type-to-focus when no field is focused | `rocketchat-ui-master/client/main.js` | — | — | no | missing |
-| Ctrl+P / Ctrl+K spotlight | `main.js` `toolbarSearch.show` | shortcut list only | DDP `spotlight` | no | missing |
-| Shift+Esc mark all read | `main.js` `readMessages` for every open sub | — | DDP `readMessages` | no | missing |
+| Ctrl+P / Ctrl+K spotlight | `main.js` `toolbarSearch.show` | `shortcut.rs` `app_shortcut`, opens the sidebar field | DDP `spotlight` | `shortcut.rs` | done |
+| Shift+Esc mark all read | `main.js` `readMessages` for every open sub | Shift+Esc and Ctrl+Esc confirm, then `readMessages` | DDP `readMessages` | `notify.rs`, `shortcut.rs` | done |
 | Emoji button and picker | `EmojiPicker.js` | `emoji.rs`, `emoji-picker.slint` | local emojione | `emoji.rs` | done |
 | Skin tone and recent emoji | `EmojiPicker` | picker | local | `emoji.rs` | done |
 | `@` people popup | `messagePopupConfig.js` `popupUserConfig` | `popup.rs` `suggestions` | DDP `spotlight` `{users:true}` | `popup.rs`, `spotlight.rs` | done |

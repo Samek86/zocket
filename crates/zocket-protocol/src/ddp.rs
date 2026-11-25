@@ -263,6 +263,18 @@ pub fn unread_messages_params(message: &ChatMessage) -> Value {
     serde_json::json!([doc])
 }
 
+/// `Meteor.call('readMessages', rid)` from `readMessages.js` and the
+/// Shift+Esc handler in `packages/rocketchat-ui-master/client/main.js`.
+pub fn read_messages_params(room_id: &str) -> Value {
+    serde_json::json!([room_id])
+}
+
+/// `Meteor.call('openRoom', rid)` when a spotlight hit is a hidden subscription
+/// (`openRoom.js` sets `open: true` before the room is shown again).
+pub fn open_room_params(room_id: &str) -> Value {
+    serde_json::json!([room_id])
+}
+
 /// Meteor stores `ts`, `_updatedAt`, `editedAt`, `pinnedAt` and `uploadedAt`
 /// as `Date`. A method argument revives them as `{$date: millis}`.
 fn write_ejson_dates(value: &mut Value) {
@@ -835,6 +847,16 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         let stream = r#"{"msg":"changed","collection":"stream-room-messages","id":"id","fields":{"eventName":"R","args":[]}}"#;
+        let read = super::method_call("5", "readMessages", super::read_messages_params("ROOM"));
+        assert_eq!(
+            read.to_string(),
+            r#"{"id":"5","method":"readMessages","msg":"method","params":["ROOM"]}"#
+        );
+        let reopen = super::method_call("6", "openRoom", super::open_room_params("ROOM"));
+        assert_eq!(
+            reopen.to_string(),
+            r#"{"id":"6","method":"openRoom","msg":"method","params":["ROOM"]}"#
+        );
         assert!(parse_publication(stream, "flex-1").is_none());
         let ready = r#"{"msg":"ready","subs":["flex-1","other"]}"#;
         assert_eq!(

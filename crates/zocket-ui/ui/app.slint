@@ -1975,6 +1975,9 @@ export component App inherits Window {
     in property <string> my-status: "online";
     in-out property <bool> searching;
     in-out property <string> search-text;
+    in property <string> search-placeholder;
+    in property <string> search-empty;
+    in property <int> search-focus;
 
     in property <bool> room-open;
     in property <RoomHeaderData> header;
@@ -2103,6 +2106,8 @@ export component App inherits Window {
     callback avatar-clicked();
     callback search-edited(string);
     callback search-closed();
+    callback search-activate();
+    callback search-move(int);
     callback favorite();
     callback header-action(string, length);
     callback popover-picked(string);
@@ -2424,13 +2429,17 @@ export component App inherits Window {
             footer-logo: root.sidebar-logo;
             searching: root.searching;
             search-text <=> root.search-text;
-            search-placeholder: T.tr("Search");
+            search-placeholder: root.search-placeholder;
+            search-empty: root.search-empty;
+            search-focus: root.search-focus;
             tool(id, x) => { root.tool(id, x); }
             avatar-clicked => { root.avatar-clicked(); }
             open(id) => { root.open-room(id); }
             menu(id, x, y) => { root.room-menu(id, x - root.strip, y); }
             search-edited(text) => { root.search-edited(text); }
             search-closed => { root.search-closed(); }
+            search-activate => { root.search-activate(); }
+            search-move(delta) => { root.search-move(delta); }
         }
 
         if root.screen == "account": AccountNav {

@@ -394,6 +394,28 @@ impl Rc0743Session {
         Ok(crate::parse_spotlight_rooms(&body))
     }
 
+    /// DDP `spotlight` for the sidebar toolbar.
+    ///
+    /// `toolbar.js` passes the stripped text, the current user plus local DM
+    /// names, and `{ users, rooms }`. It does not pass a room id.
+    pub fn spotlight_sidebar(
+        &self,
+        scope: &crate::SpotlightScope,
+        me: &crate::SpotlightSelf,
+        direct_names: &[String],
+    ) -> Result<Value, Error> {
+        self.call(
+            "spotlight",
+            crate::spotlight_sidebar_params(scope, me, direct_names),
+        )
+    }
+
+    /// DDP `openRoom`. Spotlight opens a hidden subscription with this before
+    /// showing the room (`packages/rocketchat-lib/client/lib/openRoom.js`).
+    pub fn reopen_room(&self, room_id: &str) {
+        self.fire("openRoom", crate::ddp::open_room_params(room_id));
+    }
+
     /// REST `users.info`. The 0.74.3 user-info tab loads the same document
     /// through the `fullUserData` publication (`getFullUserData`).
     pub fn user_info(&self, user_id: &str, username: &str) -> Result<UserProfile, Error> {
@@ -786,7 +808,7 @@ impl Session for Rc0743Session {
     }
 
     fn mark_read(&self, room_id: &str) {
-        self.fire("readMessages", crate::group::read_messages_params(room_id));
+        self.fire("readMessages", crate::ddp::read_messages_params(room_id));
     }
 
     fn toggle_favorite(&self, room_id: &str, favorite: bool) {
