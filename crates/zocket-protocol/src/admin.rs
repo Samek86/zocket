@@ -5,8 +5,18 @@
 //! from the `fullUserData` publication. Rooms come from `adminRooms`. The
 //! settings group list is the `type: "group"` documents returned by
 //! `private-settings/get` (the `private-settings` cached collection).
+//!
+//! User writes are the DDP methods the admin UI calls. Add and edit, including
+//! a new password, are `insertOrUpdateUser` (`userEdit.js`). Delete, active
+//! status and the admin role are `deleteUser`, `setUserActiveStatus` and
+//! `setAdminStatus` (`userActions.js`). Invite is `sendInvitationEmail`
+//! (`adminInviteUser.js`).
 
-use serde_json::Value;
+use std::sync::OnceLock;
+
+use rand::Rng;
+use regex::Regex;
+use serde_json::{json, Map, Value};
 
 /// One row of the Info page, in the order `adminInfo.html` prints them.
 #[derive(Debug, Clone, PartialEq)]
@@ -1222,6 +1232,319 @@ fn millis_iso(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
+/// Meteor `Random.id()` alphabet (`UNMISTAKABLE_CHARS`), 17 characters.
+const UNMISTAKABLE: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
+
+/// A password the Add User form's Random button writes into `#password`.
+pub fn random_password() -> String {
+    let mut rng = rand::thread_rng();
+    (0..17)
+        .map(|_| {
+            let index = rng.gen_range(0..UNMISTAKABLE.len());
+            UNMISTAKABLE[index] as char
+        })
+        .collect()
+}
+
+fn invitation_pattern() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$",
+        )
+        .expect("invitation email")
+    })
+}
+
+/// `adminInviteUser.js`: split on whitespace, comma and semicolon, keep addresses
+/// that match the form's RFC-shaped pattern. Invalid pieces are dropped.
+pub fn invitation_emails(text: &str) -> Vec<String> {
+    let pattern = invitation_pattern();
+    text.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ';')
+        .filter(|part| pattern.is_match(part))
+        .map(str::to_string)
+        .collect()
+}
+
+/// DDP params for `sendInvitationEmail`.
+pub fn send_invitation_email_params(emails: &[String]) -> Value {
+    json!([emails])
+}
+
+/// Fields `userEdit.getUserData` reads. `id` is empty when adding a user.
+/// `roles` is the chip list, in order.
+pub struct UserDraft<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub username: &'a str,
+    pub email: &'a str,
+    pub verified: bool,
+    pub password: &'a str,
+    pub require_password_change: bool,
+    pub join_default_channels: bool,
+    pub send_welcome_email: bool,
+    pub roles: &'a [String],
+}
+
+/// DDP params for `insertOrUpdateUser`.
+///
+/// `userEdit.validate` requires name, username, email and at least one role.
+/// `saveUser` also requires a password when there is no `_id`. On edit, a
+/// scalar is omitted when it is strictly equal to `current[key]`, and `_id`
+/// is kept. The edit form has no join or welcome checkbox, so those values
+/// are read as false. Roles are a new array, so they are always sent.
+/// `current` is the user document (`this.user`); pass `Null` when adding.
+pub fn insert_or_update_user_params(
+    draft: &UserDraft<'_>,
+    current: &Value,
+) -> Result<Value, Vec<&'static str>> {
+    let missing = missing_user_fields(draft);
+    if !missing.is_empty() {
+        return Err(missing);
+    }
+    let creating = draft.id.is_empty();
+    let mut data = Map::new();
+    if !creating {
+        data.insert("_id".into(), json!(draft.id));
+    }
+    put_unless_same(&mut data, current, creating, "name", json!(draft.name.trim()));
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "username",
+        json!(draft.username.trim()),
+    );
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "email",
+        json!(draft.email.trim()),
+    );
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "verified",
+        json!(draft.verified),
+    );
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "password",
+        json!(draft.password.trim()),
+    );
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "requirePasswordChange",
+        json!(draft.require_password_change),
+    );
+    // The edit template has neither checkbox, so jQuery reads both as false.
+    let join = if creating {
+        draft.join_default_channels
+    } else {
+        false
+    };
+    let welcome = if creating {
+        draft.send_welcome_email
+    } else {
+        false
+    };
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "joinDefaultChannels",
+        json!(join),
+    );
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "sendWelcomeEmail",
+        json!(welcome),
+    );
+    data.insert("roles".into(), json!(deduped_roles(draft.roles)));
+    Ok(json!([Value::Object(data)]))
+}
+
+fn missing_user_fields(draft: &UserDraft<'_>) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if draft.name.trim().is_empty() {
+        missing.push("Name");
+    }
+    if draft.username.trim().is_empty() {
+        missing.push("Username");
+    }
+    if draft.email.trim().is_empty() {
+        missing.push("Email");
+    }
+    if deduped_roles(draft.roles).is_empty() {
+        missing.push("Roles");
+    }
+    if draft.id.is_empty() && draft.password.trim().is_empty() {
+        missing.push("Password");
+    }
+    missing
+}
+
+fn put_unless_same(
+    data: &mut Map<String, Value>,
+    current: &Value,
+    creating: bool,
+    key: &str,
+    value: Value,
+) {
+    if !creating && current.get(key).is_some_and(|existing| existing == &value) {
+        return;
+    }
+    data.insert(key.to_string(), value);
+}
+
+fn deduped_roles(roles: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    for role in roles {
+        let role = role.trim();
+        if role.is_empty() || out.contains(&role) {
+            continue;
+        }
+        out.push(role);
+    }
+    out
+}
+
+/// DDP params for `deleteUser`.
+pub fn delete_user_params(user_id: &str) -> Value {
+    json!([user_id])
+}
+
+/// DDP params for `setUserActiveStatus`.
+pub fn set_user_active_status_params(user_id: &str, active: bool) -> Value {
+    json!([user_id, active])
+}
+
+/// DDP params for `setAdminStatus`.
+pub fn set_admin_status_params(user_id: &str, admin: bool) -> Value {
+    json!([user_id, admin])
+}
+
+/// Permissions `userActions.js` checks before showing an admin control.
+/// `adminUserInfo` passes the user document through, so `directActions`
+/// (`showAll`) is false and the room actions stay off.
+#[derive(Debug, Clone, Copy)]
+pub struct AdminActionPerms {
+    pub edit: bool,
+    pub delete: bool,
+    pub assign_admin: bool,
+    pub set_active: bool,
+}
+
+/// One admin action on the user info tab, in `userActions.js` order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdminUserAction {
+    pub id: &'static str,
+    pub icon: &'static str,
+    pub label_key: &'static str,
+    pub alert: bool,
+}
+
+pub fn admin_user_actions(
+    active: bool,
+    admin: bool,
+    perms: AdminActionPerms,
+) -> Vec<AdminUserAction> {
+    let mut actions = Vec::new();
+    if perms.edit {
+        actions.push(AdminUserAction {
+            id: "edit",
+            icon: "edit",
+            label_key: "Edit",
+            alert: false,
+        });
+    }
+    if perms.delete {
+        actions.push(AdminUserAction {
+            id: "delete",
+            icon: "trash",
+            label_key: "Delete",
+            alert: false,
+        });
+    }
+    if perms.assign_admin {
+        if admin {
+            actions.push(AdminUserAction {
+                id: "unadmin",
+                icon: "key",
+                label_key: "Remove_Admin",
+                alert: false,
+            });
+        } else {
+            actions.push(AdminUserAction {
+                id: "admin",
+                icon: "key",
+                label_key: "Make_Admin",
+                alert: false,
+            });
+        }
+    }
+    if perms.set_active {
+        if active {
+            actions.push(AdminUserAction {
+                id: "deactivate",
+                icon: "user",
+                label_key: "Deactivate",
+                alert: true,
+            });
+        } else {
+            actions.push(AdminUserAction {
+                id: "activate",
+                icon: "user",
+                label_key: "Activate",
+                alert: false,
+            });
+        }
+    }
+    actions
+}
+
+/// A row of the add-role `<select>`: user-scoped roles not already chosen,
+/// sorted by description then id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserRoleOption {
+    pub id: String,
+    pub label: String,
+}
+
+pub fn user_role_options(docs: &[Value], chosen: &[String]) -> Vec<UserRoleOption> {
+    let mut rows: Vec<(String, String, String)> = docs
+        .iter()
+        .filter_map(|doc| {
+            if text(doc, "scope") != "Users" {
+                return None;
+            }
+            let id = text(doc, "_id");
+            if id.is_empty() || chosen.iter().any(|role| role == &id) {
+                return None;
+            }
+            let description = text(doc, "description");
+            let label = if description.is_empty() {
+                id.clone()
+            } else {
+                description.clone()
+            };
+            Some((description, id, label))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    rows.into_iter()
+        .map(|(_, id, label)| UserRoleOption { id, label })
+        .collect()
+}
+
 /// Howard Hinnant `civil_from_days`. `days` is the Unix day number.
 fn civil_from_days(days: i64) -> (i32, u32, u32) {
     let z = days + 719_468;
@@ -1517,5 +1840,172 @@ mod tests {
         assert!(!accounts[0].section_literal);
         assert_eq!(accounts[0].value, "False");
         assert!(accounts[0].value_key);
+    }
+
+    fn draft<'a>(
+        id: &'a str,
+        name: &'a str,
+        username: &'a str,
+        email: &'a str,
+        password: &'a str,
+        roles: &'a [String],
+    ) -> UserDraft<'a> {
+        UserDraft {
+            id,
+            name,
+            username,
+            email,
+            verified: true,
+            password,
+            require_password_change: true,
+            join_default_channels: true,
+            send_welcome_email: true,
+            roles,
+        }
+    }
+
+    #[test]
+    fn add_user_params_match_user_edit() {
+        let roles = vec!["user".into(), "user".into(), "admin".into()];
+        let params = insert_or_update_user_params(
+            &draft("", " 佐藤 ", "sato", "sato@example.com", "secret", &roles),
+            &Value::Null,
+        )
+        .expect("valid");
+        assert_eq!(
+            params,
+            json!([{
+                "name": "佐藤",
+                "username": "sato",
+                "email": "sato@example.com",
+                "verified": true,
+                "password": "secret",
+                "requirePasswordChange": true,
+                "joinDefaultChannels": true,
+                "sendWelcomeEmail": true,
+                "roles": ["user", "admin"],
+            }])
+        );
+    }
+
+    #[test]
+    fn edit_user_drops_unchanged_scalars_and_sends_a_new_password() {
+        let roles = vec!["user".into()];
+        let current = json!({
+            "_id": "u2",
+            "name": "佐藤",
+            "username": "sato",
+            "emails": [{"address": "old@example.com", "verified": false}],
+            "requirePasswordChange": true,
+            "roles": ["user"],
+            "active": true,
+        });
+        let mut form = draft("u2", "佐藤", "sato", "sato@example.com", "new-pass", &roles);
+        form.verified = false;
+        form.require_password_change = true;
+        let params = insert_or_update_user_params(&form, &current).expect("valid");
+        let data = &params[0];
+        assert_eq!(data["_id"], "u2");
+        assert!(data.get("name").is_none());
+        assert!(data.get("username").is_none());
+        assert!(data.get("requirePasswordChange").is_none());
+        // `user.email` is not the address, so the email field is always sent.
+        assert_eq!(data["email"], "sato@example.com");
+        assert_eq!(data["password"], "new-pass");
+        assert_eq!(data["verified"], false);
+        assert_eq!(data["joinDefaultChannels"], false);
+        assert_eq!(data["sendWelcomeEmail"], false);
+        assert_eq!(data["roles"], json!(["user"]));
+    }
+
+    #[test]
+    fn create_requires_the_fields_save_user_checks() {
+        let roles = vec!["user".into()];
+        let mut form = draft("", " ", "", "", "", &roles);
+        form.roles = &[];
+        assert_eq!(
+            insert_or_update_user_params(&form, &Value::Null).unwrap_err(),
+            vec!["Name", "Username", "Email", "Roles", "Password"]
+        );
+        let edit = draft("u2", "", "sato", "a@b.co", "", &roles);
+        assert_eq!(
+            insert_or_update_user_params(&edit, &json!({})).unwrap_err(),
+            vec!["Name"]
+        );
+    }
+
+    #[test]
+    fn invitation_split_matches_the_admin_form() {
+        let emails = invitation_emails(" sato@example.com, nope; a@b.co\n佐藤@x.jp  a@b ");
+        assert_eq!(emails, vec!["sato@example.com", "a@b.co", "a@b"]);
+        assert!(invitation_emails("not an email").is_empty());
+        assert_eq!(
+            send_invitation_email_params(&emails),
+            json!([["sato@example.com", "a@b.co", "a@b"]])
+        );
+    }
+
+    #[test]
+    fn user_action_methods_and_the_admin_menu() {
+        assert_eq!(delete_user_params("u2"), json!(["u2"]));
+        assert_eq!(
+            set_user_active_status_params("u2", false),
+            json!(["u2", false])
+        );
+        assert_eq!(set_admin_status_params("u2", true), json!(["u2", true]));
+        let perms = AdminActionPerms {
+            edit: true,
+            delete: true,
+            assign_admin: true,
+            set_active: true,
+        };
+        let ids: Vec<_> = admin_user_actions(true, false, perms)
+            .iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, vec!["edit", "delete", "admin", "deactivate"]);
+        assert!(admin_user_actions(true, false, perms)[3].alert);
+        let quiet = AdminActionPerms {
+            edit: false,
+            delete: false,
+            assign_admin: true,
+            set_active: true,
+        };
+        let ids: Vec<_> = admin_user_actions(false, true, quiet)
+            .iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, vec!["unadmin", "activate"]);
+    }
+
+    #[test]
+    fn role_select_is_user_scope_sorted_by_description() {
+        let docs = vec![
+            json!({"_id": "user", "scope": "Users", "description": "User"}),
+            json!({"_id": "admin", "scope": "Users", "description": "Admin"}),
+            json!({"_id": "owner", "scope": "Subscriptions", "description": "Owner"}),
+            json!({"_id": "bot", "scope": "Users"}),
+            json!({"_id": "guest", "scope": "Users", "description": "Guest"}),
+        ];
+        let chosen = vec!["user".into()];
+        let options = user_role_options(&docs, &chosen);
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bot", "admin", "guest"]
+        );
+        assert_eq!(options[0].label, "bot");
+        assert_eq!(options[1].label, "Admin");
+    }
+
+    #[test]
+    fn random_password_uses_the_meteor_alphabet() {
+        let password = random_password();
+        assert_eq!(password.chars().count(), 17);
+        assert!(password
+            .chars()
+            .all(|ch| UNMISTAKABLE.contains(&(ch as u8))));
     }
 }

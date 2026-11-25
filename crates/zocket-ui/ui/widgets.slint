@@ -215,13 +215,15 @@ export component RcInput inherits Rectangle {
     in property <bool> commit-separators: false;
     // Backspace or Delete on an empty field, with no preedit, removes a tag.
     in property <bool> report-backspace: false;
+    // Invite addresses use a short textarea. Other fields stay one line.
+    in property <bool> area: false;
     in-out property <string> text;
     callback edited(string);
     callback accepted(string);
     callback submitted(string);
     callback commit(string) -> bool;
     callback backspace();
-    height: 40px;
+    height: root.area ? 88px : 40px;
     border-width: 2px;
     border-color: field.has-focus ? Theme.primary : Theme.gray-light;
     border-radius: 2px;
@@ -240,13 +242,14 @@ export component RcInput inherits Rectangle {
         x: root.left;
         width: parent.width - root.left - 16px;
         height: 100%;
-        vertical-alignment: center;
+        vertical-alignment: root.area ? top : center;
         text <=> root.text;
         read-only: root.read-only;
         input-type: root.secret ? InputType.password : InputType.text;
         font-size: 14px;
         color: Theme.dark-medium;
-        single-line: true;
+        single-line: !root.area;
+        wrap: root.area ? word-wrap : no-wrap;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
         changed preedit-text => {
@@ -286,11 +289,23 @@ export component RcInput inherits Rectangle {
             }
         }
     }
-    if field.text == "" && field.preedit-text == "": Text {
+    if !root.area && field.text == "" && field.preedit-text == "": Text {
         x: root.left;
         width: parent.width - root.left - 16px;
         height: 100%;
         vertical-alignment: center;
+        text: root.placeholder;
+        font-size: 14px;
+        color: Theme.gray-medium;
+        overflow: elide;
+    }
+    if root.area && field.text == "" && field.preedit-text == "": Text {
+        x: root.left;
+        y: 8px;
+        width: parent.width - root.left - 16px;
+        height: self.preferred-height;
+        vertical-alignment: top;
+        wrap: word-wrap;
         text: root.placeholder;
         font-size: 14px;
         color: Theme.gray-medium;
