@@ -58,6 +58,14 @@ slint::include_modules!();
 pub struct State {
     pub server: String,
     pub lang: String,
+    /// `localStorage.userLanguage`. May be `en-US` while `lang` is `en` or `ja`.
+    pub user_language: String,
+    /// The login footer button, or the add-server toggle, chose this language.
+    /// A later public `Language` setting does not overwrite it. Logout clears it,
+    /// which is when `i18n.js` runs `setLanguage` again for a logged-out user.
+    pub login_lang_picked: bool,
+    /// Bumps on logout so a `settings.public` reply from the previous visit is ignored.
+    pub login_lang_gen: u64,
     pub session: Option<Arc<Rc0743Session>>,
     pub me: Value,
     pub settings: HashMap<String, Value>,
@@ -139,6 +147,8 @@ pub struct State {
     pub edit_saved: String,
     /// Unsaved bodies while stepping through own messages (`records[id].draft`).
     pub edit_drafts: HashMap<String, String>,
+    /// `localStorage` keys `messagebox_${rid}` (`chatMessages.saveTextMessageBox`).
+    pub messagebox: HashMap<String, String>,
     /// Composer reply or quote (`input.data('reply')`). None when the preview is closed.
     pub reply: Option<zocket_protocol::ReplyDraft>,
     /// Bumps when Message info opens or closes, so a late `getReadReceipts` is ignored.
@@ -303,6 +313,9 @@ impl State {
     fn new(server: String, lang: String) -> Self {
         Self {
             server,
+            user_language: lang.clone(),
+            login_lang_picked: false,
+            login_lang_gen: 0,
             lang,
             session: None,
             me: Value::Null,
@@ -360,6 +373,7 @@ impl State {
             editing: None,
             edit_saved: String::new(),
             edit_drafts: HashMap::new(),
+            messagebox: HashMap::new(),
             reply: None,
             receipt_gen: 0,
             receipts: None,
@@ -513,6 +527,117 @@ impl State {
     pub fn room(&self) -> Option<&Room> {
         self.rooms.iter().find(|room| room.id == self.selected)
     }
+
+    /// Local half of `sidebarHeader.js` logout: `Meteor.logout` drops the user,
+    /// `afterLogoutCleanUp` drops `messagebox_*` drafts and open rooms, and the
+    /// public settings collection stays (it is not tied to the login token).
+    fn clear_user_caches(&mut self) {
+        self.me = Value::Null;
+        self.permissions.clear();
+        self.commands.clear();
+        self.rooms.clear();
+        self.presence.clear();
+        self.presence_ids.clear();
+        self.prefs.clear();
+        self.pref_edits.clear();
+        self.selected.clear();
+        self.messages.clear();
+        self.history_start = true;
+        self.history_more = false;
+        self.history_loading = false;
+        self.history_unseen = false;
+        self.history_next = false;
+        self.highlight.clear();
+        self.highlight_gen = self.highlight_gen.wrapping_add(1);
+        self.history_gen = self.history_gen.wrapping_add(1);
+        self.room_roles.clear();
+        self.user_roles.clear();
+        self.flex.clear();
+        self.flex_query.clear();
+        self.flex_show_all = false;
+        self.flex_loaded = false;
+        self.flex_messages.clear();
+        self.flex_members.clear();
+        self.flex_member_total = 0;
+        self.flex_files.clear();
+        self.flex_user.clear();
+        self.flex_profile = None;
+        self.popover.clear();
+        self.filter.clear();
+        self.spotlight.clear();
+        self.spotlight_body = Value::Null;
+        self.spotlight_query.clear();
+        self.spotlight_gen = self.spotlight_gen.wrapping_add(1);
+        self.spotlight_index = 0;
+        self.spotlight_key.clear();
+        self.spotlight_loading = false;
+        self.avatars.clear();
+        self.images.clear();
+        self.forced_images.clear();
+        self.typing.clear();
+        self.typing_out = ComposerTyping::default();
+        self.composer_hold = 0;
+        self.unread_bar.clear();
+        self.tokens.clear();
+        self.loaded = false;
+        self.target.clear();
+        self.unread_hold = None;
+        self.editing = None;
+        self.edit_saved.clear();
+        self.edit_drafts.clear();
+        zocket_protocol::drop_messagebox_drafts(&mut self.messagebox);
+        self.reply = None;
+        self.receipt_gen = self.receipt_gen.wrapping_add(1);
+        self.receipts = None;
+        self.confirm = None;
+        self.emoji_for.clear();
+        self.emoji_query.clear();
+        self.emoji_loaded = false;
+        self.emoji_gen = self.emoji_gen.wrapping_add(1);
+        self.emoji_custom_ready = false;
+        self.directory.rows.clear();
+        self.directory.query.clear();
+        self.directory.loading = false;
+        self.directory.total = 0;
+        self.directory.gen = self.directory.gen.wrapping_add(1);
+        self.create.members.clear();
+        self.create.suggestions.clear();
+        self.create.exists = None;
+        self.create.busy = false;
+        self.create.name_gen = self.create.name_gen.wrapping_add(1);
+        self.create.user_gen = self.create.user_gen.wrapping_add(1);
+        self.invite = view::InviteView::default();
+        self.prune = view::PruneView::default();
+        self.mail = view::MailView::default();
+        self.room_edit = None;
+        self.alerts = None;
+        self.alerts_saved = None;
+        self.toast_room.clear();
+        self.toast_gen = self.toast_gen.wrapping_add(1);
+        self.rung.clear();
+        self.security_busy = false;
+        self.otr.clear();
+        if let Some(mut child) = self.audio_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.audio_path.clear();
+        self.audio_started = None;
+        if let Some(mut child) = self.play_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.play_path.clear();
+        self.play_started = None;
+        self.play_secs = 0.0;
+        self.admin = AdminView::new();
+        self.popup = popup::Popup::default();
+        self.gallery = gallery::Open::default();
+        self.resume_gen = self.resume_gen.wrapping_add(1);
+        self.upload_queue.clear();
+        self.upload_draft = None;
+        self.uploads.clear();
+    }
 }
 
 pub type Shared = Rc<RefCell<State>>;
@@ -605,6 +730,17 @@ fn note_composer(state: &Shared, text: &str, composing: bool) {
         let st = state.borrow();
         (st.selected.clone(), st.composer_hold > 0)
     };
+    // `saveTextMessageBox` writes `messagebox_${rid}`. The committed text is
+    // stored; a live IME preedit is not part of `text` and is not rewritten.
+    if !room.is_empty() {
+        let mut st = state.borrow_mut();
+        let key = zocket_protocol::messagebox_key(&room);
+        if text.is_empty() {
+            st.messagebox.remove(&key);
+        } else {
+            st.messagebox.insert(key, text.to_string());
+        }
+    }
     let notices = state.borrow_mut().typing_out.edited(
         std::time::Instant::now(),
         &room,
@@ -720,7 +856,15 @@ fn main() -> Result<(), slint::PlatformError> {
         } else if !st.server.is_empty() {
             st.hosts.active = st.server.clone();
         }
+        if !st.hosts.user_language.is_empty() {
+            let filtered = i18n::filter_language(&st.hosts.user_language);
+            st.user_language = filtered.clone();
+            st.lang = i18n::ui_language(&filtered).into();
+        }
     }
+    ui.global::<T>()
+        .set_lang(state.borrow().lang.clone().into());
+    present::refresh_words(&ui);
     {
         let server_now = state.borrow().server.clone();
         ui.set_server_url(server_now.clone().into());
@@ -786,6 +930,7 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         screens::arm(&ui, &state);
     }
+    prepare_login_language(&ui, &state);
     if flag("--check") {
         arm_check(&ui, &state);
     }
@@ -1125,14 +1270,16 @@ fn wire(ui: &App, state: &Shared) {
         }
     });
     on!(ui, state, on_switch_language, |ui, state| {
-        let next = if state.borrow().lang == "ja" {
-            "en"
+        if ui.get_screen().as_str() == "login" {
+            switch_login_language(&ui, state);
         } else {
-            "ja"
-        };
-        state.borrow_mut().lang = next.into();
-        ui.global::<T>().set_lang(next.into());
-        present::refresh_words(&ui);
+            let next = if state.borrow().lang == "ja" {
+                "en"
+            } else {
+                "ja"
+            };
+            set_ui_language(&ui, state, next, true);
+        }
     });
     on!(ui, state, on_add_server, |ui, state| {
         open_add_server(&ui, state);
@@ -2041,6 +2188,130 @@ fn loaded_from(session: Rc0743Session) -> Result<Loaded, String> {
     })
 }
 
+/// `login/footer.js` suggestion from the current `userLanguage` and `Language`.
+fn login_suggestion(st: &State) -> Option<String> {
+    let current = if st.user_language.is_empty() {
+        None
+    } else {
+        Some(st.user_language.as_str())
+    };
+    let server = st.settings.get("Language").and_then(|value| value.as_str());
+    i18n::suggested_login_language(current, server)
+}
+
+fn paint_login_language(ui: &App, state: &Shared) {
+    let label = {
+        let st = state.borrow();
+        i18n::login_language_label(login_suggestion(&st).as_deref())
+    };
+    ui.set_login_language_label(label.into());
+}
+
+fn set_ui_language(ui: &App, state: &Shared, code: &str, picked: bool) {
+    let filtered = i18n::filter_language(code);
+    let ui_lang = i18n::ui_language(&filtered);
+    {
+        let mut st = state.borrow_mut();
+        st.user_language = filtered.clone();
+        st.lang = ui_lang.into();
+        if picked {
+            st.login_lang_picked = true;
+        }
+        if st.persist_hosts {
+            st.hosts.user_language = filtered;
+            st.hosts.save();
+        }
+    }
+    ui.global::<T>().set_lang(ui_lang.into());
+    present::refresh_words(ui);
+    paint_login_language(ui, state);
+}
+
+/// `defaultUserLanguage`: the server `Language` setting, else the OS language.
+fn apply_default_user_language(ui: &App, state: &Shared) {
+    let code = {
+        let st = state.borrow();
+        match st.settings.get("Language").and_then(|value| value.as_str()) {
+            Some(server) if !server.is_empty() => i18n::filter_language(server),
+            _ => i18n::os_language().to_string(),
+        }
+    };
+    set_ui_language(ui, state, &code, false);
+}
+
+fn switch_login_language(ui: &App, state: &Shared) {
+    let suggested = login_suggestion(&state.borrow());
+    let Some(code) = suggested else {
+        return;
+    };
+    set_ui_language(ui, state, &code, true);
+}
+
+/// Show `.js-switch-language`, and load public `Language` when it is not known yet.
+fn prepare_login_language(ui: &App, state: &Shared) {
+    if state.borrow().screen_script.is_some() {
+        paint_login_language(ui, state);
+        return;
+    }
+    let (have, picked, logged_out, server, gen) = {
+        let st = state.borrow();
+        (
+            st.settings.contains_key("Language"),
+            st.login_lang_picked,
+            st.session.is_none(),
+            st.server.clone(),
+            st.login_lang_gen,
+        )
+    };
+    if have {
+        if logged_out && !picked {
+            apply_default_user_language(ui, state);
+        } else {
+            paint_login_language(ui, state);
+        }
+        return;
+    }
+    paint_login_language(ui, state);
+    if server.is_empty() || !logged_out {
+        return;
+    }
+    background(
+        move || {
+            let language = zocket_protocol::public_json(
+                &server,
+                &zocket_protocol::public_setting_path("Language"),
+            )
+            .ok()
+            .and_then(|body| zocket_protocol::public_setting_string(&body, "Language"));
+            (gen, language)
+        },
+        |ui, state, (gen, language)| {
+            if state.borrow().login_lang_gen != gen {
+                return;
+            }
+            if let Some(language) = language {
+                if state.borrow().session.is_none() {
+                    state
+                        .borrow_mut()
+                        .settings
+                        .insert("Language".into(), json!(language));
+                }
+            }
+            let apply = {
+                let st = state.borrow();
+                st.session.is_none()
+                    && !st.login_lang_picked
+                    && st.settings.contains_key("Language")
+            };
+            if apply {
+                apply_default_user_language(ui, state);
+            } else {
+                paint_login_language(ui, state);
+            }
+        },
+    );
+}
+
 pub fn url_encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
@@ -2114,6 +2385,11 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
         st.selected.clear();
         st.loaded = false;
         st.server = url.clone();
+        // Public `Language` belongs to the server we just left. The login
+        // footer reads it again for the server we are opening.
+        st.settings.remove("Language");
+        st.login_lang_picked = false;
+        st.login_lang_gen = st.login_lang_gen.wrapping_add(1);
     }
     ui.set_server_url(url.clone().into());
     ui.set_password_field("".into());
@@ -2141,6 +2417,7 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
         ui.set_ask_server(false);
         ui.set_screen("login".into());
     }
+    prepare_login_language(ui, state);
 }
 
 fn open_server_menu(ui: &App, state: &Shared, index: usize) {
@@ -2423,6 +2700,9 @@ fn begin_resume(ui: &App, state: &Shared, server: String, username: String, toke
                     ui.set_password_field(form.password.into());
                     ui.set_ask_server(true);
                     ui.set_screen(if form.retry { "main" } else { "login" }.into());
+                    if ui.get_screen().as_str() == "login" {
+                        prepare_login_language(ui, state);
+                    }
                     if !err.is_empty() {
                         ui.set_login_error(err.into());
                     }
@@ -2471,8 +2751,10 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
             .get("language")
             .and_then(|v| v.as_str())
             .filter(|l| !l.is_empty())
-            .map(|l| if l.starts_with("ja") { "ja" } else { "en" }.to_string())
+            .map(|l| i18n::ui_language(l).to_string())
             .unwrap_or(current);
+        st.user_language = st.lang.clone();
+        st.login_lang_picked = true;
         st.session = Some(Arc::new(loaded.session));
         st.rooms = loaded.rooms;
         st.me = loaded.me;
@@ -5457,6 +5739,11 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
     match id.as_str() {
         "account" => open_account(ui, state, "preferences".into()),
         "logout" => {
+            let room = state.borrow().selected.clone();
+            leave_typing(state, &room);
+            record::cancel(ui, state);
+            record::stop_playback(ui, state);
+            popup::close(ui, state);
             upload::reset(ui, state);
             let url = state.borrow().server.clone();
             let username = state
@@ -5467,9 +5754,10 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
                 .find(|host| host.url == url)
                 .map(|host| host.username.clone())
                 .unwrap_or_default();
+            let me = state.borrow().me.clone();
             if let Some(session) = state.borrow_mut().session.take() {
                 std::thread::spawn(move || {
-                    let _ = session.logout();
+                    let _ = session.logout(&me);
                 });
             }
             {
@@ -5478,22 +5766,19 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
                 if st.persist_hosts {
                     st.hosts.save();
                 }
-                st.rooms.clear();
-                st.messages.clear();
-                st.selected.clear();
-                st.editing = None;
-                st.edit_saved.clear();
-                st.edit_drafts.clear();
-                st.reply = None;
-                st.receipt_gen = st.receipt_gen.wrapping_add(1);
-                st.receipts = None;
-                st.loaded = false;
-                st.gallery = gallery::Open::default();
+                st.login_lang_picked = false;
+                st.login_lang_gen = st.login_lang_gen.wrapping_add(1);
+                st.clear_user_caches();
             }
+            ui.invoke_clear_composer();
             ui.set_lightbox_open(false);
             ui.set_editing(false);
             ui.set_reply_open(false);
             ui.set_receipt_open(false);
+            ui.set_popover_open(false);
+            ui.set_emoji_open(false);
+            ui.set_modal_open(false);
+            ui.set_searching(false);
             ui.set_password_field("".into());
             if !username.is_empty() {
                 ui.set_username_field(username.into());
@@ -5501,6 +5786,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_screen("login".into());
             ui.set_room_open(false);
             ui.set_flex_open(false);
+            prepare_login_language(ui, state);
         }
         "view-extended" | "view-medium" | "view-condensed" => {
             save_pref(
@@ -8722,6 +9008,64 @@ fn finish_admin_rooms(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>,
     view::admin(ui, state);
     if let Some(err) = error {
         notice(ui, err);
+    }
+}
+
+#[cfg(test)]
+mod logout_caches {
+    use super::State;
+    use serde_json::json;
+
+    #[test]
+    fn logout_drops_the_user_caches_and_keeps_public_settings() {
+        let mut state = State::new("https://chat.example".into(), "ja".into());
+        state.me = json!({"_id": "user-1", "username": "alice", "success": true});
+        state.selected = "room-1".into();
+        state.messages.push(zocket_protocol::ChatMessage {
+            id: "m1".into(),
+            room_id: "room-1".into(),
+            text: "hello".into(),
+            username: "alice".into(),
+            name: "Alice".into(),
+            ts: "2026-11-19T00:00:00.000Z".into(),
+            kind: String::new(),
+            raw: json!({}),
+        });
+        state.permissions.insert("edit-message".into());
+        state.prefs.insert("language".into(), json!("ja"));
+        state.loaded = true;
+        state
+            .messagebox
+            .insert("messagebox_room-1".into(), "draft".into());
+        state
+            .messagebox
+            .insert("Meteor.loginToken".into(), "keep".into());
+        state.settings.insert("Language".into(), json!("ja"));
+        state.otr.insert(
+            "room-1".into(),
+            zocket_protocol::OtrRoom::new("user-1", "room-1"),
+        );
+        let resume = state.resume_gen;
+        state.clear_user_caches();
+        assert!(state.me.is_null());
+        assert!(state.selected.is_empty());
+        assert!(state.messages.is_empty());
+        assert!(state.permissions.is_empty());
+        assert!(state.prefs.is_empty());
+        assert!(!state.loaded);
+        assert!(state.otr.is_empty());
+        assert!(!state.messagebox.contains_key("messagebox_room-1"));
+        assert_eq!(
+            state
+                .messagebox
+                .get("Meteor.loginToken")
+                .map(String::as_str),
+            Some("keep")
+        );
+        assert_eq!(state.settings["Language"], json!("ja"));
+        assert_eq!(state.server, "https://chat.example");
+        assert_eq!(state.lang, "ja");
+        assert!(state.resume_gen > resume);
     }
 }
 

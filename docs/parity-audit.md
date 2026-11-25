@@ -12,7 +12,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 
 | | done | partial | missing | n/a | rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Login, session, shell | 8 | 5 | 10 | 0 | 23 |
+| Login, session, shell | 10 | 4 | 9 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 34 | 3 | 8 | 0 | 45 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 11 | 4 | 7 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **158** | **39** | **75** | **2** | **274** |
+| **Total** | **160** | **38** | **74** | **2** | **274** |
 
-158 of 272 in-scope rows are done (58%). 39 are partial. 75 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+160 of 272 in-scope rows are done (59%). 38 are partial. 74 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -61,8 +61,8 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 | Register | `form.js` register path, `users.register` | `main.rs` `register` | REST `POST /api/v1/users.register` | no | done |
 | Forgot password | `form.js`, `users.forgotPassword` | `main.rs` `forgot` | REST `POST /api/v1/users.forgotPassword` | no | done |
 | Resume sealed token | Meteor `{resume}` | `hosts.rs` sealed blob, `begin_resume` | DDP `login` `{resume}` | `hosts.rs` | done |
-| Logout | `sidebarHeader.js` `Meteor.logout` then `logoutCleanUp` | `popover_action` `"logout"` | REST `POST /api/v1/logout` only | no | partial |
-| Login language button | `login/footer.html` `js-switch-language` | not on the login card | local | no | missing |
+| Logout | `sidebarHeader.js` `Meteor.logout` then `logoutCleanUp` | `popover_action` `"logout"` | DDP `logout`, then `logoutCleanUp` | `logout.rs` | done |
+| Login language button | `login/footer.html` `js-switch-language` | `LoginScreen` footer button | local | `i18n.rs` | done |
 | LDAP login | `form.js` `loginWithLDAP` when `LDAP_Enable` | password form only | — | no | missing |
 | Crowd login | `form.js` `loginWithCrowd` | — | — | no | missing |
 | OAuth buttons | `login/services.js` | — | Meteor OAuth | no | missing |
