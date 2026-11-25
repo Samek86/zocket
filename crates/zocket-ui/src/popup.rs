@@ -32,8 +32,10 @@ pub const KEY_ESCAPE: &str = "\u{001b}";
 pub enum KeyEffect {
     /// The text field handles the key.
     Pass,
-    /// Plain Enter with the popup closed: send the message.
+    /// Enter with the popup closed, when `sendOnEnter` says to send.
     Send,
+    /// Enter should insert a newline and not send.
+    Newline,
     /// Move the highlighted row. Negative is up. The list wraps.
     Move(i32),
     /// Insert the highlighted completion.
@@ -137,7 +139,13 @@ pub fn decide(composing: bool, text: &str, caret: i32) -> PopupDecision {
     }
 }
 
-pub fn key_effect(key: &str, shift: bool, composing: bool, popup_open: bool) -> KeyEffect {
+pub fn key_effect(
+    key: &str,
+    mods: crate::compose::Modifiers,
+    composing: bool,
+    popup_open: bool,
+    mode: crate::compose::EnterMode,
+) -> KeyEffect {
     if composing {
         return KeyEffect::Pass;
     }
@@ -152,12 +160,13 @@ pub fn key_effect(key: &str, shift: bool, composing: bool, popup_open: bool) -> 
             _ => KeyEffect::Pass,
         };
     }
-    if enter
-        && crate::compose::composer_key(true, shift, false) == crate::compose::ComposerKey::Send
-    {
-        KeyEffect::Send
-    } else {
-        KeyEffect::Pass
+    if !enter {
+        return KeyEffect::Pass;
+    }
+    match crate::compose::composer_key(true, mode, mods, false, true) {
+        crate::compose::ComposerKey::Send => KeyEffect::Send,
+        crate::compose::ComposerKey::InsertNewline => KeyEffect::Newline,
+        crate::compose::ComposerKey::PassThrough => KeyEffect::Pass,
     }
 }
 
@@ -684,13 +693,18 @@ pub fn on_key(
     ui: &crate::App,
     state: &crate::Shared,
     key: &str,
-    shift: bool,
+    mods: crate::compose::Modifiers,
     composing: bool,
 ) -> i32 {
-    let open = state.borrow().popup.open;
-    match key_effect(key, shift, composing, open) {
+    let (open, mode) = {
+        let st = state.borrow();
+        let raw = st.pref_str("sendOnEnter", "normal");
+        (st.popup.open, crate::compose::enter_mode(&raw))
+    };
+    match key_effect(key, mods, composing, open, mode) {
         KeyEffect::Pass => 0,
         KeyEffect::Send => 1,
+        KeyEffect::Newline => 3,
         KeyEffect::Move(delta) => {
             move_selection(state, delta);
             paint(ui, state);
@@ -1051,6 +1065,19 @@ mod tests {
         KEY_TAB, KEY_UP,
     };
 
+    fn effect(key: &str, shift: bool, composing: bool, open: bool) -> KeyEffect {
+        key_effect(
+            key,
+            crate::compose::Modifiers {
+                shift,
+                ..Default::default()
+            },
+            composing,
+            open,
+            crate::compose::EnterMode::Normal,
+        )
+    }
+
     fn person(username: &str, name: &str) -> Person {
         Person {
             username: username.into(),
@@ -1284,23 +1311,23 @@ mod tests {
         assert_eq!(decide(true, "@al", 3), PopupDecision::Closed);
         assert_eq!(decide(true, "#general-test", 13), PopupDecision::Closed);
         assert_eq!(decide(true, ":tada", 5), PopupDecision::Closed);
-        assert_eq!(key_effect("\n", false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_UP, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_DOWN, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_TAB, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_ESCAPE, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect("a", false, true, true), KeyEffect::Pass);
+        assert_eq!(effect("\n", false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_UP, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_DOWN, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_TAB, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_ESCAPE, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect("a", false, true, true), KeyEffect::Pass);
     }
 
     #[test]
     fn popup_keys_move_accept_and_close() {
-        assert_eq!(key_effect(KEY_UP, false, false, true), KeyEffect::Move(-1));
-        assert_eq!(key_effect(KEY_DOWN, false, false, true), KeyEffect::Move(1));
-        assert_eq!(key_effect("\n", false, false, true), KeyEffect::Accept);
-        assert_eq!(key_effect("\n", true, false, true), KeyEffect::Accept);
-        assert_eq!(key_effect(KEY_TAB, false, false, true), KeyEffect::Accept);
-        assert_eq!(key_effect(KEY_ESCAPE, false, false, true), KeyEffect::Close);
-        assert_eq!(key_effect("a", false, false, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_UP, false, false, true), KeyEffect::Move(-1));
+        assert_eq!(effect(KEY_DOWN, false, false, true), KeyEffect::Move(1));
+        assert_eq!(effect("\n", false, false, true), KeyEffect::Accept);
+        assert_eq!(effect("\n", true, false, true), KeyEffect::Accept);
+        assert_eq!(effect(KEY_TAB, false, false, true), KeyEffect::Accept);
+        assert_eq!(effect(KEY_ESCAPE, false, false, true), KeyEffect::Close);
+        assert_eq!(effect("a", false, false, true), KeyEffect::Pass);
         assert_eq!(next_index(0, 4, -1), 3);
         assert_eq!(next_index(3, 4, 1), 0);
     }
@@ -1324,11 +1351,28 @@ mod tests {
     }
 
     #[test]
-    fn idle_enter_still_sends_and_shift_enter_does_not() {
-        assert_eq!(key_effect("\n", false, false, false), KeyEffect::Send);
-        assert_eq!(key_effect("\n", true, false, false), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_UP, false, false, false), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_ESCAPE, false, false, false), KeyEffect::Pass);
+    fn idle_enter_still_sends_and_shift_enter_inserts_a_newline() {
+        assert_eq!(effect("\n", false, false, false), KeyEffect::Send);
+        assert_eq!(effect("\n", true, false, false), KeyEffect::Newline);
+        assert_eq!(effect(KEY_UP, false, false, false), KeyEffect::Pass);
+        assert_eq!(effect(KEY_ESCAPE, false, false, false), KeyEffect::Pass);
+    }
+
+    #[test]
+    fn alternative_mode_swaps_enter_and_keeps_the_popup_and_the_ime() {
+        let alt = crate::compose::EnterMode::Alternative;
+        let plain = crate::compose::Modifiers::default();
+        let shift = crate::compose::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            key_effect("\n", plain, false, false, alt),
+            KeyEffect::Newline
+        );
+        assert_eq!(key_effect("\n", shift, false, false, alt), KeyEffect::Send);
+        assert_eq!(key_effect("\n", plain, true, false, alt), KeyEffect::Pass);
+        assert_eq!(key_effect("\n", shift, false, true, alt), KeyEffect::Accept);
     }
 
     fn command(
@@ -1424,16 +1468,16 @@ mod tests {
         assert_eq!(decide(false, "say /ar", 7), PopupDecision::Closed);
         assert_eq!(decide(false, "hello\n/me", 9), PopupDecision::Closed);
         assert_eq!(decide(true, "/ar", 3), PopupDecision::Closed);
-        assert_eq!(key_effect("\n", false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_UP, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_DOWN, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_TAB, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_ESCAPE, false, true, true), KeyEffect::Pass);
-        assert_eq!(key_effect(KEY_UP, false, false, true), KeyEffect::Move(-1));
-        assert_eq!(key_effect(KEY_DOWN, false, false, true), KeyEffect::Move(1));
-        assert_eq!(key_effect("\n", false, false, true), KeyEffect::Accept);
-        assert_eq!(key_effect(KEY_TAB, false, false, true), KeyEffect::Accept);
-        assert_eq!(key_effect(KEY_ESCAPE, false, false, true), KeyEffect::Close);
+        assert_eq!(effect("\n", false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_UP, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_DOWN, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_TAB, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_ESCAPE, false, true, true), KeyEffect::Pass);
+        assert_eq!(effect(KEY_UP, false, false, true), KeyEffect::Move(-1));
+        assert_eq!(effect(KEY_DOWN, false, false, true), KeyEffect::Move(1));
+        assert_eq!(effect("\n", false, false, true), KeyEffect::Accept);
+        assert_eq!(effect(KEY_TAB, false, false, true), KeyEffect::Accept);
+        assert_eq!(effect(KEY_ESCAPE, false, false, true), KeyEffect::Close);
         let (text, caret) = insert_completion("/ar", 3, PopupKind::Commands, "archive").unwrap();
         assert_eq!(text, "/archive ");
         assert_eq!(caret as usize, text.len());

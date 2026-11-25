@@ -152,6 +152,60 @@ pub fn time(lang: &str, ts: &str) -> String {
     }
 }
 
+/// `clockMode` from `formatDate.js`. `0` and a missing value use
+/// `Message_TimeFormat`, whose default is localized `LT`. `1` is moment
+/// `h:mm A` and `2` is moment `H:mm`, both without a locale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockMode {
+    Default,
+    Hour12,
+    Hour24,
+}
+
+pub fn clock_mode(value: Option<&serde_json::Value>) -> ClockMode {
+    let number = match value {
+        Some(serde_json::Value::Number(number)) => number.as_i64(),
+        Some(serde_json::Value::String(text)) => text.trim().parse().ok(),
+        _ => None,
+    };
+    match number {
+        Some(1) => ClockMode::Hour12,
+        Some(2) => ClockMode::Hour24,
+        _ => ClockMode::Default,
+    }
+}
+
+/// Message row clock. `formatTime` in `packages/rocketchat-lib/client/lib/formatDate.js`.
+pub fn message_time(lang: &str, ts: &str, mode: ClockMode) -> String {
+    match mode {
+        ClockMode::Default => time(lang, ts),
+        ClockMode::Hour12 => hour12(ts),
+        ClockMode::Hour24 => hour24(ts),
+    }
+}
+
+/// moment `h:mm A`: `2:05 PM`, `12:05 AM`. No leading zero on the hour.
+fn hour12(ts: &str) -> String {
+    let Some(time) = local(ts) else {
+        return String::new();
+    };
+    let (pm, hour) = time.hour12();
+    format!(
+        "{}:{:02} {}",
+        hour,
+        time.minute(),
+        if pm { "PM" } else { "AM" }
+    )
+}
+
+/// moment `H:mm`: `14:05`, `0:05`. No leading zero on the hour.
+fn hour24(ts: &str) -> String {
+    let Some(time) = local(ts) else {
+        return String::new();
+    };
+    format!("{}:{:02}", time.hour(), time.minute())
+}
+
 /// `helpers.timeAgo`: today is moment `LT`, yesterday is `yesterday`, older is the
 /// same calendar date the message list uses (`LL`).
 pub fn time_ago(lang: &str, ts: &str) -> String {
@@ -366,8 +420,11 @@ pub fn notice(id: &str, lang: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{date_time, offset_clock, shell, t, tf, time, time_ago};
+    use super::{
+        clock_mode, date_time, message_time, offset_clock, shell, t, tf, time, time_ago, ClockMode,
+    };
     use chrono::{DateTime, Utc};
+    use serde_json::json;
 
     #[test]
     fn electron_shell_strings_match_21711() {
@@ -482,5 +539,29 @@ mod tests {
         let text = time("ja", "2026-11-19T06:10:00.000Z");
         assert!(text.starts_with("午"), "{text}");
         assert!(text.ends_with("10分"), "{text}");
+    }
+
+    #[test]
+    fn clock_mode_follows_format_time() {
+        std::env::set_var("TZ", "UTC");
+        let morning = "2026-11-19T06:10:00.000Z";
+        let afternoon = "2026-11-19T14:05:00.000Z";
+        let midnight = "2026-11-19T00:05:00.000Z";
+        assert_eq!(clock_mode(None), ClockMode::Default);
+        assert_eq!(clock_mode(Some(&json!(0))), ClockMode::Default);
+        assert_eq!(clock_mode(Some(&json!(1))), ClockMode::Hour12);
+        assert_eq!(clock_mode(Some(&json!(2))), ClockMode::Hour24);
+        assert_eq!(clock_mode(Some(&json!("2"))), ClockMode::Hour24);
+        assert_eq!(
+            message_time("ja", morning, ClockMode::Default),
+            "午前6時10分"
+        );
+        assert_eq!(message_time("en", morning, ClockMode::Default), "6:10 AM");
+        assert_eq!(message_time("ja", afternoon, ClockMode::Hour12), "2:05 PM");
+        assert_eq!(message_time("en", afternoon, ClockMode::Hour12), "2:05 PM");
+        assert_eq!(message_time("ja", midnight, ClockMode::Hour12), "12:05 AM");
+        assert_eq!(message_time("en", afternoon, ClockMode::Hour24), "14:05");
+        assert_eq!(message_time("ja", morning, ClockMode::Hour24), "6:10");
+        assert_eq!(message_time("en", midnight, ClockMode::Hour24), "0:05");
     }
 }
