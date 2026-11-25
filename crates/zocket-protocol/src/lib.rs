@@ -14,6 +14,7 @@ mod emoji;
 mod group;
 mod history;
 mod host;
+mod logout;
 mod notify;
 mod oembed;
 mod otr;
@@ -66,6 +67,10 @@ pub use history::{
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,
     validate_server, AddedHost, HostFailure, InfoRequest,
+};
+pub use logout::{
+    drop_messagebox_drafts, is_messagebox_draft, logout_calls, messagebox_key, meteor_user,
+    public_setting_path, public_setting_string,
 };
 pub use notify::{
     apply_marked_unread, apply_subscription, audio_notice, close_action, desktop_notice,
@@ -179,7 +184,12 @@ pub trait Session: Send + Sync {
     /// `shown_name` is `user.name` when `UI_Use_Real_Name` is on, otherwise `username`.
     fn notify_typing(&self, room_id: &str, shown_name: &str, typing: bool);
     fn poll(&self) -> Vec<LiveEvent>;
-    fn logout(&self) -> Result<(), Error>;
+    /// `Meteor.logout` then `logoutCleanUp(Meteor.user())`.
+    ///
+    /// `me` is the `GET /api/v1/me` body. The `logout` method runs first. The
+    /// sidebar callback ignores that method's error and still calls
+    /// `logoutCleanUp`. The socket closes after both calls.
+    fn logout(&self, me: &Value) -> Result<(), Error>;
     /// Closes the DDP socket and ends its thread without logging out.
     fn shutdown(&self);
 }
@@ -264,6 +274,10 @@ pub fn public_post(server: &str, path: &str, body: Value) -> Result<Value, Error
 
 pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> {
     client::public_get(server, path)
+}
+
+pub fn public_json(server: &str, path: &str) -> Result<Value, Error> {
+    client::public_json(server, path)
 }
 
 pub fn display_time(ts: &str) -> String {

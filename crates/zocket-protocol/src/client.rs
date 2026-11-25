@@ -84,6 +84,15 @@ pub fn public_post(server: &str, path: &str, body: Value) -> Result<Value, Error
     read_json(response)
 }
 
+pub fn public_json(server: &str, path: &str) -> Result<Value, Error> {
+    let server = normalize(server)?;
+    let response = http_client()?
+        .get(format!("{server}{path}"))
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    read_json(response)
+}
+
 pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> {
     let server = normalize(server)?;
     let response = http_client()?
@@ -924,9 +933,15 @@ impl Session for Rc0743Session {
         self.send_command(Command::Stop);
     }
 
-    fn logout(&self) -> Result<(), Error> {
+    fn logout(&self, me: &Value) -> Result<(), Error> {
+        // `sidebarHeader.js`: Meteor.logout, then logoutCleanUp, then home.
+        // Stop only after both methods have been written. The callback runs
+        // even when `logout` fails, so a method error does not skip the second call.
+        let user = crate::logout::meteor_user(me, &self.auth.user_id, &self.auth.username);
+        for (method, params) in crate::logout::logout_calls(&user) {
+            let _ = self.call(method, params);
+        }
         self.send_command(Command::Stop);
-        let _ = self.post_json("/api/v1/logout", json!({}));
         Ok(())
     }
 }

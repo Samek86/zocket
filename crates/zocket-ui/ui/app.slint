@@ -265,6 +265,8 @@ component LoginScreen inherits Rectangle {
     in property <string> notice;
     in property <bool> busy;
     in property <bool> ask-server;
+    // `login/footer.html` `languageVersion`. Empty hides `.js-switch-language`.
+    in property <string> language-label;
     callback submit();
     callback switch-language();
     background: Theme.dark;
@@ -405,15 +407,17 @@ component LoginScreen inherits Rectangle {
         color: #ffffff99;
         horizontal-alignment: center;
     }
-    TouchArea {
-        x: (root.width - 92px) / 2;
+    // `loginFooter`: below the card, after the terms. The label is
+    // `Language_Version` in the suggested language (`footer.js`).
+    if root.language-label != "": TouchArea {
+        x: (root.width - lang-label.preferred-width) / 2;
         y: card.y + card.height + 115px;
-        width: 92px;
-        height: 15px;
+        width: lang-label.preferred-width;
+        height: 18px;
         mouse-cursor: pointer;
         clicked => { root.switch-language(); }
-        Text {
-            text: T.lang == "ja" ? "English Version" : "日本語版";
+        lang-label := Text {
+            text: root.language-label;
             font-size: 13.33px;
             color: #ffffff99;
             horizontal-alignment: center;
@@ -2055,6 +2059,7 @@ export component App inherits Window {
     in property <string> login-error;
     in property <string> login-notice;
     in property <bool> login-busy;
+    in property <string> login-language-label;
     in property <bool> ask-server: true;
 
     in property <[RoomRow]> rooms;
@@ -2520,6 +2525,7 @@ export component App inherits Window {
         notice: root.login-notice;
         busy: root.login-busy;
         ask-server: root.ask-server;
+        language-label: root.login-language-label;
         submit => { root.submit-login(); }
         switch-language => { root.switch-language(); }
     }
