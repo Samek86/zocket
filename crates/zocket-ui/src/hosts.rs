@@ -32,6 +32,8 @@ pub struct Book {
     /// `dialog.about` "Check for Updates on Start". There is no updater, so
     /// the flag is only remembered.
     pub check_on_start: bool,
+    /// `localStorage.userLanguage` from `client/startup/i18n.js` `setLanguage`.
+    pub user_language: String,
 }
 
 impl Default for Book {
@@ -40,6 +42,7 @@ impl Default for Book {
             hosts: Vec::new(),
             active: String::new(),
             check_on_start: true,
+            user_language: String::new(),
         }
     }
 }
@@ -131,7 +134,7 @@ impl Book {
     }
 
     pub fn to_json(&self) -> String {
-        json!({
+        let mut body = json!({
             "active": self.active,
             "checkOnStart": self.check_on_start,
             "hosts": self.hosts.iter().map(|host| {
@@ -149,8 +152,11 @@ impl Book {
                 }
                 entry
             }).collect::<Vec<_>>(),
-        })
-        .to_string()
+        });
+        if !self.user_language.is_empty() {
+            body["userLanguage"] = json!(self.user_language);
+        }
+        body.to_string()
     }
 }
 
@@ -204,6 +210,11 @@ pub fn parse(text: &str) -> Book {
             .get("checkOnStart")
             .and_then(|v| v.as_bool())
             .unwrap_or(true),
+        user_language: value
+            .get("userLanguage")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
     }
 }
 
@@ -313,6 +324,7 @@ mod tests {
         );
         book.active = "https://chat.example.com".into();
         book.check_on_start = false;
+        book.user_language = "ja".into();
         let json = book.to_json();
         assert!(
             !json.contains(token),

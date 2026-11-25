@@ -19,10 +19,83 @@ fn table(lang: &str) -> &'static HashMap<String, String> {
             serde_json::from_str(JA).unwrap_or_default(),
         )
     });
-    if lang == "ja" {
+    if lang.to_ascii_lowercase().starts_with("ja") {
         &tables.1
     } else {
         &tables.0
+    }
+}
+
+/// Catalog id. The shipped tables are English and Japanese. `ja-JP` uses Japanese.
+pub fn ui_language(code: &str) -> &'static str {
+    if code.to_ascii_lowercase().starts_with("ja") {
+        "ja"
+    } else {
+        "en"
+    }
+}
+
+/// `client/startup/i18n.js` `filterLanguage`. `pt-br` becomes `pt-BR`.
+/// A region that is already upper case is left alone, matching the regex
+/// `([a-z]{2})-([a-z]{2})`.
+pub fn filter_language(language: &str) -> String {
+    let chars: Vec<char> = language.chars().collect();
+    if chars.len() < 5 {
+        return language.to_string();
+    }
+    for index in 0..=chars.len() - 5 {
+        let region_end = index + 5;
+        if chars[index].is_ascii_lowercase()
+            && chars[index + 1].is_ascii_lowercase()
+            && chars[index + 2] == '-'
+            && chars[index + 3].is_ascii_lowercase()
+            && chars[index + 4].is_ascii_lowercase()
+            && (region_end == chars.len() || !chars[region_end].is_ascii_lowercase())
+        {
+            let mut out: String = chars[..index].iter().collect();
+            out.push(chars[index]);
+            out.push(chars[index + 1]);
+            out.push('-');
+            out.push(chars[index + 3].to_ascii_uppercase());
+            out.push(chars[index + 4].to_ascii_uppercase());
+            out.extend(chars[region_end..].iter());
+            return out;
+        }
+    }
+    language.to_string()
+}
+
+/// `login/footer.js` `suggestAnotherLanguageFor`.
+///
+/// `current` is `localStorage.userLanguage` (`None` when the key is missing,
+/// which is JavaScript `null`). `server` is `RocketChat.settings.get('Language')`
+/// (`None` before the setting has arrived, which is `undefined`).
+/// `null !== undefined`, so both missing still suggests `en`.
+/// `None` hides `.js-switch-language` because `languageVersion` is falsy.
+pub fn suggested_login_language(current: Option<&str>, server: Option<&str>) -> Option<String> {
+    let same = matches!((server, current), (Some(server), Some(current)) if server == current);
+    if !same {
+        return Some(
+            server
+                .filter(|value| !value.is_empty())
+                .unwrap_or("en")
+                .to_string(),
+        );
+    }
+    let current = current.unwrap_or("");
+    if current.starts_with("en") {
+        None
+    } else {
+        Some("en".into())
+    }
+}
+
+/// `TAPi18n.__('Language_Version', { lng })` for the suggested language.
+/// Empty when the footer helper's `languageVersion` is falsy.
+pub fn login_language_label(suggested: Option<&str>) -> String {
+    match suggested {
+        Some(lang) if !lang.is_empty() => t(lang, "Language_Version"),
+        _ => String::new(),
     }
 }
 
@@ -466,8 +539,9 @@ pub fn notice(id: &str, lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clock_mode, date_time, message_time, offset_clock, receipt_stamp, shell, t, tf, time,
-        time_ago, ClockMode,
+        clock_mode, date_time, filter_language, login_language_label, message_time, offset_clock,
+        receipt_stamp, shell, suggested_login_language, t, tf, time, time_ago, ui_language,
+        ClockMode,
     };
     use chrono::{DateTime, Utc};
     use serde_json::json;
@@ -498,6 +572,62 @@ mod tests {
             .unwrap()
             .starts_with("Copyright © "));
         assert!(shell("ja", "Channels").is_none());
+    }
+
+    #[test]
+    fn login_footer_suggests_the_other_language_version() {
+        assert_eq!(filter_language("pt-br"), "pt-BR");
+        assert_eq!(filter_language("en-us"), "en-US");
+        assert_eq!(filter_language("en-US"), "en-US");
+        assert_eq!(filter_language("ja"), "ja");
+        assert_eq!(ui_language("ja-JP"), "ja");
+        assert_eq!(ui_language("en-US"), "en");
+
+        // Server English, UI Japanese: the button offers English.
+        assert_eq!(
+            suggested_login_language(Some("ja"), Some("en")).as_deref(),
+            Some("en")
+        );
+        // Both English: `languageVersion` is falsy and the button is hidden.
+        assert_eq!(suggested_login_language(Some("en"), Some("en")), None);
+        // Server Japanese and the UI already Japanese: offer English.
+        assert_eq!(
+            suggested_login_language(Some("ja"), Some("ja")).as_deref(),
+            Some("en")
+        );
+        // Server Japanese, UI English: offer Japanese.
+        assert_eq!(
+            suggested_login_language(Some("en"), Some("ja")).as_deref(),
+            Some("ja")
+        );
+        // Setting not loaded yet (`undefined !== 'en'`): suggest English.
+        assert_eq!(
+            suggested_login_language(Some("en"), None).as_deref(),
+            Some("en")
+        );
+        assert_eq!(
+            suggested_login_language(None, Some("ja")).as_deref(),
+            Some("ja")
+        );
+        // `en-US` matches `/^en/`, so the button hides when that is also the server language.
+        assert_eq!(suggested_login_language(Some("en-US"), Some("en-US")), None);
+        assert_eq!(
+            suggested_login_language(Some("EN"), Some("EN")).as_deref(),
+            Some("en")
+        );
+
+        assert_eq!(login_language_label(Some("en")), "English Version");
+        assert_eq!(login_language_label(Some("ja")), "日本語バージョン");
+        assert_eq!(login_language_label(Some("ja-JP")), "日本語バージョン");
+        assert_eq!(
+            login_language_label(suggested_login_language(Some("en"), Some("ja")).as_deref()),
+            "日本語バージョン"
+        );
+        assert_eq!(
+            login_language_label(suggested_login_language(Some("ja"), Some("ja")).as_deref()),
+            "English Version"
+        );
+        assert_eq!(login_language_label(None), "");
     }
 
     #[test]
