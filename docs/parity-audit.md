@@ -16,16 +16,16 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 18 | 9 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 34 | 3 | 8 | 0 | 45 |
-| Messages | 22 | 2 | 11 | 2 | 37 |
+| Messages | 26 | 0 | 9 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 20 | 15 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 11 | 3 | 8 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **152** | **42** | **78** | **2** | **274** |
+| **Total** | **156** | **40** | **76** | **2** | **274** |
 
-152 of 272 in-scope rows are done (56%). 42 are partial. 78 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+156 of 272 in-scope rows are done (57%). 40 are partial. 76 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -39,11 +39,11 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 6. **Jump to a message** (done). Search, starred, pinned, and mentions open Jump to message. The call is DDP `loadSurroundingMessages(message, 50)`. A message already on screen is scrolled to and highlighted. Otherwise the room list is replaced (`moreBefore` / `moreAfter`). `moreAfter` keeps Jump to recent messages up; that click reloads the latest `loadHistory`. `history.rs` `surrounding_params`, `client.rs` `load_surrounding`, `main.rs` `jump_to_message`, `room.slint`. Those lists still do not raise the publication limit on scroll, and search has no global-search checkbox. `loadNextMessages` is not called.
 7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
 8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
-9. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
+9. **Reply and quote chrome** (done). Reply and Quote store the message and show the preview (username, message text, cancel cross) above the field. Send prepends `[ ](permalink) ` and, for a reply outside a direct message to someone else, `@username `, the same string as `chatMessages.send`. A blank field does not send and leaves the preview. `reply.rs` `reply_message`, `main.rs` `begin_reply`, `room.slint` `reply-preview`. The preview text is the message body, not a second flowed chip layout.
 10. **Preferences that are saved and then ignored** (partial). Clock, hide usernames, hide message avatars, ASCII emoji, collapse media, and auto-load images now apply (`i18n.rs` `message_time`, `room.slint` `hide-usernames` / `hide-avatars`, `emoji.rs` `convert_ascii`, `gallery.rs` `image_paint`). Still ignored: message view mode (one density), hide flex tab (the tab still opens), highlights (messages are not highlighted), auto-away (no idle timer), idle time limit (saved, not read), room counter (not drawn), save-mobile-bandwidth (0.74.3 applies it only when `Meteor.Device.isPhone()`; this desktop client does not hide images for it), the don't-ask list (empty box; Remove shows the download notice), and Download / Export my data (notice only, no `requestDataDownload`).
 11. **Send-on-Enter modes** (done). `sendOnEnter` (`Accounts_Default_User_Preferences_sendOnEnter`, default `normal`) is read by `compose.rs` `enter_action`. `normal` sends on Enter and inserts a newline on Shift, Ctrl, Alt, or Meta+Enter. `alternative` swaps those. `desktop` follows `normal` because this client is a desktop (`Meteor.Device.isDesktop()`). Enter during an IME preedit still confirms the composition and does not send (`room.slint` returns `reject` while `preedit-text` is set).
 12. **Link previews** (missing). No oEmbed widget.
-13. **Read receipts** (missing). No check mark and no Message info dialog.
+13. **Read receipts** (done). When `Message_Read_Receipt_Enabled` is on, every message shows the check (`receipt_mark`): blue when `unread` is absent, gray while it is set. The check hides while the row is hovered. Message info is the first menu row when `Message_Read_Receipt_Store_Users` is on and calls DDP `getReadReceipts({ messageId })`. The dialog lists each reader (real name when `UI_Use_Real_Name` is on) and moment `L LTS`. Both settings default off. `receipt.rs`, `main.rs` `open_receipts`, `room.slint`, `widgets.slint` `ReceiptDialog`.
 14. **Video message, location, drag-and-drop** (partial / missing). Video is a notice. Location and a drop zone are absent. Paste and the Computer picker work.
 15. **Prune and mail-messages** (partial). Both open a note and do not call `cleanRoomHistory` or the mailer.
 16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
@@ -220,8 +220,8 @@ The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The defau
 | Edit | `MessageAction.js` `edit-message` | `message_items`, `submit_edit` | DDP `updateMessage` | `editmsg.rs` | done |
 | Delete | `delete-message` | `ask_delete` | DDP `deleteMessage` | `editmsg.rs` | done |
 | Delete event and tombstone | `deleteMessage` stream, `t:rm` | `ddp.rs` handlers | `stream-notify-room` `deleteMessage` | `ddp.rs` | done |
-| Reply | `MessageAction.js` `reply-message` | `message_menu` `"reply"` inserts the permalink | local, same string as `chatMessages.send` | no | partial |
-| Quote | `quote-message` | `message_menu` `"quote"` | local | no | partial |
+| Reply | `MessageAction.js` `reply-message` | `begin_reply` shows the preview; send prepends the permalink | local, same string as `chatMessages.send` | `reply.rs` | done |
+| Quote | `quote-message` | `begin_reply` with `mention` false | local, permalink without `@username` | `reply.rs` | done |
 | Permalink | `permalink` `getPermaLink` | `permalink` | clipboard; `getSingleMessage` not used | no | done |
 | Copy message text | `copy` | `message_menu` `"copy"` | clipboard | `copy.rs` | done |
 | Star / unstar | `message-star/client/actionButton.js` | `message_call` | REST `chat.starMessage` / `chat.unStarMessage` | no | done |
@@ -232,8 +232,8 @@ The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The defau
 | Add reaction | `reactions/client/init.js` group `message` | hover button, emoji picker | REST `chat.react` | no | done |
 | Toggle an existing reaction | `init.js` click `li` | `room.slint` reaction click | REST `chat.react` | no | done |
 | Who reacted (tooltip) | `init.js` `.people` | count only | — | no | missing |
-| Message info / read receipts | `imports/message-read-receipt/client/room.js` | — | DDP `getReadReceipts` | no | missing |
-| Read receipt check | `message.html` `.read-receipt` | — | — | no | missing |
+| Message info / read receipts | `imports/message-read-receipt/client/room.js` | `message_items` `msg:info`, `ReceiptDialog` | DDP `getReadReceipts` | `receipt.rs`, `view.rs` | done |
+| Read receipt check | `message.html` `.read-receipt` | `room.slint` check, `receipt_mark` | message `unread` | `receipt.rs` | done |
 | Snippet | `message-snippet/client/actionButton.js` | — | DDP `snippetMessage` | no | missing |
 | Toggle translation | `autotranslate/client/lib/actionButton.js` | — | DDP `autoTranslate.translateMessage` | no | missing |
 | Save file to WebDAV | `rocketchat-webdav/client/actionButton.js` | — | — | no | missing |

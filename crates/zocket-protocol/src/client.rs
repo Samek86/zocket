@@ -491,6 +491,14 @@ impl Rc0743Session {
         )
     }
 
+    /// DDP `getReadReceipts({ messageId })` from `readReceipts.js`.
+    pub fn get_read_receipts(&self, message_id: &str) -> Result<Value, Error> {
+        self.call(
+            "getReadReceipts",
+            crate::receipt::get_read_receipts_params(message_id),
+        )
+    }
+
     /// DDP `removeUserFromRoom`.
     pub fn remove_user(&self, room_id: &str, username: &str) -> Result<Value, Error> {
         self.call(

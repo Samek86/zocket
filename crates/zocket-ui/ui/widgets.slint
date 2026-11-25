@@ -2,6 +2,7 @@
 // Sizes are from rocketchat_theme (avatar.css, badge.css, popover.css,
 // forms/button.css, forms/input.css) at tag 0.74.3.
 
+import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icon } from "icons.slint";
 
@@ -610,6 +611,115 @@ export component Modal inherits Rectangle {
                         text: root.confirm;
                         kind: root.danger ? "danger" : "primary";
                         clicked => { root.result(true); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One person in the Message info dialog (`readReceipts.html`).
+export struct ReceiptRow {
+    name: string,
+    time: string,
+    avatar: AvatarData,
+}
+
+// `modal.open` of `readReceipts`: title Message info, the Read by list, and
+// a Close button. No cancel button (`showCancelButton: false`).
+export component ReceiptDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> heading;
+    in property <string> loading-label;
+    in property <string> close-label;
+    in property <bool> loading;
+    in property <[ReceiptRow]> rows;
+    callback close();
+    background: #0000007f;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        x: (root.width - 440px) / 2;
+        y: (root.height - self.height) / 2;
+        width: 440px;
+        height: body.preferred-height;
+        background: #ffffff;
+        border-radius: 2px;
+        TouchArea {}
+        body := VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                height: 52px;
+                Text {
+                    text: root.title;
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                TouchArea {
+                    width: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.close(); }
+                    Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+                }
+            }
+            if root.loading: Text {
+                text: root.loading-label;
+                font-size: 14px;
+                color: Theme.dark;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                height: 80px;
+            }
+            if !root.loading: VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 8px;
+                spacing: 4px;
+                Text {
+                    text: root.heading;
+                    font-size: 14px;
+                    color: Theme.text;
+                }
+                ListView {
+                    height: min(320px, max(0px, root.rows.length * 52px));
+                    for row in root.rows: Rectangle {
+                        height: 52px;
+                        HorizontalLayout {
+                            padding: 8px;
+                            spacing: 10px;
+                            alignment: start;
+                            Avatar { size: 36px; data: row.avatar; }
+                            Text {
+                                text: row.name;
+                                font-size: 16px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: row.time;
+                                font-size: 13px;
+                                color: Theme.text-light;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                height: 60px;
+                background: Theme.gray-lightest;
+                HorizontalLayout {
+                    padding: 12px;
+                    alignment: end;
+                    RcButton {
+                        width: max(64px, self.min-width);
+                        text: root.close-label;
+                        kind: "primary";
+                        clicked => { root.close(); }
                     }
                 }
             }

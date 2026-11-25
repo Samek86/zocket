@@ -144,6 +144,9 @@ export struct Msg {
     reactions: [Reaction],
     // "" | "otr" | "ack". The key sits on the name line; ack is green.
     otr: string,
+    // "" hides it. "read" is the blue check. "unread" is the gray check.
+    // `message.html` `.read-receipt`, when `Message_Read_Receipt_Enabled` is on.
+    receipt: string,
 }
 
 export struct HeaderAction {
@@ -843,6 +846,17 @@ component MessageView inherits Rectangle {
             }
             }
         }
+        // `.read-receipt`: top 2px, right 0.5rem. Hidden while the row is hovered
+        // or active, because the action buttons sit in that corner.
+        if root.msg.receipt != "" && !(hover.has-hover || root.force-hover) && !root.is-banner: Icon {
+            x: root.width - 8px - 13px;
+            y: 2px;
+            width: 13px;
+            height: 13px;
+            name: "check";
+            // `.read` is `#1d74f5`. `color-component-color` is `#cbced1`.
+            tint: root.msg.receipt == "read" ? Theme.primary : Theme.gray-medium;
+        }
         // `.message-actions`: add-reaction and the menu, 7px from the right edge.
         if (hover.has-hover || root.force-hover) && !root.is-banner && !root.msg.system: Rectangle {
             x: root.width - 53px;
@@ -1050,6 +1064,12 @@ export component Composer inherits Rectangle {
     in property <string> read-only-label;
     in property <string> typing;
     in property <bool> editing;
+    // Reply or quote preview (`messageBox.html` `.reply-preview`). The field
+    // itself stays the text the person typed. Cancel is the cross.
+    in property <bool> reply-open: false;
+    in property <string> reply-author;
+    in property <string> reply-text;
+    callback cancel-reply();
     in property <bool> popup-open: false;
     in property <string> popup-title;
     in property <[PopupRow]> popup-rows;
@@ -1120,7 +1140,11 @@ export component Composer inherits Rectangle {
         field.text = value;
     }
     // footer.footer: 98px; `.rc-message-box` padding 24px; the box is 50px with a 2px border.
-    height: 98px;
+    // The reply preview sits in the flow above the box (`.reply-preview` is
+    // `position: relative` inside `.rc-message-box`), so the footer grows.
+    property <bool> show-reply: root.reply-open && !root.read-only;
+    property <length> reply-extra: root.show-reply ? reply-preview.height : 0px;
+    height: 98px + root.reply-extra;
     background: #ffffff;
     if root.typing != "": Text {
         x: 24px;
@@ -1144,10 +1168,69 @@ export component Composer inherits Rectangle {
             vertical-alignment: center;
         }
     }
+    // `.rc-message-box .reply-preview`: white row, 0.5rem vertical padding,
+    // 15px inset, the attachment bar, author, text, and the cross.
+    reply-preview := Rectangle {
+        visible: root.show-reply;
+        x: 24px;
+        y: 24px;
+        width: root.width - 48px;
+        height: root.show-reply ? reply-inner.preferred-height : 0px;
+        background: #ffffff;
+        Rectangle {
+            x: 15px;
+            y: 8px;
+            width: 2px;
+            height: max(0px, parent.height - 16px);
+            border-radius: 1px;
+            background: Theme.text-light;
+        }
+        reply-inner := VerticalLayout {
+            x: 32px;
+            width: parent.width - 32px - 50px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 2px;
+            alignment: start;
+            Text {
+                text: root.reply-author;
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.reply-text != "": Rectangle {
+                clip: true;
+                height: min(48px, reply-body.preferred-height);
+                reply-body := Text {
+                    width: parent.width;
+                    text: root.reply-text;
+                    font-size: 14px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        TouchArea {
+            x: parent.width - 50px;
+            width: 50px;
+            height: parent.height;
+            mouse-cursor: pointer;
+            clicked => { root.cancel-reply(); }
+            Icon {
+                x: 15px;
+                y: (parent.height - 20px) / 2;
+                width: 20px;
+                height: 20px;
+                name: "cross";
+                tint: Theme.text;
+            }
+        }
+    }
     box := Rectangle {
         visible: !root.read-only;
         x: 24px;
-        y: 24px;
+        y: 24px + root.reply-extra;
         width: root.width - 48px;
         height: max(50px, field.preferred-height + 28px);
         border-width: 2px;
@@ -1229,7 +1312,8 @@ export component Composer inherits Rectangle {
         }
         if root.popup-open && root.popup-rows.length > 0: Rectangle {
             x: 0px;
-            y: -self.height - 4px;
+            // Lift the popup above the reply preview so the two do not overlap.
+            y: -self.height - 4px - root.reply-extra;
             width: parent.width;
             height: 32px + root.popup-rows.length * 32px;
             background: #ffffff;
@@ -1474,7 +1558,7 @@ export component Composer inherits Rectangle {
     ]: TouchArea {
         visible: !root.read-only;
         x: root.md-x + 28px * index;
-        y: 74px;
+        y: 74px + root.reply-extra;
         width: 20px;
         height: 24px;
         mouse-cursor: pointer;
@@ -1489,7 +1573,7 @@ export component Composer inherits Rectangle {
     Text {
         visible: !root.read-only;
         x: root.md-x + 140px;
-        y: 76px;
+        y: 76px + root.reply-extra;
         text: "\\[KaTeX\\]";
         font-size: 12px;
         color: Theme.gray;

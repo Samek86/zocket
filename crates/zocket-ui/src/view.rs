@@ -20,8 +20,8 @@ use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, AdminLine, AdminNavItem, AdminRoomRow,
     AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow,
     FlexRow, HeaderAction, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData,
-    Reaction, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
-    UserChip, UserInfoData,
+    Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow,
+    ToolButton, UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -900,6 +900,7 @@ pub fn messages(ui: &App, state: &Shared) {
             attachments: model(attachment_rows),
             reactions: model(reactions(message, &me, scale)),
             otr: otr_mark.into(),
+            receipt: receipt_of(&st, &message.raw),
         });
     }
     if st.history_next {
@@ -916,6 +917,61 @@ pub fn messages(ui: &App, state: &Shared) {
     ui.set_highlight_id(st.highlight.clone().into());
     drop(st);
     typing(ui, state);
+    paint_reply(ui, state);
+    paint_receipts(ui, state);
+}
+
+/// `.reply-preview`: author username and the message text, above the field.
+pub fn paint_reply(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let reply = st
+        .reply
+        .as_ref()
+        .filter(|reply| reply.room_id == st.selected);
+    if let Some(reply) = reply {
+        ui.set_reply_open(true);
+        ui.set_reply_author(reply.author.clone().into());
+        ui.set_reply_text(reply.text.clone().into());
+    } else {
+        ui.set_reply_open(false);
+        ui.set_reply_author(SharedString::default());
+        ui.set_reply_text(SharedString::default());
+    }
+}
+
+/// Message info (`readReceipts.html`).
+pub fn paint_receipts(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let Some(open) = st.receipts.as_ref() else {
+        ui.set_receipt_open(false);
+        ui.set_receipt_loading(false);
+        ui.set_receipt_rows(model(Vec::new()));
+        return;
+    };
+    let real = st.setting_bool("UI_Use_Real_Name", false);
+    let lang = st.lang.clone();
+    let rows = open
+        .rows
+        .iter()
+        .map(|row| {
+            let name = zocket_protocol::receipt_display_name(real, &row.name, &row.username);
+            ReceiptRow {
+                name: name.into(),
+                time: i18n::receipt_stamp(&lang, &row.ts).into(),
+                avatar: avatar_for(&st, &row.username),
+            }
+        })
+        .collect();
+    let loading = open.loading;
+    drop(st);
+    ui.set_receipt_open(true);
+    ui.set_receipt_loading(loading);
+    ui.set_receipt_rows(model(rows));
+}
+
+fn receipt_of(st: &crate::State, raw: &Value) -> SharedString {
+    zocket_protocol::receipt_mark(st.setting_bool("Message_Read_Receipt_Enabled", false), raw)
+        .into()
 }
 
 fn strip_em(template: &str) -> String {
@@ -2580,6 +2636,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             attachments: model(Vec::<Attachment>::new()),
             reactions: model(Vec::<Reaction>::new()),
             otr: otr_mark.into(),
+            receipt: receipt_of(st, &message.raw),
         });
     }
     out
@@ -2859,6 +2916,33 @@ mod message_menu_tests {
         assert!(!mine_ids
             .iter()
             .any(|id| { id == "msg:ignore" || id == "msg:unignore" || id == "msg:unread" }));
+    }
+
+    #[test]
+    fn message_info_leads_the_menu_when_receipts_store_users() {
+        let off = state(false, None, "en");
+        assert!(!ids(&off).iter().any(|id| id == "msg:info"));
+        let mut on = state(false, None, "en");
+        on.settings
+            .insert("Message_Read_Receipt_Store_Users".into(), json!(true));
+        let labels = ids(&on);
+        assert_eq!(labels.first().map(String::as_str), Some("msg:info"));
+        assert_eq!(labels.get(1).map(String::as_str), Some("msg:reply"));
+        let info = message_items(&on)
+            .into_iter()
+            .find(|item| item.id == "msg:info")
+            .unwrap();
+        assert_eq!(info.label.as_str(), "Message info");
+        assert_eq!(info.icon.as_str(), "info-circled");
+        let mut japanese = state(true, None, "ja");
+        japanese
+            .settings
+            .insert("Message_Read_Receipt_Store_Users".into(), json!(true));
+        let info = message_items(&japanese)
+            .into_iter()
+            .find(|item| item.id == "msg:info")
+            .unwrap();
+        assert_eq!(info.label.as_str(), "メッセージ情報");
     }
 
     #[test]
@@ -3309,13 +3393,25 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
         .get("pinned")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let mut items = vec![item(
+    let mut items = Vec::new();
+    // `receipt-detail` is registered before Reply and shares `order` 1, so it
+    // leads the menu when detailed receipts are stored.
+    if st.setting_bool("Message_Read_Receipt_Store_Users", false) {
+        items.push(item(
+            "item",
+            "msg:info",
+            t(lang, "Message_info"),
+            "info-circled",
+            false,
+        ));
+    }
+    items.push(item(
         "item",
         "msg:reply",
         t(lang, "Reply"),
         "message",
         false,
-    )];
+    ));
     // Order is `MessageAction`: reply, edit, delete, permalink, copy, quote.
     if crate::editmsg::show_edit(&policy, &subject) {
         items.push(item("item", "msg:edit", t(lang, "Edit"), "edit", false));
@@ -4003,6 +4099,13 @@ pub fn fetch_avatars(state: &Shared) {
         }
         for message in &st.messages {
             keys.insert(message.username.clone());
+        }
+        if let Some(open) = &st.receipts {
+            for row in &open.rows {
+                if !row.username.is_empty() {
+                    keys.insert(row.username.clone());
+                }
+            }
         }
         for row in &st.directory.rows {
             if st.directory.kind == "users" {
