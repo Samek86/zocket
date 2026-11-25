@@ -16,16 +16,16 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
-| Messages | 26 | 0 | 9 | 2 | 37 |
+| Messages | 29 | 0 | 6 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 20 | 15 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 11 | 1 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 11 | 4 | 7 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **162** | **38** | **72** | **2** | **274** |
+| **Total** | **165** | **38** | **69** | **2** | **274** |
 
-162 of 272 in-scope rows are done (60%). 38 are partial. 72 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+165 of 272 in-scope rows are done (61%). 38 are partial. 69 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -46,7 +46,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 13. **Read receipts** (done). When `Message_Read_Receipt_Enabled` is on, every message shows the check (`receipt_mark`): blue when `unread` is absent, gray while it is set. The check hides while the row is hovered. Message info is the first menu row when `Message_Read_Receipt_Store_Users` is on and calls DDP `getReadReceipts({ messageId })`. The dialog lists each reader (real name when `UI_Use_Real_Name` is on) and moment `L LTS`. Both settings default off. `receipt.rs`, `main.rs` `open_receipts`, `room.slint`, `widgets.slint` `ReceiptDialog`.
 14. **Video message, location, drag-and-drop** (partial). Dropping files on the room opens the same upload preview as Computer (`room.js` `dropped .dropzone-overlay`, `dropzone.rs`, `dropfile.rs`). Share location is My location on the `+` menu when `MapView_Enabled` and `MapView_GMapsAPIKey` are set and GeoClue has a fix. Send calls DDP `sendMessage` with `location: { type: "Point", coordinates: [lng, lat] }`. The row is the static map, or the `Shared_Location` link when the key is empty (`location.rs`, `mapview.js`). Video stays a notice. 0.74.3 opens `VRecDialog`, records `video/webm` with `MediaRecorder`, and passes the blob to `fileUpload` as `Video record.webm`. This client has no camera capture, so the item does not record. It is listed only when `FileUpload_Enabled`, `Message_VideoRecorderEnabled`, and the whitelist allow `video/webm` or `video/*` (`video.rs`).
 15. **Prune and mail-messages** (done). The header kebab opens Prune Messages and Mail Messages. Prune confirms, then calls DDP `cleanRoomHistory` in pages of 2000 with the 0.74.3 filters: newer/older date and time, users, inclusive, exclude pinned, and files only. Discussions are not a filter on 0.74.3. Mail calls DDP `mailMessages` with usernames, comma-joined emails, the subject, the language, and the selected message ids. `crates/zocket-protocol/src/prune.rs`, `crates/zocket-protocol/src/client.rs` `clean_room_history` / `mail_messages`, `crates/zocket-ui/src/main.rs`, `crates/zocket-ui/src/view.rs`, `crates/zocket-ui/ui/mail-prune.slint`.
-16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (missing).
+16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (partial). Action links, snippets, and auto-translate are done. WebDAV (the `+` menu and Save to WebDAV) and KaTeX remain missing.
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
 18. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
 19. **Admin writes** (missing). Info, user list, room list, and read-only settings are in. Invite, add user, edit, permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, and import are not.
@@ -234,15 +234,21 @@ The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The defau
 | Who reacted (tooltip) | `init.js` `.people` | count only | — | no | missing |
 | Message info / read receipts | `imports/message-read-receipt/client/room.js` | `message_items` `msg:info`, `ReceiptDialog` | DDP `getReadReceipts` | `receipt.rs`, `view.rs` | done |
 | Read receipt check | `message.html` `.read-receipt` | `room.slint` check, `receipt_mark` | message `unread` | `receipt.rs` | done |
-| Snippet | `message-snippet/client/actionButton.js` | — | DDP `snippetMessage` | no | missing |
-| Toggle translation | `autotranslate/client/lib/actionButton.js` | — | DDP `autoTranslate.translateMessage` | no | missing |
+| Snippet | `message-snippet/client/actionButton.js` | menu, name dialog, snippet flex tab, `/snippet/:id/:name` page | DDP `snippetMessage`, publication `snippetedMessages` / `snippetedMessage`, `GET /snippet/download` | `snippet.rs`, `view.rs` | done |
+| Toggle translation | `autotranslate/client/lib/actionButton.js` | menu row and the language icon; the flex tab saves the room switch and language | DDP `autoTranslate.translateMessage`, `autoTranslate.saveSettings`, `autoTranslate.getSupportedLanguages` | `translate.rs`, `view.rs` | done |
 | Save file to WebDAV | `rocketchat-webdav/client/actionButton.js` | — | — | no | missing |
-| Action links under a message | `message.html` `.actionLinks` | — | `actionLinkHandler` | no | missing |
+| Action links under a message | `message.html` `.actionLinks` | centered buttons under the body; a click calls the handler. `joinJitsiCall` after `jitsiTimeout` shows `Call Already Ended`. Opening the video tab is the WebRTC row | DDP `actionLinkHandler` | `action_link.rs` | done |
 | Broadcast reply button | `message.html` `js-reply-broadcast` | — | — | no | missing |
 | Threads | not in 0.74.3 | — | — | no | n/a |
 | Discussions | not in 0.74.3 | — | — | no | n/a |
 
 `report-abuse` is a click handler in `packages/rocketchat-ui-utils/client/lib/popover.js` and is not registered with `MessageAction.addButton` in this tag, so it is not a visible menu row.
+
+Action links are the `actionLinks` map or array on the message (`message.js` `_.map`, so an array is keyed `"0"`, `"1"`, …). The label is `i18nLabel` when set, otherwise `label`. A click always calls DDP `actionLinkHandler(name, messageId)`. `joinJitsiCall` shows `Call Already Ended` when `room.jitsiTimeout` is missing or not in the future; the video flex tab itself is still the WebRTC row.
+
+Snippet is the message menu row when `Message_AllowSnippeting` is on (it defaults off), the user has `snippet-message`, and the message is not already snippeted. The dialog title and prompt are the hardcoded English strings. An empty name keeps the dialog and shows `You need to write something!`. Confirm calls DDP `snippetMessage`. The flex tab `snippeted-messages` subscribes to `snippetedMessages`. The system line `message_snippeted` links to the snippet page, which subscribes to `snippetedMessage` and downloads `GET /snippet/download/:id/:name`.
+
+Auto-translate is the menu row and the flex tab when `AutoTranslate_Enabled` is on (it defaults off) and the user has `auto-translate`. The row is hidden on the viewer's own messages. A click calls `autoTranslate.translateMessage` until `translations[language]` exists, then flips the local `autoTranslateShowInverse` flag. The room switch and language call `autoTranslate.saveSettings`. The language list is `autoTranslate.getSupportedLanguages`. A regional tag missing from that list is cut to two letters (`en-US` → `en`). The language icon is `showTranslated`.
 
 ## Account preferences
 
