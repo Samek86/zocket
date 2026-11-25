@@ -572,6 +572,20 @@ impl Rc0743Session {
         )?;
         Ok(crate::history::parse_history(&result, limit))
     }
+
+    /// `loadSurroundingMessages(message, 50)`. Same arguments as
+    /// `RoomHistoryManager.getSurroundingMessages` when the id is not loaded.
+    pub fn load_surrounding(
+        &self,
+        message: &crate::ChatMessage,
+    ) -> Result<crate::SurroundingPage, Error> {
+        let result = self.call(
+            "loadSurroundingMessages",
+            crate::history::surrounding_params(message, crate::HISTORY_LIMIT),
+        )?;
+        crate::history::parse_surrounding(&result)
+            .ok_or_else(|| Error::Message("loadSurroundingMessages returned no messages".into()))
+    }
 }
 
 impl Rc0743Session {

@@ -1,7 +1,8 @@
 //! Rocket.Chat 0.74.3 client. The web UI talks DDP. This crate uses the REST
 //! wrappers for login, the room list, and send, DDP `loadHistory` for the
-//! open room, DDP `updateMessage` and `deleteMessage` for editing, DDP
-//! `listEmojiCustom` for custom emoji, and a DDP websocket for
+//! open room, DDP `loadSurroundingMessages` when a search, star, pin, or
+//! mention jumps to a message, DDP `updateMessage` and `deleteMessage` for
+//! editing, DDP `listEmojiCustom` for custom emoji, and a DDP websocket for
 //! `stream-room-messages` and `stream-notify-user`.
 
 mod admin;
@@ -54,7 +55,10 @@ pub use group::{
     sole_room_owner, toggle_favorite_params, unread_messages_params, HeaderAction, HeaderContext,
     RoomMenuEntry, RoomMenuRoom, SideEntry, SidebarOptions,
 };
-pub use history::{prepend_unique, HistoryPage, HISTORY_LIMIT};
+pub use history::{
+    accept_stream_message, jump_action, parse_surrounding, prepend_unique, surrounding_params,
+    HistoryPage, HistoryWindow, Jump, SurroundingPage, HISTORY_LIMIT,
+};
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,
     validate_server, AddedHost, HostFailure, InfoRequest,
