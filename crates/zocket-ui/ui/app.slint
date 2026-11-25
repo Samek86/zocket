@@ -1542,6 +1542,7 @@ component SearchPanel inherits Rectangle {
     callback query-edited(string);
     callback user-clicked(string);
     callback message-action(string, string, length, length);
+    callback preview(string, int, string);
     // The panel is an `if` child. Without an explicit size it shrink-wraps and
     // the list collapses to a date band. The list is placed under the header
     // with the leftover height: a stretch factor inside this layout stayed at 0.
@@ -1581,6 +1582,7 @@ component SearchPanel inherits Rectangle {
         hide-avatars: root.hide-avatars;
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
+        preview(id, index, action) => { root.preview(id, index, action); }
     }
 }
 
@@ -1592,6 +1594,7 @@ component MessageFlex inherits Rectangle {
     in property <string> empty;
     callback user-clicked(string);
     callback message-action(string, string, length, length);
+    callback preview(string, int, string);
     width: 100%;
     height: 100%;
     if root.empty != "": Text {
@@ -1611,6 +1614,7 @@ component MessageFlex inherits Rectangle {
         hide-avatars: root.hide-avatars;
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
+        preview(id, index, action) => { root.preview(id, index, action); }
     }
 }
 
@@ -1836,6 +1840,7 @@ component FlexPanel inherits Rectangle {
     callback open-user(string);
     callback message-user(string);
     callback message-action(string, string, length, length);
+    callback preview(string, int, string);
     callback direct-message();
     callback user-action(string);
     callback view-all();
@@ -1913,6 +1918,7 @@ component FlexPanel inherits Rectangle {
                 hint: root.note;
                 user-clicked(id) => { root.message-user(id); }
                 message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
+                preview(id, index, action) => { root.preview(id, index, action); }
                 empty: root.empty;
                 searched: root.searched;
                 query <=> root.query;
@@ -1960,6 +1966,7 @@ component FlexPanel inherits Rectangle {
             empty: root.empty;
             user-clicked(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
+            preview(id, index, action) => { root.preview(id, index, action); }
         }
     }
 }
@@ -2229,6 +2236,7 @@ export component App inherits Window {
     callback copy-all();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
+    callback preview(string, int, string);
     callback react(string, string);
     callback message-action(string, string, length, length);
     callback message-user(string);
@@ -2579,6 +2587,7 @@ export component App inherits Window {
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }
                 save-attachment(id, index) => { root.save-attachment(id, index); }
+                preview(id, index, action) => { root.preview(id, index, action); }
                 play-audio(id, index) => { root.play-audio(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
                 load-more => { root.history-load-more(); }
@@ -2831,6 +2840,7 @@ export component App inherits Window {
             open-user(username) => { root.member-user(username); }
             message-user(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.flex-message-action(kind, id, x - root.strip, y); }
+            preview(id, index, action) => { root.preview(id, index, action); }
             direct-message => { root.direct-message(); }
             user-action(id) => { root.user-action(id); }
             view-all => { root.view-all(); }

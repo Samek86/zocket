@@ -209,6 +209,7 @@ fn mention_message(id: &str, name: &str, text: &str, lines: Vec<crate::flow::Lin
         edited_by: String::new().into(),
         edited_avatar: avatar::data("", None),
         attachments: model(Vec::new()),
+        previews: model(Vec::new()),
         reactions: model(Vec::new()),
         otr: String::new().into(),
         receipt: String::new().into(),

@@ -76,6 +76,7 @@ fn message(
         edited_by: String::new().into(),
         edited_avatar: AvatarData::default(),
         attachments: model(Vec::new()),
+        previews: model(Vec::new()),
         reactions: model(Vec::new()),
         otr: "".into(),
         receipt: "".into(),
