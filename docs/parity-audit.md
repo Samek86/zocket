@@ -14,7 +14,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 8 | 5 | 10 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
-| Room header and flex tabs | 17 | 9 | 8 | 0 | 34 |
+| Room header and flex tabs | 18 | 9 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 33 | 4 | 8 | 0 | 45 |
 | Messages | 22 | 2 | 11 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 13 | 22 | 0 | 0 | 35 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 10 | 3 | 9 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **142** | **50** | **80** | **2** | **274** |
+| **Total** | **143** | **50** | **79** | **2** | **274** |
 
-142 of 272 in-scope rows are done (52%). 50 are partial. 80 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+143 of 272 in-scope rows are done (53%). 50 are partial. 79 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -36,7 +36,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 3. **Mark all as read** (done). Shift+Esc and Ctrl+Esc ask `Clear_all_unreads_question`, then call `readMessages` for every open room with `alert` or `unread`. The shortcut does nothing when the unread badge is blank, and Escape while editing a message stays with the composer. `notify.rs` `mark_all_read_rids`, `ddp.rs` `read_messages_params`, `main.rs` `ask_mark_all_read`.
 4. **Add users** (done). The header and the members button open the invite tab. The field subscribes to `userAutocomplete` and Add calls DDP `addUsersToRoom`. `room_edit.rs` `add_users_to_room_params`, `client.rs` `add_users_to_room`, `main.rs` `invite_add`, `room-edit.slint` `InvitePanel`.
 5. **Room info edit** (done). Edit saves each changed field with DDP `saveRoomSettings` (name, topic, announcement, description, type, read-only, react-when-read-only, system messages, encryption, join code, retention). Archive confirms, then calls `archiveRoom` or `unarchiveRoom`. Permissions follow `channelSettings.js`. `room_edit.rs` `diff_room_edit`, `client.rs` `save_room_setting`, `view.rs` `begin_room_edit`, `main.rs` `save_room_edit`, `room-edit.slint` `RoomEditFields`.
-6. **Jump to a message** (missing). Search, starred, pinned, and mentions cannot call `loadSurroundingMessages`.
+6. **Jump to a message** (done). Search, starred, pinned, and mentions open Jump to message. The call is DDP `loadSurroundingMessages(message, 50)`. A message already on screen is scrolled to and highlighted. Otherwise the room list is replaced (`moreBefore` / `moreAfter`). `moreAfter` keeps Jump to recent messages up; that click reloads the latest `loadHistory`. `history.rs` `surrounding_params`, `client.rs` `load_surrounding`, `main.rs` `jump_to_message`, `room.slint`. Those lists still do not raise the publication limit on scroll, and search has no global-search checkbox. `loadNextMessages` is not called.
 7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
 8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
 9. **Reply and quote chrome** (partial). The permalink text matches `chatMessages.send`, without the reply preview or cancel.
@@ -124,17 +124,17 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | Hide room | `ChannelActions.js` `hideRoom` | `room_action` `"hide"` | DDP `hideRoom` | no | done |
 | Leave room | `leaveRoom` | `room_action` `"leave"` | DDP `leaveRoom` | no | done |
 | Delete room | `eraseRoom` | `room_action` `"delete"` | DDP `eraseRoom` | no | done |
-| Search messages | `packages/rocketchat-search` `RocketSearch` | `load_flex` `"rocket-search"` | DDP `rocketchatSearch.getProvider`, `rocketchatSearch.search` | no | partial |
+| Search messages | `packages/rocketchat-search` `RocketSearch` | `load_flex` `"rocket-search"`; the result menu jumps. No global-search checkbox | DDP `rocketchatSearch.getProvider`, `rocketchatSearch.search`, `loadSurroundingMessages` | `history.rs` | partial |
 | Global search checkbox | `result.js` `#global-search` | not on the form | same search with `searchAll` | no | missing |
 | User info (DM header) | `defaultTabBars.js` `user-info` | `open_flex` `"user-info"` | `fullUserData` / `users.info` | `presence.rs` | done |
 | Members list | `membersList.js` `getUsersOfRoom` | `load_flex` `"members-list"` | DDP `getUsersOfRoom` | `view.rs` roles | partial |
 | Online / all filter and counter | `membersList.js` | `on_flex_filter` | `getUsersOfRoom` | no | done |
 | Add users | `inviteUsers` `addUsersToRoom` | `room-edit.slint` `InvitePanel`, `main.rs` `invite_add` | DDP `addUsersToRoom`, publication `userAutocomplete` | `room_edit.rs` | done |
 | Files list | `uploadedFilesList.js` | `load_flex` `"uploaded-files-list"` | publication `roomFilesWithSearchText` | no | done |
-| Mentions | `mentionsFlexTab.js` | `load_flex` `"mentions"` | publication `mentionedMessages` | no | partial |
-| Starred | `message-star` tab | `load_flex` `"starred-messages"` | publication `starredMessages` | no | partial |
-| Pinned | `message-pin` tab | `load_flex` `"pinned-messages"` | publication `pinnedMessages` | no | partial |
-| Jump to message from those lists | `getSurroundingMessages` | no row action | DDP `loadSurroundingMessages` | no | missing |
+| Mentions | `mentionsFlexTab.js` | `load_flex` `"mentions"`; the menu jumps. The list does not raise the publication limit on scroll | publication `mentionedMessages`, DDP `loadSurroundingMessages` | `history.rs` | partial |
+| Starred | `message-star` tab | `load_flex` `"starred-messages"`; the menu jumps. The list does not raise the publication limit on scroll | publication `starredMessages`, DDP `loadSurroundingMessages` | `history.rs` | partial |
+| Pinned | `message-pin` tab | `load_flex` `"pinned-messages"`; the menu jumps. The list does not raise the publication limit on scroll | publication `pinnedMessages`, DDP `loadSurroundingMessages` | `history.rs` | partial |
+| Jump to message from those lists | `getSurroundingMessages` | `main.rs` `jump_to_message`, `room.slint` highlight | DDP `loadSurroundingMessages` | `history.rs` | done |
 | Keyboard shortcut list | `keyboardShortcuts.html` | `flex` `"keyboard-shortcut-list"` | local | no | done |
 | Notifications | `push-notifications/client/tabBar.js` | `paint_alerts`, `save_alerts` | DDP `saveNotificationSettings` and the duration/audio methods | `notify.rs` | done |
 | OTR (DMs, when enabled) | `packages/rocketchat-otr/client` | `otr.rs` start / refresh / end | `stream-notify-user` `otr`, DDP `sendMessage` `t:otr` | `otr.rs` | done |
@@ -210,7 +210,7 @@ The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The defau
 | Realtime for the open room | `RoomManager.js` `stream-room-messages` | `client.rs` subscribe | `stream-room-messages` | `ddp.rs` | done |
 | Keep several rooms open (`rc-maxRoomsOpen`) | `RoomManager.js` | one subscription | — | no | missing |
 | Unread divider | `.first-unread` | `view.rs` `first_unread` | subscription `ls` | no | done |
-| Jump to recent / new messages | room scroll chrome | `on_jump_recent` | — | no | done |
+| Jump to recent / new messages | room scroll chrome | `on_jump_recent`. Scrolled up scrolls to the tail. `moreAfter` reloads `loadHistory(rid, null, 50, ls)` | — | `history.rs`, `scroll.rs` | done |
 | Mark read on focus | `readMessages.js` | `readMessages` when the room is open | DDP `readMessages` | no | done |
 | Unread and mention badges | `subscription.js` `unread`, `userMentions`, `groupMentions` | `view.rs` sidebar | `subscriptions-changed` | `notify.rs` | done |
 | Hide unread on a room | `hideUnreadStatus` | `view.rs` | subscription field | `notify.rs` | done |

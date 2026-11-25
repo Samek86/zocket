@@ -26,6 +26,22 @@ pub fn reached_top(previous_y: f32, content_y: f32, visible: f32, content: f32) 
     toward_top && at_top && overflows
 }
 
+/// Row index in the message list. A start or load-more banner occupies row 0.
+pub fn focus_row(has_banner: bool, index: usize) -> i32 {
+    (usize::from(has_banner) + index) as i32
+}
+
+/// `content_y` that puts the row's center on the viewport center.
+///
+/// `getSurroundingMessages` scrolls so the message sits in the middle of the
+/// wrapper. `content_y` is 0 at the top and negative below that. The result is
+/// clamped to the list.
+pub fn center_offset(row_y: f32, row_h: f32, visible: f32, content: f32) -> f32 {
+    let target = (visible * 0.5) - (row_y + row_h * 0.5);
+    let bottom = (visible - content).min(0.0);
+    target.clamp(bottom, 0.0)
+}
+
 /// `content_y` after the list above the viewport changes height.
 /// `content_y` is 0 at the top and negative below that, so a taller list moves
 /// it by the same amount `wrapper.scrollTop += heightDiff` does in
@@ -78,5 +94,19 @@ mod tests {
         assert!((y - -600.0).abs() < 0.1);
         let shrunk = super::after_prepend(-100.0, 800.0, 700.0);
         assert!((shrunk - 0.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_jumped_message_is_centered_and_the_banner_shifts_its_row() {
+        assert_eq!(super::focus_row(false, 4), 4);
+        assert_eq!(super::focus_row(true, 4), 5);
+        let centered = super::center_offset(800.0, 40.0, 400.0, 2000.0);
+        assert!((centered - -620.0).abs() < 0.1);
+        let top = super::center_offset(10.0, 20.0, 400.0, 2000.0);
+        assert!((top - 0.0).abs() < 0.1);
+        let tail = super::center_offset(1900.0, 40.0, 400.0, 2000.0);
+        assert!((tail - -1600.0).abs() < 0.1);
+        let short = super::center_offset(10.0, 20.0, 400.0, 200.0);
+        assert!((short - 0.0).abs() < 0.1);
     }
 }
