@@ -1119,10 +1119,14 @@ export component Composer inherits Rectangle {
                 root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
             }
             changed preedit-text => {
+                InputFocus.composing = self.preedit-text != "";
                 root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
             }
             changed has-focus => {
                 InputFocus.composer = self.has-focus;
+                if !self.has-focus {
+                    InputFocus.composing = false;
+                }
             }
             key-pressed(event) => {
                 // A live preedit owns Enter, arrows and Tab. Confirming a

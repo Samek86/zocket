@@ -12,6 +12,9 @@ export { Icon }
 export global InputFocus {
     in-out property <int> text-fields: 0;
     in-out property <bool> composer: false;
+    // True while any focused field has an IME preedit. Window shortcuts
+    // leave those keys to the input method.
+    in-out property <bool> composing: false;
     public function field(on: bool) {
         if on {
             root.text-fields += 1;
@@ -22,6 +25,7 @@ export global InputFocus {
     public function reset() {
         root.text-fields = 0;
         root.composer = false;
+        root.composing = false;
     }
 }
 
@@ -237,6 +241,11 @@ export component RcInput inherits Rectangle {
         single-line: true;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+        changed preedit-text => {
+            if self.has-focus {
+                InputFocus.composing = self.preedit-text != "";
+            }
+        }
         changed has-focus => {
             if self.has-focus && !root.tracked {
                 root.tracked = true;
@@ -245,6 +254,7 @@ export component RcInput inherits Rectangle {
             if !self.has-focus && root.tracked {
                 root.tracked = false;
                 InputFocus.field(false);
+                InputFocus.composing = false;
             }
         }
         // Enter during a preedit belongs to the IME. Consuming it only when the

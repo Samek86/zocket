@@ -250,6 +250,54 @@ pub fn apply_subscription(room: &mut Room, doc: &Value) {
     crate::group::refresh_activity(room);
 }
 
+/// One open subscription considered by `client/startup/unread.js` and the
+/// Shift+Esc / Ctrl+Esc handler in `main.js`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadRoom {
+    pub rid: String,
+    pub open: bool,
+    pub alert: bool,
+    pub unread: i32,
+    pub hide_unread: bool,
+    /// Subscription `unreadAlert`. Empty when the field is unset.
+    pub unread_alert: String,
+}
+
+/// Room ids `main.js` passes to `readMessages` after the clear-all confirm.
+///
+/// The shortcut does nothing when `Session.unread` is `''`. That session
+/// value counts open subscriptions that do not hide their unread status.
+/// The calls themselves include every open subscription with `alert` or
+/// `unread > 0`, including ones that hide the badge.
+pub fn mark_all_read_rids(rooms: &[UnreadRoom], user_unread_alert: bool) -> Vec<String> {
+    if !unread_badge_visible(rooms, user_unread_alert) {
+        return Vec::new();
+    }
+    rooms
+        .iter()
+        .filter(|room| room.open && (room.alert || room.unread > 0))
+        .map(|room| room.rid.clone())
+        .collect()
+}
+
+fn unread_badge_visible(rooms: &[UnreadRoom], user_unread_alert: bool) -> bool {
+    let mut count = 0i32;
+    let mut dot = false;
+    for room in rooms.iter().filter(|room| room.open && !room.hide_unread) {
+        if !(room.alert || room.unread > 0) {
+            continue;
+        }
+        count = count.saturating_add(room.unread.max(0));
+        if room.alert
+            && room.unread_alert != "nothing"
+            && (room.unread_alert == "all" || user_unread_alert)
+        {
+            dot = true;
+        }
+    }
+    count > 0 || dot
+}
+
 /// Fields `Subscriptions.setAsUnreadByRoomIdAndUserId` writes.
 ///
 /// `unreadMessages` sets `open`, `alert` and `ls` (the message `ts`). It does
@@ -727,5 +775,52 @@ mod tests {
             NotificationCall::Audio(json!("chime"))
         );
         assert!(notification_call("notAField", "1").is_none());
+    }
+
+    fn unread(
+        rid: &str,
+        open: bool,
+        alert: bool,
+        unread: i32,
+        hide: bool,
+        mode: &str,
+    ) -> UnreadRoom {
+        UnreadRoom {
+            rid: rid.into(),
+            open,
+            alert,
+            unread,
+            hide_unread: hide,
+            unread_alert: mode.into(),
+        }
+    }
+
+    #[test]
+    fn mark_all_reads_every_open_unread_when_the_badge_is_showing() {
+        let rooms = vec![
+            unread("visible", true, false, 2, false, ""),
+            unread("hidden-badge", true, true, 4, true, ""),
+            unread("closed", false, true, 9, false, ""),
+            unread("quiet", true, false, 0, false, ""),
+        ];
+        assert_eq!(
+            mark_all_read_rids(&rooms, true),
+            vec!["visible".to_string(), "hidden-badge".to_string()]
+        );
+    }
+
+    #[test]
+    fn mark_all_does_nothing_when_session_unread_is_blank() {
+        let only_hidden = vec![unread("secret", true, true, 3, true, "")];
+        assert!(mark_all_read_rids(&only_hidden, true).is_empty());
+        let nothing = vec![unread("dotless", true, true, 0, false, "nothing")];
+        assert!(mark_all_read_rids(&nothing, true).is_empty());
+        let pref_off = vec![unread("quiet-alert", true, true, 0, false, "")];
+        assert!(mark_all_read_rids(&pref_off, false).is_empty());
+        let dot = vec![unread("alert-only", true, true, 0, false, "")];
+        assert_eq!(
+            mark_all_read_rids(&dot, true),
+            vec!["alert-only".to_string()]
+        );
     }
 }
