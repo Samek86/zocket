@@ -549,6 +549,16 @@ pub fn header(ui: &App, state: &Shared) {
         st.setting_bool("Message_AudioRecorderEnabled", true),
         &st.setting_str("FileUpload_MediaTypeWhiteList", DEFAULT_WHITELIST),
     ));
+    ui.set_format_tips(st.setting_bool("Message_ShowFormattingTips", true));
+    ui.set_format_parser(st.setting_str("Markdown_Parser", "original").into());
+    ui.set_katex_label(
+        crate::compose::katex_toolbar_label(
+            st.setting_bool("Katex_Enabled", true),
+            st.setting_bool("Katex_Dollar_Syntax", false),
+            st.setting_bool("Katex_Parenthesis_Syntax", true),
+        )
+        .into(),
+    );
     if st.flex == "otr" {
         ui.set_otr_phase(crate::otr::phase(&st).into());
     }
