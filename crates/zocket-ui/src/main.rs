@@ -105,6 +105,11 @@ pub struct State {
     pub flex_query: String,
     /// Members list filter. False is the 0.74.3 default: online users only.
     pub flex_show_all: bool,
+    /// Provider `GlobalSearchEnabled`. The checkbox is hidden when this is false.
+    pub search_global: bool,
+    /// `None` until the global-search checkbox is toggled. The box starts checked
+    /// when the provider allows it (`result.js`).
+    pub search_all: Option<bool>,
     /// True once the open tab's publication or method has answered.
     pub flex_loaded: bool,
     pub flex_messages: Vec<ChatMessage>,
@@ -478,6 +483,8 @@ impl State {
             flex: String::new(),
             flex_query: String::new(),
             flex_show_all: false,
+            search_global: false,
+            search_all: None,
             flex_loaded: false,
             flex_messages: Vec::new(),
             flex_members: Vec::new(),
@@ -707,6 +714,8 @@ impl State {
         self.flex.clear();
         self.flex_query.clear();
         self.flex_show_all = false;
+        self.search_global = false;
+        self.search_all = None;
         self.flex_loaded = false;
         self.flex_messages.clear();
         self.flex_members.clear();
@@ -1952,6 +1961,13 @@ fn wire(ui: &App, state: &Shared) {
         }
         // Files and search hit the server again, the way the 0.74.3 tabs do.
         if id == "uploaded-files-list" || id == "rocket-search" {
+            view::flex(&ui, state);
+            reload_flex(&ui, state);
+        }
+    });
+    on!(ui, state, on_flex_global_toggled, |ui, state, on| {
+        state.borrow_mut().search_all = Some(on);
+        if state.borrow().flex == "rocket-search" {
             view::flex(&ui, state);
             reload_flex(&ui, state);
         }
@@ -3409,10 +3425,17 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     view::header(ui, state);
     view::messages(ui, state);
     view::paint_snippet(ui, state);
+    let reset_search = switched && state.borrow().flex == "rocket-search";
+    if reset_search {
+        state.borrow_mut().search_all = None;
+    }
     if state.borrow().flex.is_empty() {
         ui.set_flex_open(false);
     } else {
         view::flex(ui, state);
+    }
+    if reset_search {
+        reload_flex(ui, state);
     }
     let Some(session) = session(state) else {
         return;
@@ -4654,6 +4677,10 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex_profile = None;
             st.flex_query.clear();
             st.flex_show_all = false;
+            if id == "rocket-search" {
+                st.search_all = None;
+                st.search_global = false;
+            }
             st.flex_loaded = false;
             st.flex_messages.clear();
             st.flex_members.clear();
@@ -4717,17 +4744,21 @@ fn reload_flex(_ui: &App, state: &Shared) {
     let show_all = st.flex_show_all;
     let user = st.flex_user.clone();
     let user_language = view::account_language(&st);
+    let search_all = st.search_all;
     drop(st);
     background(
         move || {
             view::load_flex(
                 &session,
                 &room,
-                &flex,
-                &query,
-                show_all,
-                &user,
-                &user_language,
+                &view::FlexRequest {
+                    id: &flex,
+                    query: &query,
+                    show_all,
+                    username: &user,
+                    user_language: &user_language,
+                    search_all,
+                },
             )
         },
         |ui, state, (flex, user, payload)| {
@@ -8592,6 +8623,9 @@ fn poll(ui: &App, state: &Shared) {
     let mut otr_events = Vec::new();
     let mut flex_dirty = false;
     let mut drop_edit = false;
+    let mut emoji_dirty = false;
+    let mut avatar_names: Vec<String> = Vec::new();
+    let mut emoji_events = Vec::new();
     for event in events {
         let mut st = state.borrow_mut();
         match event {
@@ -8689,6 +8723,13 @@ fn poll(ui: &App, state: &Shared) {
                     }
                 }
             }
+            LiveEvent::Logged(notice) => match notice {
+                zocket_protocol::LoggedNotice::UpdateAvatar(username) => {
+                    st.avatars.remove(&username);
+                    avatar_names.push(username);
+                }
+                other => emoji_events.push(other),
+            },
             LiveEvent::Typing(room, user, on) => {
                 let mine = shown_name(
                     st.setting_bool("UI_Use_Real_Name", false),
@@ -8704,6 +8745,35 @@ fn poll(ui: &App, state: &Shared) {
                 }
             }
         }
+    }
+    for notice in emoji_events {
+        for name in zocket_protocol::emoji_image_bust(&notice) {
+            emoji::drop_custom_image(&name);
+        }
+        if state.borrow().emoji_custom_ready {
+            emoji::apply_logged_emoji(&notice);
+        }
+        emoji_dirty = true;
+    }
+    if emoji_dirty {
+        if ui.get_emoji_open() {
+            view::refresh_emoji(ui, state);
+        }
+        view::messages(ui, state);
+        if !state.borrow().flex.is_empty() {
+            view::flex(ui, state);
+        }
+        view::fetch_custom_emoji(state);
+    }
+    if !avatar_names.is_empty() {
+        view::messages(ui, state);
+        view::sidebar(ui, state);
+        view::header(ui, state);
+        view::me(ui, state);
+        if !state.borrow().flex.is_empty() {
+            view::flex(ui, state);
+        }
+        view::fetch_avatars(state);
     }
     if drop_edit {
         leave_edit(ui, state);

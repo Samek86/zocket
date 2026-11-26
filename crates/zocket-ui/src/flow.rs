@@ -845,6 +845,7 @@ mod tests {
             use_real_name: real,
             pattern: "[0-9a-zA-Z-_.]+",
             emojis: true,
+            at_mentions: true,
         }
     }
 

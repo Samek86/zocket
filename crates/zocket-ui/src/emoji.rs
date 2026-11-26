@@ -879,6 +879,13 @@ pub struct CustomSlot {
     pub loaded: bool,
 }
 
+/// `updateEmojiCustom` / `deleteEmojiCustom` against the list already loaded.
+pub fn apply_logged_emoji(notice: &zocket_protocol::LoggedNotice) -> bool {
+    let mut list = CUSTOM.with(|slot| slot.borrow().entries.clone());
+    zocket_protocol::apply_emoji_change(&mut list, notice);
+    set_custom(list)
+}
+
 /// Replace the custom emoji list. Returns whether the rows changed.
 /// Images for names that disappeared are dropped.
 pub fn set_custom(list: Vec<CustomEmoji>) -> bool {
