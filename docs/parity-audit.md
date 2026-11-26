@@ -12,20 +12,20 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 
 | | done | partial | missing | n/a | rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Login, session, shell | 14 | 3 | 6 | 0 | 23 |
+| Login, session, shell | 18 | 0 | 5 | 0 | 23 |
 | Sidebar and directory | 19 | 0 | 1 | 0 | 20 |
 | Room header and flex tabs | 30 | 1 | 3 | 0 | 34 |
 | Composer, popups, shortcuts | 43 | 1 | 1 | 0 | 45 |
 | Messages | 33 | 0 | 2 | 2 | 37 |
-| Account (preferences, profile, security, tokens) | 34 | 1 | 0 | 0 | 35 |
+| Account (preferences, profile, security, tokens) | 35 | 0 | 0 | 0 | 35 |
 | Room notifications and toasts | 10 | 0 | 0 | 0 | 10 |
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 19 | 1 | 2 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 3 | 0 | 14 | 0 | 17 |
-| **Total** | **231** | **8** | **36** | **2** | **277** |
+| **Total** | **237** | **4** | **34** | **2** | **277** |
 
-231 of 275 in-scope rows are done (84%). 8 are partial. 36 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+237 of 275 in-scope rows are done (86%). 4 are partial. 34 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -60,6 +60,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 27. **Who reacted, broadcast reply, quote block** (done). Hovering a reaction waits 300ms and shows the `.people` line: the first 15 names (`You` for the viewer, `@user` otherwise), `and` before the last name, or `And_more` past 15, then `Reacted with` and the `:emoji:` key (`reaction.rs` `reaction_tip`, `room.slint` `ReactionTip`). A broadcast room shows Reply on someone else's normal message. The click opens their direct message (`createDirectMessage` when there is none) and quotes the message without `@username` (`reply.rs` `show_broadcast_reply`, `main.rs` `reply_broadcast`). A quote attachment is the `messageAttachment` block: author, time (`formatTime` today, `formatDateAndTime` otherwise), markdown text, and nested attachments. The time follows `message_link` (`quote.rs` `parse_message_link`). The open room scrolls or calls `loadSurroundingMessages`. Another subscribed room opens first.
 28. **Tokenpass on create** (done). When `API_Tokenpass_URL` is set, the create form shows Token Controlled Access. The switch is disabled on a public channel. Checked and private, the Tokenpass field asks for all or any token, a token name, and a minimum balance. Add is enabled when both fields have a length. It stores `{token, balance}` and replaces the same name. Create stays disabled until at least one token is added. Closing the fieldset (the switch off, or the channel made public) drops the list and resets Require all tokens, the same as Blaze destroying `Template.tokenpass`. The call is `createPrivateGroup` with `extraData.tokenpass` `{require, tokens}`. A public channel and an unchecked switch omit `tokenpass`. The name field is still not rewritten during an IME preedit. `directory.rs` `tokenpass_rule` / `create_room_params`, `pages.slint` `CreateChannelPage`, `main.rs` `create_submit`.
 29. **Attachment collapse and PDF page** (done). The chevron beside a titled attachment is `room.js` `click .collapse-switch`. `data-collapsed` is `messageAttachment.js` `collapsed` (the field when it is set, otherwise false). The click writes `attachments.<index>.collapsed` on the local message, and `urls.<index>.collapsed` when `urls` is present. `icon-right-dir` is the collapsed chevron and `icon-down-dir` is the open one. Images and audio still follow `mediaCollapsed` (`collapseMediaByDefault` when the field is unset). A PDF attachment (`type` `file`, `title_link` ending in `.pdf`, message `file.type` `application/pdf`) draws page 1 at pdf.js scale 0.5 (`pdftoppm -r 36`; this client has no pdf.js canvas) while that attachment is not collapsed. The loading icon shows until the page is ready. A file that will not render stays the title and download. Inline `<video controls class="inline-video">` stays missing: Slint has no video element, so a still frame is not drawn in its place. `upload.rs` `apply_collapse_switch` / `pdf_canvas_link` / `render_pdf_first_page`, `room.slint` `AttachmentView`.
+30. **Shell menu, server strip, and About** (done). The menu is Rocket.Chat.Electron 2.17.11 `src/scripts/menus.js`. Zoom follows the Electron 7 roles: `zoomLevel` steps of 0.5 and factor `1.2^level`, clamped near 25% and 500%, applied as the window scale on top of the monitor scale. Back and Forward walk the rooms opened on this server (`shell.rs` `RoomTrail`; `""` is home), which is what `webview.goBack` recorded. Accelerators still run when the menu bar is hidden, and they do not run during an IME preedit. Reload refetches the open room. Reload ignoring cache drops image, avatar, and sound caches first. Clear trusted certificates does that reload and reports an empty store: this client has no webview, so it never shows the `certificate-error` trust prompt. DevTools says there is no web view. Help opens the 2.17.11 URLs. Reset app data confirms with the 2.17.11 strings, deletes `servers.json`, `token.key`, and `emoji.json`, and returns to add-server. Undo, redo, and cut stay on the focused field's Ctrl+Z / Ctrl+Y / Ctrl+X. Select all selects the composer unless another field is focused. The server strip drag reorders the saved hosts (`hosts.rs` `reorder`, Electron `servers-sorted`). Ctrl+1 through Ctrl+8 select the first eight. The About card is the 2.17.11 dialog. There is no electron-updater feed, so Check for Updates shows `No updates are available.` and the startup checkbox is only remembered. The Language preference lists every `packages/rocketchat-i18n` file from 0.74.3 and applies that catalog, with English filling gaps. Message clocks and the shell menu stay on the English formatter except Japanese.
 
 ## Login, session, and shell
 
@@ -81,10 +82,10 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 | Token login | `login_token_client.js` route `/login-token/:token` | add-server Connect and the login server field, `login_with_token` | REST `POST /api/v1/login` `{loginToken}` | `external_login.rs` | done |
 | Blockstack | `packages/rocketchat-blockstack` | — | `blockstack` | no | missing |
 | Add server / `GET /api/info` | Electron `validateHost`; web client has no server field | `host.rs` `info_request` | `GET /api/info` | `host.rs` | done |
-| Menu bar (Electron 2.17.11) | not in this tree; zocket draws the 2.17.11 list | `app.slint` MenuBar | local | no | partial |
-| DevTools, back, forward, certificates, zoom | Electron menus | `menu-note` notice | — | no | missing |
-| Server strip and Ctrl+1..8 | Electron | `app.slint` server strip | local | no | partial |
-| About dialog | Electron | About card, no updater | local | no | partial |
+| Menu bar (Electron 2.17.11) | Rocket.Chat.Electron 2.17.11 `src/scripts/menus.js` (not in the 0.74.3 tree) | `app.slint` MenuBar, `shell.rs`. Accelerators run with the bar hidden. Zoom, back, forward, reload, help links, and reset app data do the native job. Undo, redo, and cut stay on the field keys so an IME preedit is not taken | local | `shell.rs` | done |
+| DevTools, back, forward, certificates, zoom | Electron `menus.js` `go-back`, `zoomLevel`, `certificates.js` | Back and Forward walk room history. Zoom is `1.2^level` on the window scale. Clear trusted certificates reloads and reports an empty store. DevTools has no web view to open | local | `shell.rs` | done |
+| Server strip and Ctrl+1..8 | Electron `sidebar.js` | Drag reorders saved servers. Ctrl+1..8 selects the first eight, including while a field is focused, and not during an IME preedit. Right-click reloads or removes. DevTools on that menu says there is no web view | local | `shell.rs`, `hosts.rs` | done |
+| About dialog | Electron `aboutDialog.js` | 400px card: logo, version, Check for Updates, startup checkbox, copyright, AboutSlint. No update feed, so the check shows `No updates are available.` The checkbox is saved and a start check does not open the dialog | local | `i18n.rs` | done |
 | Tray Show/Hide and Quit | Electron `tray.js`; badge from `client/startup/unread.js` | `present.rs`, `ZocketTray` | local | no | done |
 | Taskbar overlay badge | Electron; count from `unread.js` | `taskbar.rs` | local | no | done |
 | Window title / favico unread | `client/startup/unread.js` `Favico`, `Session.set('unread')` | `present.rs` title and window icon | local | `notify.rs` `session_unread`, `badge.rs` | done |
@@ -265,7 +266,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 
 | Preference | Applied in the client? | Test | Status |
 | --- | --- | --- | --- |
-| Language | yes, `en` and `ja` only (0.74.3 ships the full `rocketchat-i18n` list) | `prefs.rs` | partial |
+| Language | yes. Every `packages/rocketchat-i18n` file from 0.74.3. Save applies that catalog; a missing string falls back to English. Message clocks and the shell menu stay on the English formatter except Japanese | `prefs.rs`, `i18n.rs` | done |
 | Don't ask again list, Remove | the box lists `{action, label}`; a click selects one; Remove drops it; Save calls DDP `saveUserPreferences`. Hide room shows Don't ask me again and skips when `hideRoom` is listed | `prefs.rs` | done |
 | Enable auto away | `away.rs` runs the 2.3.0 idle timer when the preference is on (default on) | `away.rs` | done |
 | Idle time limit | seconds until `UserPresence:away`; missing or `0` uses 300 | `prefs.rs` `auto_away_ms` | done |

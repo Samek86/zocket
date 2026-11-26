@@ -15,6 +15,7 @@ mod fonts;
 mod gallery;
 mod hosts;
 mod i18n;
+mod i18n_catalog;
 mod icons;
 mod location;
 mod markdown;
@@ -29,6 +30,7 @@ mod qr;
 mod record;
 mod scroll;
 mod secret;
+mod shell;
 mod shortcut;
 mod sound;
 mod taskbar;
@@ -241,6 +243,14 @@ pub struct State {
     /// URL the server-strip context menu was opened for.
     pub menu_url: String,
     pub about_gen: u64,
+    /// Electron `webContents.zoomLevel`. `0` is 100%. One window, not one webview per server.
+    pub zoom_level: f32,
+    /// OS scale captured before a zoom, so a later zoom does not compound.
+    pub os_scale: f32,
+    /// Rooms opened on the current server. Back and Forward walk this.
+    pub trail: shell::RoomTrail,
+    /// Back / Forward already moved `trail`, so opening that room must not push again.
+    nav_silent: bool,
     /// A security method is already in flight (`2fa:enable` and the code checks).
     pub security_busy: bool,
     /// OTR sessions keyed by direct room id. Keys stay in this process.
@@ -659,6 +669,10 @@ impl State {
             add_gen: 0,
             menu_url: String::new(),
             about_gen: 0,
+            zoom_level: 0.0,
+            os_scale: 0.0,
+            trail: shell::RoomTrail::default(),
+            nav_silent: false,
             security_busy: false,
             otr: HashMap::new(),
             audio_child: None,
@@ -800,6 +814,8 @@ impl State {
         self.sound_cache.clear();
         self.dont_ask_selected.clear();
         self.selected.clear();
+        self.trail.clear();
+        self.nav_silent = false;
         self.messages.clear();
         self.history_start = true;
         self.history_more = false;
@@ -924,19 +940,20 @@ thread_local! {
     pub(crate) static CONTEXT: RefCell<Option<(slint::Weak<App>, Shared)>> = const { RefCell::new(None) };
     /// Last laid-out y and height of the highlighted row, so a late content height can recenter it.
     static ANCHOR: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
-    /// Control, Command, Shift. `KeyEvent` in this winit build has no modifiers.
-    static KEY_MODS: std::cell::Cell<(bool, bool, bool)> = const { std::cell::Cell::new((false, false, false)) };
+    /// Control, Command, Shift, Alt. `KeyEvent` in this winit build has no modifiers.
+    static KEY_MODS: std::cell::Cell<(bool, bool, bool, bool)> =
+        const { std::cell::Cell::new((false, false, false, false)) };
     /// Room-switch draft restore. `restoreText` sets the value without a keyup,
     /// so the `@` / `:` / `/` popup must not open from that write.
     static RESTORING_DRAFT: Cell<bool> = const { Cell::new(false) };
 }
 
-fn key_mods() -> (bool, bool, bool) {
+fn key_mods() -> (bool, bool, bool, bool) {
     KEY_MODS.with(|mods| mods.get())
 }
 
-fn set_key_mods(ctrl: bool, meta: bool, shift: bool) {
-    KEY_MODS.with(|mods| mods.set((ctrl, meta, shift)));
+fn set_key_mods(ctrl: bool, meta: bool, shift: bool, alt: bool) {
+    KEY_MODS.with(|mods| mods.set((ctrl, meta, shift, alt)));
 }
 
 /// Runs `work` on a worker thread and `done` on the UI thread with its result.
@@ -1273,7 +1290,7 @@ fn install_window_keys(ui: &App, state: &Shared) {
             winit::event::WindowEvent::ModifiersChanged(modifiers) => {
                 let state = modifiers.state();
                 let held = state.control_key();
-                set_key_mods(held, state.super_key(), state.shift_key());
+                set_key_mods(held, state.super_key(), state.shift_key(), state.alt_key());
                 if ui.get_ctrl_held() != held {
                     ui.set_ctrl_held(held);
                     view::servers(&ui, &shared);
@@ -1304,10 +1321,20 @@ fn install_window_keys(ui: &App, state: &Shared) {
             }
             winit::event::WindowEvent::Focused(true) => away::note_activity(),
             winit::event::WindowEvent::Focused(false) => {
-                set_key_mods(false, false, false);
+                set_key_mods(false, false, false, false);
                 if ui.get_ctrl_held() {
                     ui.set_ctrl_held(false);
                     view::servers(&ui, &shared);
+                }
+            }
+            winit::event::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let os = (*scale_factor as f32).max(0.0);
+                if os > 0.0 {
+                    shared.borrow_mut().os_scale = os;
+                }
+                if shared.borrow().zoom_level.abs() > 0.001 {
+                    apply_zoom(&ui, &shared);
+                    return EventResult::PreventDefault;
                 }
             }
             winit::event::WindowEvent::Ime(ime) => {
@@ -1323,7 +1350,7 @@ fn install_window_keys(ui: &App, state: &Shared) {
                 }
                 if event.state != ElementState::Pressed || event.repeat {
                     if event.state == ElementState::Released {
-                        let (mut ctrl, mut meta, mut shift) = key_mods();
+                        let (mut ctrl, mut meta, mut shift, mut alt) = key_mods();
                         match &event.logical_key {
                             Key::Named(NamedKey::Control) => {
                                 ctrl = false;
@@ -1332,9 +1359,10 @@ fn install_window_keys(ui: &App, state: &Shared) {
                             }
                             Key::Named(NamedKey::Super) => meta = false,
                             Key::Named(NamedKey::Shift) => shift = false,
+                            Key::Named(NamedKey::Alt) => alt = false,
                             _ => {}
                         }
-                        set_key_mods(ctrl, meta, shift);
+                        set_key_mods(ctrl, meta, shift, alt);
                     }
                     return EventResult::Propagate;
                 }
@@ -1343,8 +1371,9 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     Key::Named(NamedKey::Control)
                         | Key::Named(NamedKey::Super)
                         | Key::Named(NamedKey::Shift)
+                        | Key::Named(NamedKey::Alt)
                 ) {
-                    let (mut ctrl, mut meta, mut shift) = key_mods();
+                    let (mut ctrl, mut meta, mut shift, mut alt) = key_mods();
                     match &event.logical_key {
                         Key::Named(NamedKey::Control) => {
                             ctrl = true;
@@ -1353,31 +1382,35 @@ fn install_window_keys(ui: &App, state: &Shared) {
                         }
                         Key::Named(NamedKey::Super) => meta = true,
                         Key::Named(NamedKey::Shift) => shift = true,
+                        Key::Named(NamedKey::Alt) => alt = true,
                         _ => {}
                     }
-                    set_key_mods(ctrl, meta, shift);
+                    set_key_mods(ctrl, meta, shift, alt);
                     return EventResult::Propagate;
                 }
+                let (ctrl, meta, shift, alt) = key_mods();
+                let composing = ui.global::<InputFocus>().get_composing();
                 if ui.get_lightbox_open() {
+                    let plain_zoom = !ctrl && !meta && !ui.get_ctrl_held();
                     let handled = match &event.logical_key {
                         Key::Named(NamedKey::Escape) => {
                             close_lightbox(&ui, &shared);
                             true
                         }
-                        Key::Named(NamedKey::ArrowLeft) => {
+                        Key::Named(NamedKey::ArrowLeft) if !alt => {
                             step_lightbox(&ui, &shared, -1);
                             true
                         }
-                        Key::Named(NamedKey::ArrowRight) => {
+                        Key::Named(NamedKey::ArrowRight) if !alt => {
                             step_lightbox(&ui, &shared, 1);
                             true
                         }
-                        Key::Character(text) if text == "+" || text == "=" => {
+                        Key::Character(text) if plain_zoom && (text == "+" || text == "=") => {
                             let zoom = shared.borrow().gallery.geom.zoom;
                             lightbox_zoom(&ui, &shared, gallery::clamp_zoom(zoom) * 1.25, None);
                             true
                         }
-                        Key::Character(text) if text == "-" || text == "_" => {
+                        Key::Character(text) if plain_zoom && (text == "-" || text == "_") => {
                             let zoom = shared.borrow().gallery.geom.zoom;
                             lightbox_zoom(&ui, &shared, gallery::clamp_zoom(zoom) / 1.25, None);
                             true
@@ -1388,14 +1421,26 @@ fn install_window_keys(ui: &App, state: &Shared) {
                         return EventResult::PreventDefault;
                     }
                 }
+                let key = match &event.logical_key {
+                    Key::Named(NamedKey::Escape) => "Escape",
+                    Key::Named(NamedKey::ArrowLeft) => "ArrowLeft",
+                    Key::Named(NamedKey::ArrowRight) => "ArrowRight",
+                    Key::Character(text) => text.as_str(),
+                    _ => "",
+                };
+                if let Some(command) = shell::shell_command(
+                    key,
+                    ctrl || ui.get_ctrl_held(),
+                    alt,
+                    meta,
+                    shift,
+                    composing,
+                    cfg!(target_os = "macos"),
+                ) {
+                    run_shell_command(&ui, &shared, command);
+                    return EventResult::PreventDefault;
+                }
                 if !ui.get_lightbox_open() {
-                    let (ctrl, meta, shift) = key_mods();
-                    let composing = ui.global::<InputFocus>().get_composing();
-                    let key = match &event.logical_key {
-                        Key::Named(NamedKey::Escape) => "Escape",
-                        Key::Character(text) => text.as_str(),
-                        _ => "",
-                    };
                     if !key.is_empty()
                         && !matches!(ui.get_screen().as_str(), "login" | "add-server")
                         && !ui.get_modal_open()
@@ -2176,6 +2221,8 @@ fn wire(ui: &App, state: &Shared) {
             submit_totp_code(&ui, state, "2fa:regenerateCodes", code);
         } else if kind == "mark-all" {
             mark_all_read(&ui, state);
+        } else if kind == "reset-app" {
+            reset_app_data(&ui, state);
         } else if kind == "prune" {
             run_prune(&ui, state);
         } else if kind == "login-totp" {
@@ -2489,7 +2536,18 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_menu_reload, |ui, state| {
         reload(&ui, state);
     });
+    on!(ui, state, on_menu_command, |ui, state, id| {
+        if let Some(command) = shell::menu_command(&id) {
+            run_shell_command(&ui, state, command);
+        }
+    });
+    on!(ui, state, on_reorder_server, |ui, state, index, y| {
+        reorder_server(&ui, state, index as usize, y);
+    });
     on!(ui, state, on_menu_note, |ui, state, id| {
+        if id.as_str() == "select-all" && menu_select_all(&ui) {
+            return;
+        }
         notice(&ui, i18n::notice(&id, &state.borrow().lang));
     });
     on!(ui, state, on_menu_copy, |ui, state| {
@@ -3117,6 +3175,7 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
             session.shutdown();
         }
         let mut st = state.borrow_mut();
+        st.trail.clear();
         st.rooms.clear();
         st.messages.clear();
         st.selected.clear();
@@ -3302,6 +3361,7 @@ fn accept_login_token(ui: &App, state: &Shared, host: AddedHost, token: String) 
             session.shutdown();
         }
         let mut st = state.borrow_mut();
+        st.trail.clear();
         st.rooms.clear();
         st.messages.clear();
         st.selected.clear();
@@ -3395,6 +3455,7 @@ fn remove_menu_server(ui: &App, state: &Shared) {
             session.shutdown();
         }
         let mut st = state.borrow_mut();
+        st.trail.clear();
         st.rooms.clear();
         st.messages.clear();
         st.selected.clear();
@@ -3724,6 +3785,7 @@ fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>, gen
 }
 
 pub fn open_room(ui: &App, state: &Shared, id: String) {
+    remember_room(state, &id);
     let keep_jump = state
         .borrow()
         .pending_jump
@@ -4598,7 +4660,7 @@ fn composer_focus_action(
     let PhysicalKey::Code(code) = event.physical_key else {
         return None;
     };
-    let (ctrl, meta, _) = key_mods();
+    let (ctrl, meta, _, _) = key_mods();
     let focus = current_focus(ui);
     let field_focused = !matches!(focus, paste::FocusOwner::None);
     let composer_present =
@@ -5877,6 +5939,7 @@ fn on_livechat_status(ui: &App, state: &Shared, result: (String, String, Option<
 }
 
 fn go_home(ui: &App, state: &Shared) {
+    remember_room(state, "");
     let current = state.borrow().selected.clone();
     if !current.is_empty() {
         leave_typing(state, &current);
@@ -5925,6 +5988,7 @@ fn on_room_action(ui: &App, state: &Shared, result: Result<(), String>) {
     state.borrow_mut().selected.clear();
     state.borrow_mut().messages.clear();
     ui.set_room_open(false);
+    remember_room(state, "");
     reload(ui, state);
 }
 
@@ -9484,9 +9548,8 @@ fn save_preferences(ui: &App, state: &Shared) {
             .insert("dontAskAgainList".into(), list.clone());
     }
     if let Some(lang) = edits.get("language").and_then(|v| v.as_str()) {
-        let lang = if lang.starts_with("ja") { "ja" } else { "en" };
-        state.borrow_mut().lang = lang.into();
-        ui.global::<T>().set_lang(lang.into());
+        let lang = lang.to_string();
+        set_ui_language(ui, state, &lang, true);
     }
     view::preferences(ui, state);
     view::sidebar(ui, state);
@@ -9735,6 +9798,237 @@ fn adopt_rooms(state: &Shared, mut rooms: Vec<Room>) -> Vec<Room> {
         }
     }
     rooms
+}
+
+fn remember_room(state: &Shared, id: &str) {
+    let mut st = state.borrow_mut();
+    if st.nav_silent {
+        return;
+    }
+    if !id.is_empty() && !st.rooms.iter().any(|room| room.id == id) {
+        return;
+    }
+    st.trail.visit(id);
+}
+
+fn run_shell_command(ui: &App, state: &Shared, command: shell::ShellCommand) {
+    use shell::ShellCommand;
+    match command {
+        ShellCommand::AddServer => open_add_server(ui, state),
+        ShellCommand::Quit => {
+            let _ = slint::quit_event_loop();
+        }
+        ShellCommand::Reload => reload(ui, state),
+        ShellCommand::ReloadIgnoringCache => reload_ignoring_cache(ui, state),
+        ShellCommand::Certificates => {
+            notice(ui, i18n::notice("certificates", &state.borrow().lang));
+            reload_ignoring_cache(ui, state);
+        }
+        ShellCommand::DevTools => notice(ui, i18n::notice("devtools", &state.borrow().lang)),
+        ShellCommand::Back => trail_step(ui, state, false),
+        ShellCommand::Forward => trail_step(ui, state, true),
+        ShellCommand::ZoomReset => set_zoom(ui, state, 0.0),
+        ShellCommand::ZoomIn => set_zoom(ui, state, shell::zoom_in(state.borrow().zoom_level)),
+        ShellCommand::ZoomOut => set_zoom(ui, state, shell::zoom_out(state.borrow().zoom_level)),
+        ShellCommand::Server(index) => select_server(ui, state, index),
+        ShellCommand::Minimize => ui.window().set_minimized(true),
+        ShellCommand::Close => {
+            ui.window()
+                .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+        }
+        ShellCommand::Docs | ShellCommand::Issue | ShellCommand::Learn => {
+            if let Some(url) = shell::help_url(command) {
+                let _ = opener::open(url);
+            }
+        }
+        ShellCommand::ResetAppData => ask_reset_app_data(ui, state),
+    }
+}
+
+fn set_zoom(ui: &App, state: &Shared, level: f32) {
+    state.borrow_mut().zoom_level = level;
+    apply_zoom(ui, state);
+}
+
+/// Electron zoom is `zoomFactor` on top of the monitor scale. Slint has one
+/// scale factor, so the window uses `os_scale * 1.2^level`.
+fn apply_zoom(ui: &App, state: &Shared) {
+    use slint::winit_030::WinitWindowAccessor;
+    if state.borrow().os_scale <= 0.0 {
+        let current = ui.window().scale_factor();
+        if current > 0.0 {
+            state.borrow_mut().os_scale = current;
+        }
+    }
+    let os = state.borrow().os_scale;
+    if os <= 0.0 {
+        return;
+    }
+    let scale = os * shell::zoom_factor(state.borrow().zoom_level);
+    let _ = ui.window().dispatch_event_with_result(
+        slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale },
+    );
+    let Some(physical) = ui.window().with_winit_window(|window| window.inner_size()) else {
+        return;
+    };
+    if physical.width == 0 || physical.height == 0 {
+        return;
+    }
+    let _ = ui.window().dispatch_event_with_result(
+        slint::platform::WindowEvent::Resized {
+            size: slint::LogicalSize::new(
+                physical.width as f32 / scale,
+                physical.height as f32 / scale,
+            ),
+        },
+    );
+}
+
+fn trail_step(ui: &App, state: &Shared, forward: bool) {
+    let target = {
+        let mut st = state.borrow_mut();
+        let mut found = None;
+        loop {
+            let step = if forward {
+                st.trail.forward()
+            } else {
+                st.trail.back()
+            };
+            let Some(id) = step else {
+                break;
+            };
+            if id.is_empty() || st.rooms.iter().any(|room| room.id == id) {
+                found = Some(id);
+                break;
+            }
+        }
+        found
+    };
+    let Some(id) = target else {
+        return;
+    };
+    state.borrow_mut().nav_silent = true;
+    if id.is_empty() {
+        go_home(ui, state);
+        if state.borrow().loaded {
+            ui.set_screen("main".into());
+        }
+    } else {
+        open_room(ui, state, id);
+    }
+    state.borrow_mut().nav_silent = false;
+}
+
+fn reorder_server(ui: &App, state: &Shared, from: usize, y: f32) {
+    let count = state.borrow().hosts.hosts.len();
+    let to = shell::drop_index(y, count);
+    if from >= count {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.hosts.reorder(from, to);
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    view::servers(ui, state);
+    select_server(ui, state, to);
+}
+
+fn reload_ignoring_cache(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.avatars.clear();
+        st.images.clear();
+        st.forced_images.clear();
+        st.sound_cache.clear();
+    }
+    view::clear_server_icons();
+    reload(ui, state);
+    view::fetch_avatars(state);
+    view::servers(ui, state);
+}
+
+fn ask_reset_app_data(ui: &App, state: &Shared) {
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "reset-app",
+        &i18n::shell(&lang, "shell.reset-title").unwrap_or_default(),
+        &i18n::shell(&lang, "shell.reset-message").unwrap_or_default(),
+        &i18n::shell(&lang, "shell.reset-yes").unwrap_or_default(),
+        &i18n::shell(&lang, "shell.reset-cancel").unwrap_or_default(),
+        true,
+        false,
+        "",
+    );
+}
+
+fn reset_app_data(ui: &App, state: &Shared) {
+    away::reset();
+    record::cancel(ui, state);
+    record::stop_playback(ui, state);
+    popup::close(ui, state);
+    upload::reset(ui, state);
+    if let Some(session) = state.borrow_mut().session.take() {
+        session.shutdown();
+    }
+    hosts::reset_stored_app_data();
+    {
+        let mut st = state.borrow_mut();
+        st.hosts = hosts::Book::default();
+        st.server.clear();
+        st.emoji_recent.clear();
+        st.emoji_tone = 0;
+        st.zoom_level = 0.0;
+        st.clear_user_caches();
+        let lang = i18n::os_language().to_string();
+        st.user_language = lang.clone();
+        st.lang = lang;
+        st.login_lang_picked = false;
+    }
+    apply_zoom(ui, state);
+    let lang = state.borrow().lang.clone();
+    ui.global::<T>().set_lang(lang.into());
+    ui.invoke_clear_composer();
+    ui.set_lightbox_open(false);
+    ui.set_editing(false);
+    ui.set_reply_open(false);
+    ui.set_receipt_open(false);
+    ui.set_snippet_open(false);
+    ui.set_popover_open(false);
+    ui.set_emoji_open(false);
+    ui.set_modal_open(false);
+    ui.set_searching(false);
+    ui.set_password_field("".into());
+    ui.set_username_field("".into());
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    ui.set_add_phase("idle".into());
+    ui.set_add_failure("".into());
+    ui.set_add_url("".into());
+    ui.set_screen("add-server".into());
+    view::servers(ui, state);
+    present::refresh_words(ui);
+}
+
+/// Select all in the composer. A plain field keeps Ctrl+A, and a preedit is left alone.
+fn menu_select_all(ui: &App) -> bool {
+    if ui.global::<InputFocus>().get_composing() {
+        return true;
+    }
+    if current_focus(ui) == paste::FocusOwner::Field {
+        return false;
+    }
+    if ui.get_screen().as_str() == "main" && ui.get_room_open() {
+        let len = ui.get_composer_text().len() as i32;
+        ui.invoke_select_composer(0, len);
+        ui.invoke_focus_composer();
+        return true;
+    }
+    false
 }
 
 fn reload(ui: &App, state: &Shared) {

@@ -6,7 +6,9 @@ use serde_json::{json, Map, Value};
 use crate::i18n::t;
 use crate::{PrefOption, PrefRow};
 
-pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("ja", "日本語")];
+/// Every `packages/rocketchat-i18n` language shipped with Rocket.Chat 0.74.3.
+/// The name is the native name from tap-i18n `language_names.js`.
+pub use crate::i18n_catalog::LANGUAGE_NAMES as LANGUAGES;
 
 enum Kind {
     Section,
@@ -665,6 +667,14 @@ mod tests {
         assert_eq!(sections.len(), 9);
         let language = rows.iter().find(|row| row.key == "language").unwrap();
         assert_eq!(language.placeholder, "日本語");
+        let choices = options("language", "en", &[]);
+        assert!(choices.len() > 50);
+        assert!(choices
+            .iter()
+            .any(|(code, name)| code == "de" && name == "Deutsch"));
+        assert!(choices
+            .iter()
+            .any(|(code, name)| code == "pt-BR" && name == "Português do Brasil"));
         let idle = rows.iter().find(|row| row.key == "idleTimeLimit").unwrap();
         assert_eq!(idle.value, "300");
     }
