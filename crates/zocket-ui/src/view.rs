@@ -1009,6 +1009,7 @@ pub fn messages(ui: &App, state: &Shared) {
             ..Default::default()
         });
     }
+    let room_broadcast = st.room().is_some_and(|room| is_broadcast(&room.room));
     let mut previous: Option<&zocket_protocol::ChatMessage> = None;
     let mut previous_day = String::new();
     let mut unread_marked = false;
@@ -1027,16 +1028,19 @@ pub fn messages(ui: &App, state: &Shared) {
         if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
-        let sequential = match previous {
-            Some(prev) => {
-                !new_day
-                    && !system
-                    && prev.kind.is_empty()
-                    && text(&prev.raw, "/u/_id") == uid
-                    && (minutes(&message.ts) - minutes(&prev.ts)).abs() < period
-            }
-            None => false,
-        };
+        // Broadcast rooms set `isSequential` false (`message.js`), so each row keeps
+        // its avatar. That is where `js-reply-broadcast` sits.
+        let sequential = !room_broadcast
+            && match previous {
+                Some(prev) => {
+                    !new_day
+                        && !system
+                        && prev.kind.is_empty()
+                        && text(&prev.raw, "/u/_id") == uid
+                        && (minutes(&message.ts) - minutes(&prev.ts)).abs() < period
+                }
+                None => false,
+            };
         previous = Some(message);
         let first_unread = !unread_marked
             && since
@@ -1131,12 +1135,13 @@ pub fn messages(ui: &App, state: &Shared) {
             edited_avatar,
             attachments: model(attachment_rows),
             previews: model(link_previews(&st, message, flags, column)),
-            reactions: model(reactions(message, &me, scale)),
+            reactions: model(reactions(message, &me, lang, scale)),
             otr: otr_mark.into(),
             receipt: receipt_of(&st, &message.raw),
             links: model(link_rows(message, lang)),
             translated: chrome.translated,
             translating: chrome.translating,
+            broadcast_reply: broadcast_reply_of(&st, message),
             snippet_label: SharedString::default(),
             ..location_fields(&st, &message.raw)
         });
@@ -1233,6 +1238,14 @@ fn strip_em(template: &str) -> String {
     template.replace("<em>", "").replace("</em>", "")
 }
 
+struct AttachmentPaint<'a> {
+    st: &'a crate::State,
+    mentions: &'a markdown::Mentions<'a>,
+    column: f32,
+    scale: f32,
+    flags: prefs::RenderFlags,
+}
+
 fn attachments(
     st: &crate::State,
     message: &zocket_protocol::ChatMessage,
@@ -1241,130 +1254,204 @@ fn attachments(
     scale: f32,
     flags: prefs::RenderFlags,
 ) -> Vec<Attachment> {
-    let lang = st.lang.as_str();
-    let clock = clock_mode(flags);
-    message
+    let mut out = Vec::new();
+    let Some(list) = message
         .raw
         .get("attachments")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .map(|a| {
-            if let Some(media) = attachment_media(a) {
-                let title = format!("{}: {}", t(lang, "Attachment_File_Uploaded"), media.title);
-                let collapsed = a.get("collapsed").and_then(|v| v.as_bool());
-                let download = a
-                    .get("downloadImages")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-                    || st.forced_images.contains(&media.image_url);
-                let paint = crate::gallery::image_paint(
-                    flags.auto_image_load,
-                    flags.collapse_media,
-                    collapsed,
-                    download,
+        .and_then(|value| value.as_array())
+    else {
+        return out;
+    };
+    let ctx = AttachmentPaint {
+        st,
+        mentions: mention_ctx,
+        column,
+        scale,
+        flags,
+    };
+    for (index, attachment) in list.iter().enumerate() {
+        push_attachment(&ctx, attachment, index as i32, 0, "", &mut out);
+    }
+    out
+}
+
+/// One attachment row. Quotes (`message_link`, or any non-file block) walk
+/// nested `attachments` the way `messageAttachment.html` includes itself.
+/// `file_index` is the top-level JSON index (`-1` once nested). `nest` indents
+/// a quoted message's own attachments.
+fn push_attachment(
+    ctx: &AttachmentPaint<'_>,
+    attachment: &serde_json::Value,
+    file_index: i32,
+    nest: i32,
+    parent_link: &str,
+    out: &mut Vec<Attachment>,
+) {
+    if nest > 8 {
+        return;
+    }
+    let st = ctx.st;
+    let mention_ctx = ctx.mentions;
+    let column = ctx.column;
+    let scale = ctx.scale;
+    let flags = ctx.flags;
+    let lang = st.lang.as_str();
+    let clock = clock_mode(flags);
+    if let Some(media) = attachment_media(attachment) {
+        let title = format!("{}: {}", t(lang, "Attachment_File_Uploaded"), media.title);
+        let collapsed = attachment.get("collapsed").and_then(|v| v.as_bool());
+        let download = attachment
+            .get("downloadImages")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || st.forced_images.contains(&media.image_url);
+        let paint = crate::gallery::image_paint(
+            flags.auto_image_load,
+            flags.collapse_media,
+            collapsed,
+            download,
+        );
+        let link = if nest > 0 {
+            parent_link.to_string()
+        } else {
+            String::new()
+        };
+        let row = match media.kind {
+            MediaKind::Audio if paint == crate::gallery::ImagePaint::Collapsed => Attachment {
+                kind: "file".into(),
+                title: title.into(),
+                description: media.description.into(),
+                file_index,
+                nest,
+                link: link.into(),
+                ..Default::default()
+            },
+            MediaKind::Audio => Attachment {
+                kind: "audio".into(),
+                title: title.into(),
+                text: "0:00".into(),
+                description: media.description.into(),
+                file_index,
+                nest,
+                link: link.into(),
+                ..Default::default()
+            },
+            MediaKind::Image if paint == crate::gallery::ImagePaint::Collapsed => Attachment {
+                kind: "file".into(),
+                title: title.into(),
+                description: media.description.into(),
+                file_index,
+                nest,
+                link: link.into(),
+                ..Default::default()
+            },
+            MediaKind::Image if paint == crate::gallery::ImagePaint::ClickToLoad => Attachment {
+                kind: "click".into(),
+                title: title.into(),
+                text: "click to load".into(),
+                description: media.description.into(),
+                file_index,
+                nest,
+                link: link.into(),
+                ..Default::default()
+            },
+            MediaKind::Image => {
+                let image = st.images.get(&media.image_url).and_then(|i| i.clone());
+                let (mut w, mut h) = (
+                    (if media.width > 0.0 {
+                        media.width
+                    } else {
+                        320.0
+                    }) as f32,
+                    (if media.height > 0.0 {
+                        media.height
+                    } else {
+                        200.0
+                    }) as f32,
                 );
-                match media.kind {
-                    MediaKind::Audio if paint == crate::gallery::ImagePaint::Collapsed => {
-                        Attachment {
-                            kind: "file".into(),
-                            title: title.into(),
-                            description: media.description.into(),
-                            ..Default::default()
-                        }
-                    }
-                    MediaKind::Audio => Attachment {
-                        kind: "audio".into(),
-                        title: title.into(),
-                        text: "0:00".into(),
-                        description: media.description.into(),
-                        ..Default::default()
-                    },
-                    MediaKind::Image if paint == crate::gallery::ImagePaint::Collapsed => {
-                        Attachment {
-                            kind: "file".into(),
-                            title: title.into(),
-                            description: media.description.into(),
-                            ..Default::default()
-                        }
-                    }
-                    MediaKind::Image if paint == crate::gallery::ImagePaint::ClickToLoad => {
-                        Attachment {
-                            kind: "click".into(),
-                            title: title.into(),
-                            text: "click to load".into(),
-                            description: media.description.into(),
-                            ..Default::default()
-                        }
-                    }
-                    MediaKind::Image => {
-                        let image = st.images.get(&media.image_url).and_then(|i| i.clone());
-                        let (mut w, mut h) = (
-                            (if media.width > 0.0 {
-                                media.width
-                            } else {
-                                320.0
-                            }) as f32,
-                            (if media.height > 0.0 {
-                                media.height
-                            } else {
-                                200.0
-                            }) as f32,
-                        );
-                        if h > 200.0 {
-                            w *= 200.0 / h;
-                            h = 200.0;
-                        }
-                        if w > 480.0 {
-                            h *= 480.0 / w;
-                            w = 480.0;
-                        }
-                        Attachment {
-                            kind: "image".into(),
-                            title: title.into(),
-                            description: media.description.into(),
-                            image: image.unwrap_or_default(),
-                            image_width: w,
-                            image_height: h,
-                            ..Default::default()
-                        }
-                    }
-                    MediaKind::File | MediaKind::Video => Attachment {
-                        kind: "file".into(),
-                        title: title.into(),
-                        description: media.description.into(),
-                        ..Default::default()
-                    },
+                if h > 200.0 {
+                    w *= 200.0 / h;
+                    h = 200.0;
                 }
-            } else {
-                let author = text(a, "/author_name");
-                let quote = with_ascii(flags, &text(a, "/text"));
-                let quote_width = (column - 15.0).max(40.0);
-                let flowed = flow::layout(&quote, mention_ctx, quote_width);
-                let flow_height = flowed
-                    .as_ref()
-                    .map(|lines| flow::height(lines))
-                    .unwrap_or(0.0);
+                if w > 480.0 {
+                    h *= 480.0 / w;
+                    w = 480.0;
+                }
                 Attachment {
-                    kind: "quote".into(),
-                    author: author.clone().into(),
-                    author_avatar: avatar::data(&author, None),
-                    time: a
-                        .get("ts")
-                        .map(|ts| {
-                            i18n::message_time(lang, &zocket_protocol::ts_string(Some(ts)), clock)
-                        })
-                        .unwrap_or_default()
-                        .into(),
-                    text: quote.into(),
-                    flow: flowed.is_some(),
-                    lines: model(message_lines(flowed.unwrap_or_default(), scale)),
-                    flow_height,
+                    kind: "image".into(),
+                    title: title.into(),
+                    description: media.description.into(),
+                    image: image.unwrap_or_default(),
+                    image_width: w,
+                    image_height: h,
+                    file_index,
+                    nest,
+                    link: link.into(),
                     ..Default::default()
                 }
             }
-        })
-        .collect()
+            MediaKind::File | MediaKind::Video => Attachment {
+                kind: "file".into(),
+                title: title.into(),
+                description: media.description.into(),
+                file_index,
+                nest,
+                link: link.into(),
+                ..Default::default()
+            },
+        };
+        out.push(row);
+        return;
+    }
+    let author = text(attachment, "/author_name");
+    let quote = with_ascii(flags, &text(attachment, "/text"));
+    let link = text(attachment, "/message_link");
+    let quote_width = (column - 15.0 * (nest as f32 + 1.0)).max(40.0);
+    let flowed = flow::layout(&quote, mention_ctx, quote_width);
+    let flow_height = flowed
+        .as_ref()
+        .map(|lines| flow::height(lines))
+        .unwrap_or(0.0);
+    let body = markdown::to_styled(&quote, mention_ctx);
+    let rich = flowed.is_none() && !quote.is_empty();
+    let empty = author.is_empty() && quote.is_empty() && link.is_empty();
+    if !empty {
+        out.push(Attachment {
+            kind: "quote".into(),
+            author: author.clone().into(),
+            author_avatar: avatar_for(st, &author),
+            time: attachment
+                .get("ts")
+                .map(|ts| i18n::attachment_time(lang, &zocket_protocol::ts_string(Some(ts)), clock))
+                .unwrap_or_default()
+                .into(),
+            text: quote.clone().into(),
+            link: link.clone().into(),
+            flow: flowed.is_some(),
+            lines: model(message_lines(flowed.unwrap_or_default(), scale)),
+            flow_height,
+            rich,
+            body: slint::StyledText::from_markdown(&body)
+                .unwrap_or_else(|_| slint::StyledText::from_plain_text(&quote)),
+            file_index: -1,
+            nest,
+            ..Default::default()
+        });
+    }
+    let child_link = if link.is_empty() {
+        parent_link
+    } else {
+        link.as_str()
+    };
+    let child_nest = if empty { nest } else { nest + 1 };
+    for child in attachment
+        .get("attachments")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+    {
+        push_attachment(ctx, child, -1, child_nest, child_link, out);
+    }
 }
 
 pub(crate) fn embed_policy(st: &crate::State, flags: prefs::RenderFlags) -> EmbedPolicy {
@@ -1461,7 +1548,12 @@ fn ui_scale(ui: &App) -> f32 {
     }
 }
 
-fn reactions(message: &zocket_protocol::ChatMessage, me: &str, scale: f32) -> Vec<Reaction> {
+fn reactions(
+    message: &zocket_protocol::ChatMessage,
+    me: &str,
+    lang: &str,
+    scale: f32,
+) -> Vec<Reaction> {
     message
         .raw
         .get("reactions")
@@ -1478,14 +1570,53 @@ fn reactions(message: &zocket_protocol::ChatMessage, me: &str, scale: f32) -> Ve
                 }
                 None => emoji::cell_image_at(0, 0, 16, scale),
             };
+            let emoji = format!(":{short}:");
+            let refs: Vec<&str> = users.iter().map(String::as_str).collect();
+            let tip = zocket_protocol::reaction_tip(
+                &refs,
+                me,
+                &t(lang, "You"),
+                &t(lang, "and"),
+                &t(lang, "And_more"),
+                &t(lang, "Reacted_with"),
+                &emoji,
+            );
             Reaction {
-                name: format!(":{short}:").into(),
+                name: emoji.into(),
                 image,
                 count: users.len() as i32,
                 mine: users.iter().any(|user| user == me),
+                people: tip.people.into(),
+                tail: tip.tail.into(),
             }
         })
         .collect()
+}
+
+/// `message.js` `broadcast()` for this message's room.
+fn broadcast_reply_of(st: &crate::State, message: &zocket_protocol::ChatMessage) -> bool {
+    let room_id = if message.room_id.is_empty() {
+        st.selected.as_str()
+    } else {
+        message.room_id.as_str()
+    };
+    let broadcast = st
+        .rooms
+        .iter()
+        .find(|room| room.id == room_id)
+        .is_some_and(|room| is_broadcast(&room.room));
+    let private = message
+        .raw
+        .get("private")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let author = text(&message.raw, "/u/_id");
+    let me = st
+        .me
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    zocket_protocol::show_broadcast_reply(broadcast, private, &message.kind, &author, me)
 }
 
 fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> {
@@ -3470,9 +3601,10 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             edited,
             edited_by,
             edited_avatar,
-            attachments: model(Vec::<Attachment>::new()),
+            attachments: model(attachments(st, message, &mention_ctx, column, scale, flags)),
             previews: model(link_previews(st, message, flags, column)),
-            reactions: model(Vec::<Reaction>::new()),
+            reactions: model(reactions(message, &me, lang, scale)),
+            broadcast_reply: broadcast_reply_of(st, message),
             otr: otr_mark.into(),
             receipt: receipt_of(st, &message.raw),
             links: model(link_rows(message, lang)),

@@ -10,7 +10,7 @@ import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcIn
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
@@ -1622,6 +1622,9 @@ component SearchPanel inherits Rectangle {
     callback preview(string, int, string);
     callback action-link(string, string);
     callback open-link(string);
+    callback react(string, string);
+    callback reaction-tip(string, string, length, length, length, length);
+    callback broadcast-reply(string);
     // The panel is an `if` child. Without an explicit size it shrink-wraps and
     // the list collapses to a date band. The list is placed under the header
     // with the leftover height: a stretch factor inside this layout stayed at 0.
@@ -1702,6 +1705,9 @@ component SearchPanel inherits Rectangle {
         preview(id, index, action) => { root.preview(id, index, action); }
         action-link(id, link) => { root.action-link(id, link); }
         open-link(url) => { root.open-link(url); }
+        react(id, emoji) => { root.react(id, emoji); }
+        reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
+        broadcast-reply(id) => { root.broadcast-reply(id); }
         scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
     }
 }
@@ -1718,6 +1724,9 @@ component MessageFlex inherits Rectangle {
     callback preview(string, int, string);
     callback action-link(string, string);
     callback open-link(string);
+    callback react(string, string);
+    callback reaction-tip(string, string, length, length, length, length);
+    callback broadcast-reply(string);
     // previous content-y, content-y, visible height, content height
     callback scrolled(length, length, length, length);
     width: 100%;
@@ -1743,6 +1752,9 @@ component MessageFlex inherits Rectangle {
         preview(id, index, action) => { root.preview(id, index, action); }
         action-link(id, link) => { root.action-link(id, link); }
         open-link(url) => { root.open-link(url); }
+        react(id, emoji) => { root.react(id, emoji); }
+        reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
+        broadcast-reply(id) => { root.broadcast-reply(id); }
         scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
     }
 }
@@ -2178,6 +2190,9 @@ component FlexPanel inherits Rectangle {
     callback preview(string, int, string);
     callback action-link(string, string);
     callback open-link(string);
+    callback react(string, string);
+    callback reaction-tip(string, string, length, length, length, length);
+    callback broadcast-reply(string);
     callback translate-toggle();
     callback translate-edit();
     callback translate-pick(string);
@@ -2267,6 +2282,9 @@ component FlexPanel inherits Rectangle {
                 preview(id, index, action) => { root.preview(id, index, action); }
                 action-link(id, link) => { root.action-link(id, link); }
                 open-link(url) => { root.open-link(url); }
+                react(id, emoji) => { root.react(id, emoji); }
+                reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
+                broadcast-reply(id) => { root.broadcast-reply(id); }
                 empty: root.empty;
                 searched: root.searched;
                 global-enabled: root.global-search;
@@ -2334,6 +2352,9 @@ component FlexPanel inherits Rectangle {
             preview(id, index, action) => { root.preview(id, index, action); }
             action-link(id, link) => { root.action-link(id, link); }
             open-link(url) => { root.open-link(url); }
+            react(id, emoji) => { root.react(id, emoji); }
+            reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
+            broadcast-reply(id) => { root.broadcast-reply(id); }
             scrolled(previous, y, visible, content) => { root.messages-scrolled(previous, y, visible, content); }
         }
         if root.kind == "translate": TranslatePanel {
@@ -2496,6 +2517,14 @@ export component App inherits Window {
     in property <string> playing-id;
     in property <float> play-progress;
 
+    in property <bool> tip-open: false;
+    in property <string> tip-people;
+    in property <string> tip-tail;
+    in property <length> tip-x;
+    in property <length> tip-y;
+    in property <length> tip-w;
+    in property <length> tip-h;
+
     in-out property <bool> popover-open;
     in property <[PopItem]> popover-items;
     in property <length> popover-x;
@@ -2652,6 +2681,8 @@ export component App inherits Window {
     callback open-location(string);
     callback preview(string, int, string);
     callback react(string, string);
+    callback reaction-tip(string, string, length, length, length, length);
+    callback broadcast-reply(string);
     callback action-link(string, string);
     callback open-link(string);
     callback message-action(string, string, length, length);
@@ -3145,6 +3176,8 @@ export component App inherits Window {
                 preview(id, index, action) => { root.preview(id, index, action); }
                 play-audio(id, index) => { root.play-audio(id, index); }
                 react(id, emoji) => { root.react(id, emoji); }
+                reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
+                broadcast-reply(id) => { root.broadcast-reply(id); }
                 action-link(id, link) => { root.action-link(id, link); }
                 open-link(url) => { root.open-link(url); }
                 load-more => { root.history-load-more(); }
@@ -3412,6 +3445,9 @@ export component App inherits Window {
             preview(id, index, action) => { root.preview(id, index, action); }
             action-link(id, link) => { root.action-link(id, link); }
             open-link(url) => { root.open-link(url); }
+            react(id, emoji) => { root.react(id, emoji); }
+            reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
+            broadcast-reply(id) => { root.broadcast-reply(id); }
             messages-scrolled(previous, y, visible, content) => { root.flex-scrolled(previous, y, visible, content); }
             translate-toggle => { root.translate-toggle(); }
             translate-edit => { root.translate-edit(); }
@@ -3740,6 +3776,15 @@ export component App inherits Window {
         toggle-tones => { root.emoji-toggle-tones(); }
         tone-picked(tone) => { root.emoji-tone-picked(tone); }
         close-tones => { root.emoji-tones = false; }
+    }
+
+    if root.tip-open: ReactionTip {
+        people: root.tip-people;
+        tail: root.tip-tail;
+        anchor-x: root.tip-x;
+        anchor-y: root.tip-y;
+        anchor-w: root.tip-w;
+        anchor-h: root.tip-h;
     }
 
     if root.popover-open: Popover {
