@@ -17,6 +17,7 @@ mod hosts;
 mod i18n;
 mod i18n_catalog;
 mod icons;
+mod katex;
 mod location;
 mod markdown;
 mod memory;

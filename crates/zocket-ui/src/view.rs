@@ -798,6 +798,19 @@ fn clock_mode(flags: prefs::RenderFlags) -> i18n::ClockMode {
     i18n::clock_mode(Some(&serde_json::Value::from(flags.clock_mode)))
 }
 
+/// `renderMessage` runs KaTeX before markdown. Copy keeps `shown`, the source.
+fn katex_text(st: &crate::State, text: &str) -> String {
+    let base = crate::katex::defaults();
+    crate::katex::render(
+        text,
+        crate::katex::Syntax {
+            enabled: st.setting_bool("Katex_Enabled", base.enabled),
+            dollar: st.setting_bool("Katex_Dollar_Syntax", base.dollar),
+            parenthesis: st.setting_bool("Katex_Parenthesis_Syntax", base.parenthesis),
+        },
+    )
+}
+
 fn with_ascii(flags: prefs::RenderFlags, text: &str) -> String {
     // `emojiParser` returns before any package runs when `useEmojis` is off,
     // so ASCII conversion does not happen either.
@@ -1032,6 +1045,11 @@ pub fn messages(ui: &App, state: &Shared) {
         if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
+        let body_text = if system {
+            shown.clone()
+        } else {
+            katex_text(&st, &shown)
+        };
         // Broadcast rooms set `isSequential` false (`message.js`), so each row keeps
         // its avatar. That is where `js-reply-broadcast` sits.
         let sequential = !room_broadcast
@@ -1089,7 +1107,7 @@ pub fn messages(ui: &App, state: &Shared) {
         let column = text_column(ui);
         let flowed = rendered
             .is_none()
-            .then(|| flow::layout_with(&shown, &mention_ctx, column, &highlights))
+            .then(|| flow::layout_with(&body_text, &mention_ctx, column, &highlights))
             .flatten();
         let flow_height = flowed
             .as_ref()
@@ -1104,7 +1122,7 @@ pub fn messages(ui: &App, state: &Shared) {
             attachments(&st, attachment_source, &mention_ctx, column, scale, flags);
         let (body, plain) = match &rendered {
             Some((markdown, plain)) => (markdown.clone(), plain.clone()),
-            None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
+            None => (markdown::to_styled(&body_text, &mention_ctx), shown.clone()),
         };
         let roles = visible_roles(&st, &uid);
         let (edited, edited_by, edited_avatar) = editor_of(&st, &message.raw, system);
@@ -1427,7 +1445,7 @@ fn push_attachment(
         return;
     }
     let author = text(attachment, "/author_name");
-    let quote = with_ascii(flags, &text(attachment, "/text"));
+    let quote = katex_text(st, &with_ascii(flags, &text(attachment, "/text")));
     let link = text(attachment, "/message_link");
     let quote_width = (column - 15.0 * (nest as f32 + 1.0)).max(40.0);
     let flowed = flow::layout(&quote, mention_ctx, quote_width);
@@ -3176,7 +3194,9 @@ pub struct UserActionSpec {
 
 /// The inputs `getActions` reads. WebRTC call buttons are omitted (zocket has
 /// no call session). Admin buttons are omitted because the flex tab passes
-/// `hideAdminControls: userDetailShowAdmin()`, and that helper returns true.
+/// `hideAdminControls: userDetailShowAdmin()`. That method returns true on
+/// `RoomTypeConfig`, and the channel, group, direct, and livechat types do
+/// not override it, so the block is not on this card.
 pub struct UserActionCtx<'a> {
     pub username: &'a str,
     pub me: &'a str,
@@ -3629,9 +3649,14 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
         if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
+        let body_text = if system {
+            shown.clone()
+        } else {
+            katex_text(st, &shown)
+        };
         let flowed = rendered
             .is_none()
-            .then(|| flow::layout_with(&shown, &mention_ctx, column, &highlights))
+            .then(|| flow::layout_with(&body_text, &mention_ctx, column, &highlights))
             .flatten();
         let flow_height = flowed
             .as_ref()
@@ -3639,7 +3664,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             .unwrap_or(0.0);
         let (body, plain) = match &rendered {
             Some((markdown, plain)) => (markdown.clone(), plain.clone()),
-            None => (markdown::to_styled(&shown, &mention_ctx), shown.clone()),
+            None => (markdown::to_styled(&body_text, &mention_ctx), shown.clone()),
         };
         let display = if real && !message.name.is_empty() {
             message.name.clone()
@@ -3773,6 +3798,31 @@ mod role_tests {
             .map(|action| action.id)
             .collect();
         assert_eq!(ids, ["block"], "a DM does not show channel actions");
+    }
+
+    #[test]
+    fn member_card_omits_the_admin_block() {
+        // `userDetailShowAdmin()` is true for every stock room type, so Edit,
+        // Delete, Make admin, Activate, and Reset E2E are not built here.
+        for kind in ["c", "p", "d", "l"] {
+            let mut room = ctx("alice", kind, "general");
+            room.direct_actions = kind != "d";
+            let ids: Vec<_> = user_actions(&room)
+                .into_iter()
+                .map(|action| action.id)
+                .collect();
+            for hidden in [
+                "edit",
+                "delete",
+                "admin",
+                "unadmin",
+                "activate",
+                "deactivate",
+                "reset-e2e",
+            ] {
+                assert!(!ids.contains(&hidden), "{kind} showed {hidden}");
+            }
+        }
     }
 
     #[test]
