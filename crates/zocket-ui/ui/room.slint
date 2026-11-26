@@ -6,6 +6,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon, Avatar, AvatarData, InputFocus } from "widgets.slint";
+import "../fonts/fontello.ttf";
 
 // Result of inserting into the composer at the caret. `caret` is a UTF-8 byte offset.
 export struct CaretEdit {
@@ -134,7 +135,7 @@ export struct LinkPreview {
 }
 
 export struct Attachment {
-    // "file", "image", "quote"
+    // "file", "image", "quote", "audio", "click", "pdf"
     kind: string,
     title: string,
     author: string,
@@ -159,6 +160,9 @@ export struct Attachment {
     nest: int,
     // Top-level `attachments` index. `-1` for a nested block.
     file-index: int,
+    // `messageAttachment.js` `collapsed()`. The chevron is `icon-right-dir`
+    // when this is true and `icon-down-dir` when it is false.
+    collapsed: bool,
 }
 
 // One `.actionLinks` button. `id` is the key `actionLinkHandler` receives.
@@ -397,6 +401,8 @@ component AttachmentView inherits Rectangle {
     callback save-file();
     callback play();
     callback open-link(string);
+    // `click .collapse-switch`. Top-level attachments only.
+    callback collapse();
     in property <bool> playing;
     in property <float> progress;
     min-height: column.preferred-height;
@@ -512,12 +518,22 @@ component AttachmentView inherits Rectangle {
                     clicked => { root.save-file(); }
                 }
             }
-            Icon {
-                y: 6px;
-                width: 12px;
-                height: 12px;
-                name: "angle-down";
-                tint: Theme.text;
+            // `icon-right-dir` (`>`) when collapsed, `icon-down-dir` when open.
+            if root.data.file-index >= 0 && root.data.title != "": TouchArea {
+                width: 16px;
+                height: 24px;
+                mouse-cursor: pointer;
+                clicked => { root.collapse(); }
+                Text {
+                    width: 16px;
+                    height: 24px;
+                    text: root.data.collapsed ? ">" : "\u{e851}";
+                    font-family: "fontello";
+                    font-size: 12px;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
         if root.data.kind == "audio": Rectangle {
@@ -593,6 +609,33 @@ component AttachmentView inherits Rectangle {
             TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.open-file(); }
+            }
+        }
+        // `renderPdfToCanvas`: page 1, shown once the canvas is ready.
+        // The loading icon spins while poppler is still drawing that page.
+        if root.data.kind == "pdf" && root.data.image-width > 0px: Rectangle {
+            width: root.data.image-width;
+            height: root.data.image-height;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.data.image;
+                image-fit: contain;
+                image-rendering: smooth;
+            }
+        }
+        if root.data.kind == "pdf" && root.data.image-width <= 0px: pdf-wait := Rectangle {
+            height: 28px;
+            property <float> turn: Math.mod(animation-tick() / 1ms, 1000) / 1000;
+            Icon {
+                x: 2px;
+                y: 2px;
+                width: 24px;
+                height: 24px;
+                name: "loading";
+                tint: Theme.text;
+                transform-rotation: pdf-wait.turn * 360deg;
             }
         }
         if root.data.description != "" && root.data.kind != "quote": Text {
@@ -824,6 +867,7 @@ component MessageView inherits Rectangle {
     callback copy-all();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
+    callback collapse-attachment(string, int);
     callback open-location(string);
     callback play-audio(string, int);
     // Message id, `urls` index, "open" | "hide" | "expand" | "load".
@@ -1196,6 +1240,11 @@ component MessageView inherits Rectangle {
                             root.save-attachment(root.msg.id, attachment.file-index);
                         }
                     }
+                    collapse => {
+                        if attachment.file-index >= 0 {
+                            root.collapse-attachment(root.msg.id, attachment.file-index);
+                        }
+                    }
                     play => {
                         if attachment.file-index >= 0 {
                             root.play-audio(root.msg.id, attachment.file-index);
@@ -1385,6 +1434,7 @@ export component MessageList inherits Rectangle {
     callback copy-all();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
+    callback collapse-attachment(string, int);
     callback open-location(string);
     callback play-audio(string, int);
     callback preview(string, int, string);
@@ -1491,6 +1541,7 @@ export component MessageList inherits Rectangle {
             copy-all => { root.copy-all(); }
             open-attachment(id, index) => { root.open-attachment(id, index); }
             save-attachment(id, index) => { root.save-attachment(id, index); }
+            collapse-attachment(id, index) => { root.collapse-attachment(id, index); }
             open-location(url) => { root.open-location(url); }
             preview(id, index, action) => { root.preview(id, index, action); }
             load-more => { root.load-more(); }

@@ -1910,6 +1910,9 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_open_attachment, |ui, state, id, index| {
         open_attachment(&ui, state, id.to_string(), index as usize);
     });
+    on!(ui, state, on_collapse_attachment, |ui, state, id, index| {
+        collapse_attachment(&ui, state, id.to_string(), index as usize);
+    });
     on!(ui, state, on_open_location, |ui, state, url| {
         let _ = state;
         let url = url.to_string();
@@ -8456,6 +8459,45 @@ fn may_hide_preview(st: &State, message: &ChatMessage) -> bool {
     )
 }
 
+/// `room.js` `click .collapse-switch` for a top-level attachment.
+/// `data-collapsed` is `messageAttachment.js` `collapsed()`.
+fn collapse_attachment(ui: &App, state: &Shared, id: String, index: usize) {
+    let changed = {
+        let mut st = state.borrow_mut();
+        let room = patch_attachment_collapse(&mut st.messages, &id, index);
+        let flex = patch_attachment_collapse(&mut st.flex_messages, &id, index);
+        room || flex
+    };
+    if !changed {
+        return;
+    }
+    view::messages(ui, state);
+    if ui.get_flex_open() {
+        view::flex(ui, state);
+    }
+}
+
+fn patch_attachment_collapse(
+    list: &mut [zocket_protocol::ChatMessage],
+    id: &str,
+    index: usize,
+) -> bool {
+    let mut changed = false;
+    for message in list.iter_mut() {
+        if message.id != id {
+            continue;
+        }
+        let shown = zocket_protocol::attachment_collapsed(
+            message
+                .raw
+                .pointer(&format!("/attachments/{index}"))
+                .unwrap_or(&Value::Null),
+        );
+        changed |= zocket_protocol::apply_collapse_switch(&mut message.raw, index, shown);
+    }
+    changed
+}
+
 fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     let Some((image_url, title_link)) = attachment_fields(state, &id, index) else {
         return;
@@ -9800,6 +9842,7 @@ fn poll(ui: &App, state: &Shared) {
                     });
                 if let Some(previous) = previous.as_ref() {
                     zocket_protocol::keep_local_url_state(previous, &mut message.raw);
+                    zocket_protocol::keep_local_attachment_state(previous, &mut message.raw);
                 }
                 if in_room && accept_stream_message(st.history_next) {
                     let inserted =
