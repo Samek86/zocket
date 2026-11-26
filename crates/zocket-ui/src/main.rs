@@ -110,6 +110,11 @@ pub struct State {
     /// `None` until the global-search checkbox is toggled. The box starts checked
     /// when the provider allows it (`result.js`).
     pub search_all: Option<bool>,
+    /// `payload.limit` for the open search. `0` means unset, so the call uses
+    /// the provider page size.
+    pub search_limit: i64,
+    /// Provider `PageSize`. The scroll handler adds this to `search_limit`.
+    pub search_page_size: i64,
     /// True once the open tab's publication or method has answered.
     pub flex_loaded: bool,
     /// `mentionedMessages` / `starredMessages` / `pinnedMessages` limit.
@@ -535,6 +540,8 @@ impl State {
             flex_show_all: false,
             search_global: false,
             search_all: None,
+            search_limit: 0,
+            search_page_size: 10,
             flex_loaded: false,
             flex_limit: zocket_protocol::FLEX_LIST_LIMIT,
             flex_has_more: false,
@@ -740,12 +747,13 @@ impl State {
         self.rooms.iter().find(|room| room.id == self.selected)
     }
 
-    /// Local half of `sidebarHeader.js` logout: `Meteor.logout` drops the user,
-    /// Mentions, starred, and pinned start again at 50. Any other tab clears
-    /// `hasMore` so the loading dots stay on those three lists.
+    /// Mentions, starred, and pinned start again at 50. The snippet tab also
+    /// starts `hasMore` true and keeps the dots on a full page, without a
+    /// scroll handler. Any other tab clears `hasMore`.
     fn begin_flex_list(&mut self, id: &str) {
         self.flex_limit = zocket_protocol::FLEX_LIST_LIMIT;
-        self.flex_has_more = zocket_protocol::flex_list_pages(id);
+        self.flex_has_more =
+            zocket_protocol::flex_list_pages(id) || zocket_protocol::snippet_shows_more(id);
         self.flex_loading = false;
         self.flex_gen = self.flex_gen.wrapping_add(1);
     }
@@ -779,6 +787,8 @@ impl State {
         self.flex_show_all = false;
         self.search_global = false;
         self.search_all = None;
+        self.search_limit = 0;
+        self.search_page_size = 10;
         self.flex_loaded = false;
         self.flex_limit = zocket_protocol::FLEX_LIST_LIMIT;
         self.flex_has_more = false;
@@ -2122,6 +2132,14 @@ fn wire(ui: &App, state: &Shared) {
         let id = {
             let mut st = state.borrow_mut();
             st.flex_query = text.to_string();
+            // `RocketSearch.search` clears `payload`, so the next call uses PageSize.
+            if st.flex == "rocket-search" {
+                st.search_limit = 0;
+                st.flex_messages.clear();
+                st.flex_loaded = false;
+                st.flex_has_more = false;
+                st.flex_gen = st.flex_gen.wrapping_add(1);
+            }
             st.flex.clone()
         };
         // The members list filters the rows it already loaded.
@@ -2136,7 +2154,18 @@ fn wire(ui: &App, state: &Shared) {
         }
     });
     on!(ui, state, on_flex_global_toggled, |ui, state, on| {
-        state.borrow_mut().search_all = Some(on);
+        {
+            let mut st = state.borrow_mut();
+            st.search_all = Some(on);
+            // `#global-search` resets `payload.limit` to the page size.
+            if st.flex == "rocket-search" {
+                st.search_limit = 0;
+                st.flex_messages.clear();
+                st.flex_loaded = false;
+                st.flex_has_more = false;
+                st.flex_gen = st.flex_gen.wrapping_add(1);
+            }
+        }
         if state.borrow().flex == "rocket-search" {
             view::flex(&ui, state);
             reload_flex(&ui, state);
@@ -2666,6 +2695,8 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "RetentionPolicy_MaxAge_Channels",
     "RetentionPolicy_MaxAge_Groups",
     "RetentionPolicy_MaxAge_DMs",
+    "RetentionPolicy_ExcludePinned",
+    "RetentionPolicy_FilesOnly",
     "Accounts_TwoFactorAuthentication_Enabled",
     "Message_AllowUnrecognizedSlashCommand",
     "InternalHubot_Username",
@@ -3662,7 +3693,10 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     view::paint_snippet(ui, state);
     let reset_search = switched && state.borrow().flex == "rocket-search";
     if reset_search {
-        state.borrow_mut().search_all = None;
+        let mut st = state.borrow_mut();
+        st.search_all = None;
+        st.search_limit = 0;
+        st.flex_gen = st.flex_gen.wrapping_add(1);
     }
     // The flex tab's `rid` changed, so mentions, starred, and pinned subscribe
     // again from the first page (`autorun` on `this.data.rid`).
@@ -4113,24 +4147,43 @@ fn apply_latest(ui: &App, state: &Shared, latest: LatestLoad) {
 }
 
 /// Mentions, starred, and pinned: scrolling `.js-list` to the bottom adds 50
-/// to the publication limit while `hasMore` is true.
+/// to the publication limit while `hasMore` is true. Search adds `PageSize`
+/// (`scroll .rocket-default-search-results`). The snippet tab draws the dots
+/// and does not subscribe again.
 fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f32, content: f32) {
     if !scroll::reached_bottom(previous, y, visible, content) {
         return;
     }
     let next = {
         let st = state.borrow();
-        if !zocket_protocol::flex_list_pages(&st.flex) || st.flex_loading {
+        if st.flex_loading {
             return;
         }
-        zocket_protocol::next_flex_list_limit(st.flex_limit, st.flex_has_more)
+        if st.flex == "rocket-search" {
+            if st.flex_query.trim().is_empty() {
+                return;
+            }
+            zocket_protocol::next_search_limit(
+                st.search_limit,
+                st.search_page_size,
+                st.flex_has_more,
+            )
+        } else if zocket_protocol::flex_list_pages(&st.flex) {
+            zocket_protocol::next_flex_list_limit(st.flex_limit, st.flex_has_more)
+        } else {
+            return;
+        }
     };
     let Some(next) = next else {
         return;
     };
     {
         let mut st = state.borrow_mut();
-        st.flex_limit = next;
+        if st.flex == "rocket-search" {
+            st.search_limit = next;
+        } else {
+            st.flex_limit = next;
+        }
         st.flex_gen = st.flex_gen.wrapping_add(1);
     }
     reload_flex(ui, state);
@@ -4952,6 +5005,8 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             if id == "rocket-search" {
                 st.search_all = None;
                 st.search_global = false;
+                st.search_limit = 0;
+                st.search_page_size = 10;
             }
             st.flex_loaded = false;
             st.flex_messages.clear();
@@ -5004,7 +5059,7 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
     reload_flex(ui, state);
 }
 
-fn reload_flex(_ui: &App, state: &Shared) {
+fn reload_flex(ui: &App, state: &Shared) {
     let Some(session) = session(state) else {
         state.borrow_mut().flex_loading = false;
         return;
@@ -5020,12 +5075,20 @@ fn reload_flex(_ui: &App, state: &Shared) {
     let user = st.flex_user.clone();
     let user_language = view::account_language(&st);
     let search_all = st.search_all;
-    let limit = st.flex_limit;
+    let limit = if flex == "rocket-search" {
+        st.search_limit
+    } else {
+        st.flex_limit
+    };
     let gen = st.flex_gen;
     let paging = zocket_protocol::flex_list_pages(&flex);
+    let searching = flex == "rocket-search" && !query.trim().is_empty();
     drop(st);
-    if paging {
+    if paging || searching {
         state.borrow_mut().flex_loading = true;
+    }
+    if searching {
+        view::paint_flex_messages(ui, state);
     }
     background(
         move || {
@@ -5058,7 +5121,9 @@ fn reload_flex(_ui: &App, state: &Shared) {
                 st.flex_loaded = true;
                 st.flex_loading = false;
                 if let view::FlexPayload::Messages(messages) = &payload {
-                    if zocket_protocol::flex_list_pages(&flex) {
+                    if zocket_protocol::flex_list_pages(&flex)
+                        || zocket_protocol::snippet_shows_more(&flex)
+                    {
                         st.flex_has_more =
                             zocket_protocol::publication_has_more(messages.len(), limit);
                     }

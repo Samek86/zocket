@@ -122,6 +122,8 @@ export struct RoomInfoData {
     announcement-body: styled-text,
     topic-body: styled-text,
     broadcast-line: styled-text,
+    // `hasPurge` banner. Empty hides it.
+    purge-warning: string,
 }
 
 export struct ServerEntry {
@@ -950,6 +952,40 @@ component RoomInfoPanel inherits Rectangle {
                         default-font-size: 14px;
                     }
                 }
+                // mail-messages__instructions--warning. 1.25rem padding, 2rem icon,
+                // 0.875rem / 600 text, #d52d24 on #fff3f3, 3rem under the box.
+                if !RoomForm.open && root.data.purge-warning != "": VerticalLayout {
+                    padding-bottom: 48px;
+                    spacing: 0px;
+                    Rectangle {
+                        background: #fff3f3;
+                        border-width: 1px;
+                        border-color: #d52d24;
+                        border-radius: 2px;
+                        height: purge-row.preferred-height + 40px;
+                        purge-row := HorizontalLayout {
+                            x: 20px;
+                            y: 20px;
+                            width: parent.width - 40px;
+                            spacing: 20px;
+                            alignment: start;
+                            Icon {
+                                width: 32px;
+                                height: 32px;
+                                name: "warning-empty";
+                                tint: #d52d24;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.data.purge-warning;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: #d52d24;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
             }
         }
         if !RoomForm.open: HorizontalLayout {
@@ -1579,6 +1615,8 @@ component SearchPanel inherits Rectangle {
     in-out property <string> query;
     callback query-edited(string);
     callback global-toggled(bool);
+    // `.rocket-default-search-results` scroll. The list raises `limit` at the bottom.
+    callback scrolled(length, length, length, length);
     callback user-clicked(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
@@ -1664,6 +1702,7 @@ component SearchPanel inherits Rectangle {
         preview(id, index, action) => { root.preview(id, index, action); }
         action-link(id, link) => { root.action-link(id, link); }
         open-link(url) => { root.open-link(url); }
+        scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
     }
 }
 
@@ -2235,6 +2274,7 @@ component FlexPanel inherits Rectangle {
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
                 global-toggled(on) => { root.global-toggled(on); }
+                scrolled(previous, y, visible, content) => { root.messages-scrolled(previous, y, visible, content); }
             }
             if root.kind == "note": NotePanel {
                 width: 100%;
