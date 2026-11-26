@@ -82,6 +82,8 @@ pub struct State {
     pub presence_ids: HashMap<String, String>,
     pub prefs: Map<String, Value>,
     pub pref_edits: Map<String, Value>,
+    /// Selected `action` in the don't-ask list. Remove uses it. Not saved.
+    pub dont_ask_selected: String,
     pub selected: String,
     pub messages: Vec<ChatMessage>,
     /// No older page (`RoomHistoryManager.hasMore` is false): show the start line.
@@ -397,6 +399,7 @@ impl State {
             presence_ids: HashMap::new(),
             prefs: Map::new(),
             pref_edits: Map::new(),
+            dont_ask_selected: String::new(),
             selected: String::new(),
             messages: Vec::new(),
             history_start: true,
@@ -625,6 +628,7 @@ impl State {
         self.presence_ids.clear();
         self.prefs.clear();
         self.pref_edits.clear();
+        self.dont_ask_selected.clear();
         self.selected.clear();
         self.messages.clear();
         self.history_start = true;
@@ -1744,12 +1748,18 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_modal_result, |ui, state, ok| {
         ui.set_modal_open(false);
         let code = ui.get_modal_input().to_string();
+        let remember = ok && ui.get_modal_dont_ask_checked();
         ui.set_modal_ask(false);
+        ui.set_modal_dont_ask(false);
+        ui.set_modal_dont_ask_checked(false);
         ui.set_modal_input("".into());
         ui.set_modal_codes("".into());
         let Some((kind, id)) = state.borrow_mut().confirm.take() else {
             return;
         };
+        if remember && (kind == "side-hide" || kind == "room-hide") {
+            remember_dont_ask(&ui, state);
+        }
         if kind == "otr-accept" {
             if ok {
                 otr::accept(&ui, state, &id);
@@ -2018,6 +2028,12 @@ fn wire(ui: &App, state: &Shared) {
         ui.set_screen("main".into());
     });
     on!(ui, state, on_pref_changed, |ui, state, key, value| {
+        if key.as_str() == "dontAskAgainList" {
+            // Selecting a row is not a save. Remove reads this action.
+            state.borrow_mut().dont_ask_selected = value.to_string();
+            view::preferences(&ui, state);
+            return;
+        }
         state
             .borrow_mut()
             .pref_edits
@@ -2030,6 +2046,10 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_pref_pressed, |ui, state, key| {
         if key.as_str() == "desktopNotificationsTest" {
             present::show_test(&ui, state);
+            return;
+        }
+        if key.as_str() == "dontAskAgainList" {
+            remove_dont_ask(&ui, state);
             return;
         }
         if key.as_str() == "downloadMyData" || key.as_str() == "exportMyData" {
@@ -4752,19 +4772,84 @@ fn confirm_room_menu(ui: &App, state: &Shared, action: &str, room_id: &str) {
         false,
         "",
     );
+    if action == "hide" {
+        ui.set_modal_dont_ask(true);
+    }
     state.borrow_mut().confirm = Some((format!("side-{action}"), room_id.to_string()));
 }
 
 /// `modal.js` skips the hide warning when `dontAskAgainList` already has `hideRoom`.
 fn hide_room_skipped(state: &Shared) -> bool {
-    state
-        .borrow()
-        .pref("dontAskAgainList")
-        .and_then(|value| value.as_array())
-        .is_some_and(|list| {
-            list.iter()
-                .any(|item| item.get("action").and_then(|value| value.as_str()) == Some("hideRoom"))
-        })
+    let st = state.borrow();
+    prefs::dont_ask_skipped(
+        &prefs::dont_ask_list(st.pref("dontAskAgainList")),
+        "hideRoom",
+    )
+}
+
+/// `js-dont-ask-remove`: drop the selected option. Save persists the list.
+fn remove_dont_ask(ui: &App, state: &Shared) {
+    let (selected, current) = {
+        let st = state.borrow();
+        (
+            st.dont_ask_selected.clone(),
+            prefs::dont_ask_list(st.pref("dontAskAgainList")),
+        )
+    };
+    let next = prefs::remove_dont_ask(&current, &selected);
+    if next == current {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.pref_edits
+            .insert("dontAskAgainList".into(), prefs::dont_ask_value(&next));
+        if !selected.is_empty() {
+            st.dont_ask_selected.clear();
+        }
+    }
+    view::preferences(ui, state);
+}
+
+/// Checkbox on the hide warning. `modal.js` calls `saveUserPreferences` with
+/// the list only, which merges. REST `users.setPreferences` replaces `settings`.
+fn remember_dont_ask(ui: &App, state: &Shared) {
+    let lang = state.borrow().lang.clone();
+    let label = i18n::t(&lang, "Hide_room");
+    let value = {
+        let st = state.borrow();
+        let list = prefs::push_dont_ask(
+            &prefs::dont_ask_list(st.pref("dontAskAgainList")),
+            "hideRoom",
+            &label,
+        );
+        prefs::dont_ask_value(&list)
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.prefs.insert("dontAskAgainList".into(), value.clone());
+        st.pref_edits.remove("dontAskAgainList");
+    }
+    view::preferences(ui, state);
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call(
+                    "saveUserPreferences",
+                    json!([{ "dontAskAgainList": value }]),
+                )
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
 }
 
 fn start_hide(ui: &App, state: &Shared, room_id: &str) {
@@ -5934,6 +6019,10 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
         "otr-end" => otr::end(ui, state),
         "edit" => view::begin_room_edit(ui, state),
         "hide" | "leave" | "delete" => {
+            if id == "hide" && hide_room_skipped(state) {
+                room_action(ui, state, "hide");
+                return;
+            }
             let lang = state.borrow().lang.clone();
             let (title, text, confirm) = match id.as_str() {
                 "hide" => ("Are_you_sure", "Are_you_sure", "Yes_hide_it"),
@@ -5952,6 +6041,9 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
                 false,
                 "",
             );
+            if id == "hide" {
+                ui.set_modal_dont_ask(true);
+            }
         }
         _ => {}
     }
@@ -6985,7 +7077,16 @@ fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, 
 }
 
 fn preview_action(ui: &App, state: &Shared, id: String, index: usize, action: String) {
+    if action == "play" {
+        record::toggle_preview(ui, state, id, index as i32);
+        return;
+    }
     if action == "open" {
+        if preview_opens_gallery(state, &id, index) {
+            // `photoswipe.js` listens for `.gallery-item`, which the image widget uses.
+            open_lightbox(ui, state, &id, gallery::ImageSource::Url, index);
+            return;
+        }
         let url = preview_url(state, &id, index);
         if url.starts_with("https://") || url.starts_with("http://") {
             background(
@@ -7055,6 +7156,32 @@ fn patch_preview(
         };
     }
     changed
+}
+
+fn preview_opens_gallery(state: &Shared, id: &str, index: usize) -> bool {
+    let st = state.borrow();
+    let flags = prefs::render_flags(&{
+        let mut merged = st.prefs.clone();
+        for (key, value) in &st.pref_edits {
+            merged.insert(key.clone(), value.clone());
+        }
+        merged
+    });
+    let policy = view::embed_policy(&st, flags);
+    st.messages
+        .iter()
+        .chain(st.flex_messages.iter())
+        .find(|message| message.id == id)
+        .is_some_and(|message| {
+            zocket_protocol::message_previews(&message.raw, &policy)
+                .into_iter()
+                .any(|preview| {
+                    preview.index == index
+                        && preview.kind == zocket_protocol::PreviewKind::Image
+                        && !preview.collapsed
+                        && !preview.click_to_load
+                })
+        })
 }
 
 fn preview_url(state: &Shared, id: &str, index: usize) -> String {
@@ -7136,7 +7263,7 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
         return;
     }
     if gallery::activate(&image_url) == gallery::Activate::Lightbox {
-        open_lightbox(ui, state, &id, index);
+        open_lightbox(ui, state, &id, gallery::ImageSource::Attachment, index);
         return;
     }
     if title_link.is_empty() {
@@ -7213,13 +7340,21 @@ fn open_external(state: &Shared, link: String) {
     );
 }
 
-fn open_lightbox(ui: &App, state: &Shared, id: &str, index: usize) {
+fn open_lightbox(ui: &App, state: &Shared, id: &str, source: gallery::ImageSource, index: usize) {
     let (items, current) = {
         let st = state.borrow();
-        let items = gallery::room_images(&st.messages);
+        let flags = prefs::render_flags(&{
+            let mut merged = st.prefs.clone();
+            for (key, value) in &st.pref_edits {
+                merged.insert(key.clone(), value.clone());
+            }
+            merged
+        });
+        let policy = view::embed_policy(&st, flags);
+        let items = gallery::room_images(&st.messages, &policy);
         let current = items
             .iter()
-            .position(|item| item.message_id == id && item.index == index)
+            .position(|item| item.message_id == id && item.source == source && item.index == index)
             .unwrap_or(0);
         (items, current)
     };
@@ -7578,6 +7713,8 @@ pub fn show_modal(
     ui.set_modal_cancel(cancel.into());
     ui.set_modal_danger(danger);
     ui.set_modal_ask(ask);
+    ui.set_modal_dont_ask(false);
+    ui.set_modal_dont_ask_checked(false);
     ui.set_modal_placeholder("".into());
     ui.set_modal_input("".into());
     ui.set_modal_codes(codes.into());
@@ -8050,12 +8187,22 @@ fn save_preferences(ui: &App, state: &Shared) {
     let Some(session) = session(state) else {
         return;
     };
-    let edits = std::mem::take(&mut state.borrow_mut().pref_edits);
+    let mut edits = std::mem::take(&mut state.borrow_mut().pref_edits);
     if edits.is_empty() {
         return;
     }
+    // The list is an array of objects. DDP `saveUserPreferences` merges that
+    // one key. The REST route replaces `settings`, so it must not carry the list
+    // by itself.
+    let dont_ask = edits.remove("dontAskAgainList");
     for (key, value) in &edits {
         state.borrow_mut().prefs.insert(key.clone(), value.clone());
+    }
+    if let Some(list) = &dont_ask {
+        state
+            .borrow_mut()
+            .prefs
+            .insert("dontAskAgainList".into(), list.clone());
     }
     if let Some(lang) = edits.get("language").and_then(|v| v.as_str()) {
         let lang = if lang.starts_with("ja") { "ja" } else { "en" };
@@ -8066,15 +8213,23 @@ fn save_preferences(ui: &App, state: &Shared) {
     view::sidebar(ui, state);
     view::refresh_open_lists(ui, state);
     let uid = session.auth().user_id.clone();
+    let rest = if edits.is_empty() { None } else { Some(edits) };
     background(
         move || {
-            session
-                .post_json(
-                    "/api/v1/users.setPreferences",
-                    json!({"userId": uid, "data": Value::Object(edits)}),
-                )
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            if let Some(edits) = rest {
+                session
+                    .post_json(
+                        "/api/v1/users.setPreferences",
+                        json!({"userId": uid, "data": Value::Object(edits)}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(list) = dont_ask {
+                session
+                    .call("saveUserPreferences", json!([{ "dontAskAgainList": list }]))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
         },
         |ui, state, result| {
             let text = match result {

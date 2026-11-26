@@ -164,10 +164,31 @@ component PrefLine inherits Rectangle {
             alignment: start;
             Rectangle {
                 width: root.control-w;
-                height: 40px;
+                height: max(40px, ask-list.preferred-height);
                 border-width: 2px;
                 border-color: Theme.gray-light;
                 border-radius: 2px;
+                clip: true;
+                ask-list := VerticalLayout {
+                    alignment: start;
+                    for option in root.data.options: Rectangle {
+                        height: 32px;
+                        background: root.data.value == option.value ? Theme.primary : transparent;
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            text: option.label;
+                            font-size: 14px;
+                            color: root.data.value == option.value ? #ffffff : Theme.dark;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.changed(root.data.key, option.value); }
+                        }
+                    }
+                }
             }
             RcButton {
                 width: 72px;
