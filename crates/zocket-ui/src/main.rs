@@ -112,6 +112,15 @@ pub struct State {
     pub search_all: Option<bool>,
     /// True once the open tab's publication or method has answered.
     pub flex_loaded: bool,
+    /// `mentionedMessages` / `starredMessages` / `pinnedMessages` limit.
+    /// The templates start at 50 and add 50 at the bottom of the list.
+    pub flex_limit: i64,
+    /// `hasMore` on those three lists. A short page sets it false.
+    pub flex_has_more: bool,
+    /// A flex-list page is already in flight.
+    pub flex_loading: bool,
+    /// Bumps when that limit changes, so a late page is ignored.
+    pub flex_gen: u64,
     pub flex_messages: Vec<ChatMessage>,
     pub flex_members: Vec<Value>,
     pub flex_member_total: i64,
@@ -486,6 +495,10 @@ impl State {
             search_global: false,
             search_all: None,
             flex_loaded: false,
+            flex_limit: zocket_protocol::FLEX_LIST_LIMIT,
+            flex_has_more: false,
+            flex_loading: false,
+            flex_gen: 0,
             flex_messages: Vec::new(),
             flex_members: Vec::new(),
             flex_member_total: 0,
@@ -687,6 +700,15 @@ impl State {
     }
 
     /// Local half of `sidebarHeader.js` logout: `Meteor.logout` drops the user,
+    /// Mentions, starred, and pinned start again at 50. Any other tab clears
+    /// `hasMore` so the loading dots stay on those three lists.
+    fn begin_flex_list(&mut self, id: &str) {
+        self.flex_limit = zocket_protocol::FLEX_LIST_LIMIT;
+        self.flex_has_more = zocket_protocol::flex_list_pages(id);
+        self.flex_loading = false;
+        self.flex_gen = self.flex_gen.wrapping_add(1);
+    }
+
     /// `afterLogoutCleanUp` drops `messagebox_*` drafts and open rooms, and the
     /// public settings collection stays (it is not tied to the login token).
     fn clear_user_caches(&mut self) {
@@ -717,6 +739,10 @@ impl State {
         self.search_global = false;
         self.search_all = None;
         self.flex_loaded = false;
+        self.flex_limit = zocket_protocol::FLEX_LIST_LIMIT;
+        self.flex_has_more = false;
+        self.flex_loading = false;
+        self.flex_gen = self.flex_gen.wrapping_add(1);
         self.flex_messages.clear();
         self.flex_members.clear();
         self.flex_member_total = 0;
@@ -2107,6 +2133,14 @@ fn wire(ui: &App, state: &Shared) {
             on_history_scrolled(&ui, state, previous, y, visible, content);
         }
     );
+    on!(
+        ui,
+        state,
+        on_flex_scrolled,
+        |ui, state, previous, y, visible, content| {
+            on_flex_scrolled(&ui, state, previous, y, visible, content);
+        }
+    );
     on!(ui, state, on_mark_read, |ui, state| {
         state.borrow_mut().unread_bar.clear();
         ui.set_unread_bar("".into());
@@ -3429,12 +3463,22 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     if reset_search {
         state.borrow_mut().search_all = None;
     }
+    // The flex tab's `rid` changed, so mentions, starred, and pinned subscribe
+    // again from the first page (`autorun` on `this.data.rid`).
+    let reset_list = switched && zocket_protocol::flex_list_pages(&state.borrow().flex);
+    if reset_list {
+        let mut st = state.borrow_mut();
+        let id = st.flex.clone();
+        st.flex_messages.clear();
+        st.flex_loaded = false;
+        st.begin_flex_list(&id);
+    }
     if state.borrow().flex.is_empty() {
         ui.set_flex_open(false);
     } else {
         view::flex(ui, state);
     }
-    if reset_search {
+    if reset_search || reset_list {
         reload_flex(ui, state);
     }
     let Some(session) = session(state) else {
@@ -3865,6 +3909,30 @@ fn apply_latest(ui: &App, state: &Shared, latest: LatestLoad) {
             notice(ui, err);
         }
     }
+}
+
+/// Mentions, starred, and pinned: scrolling `.js-list` to the bottom adds 50
+/// to the publication limit while `hasMore` is true.
+fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f32, content: f32) {
+    if !scroll::reached_bottom(previous, y, visible, content) {
+        return;
+    }
+    let next = {
+        let st = state.borrow();
+        if !zocket_protocol::flex_list_pages(&st.flex) || st.flex_loading {
+            return;
+        }
+        zocket_protocol::next_flex_list_limit(st.flex_limit, st.flex_has_more)
+    };
+    let Some(next) = next else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.flex_limit = next;
+        st.flex_gen = st.flex_gen.wrapping_add(1);
+    }
+    reload_flex(ui, state);
 }
 
 fn on_history_scrolled(
@@ -4625,6 +4693,7 @@ fn show_user_info(ui: &App, state: &Shared, username: String) {
             st.flex.clear();
             st.flex_user.clear();
             st.flex_profile = None;
+            st.begin_flex_list("");
         } else {
             st.flex = "user-info".into();
             st.flex_user = username;
@@ -4635,6 +4704,7 @@ fn show_user_info(ui: &App, state: &Shared, username: String) {
             st.flex_members.clear();
             st.flex_member_total = 0;
             st.flex_files.clear();
+            st.begin_flex_list("user-info");
         }
     }
     if state.borrow().flex.is_empty() {
@@ -4671,6 +4741,7 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex.clear();
             st.flex_user.clear();
             st.flex_profile = None;
+            st.begin_flex_list("");
         } else {
             st.flex = id.clone();
             st.flex_user.clear();
@@ -4686,6 +4757,7 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex_members.clear();
             st.flex_member_total = 0;
             st.flex_files.clear();
+            st.begin_flex_list(&id);
         }
         if st.flex != "channel-settings" {
             st.room_edit = None;
@@ -4733,9 +4805,11 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
 
 fn reload_flex(_ui: &App, state: &Shared) {
     let Some(session) = session(state) else {
+        state.borrow_mut().flex_loading = false;
         return;
     };
     let Some(room) = state.borrow().room().cloned() else {
+        state.borrow_mut().flex_loading = false;
         return;
     };
     let st = state.borrow();
@@ -4745,10 +4819,16 @@ fn reload_flex(_ui: &App, state: &Shared) {
     let user = st.flex_user.clone();
     let user_language = view::account_language(&st);
     let search_all = st.search_all;
+    let limit = st.flex_limit;
+    let gen = st.flex_gen;
+    let paging = zocket_protocol::flex_list_pages(&flex);
     drop(st);
+    if paging {
+        state.borrow_mut().flex_loading = true;
+    }
     background(
         move || {
-            view::load_flex(
+            let (flex, user, payload) = view::load_flex(
                 &session,
                 &room,
                 &view::FlexRequest {
@@ -4758,17 +4838,32 @@ fn reload_flex(_ui: &App, state: &Shared) {
                     username: &user,
                     user_language: &user_language,
                     search_all,
+                    limit,
                 },
-            )
+            );
+            (flex, user, payload, limit, gen)
         },
-        |ui, state, (flex, user, payload)| {
+        |ui, state, (flex, user, payload, limit, gen)| {
             let current = state.borrow();
-            let same = current.flex == flex && (flex != "user-info" || current.flex_user == user);
+            let same = current.flex == flex
+                && current.flex_gen == gen
+                && (flex != "user-info" || current.flex_user == user);
             drop(current);
-            if same {
-                state.borrow_mut().flex_loaded = true;
-                view::apply_flex(ui, state, &flex, payload);
+            if !same {
+                return;
             }
+            {
+                let mut st = state.borrow_mut();
+                st.flex_loaded = true;
+                st.flex_loading = false;
+                if let view::FlexPayload::Messages(messages) = &payload {
+                    if zocket_protocol::flex_list_pages(&flex) {
+                        st.flex_has_more =
+                            zocket_protocol::publication_has_more(messages.len(), limit);
+                    }
+                }
+            }
+            view::apply_flex(ui, state, &flex, payload);
         },
     );
 }

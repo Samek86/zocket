@@ -95,9 +95,10 @@ pub use group::{
 };
 pub use highlight::{highlight_html, highlight_parts};
 pub use history::{
-    accept_stream_message, effective_search_all, jump_action, parse_surrounding, prepend_unique,
+    accept_stream_message, effective_search_all, flex_list_pages, jump_action,
+    next_flex_list_limit, parse_surrounding, prepend_unique, publication_has_more,
     search_method_params, search_setup, surrounding_params, HistoryPage, HistoryWindow, Jump,
-    SearchSetup, SurroundingPage, HISTORY_LIMIT,
+    SearchSetup, SurroundingPage, FLEX_LIST_LIMIT, HISTORY_LIMIT,
 };
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,

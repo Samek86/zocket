@@ -14,7 +14,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 14 | 3 | 6 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
-| Room header and flex tabs | 23 | 6 | 5 | 0 | 34 |
+| Room header and flex tabs | 26 | 3 | 5 | 0 | 34 |
 | Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
 | Messages | 29 | 0 | 6 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 31 | 4 | 0 | 0 | 35 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 16 | 2 | 4 | 0 | 22 |
 | Admin | 10 | 1 | 9 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **198** | **20** | **54** | **2** | **274** |
+| **Total** | **201** | **17** | **54** | **2** | **274** |
 
-198 of 272 in-scope rows are done (73%). 20 are partial. 54 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+201 of 272 in-scope rows are done (74%). 17 are partial. 54 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -36,7 +36,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 3. **Mark all as read** (done). Shift+Esc and Ctrl+Esc ask `Clear_all_unreads_question`, then call `readMessages` for every open room with `alert` or `unread`. The shortcut does nothing when the unread badge is blank, and Escape while editing a message stays with the composer. `notify.rs` `mark_all_read_rids`, `ddp.rs` `read_messages_params`, `main.rs` `ask_mark_all_read`.
 4. **Add users** (done). The header and the members button open the invite tab. The field subscribes to `userAutocomplete` and Add calls DDP `addUsersToRoom`. `room_edit.rs` `add_users_to_room_params`, `client.rs` `add_users_to_room`, `main.rs` `invite_add`, `room-edit.slint` `InvitePanel`.
 5. **Room info edit** (done). Edit saves each changed field with DDP `saveRoomSettings` (name, topic, announcement, description, type, read-only, react-when-read-only, system messages, encryption, join code, retention). Archive confirms, then calls `archiveRoom` or `unarchiveRoom`. Permissions follow `channelSettings.js`. `room_edit.rs` `diff_room_edit`, `client.rs` `save_room_setting`, `view.rs` `begin_room_edit`, `main.rs` `save_room_edit`, `room-edit.slint` `RoomEditFields`.
-6. **Jump to a message** (done). Search, starred, pinned, and mentions open Jump to message. The call is DDP `loadSurroundingMessages(message, 50)`. A message already on screen is scrolled to and highlighted. Otherwise the room list is replaced (`moreBefore` / `moreAfter`). `moreAfter` keeps Jump to recent messages up; that click reloads the latest `loadHistory`. `history.rs` `surrounding_params`, `client.rs` `load_surrounding`, `main.rs` `jump_to_message`, `room.slint`. Those lists still do not raise the publication limit on scroll. Search has the global-search checkbox. `loadNextMessages` is not called.
+6. **Jump to a message** (done). Search, starred, pinned, and mentions open Jump to message. The call is DDP `loadSurroundingMessages(message, 50)`. A message already on screen is scrolled to and highlighted. Otherwise the room list is replaced (`moreBefore` / `moreAfter`). `moreAfter` keeps Jump to recent messages up; that click reloads the latest `loadHistory`. `history.rs` `surrounding_params`, `client.rs` `load_surrounding`, `main.rs` `jump_to_message`, `room.slint`. Mentions, starred, and pinned add 50 to the publication limit when `.js-list` is scrolled to the bottom while that page is full (`history.rs` `flex_list_pages`, `scroll.rs` `reached_bottom`). Search still does not raise `limit` on scroll. `loadNextMessages` is not called.
 7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
 8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
 9. **Reply and quote chrome** (done). Reply and Quote store the message and show the preview (username, message text, cancel cross) above the field. Send prepends `[ ](permalink) ` and, for a reply outside a direct message to someone else, `@username `, the same string as `chatMessages.send`. A blank field does not send and leaves the preview. `reply.rs` `reply_message`, `main.rs` `begin_reply`, `room.slint` `reply-preview`. The preview text is the message body, not a second flowed chip layout.
@@ -134,9 +134,9 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | Online / all filter and counter | `membersList.js` | `on_flex_filter` | `getUsersOfRoom` | no | done |
 | Add users | `inviteUsers` `addUsersToRoom` | `room-edit.slint` `InvitePanel`, `main.rs` `invite_add` | DDP `addUsersToRoom`, publication `userAutocomplete` | `room_edit.rs` | done |
 | Files list | `uploadedFilesList.js` | `load_flex` `"uploaded-files-list"` | publication `roomFilesWithSearchText` | no | done |
-| Mentions | `mentionsFlexTab.js` | `load_flex` `"mentions"`; the menu jumps. The list does not raise the publication limit on scroll | publication `mentionedMessages`, DDP `loadSurroundingMessages` | `history.rs` | partial |
-| Starred | `message-star` tab | `load_flex` `"starred-messages"`; the menu jumps. The list does not raise the publication limit on scroll | publication `starredMessages`, DDP `loadSurroundingMessages` | `history.rs` | partial |
-| Pinned | `message-pin` tab | `load_flex` `"pinned-messages"`; the menu jumps. The list does not raise the publication limit on scroll | publication `pinnedMessages`, DDP `loadSurroundingMessages` | `history.rs` | partial |
+| Mentions | `mentionsFlexTab.js` | `load_flex` `"mentions"`. The menu jumps. Scrolling the list to the bottom adds 50 to the publication limit while the page is full. The loading dots stay up until a short page | publication `mentionedMessages`, DDP `loadSurroundingMessages` | `history.rs` | done |
+| Starred | `message-star` tab | `load_flex` `"starred-messages"`. The menu jumps. Scrolling the list to the bottom adds 50 while the page is full. Starred's own handler omits the `hasMore` check; a short page has already hidden the dots, so this client stops there too | publication `starredMessages`, DDP `loadSurroundingMessages` | `history.rs` | done |
+| Pinned | `message-pin` tab | `load_flex` `"pinned-messages"`. The menu jumps. Scrolling the list to the bottom adds 50 to the publication limit while the page is full. The loading dots stay up until a short page | publication `pinnedMessages`, DDP `loadSurroundingMessages` | `history.rs` | done |
 | Jump to message from those lists | `getSurroundingMessages` | `main.rs` `jump_to_message`, `room.slint` highlight | DDP `loadSurroundingMessages` | `history.rs` | done |
 | Keyboard shortcut list | `keyboardShortcuts.html` | `flex` `"keyboard-shortcut-list"` | local | no | done |
 | Notifications | `push-notifications/client/tabBar.js` | `paint_alerts`, `save_alerts` | DDP `saveNotificationSettings` and the duration/audio methods | `notify.rs` | done |
