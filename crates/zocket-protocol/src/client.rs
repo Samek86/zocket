@@ -161,6 +161,19 @@ pub fn auth_from_login(server: &str, fallback_user: &str, body: &Value) -> Resul
     Ok(auth)
 }
 
+fn login_flags(http: &reqwest::blocking::Client, server: &str) -> Result<crate::LoginFlags, Error> {
+    let response = http
+        .get(format!("{server}{}", crate::login_flags_path()))
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    let body = read_json(response)?;
+    Ok(crate::login_flags_from_public(&body))
+}
+
+fn login_miss(kind: crate::LoginKind, err: Error) -> crate::LoginError {
+    crate::login_failure(kind, err.to_string())
+}
+
 fn spawn_session(http: reqwest::blocking::Client, auth: Auth) -> Result<Rc0743Session, Error> {
     let (commands_tx, commands_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
@@ -183,23 +196,60 @@ impl Rc0743Session {
         Self::login_with(server, username, password, None)
     }
 
-    /// Password login. `code` is the TOTP or backup code `TOTPPassword.js` sends
-    /// after the server answers `totp-required`.
+    /// Form login. `code` is the TOTP or backup code `TOTPPassword.js` sends
+    /// after a password login answers `totp-required`. LDAP and Crowd are
+    /// selected in `login_for_form` from the public settings.
     pub fn login_with(
         server: &str,
         username: &str,
         password: &str,
         code: Option<&str>,
     ) -> Result<Self, Error> {
+        Self::login_for_form(server, username, password, code)
+            .map_err(|err| Error::Message(err.message))
+    }
+
+    /// The login form. Reads public `LDAP_Enable` / `CROWD_Enable` and posts
+    /// the `loginWithPassword`, `loginWithLDAP`, or `loginWithCrowd` object.
+    /// `LoginError::ask_code` is set only for the password method.
+    pub fn login_for_form(
+        server: &str,
+        username: &str,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<Self, crate::LoginError> {
+        let server =
+            normalize(server).map_err(|err| login_miss(crate::LoginKind::Password, err))?;
+        let http = http_client().map_err(|err| login_miss(crate::LoginKind::Password, err))?;
+        let flags = login_flags(&http, &server)
+            .map_err(|err| login_miss(crate::LoginKind::Password, err))?;
+        let kind = crate::login_kind(flags);
+        let response = http
+            .post(format!("{server}/api/v1/login"))
+            .json(&crate::login_request(kind, username, password, code))
+            .send()
+            .map_err(|err| login_miss(kind, Error::Message(err.to_string())))?;
+        let body = read_json(response).map_err(|err| login_miss(kind, err))?;
+        let auth = auth_from_login(&server, username.trim(), &body)
+            .map_err(|err| login_miss(kind, err))?;
+        spawn_session(http, auth).map_err(|err| login_miss(kind, err))
+    }
+
+    /// `/login-token/:token`. `{ loginToken }` on `POST /api/v1/login`.
+    pub fn login_with_token(server: &str, token: &str) -> Result<Self, Error> {
         let server = normalize(server)?;
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(Error::Message("missing login token".into()));
+        }
         let http = http_client()?;
         let response = http
             .post(format!("{server}/api/v1/login"))
-            .json(&crate::login_payload(username, password, code))
+            .json(&crate::login_token_body(token))
             .send()
             .map_err(|err| Error::Message(err.to_string()))?;
         let body = read_json(response)?;
-        let auth = auth_from_login(&server, username, &body)?;
+        let auth = auth_from_login(&server, "", &body)?;
         spawn_session(http, auth)
     }
 

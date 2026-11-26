@@ -13,6 +13,7 @@ mod ddp;
 mod directory;
 mod dropzone;
 mod emoji;
+mod external_login;
 mod group;
 mod highlight;
 mod history;
@@ -69,6 +70,10 @@ pub use dropzone::{
 };
 pub use emoji::{
     emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
+};
+pub use external_login::{
+    login_failure, login_flags_from_public, login_flags_path, login_kind, login_request,
+    login_token_body, parse_login_token_url, LoginError, LoginFlags, LoginKind, LoginTokenLink,
 };
 pub use group::{
     activity_stamp, header_actions, hide_room_params, is_last_owner_error, leave_room_params,
