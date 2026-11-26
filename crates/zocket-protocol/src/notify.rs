@@ -8,8 +8,10 @@
 //! and `packages/rocketchat-ui/client/lib/notification.js`.
 //!
 //! Unread, alert and mention counters travel on `subscriptions-changed`
-//! (`server/publications/subscription.js`). The tray badge is the total the
-//! web client stores in `Session.unread` (`client/startup/unread.js`).
+//! (`server/publications/subscription.js`). The tray badge is Electron's total
+//! (`tray_summary`, including mentions). The window title and the favicon
+//! badge are `Session.unread` from `client/startup/unread.js` (`session_unread`),
+//! which does not include mention counters.
 //!
 //! Per-room desktop and audio preferences are saved with
 //! `saveNotificationSettings`, `saveDesktopNotificationDuration` and
@@ -87,12 +89,55 @@ impl TrayMark {
     }
 }
 
-/// Totals behind the tray icon, matching `client/startup/unread.js`.
+/// Totals behind the tray icon. Electron sums numeric `Session.unread` values
+/// and also falls back to mention counters; that fallback is `mentions` here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TraySummary {
     pub mark: TrayMark,
     pub unread: i32,
     pub mentions: i32,
+}
+
+/// `Session.get('unread')` from `client/startup/unread.js`.
+///
+/// A count of 1..=999 is a JavaScript number, so Favico paints it red
+/// (`#ac1b1b`). `999+` and `•` are strings, so Favico paints them green
+/// (`#3d8a3a`). `''` clears the badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionUnread {
+    Clear,
+    Count(u32),
+    Overflow,
+    Dot,
+}
+
+impl SessionUnread {
+    /// The value interpolated into `document.title` and `favico.badge`.
+    pub fn text(self) -> String {
+        match self {
+            SessionUnread::Clear => String::new(),
+            SessionUnread::Count(count) => count.to_string(),
+            SessionUnread::Overflow => "999+".to_string(),
+            SessionUnread::Dot => "•".to_string(),
+        }
+    }
+
+    /// `typeof unread !== 'number'` selects the green favicon badge.
+    pub fn badge_rgb(self) -> Option<[u8; 3]> {
+        match self {
+            SessionUnread::Clear => None,
+            SessionUnread::Count(_) => Some([0xac, 0x1b, 0x1b]),
+            SessionUnread::Overflow | SessionUnread::Dot => Some([0x3d, 0x8a, 0x3a]),
+        }
+    }
+}
+
+/// `document.title = unread === '' ? siteName : `(${ unread }) ${ siteName }``.
+pub fn window_title(unread: SessionUnread, site_name: &str) -> String {
+    match unread {
+        SessionUnread::Clear => site_name.to_string(),
+        other => format!("({}) {}", other.text(), site_name),
+    }
 }
 
 /// Whether a `notification` event plays a sound and opens a desktop toast.
@@ -407,12 +452,7 @@ pub fn tray_summary(rooms: &[Room], user_unread_alert: bool) -> TraySummary {
         mentions += room_mentions;
         if room.alert || room.unread > 0 {
             unread += room.unread.max(0);
-            let preference = room
-                .sub
-                .get("unreadAlert")
-                .and_then(|value| value.as_str())
-                .unwrap_or("");
-            if room.alert && preference != "nothing" && (preference == "all" || user_unread_alert) {
+            if room_sets_unread_dot(room, user_unread_alert) {
                 dot = true;
             }
         }
@@ -440,6 +480,50 @@ fn counts_toward_badge(room: &Room) -> bool {
             .get("hideUnreadStatus")
             .and_then(|value| value.as_bool())
             .unwrap_or(false)
+}
+
+/// `subscription.alert === true && subscription.unreadAlert !== 'nothing'`
+/// and (`unreadAlert === 'all'` or the account preference is not false).
+fn room_sets_unread_dot(room: &Room, user_unread_alert: bool) -> bool {
+    if !room.alert {
+        return false;
+    }
+    let preference = room
+        .sub
+        .get("unreadAlert")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    preference != "nothing" && (preference == "all" || user_unread_alert)
+}
+
+/// `Session.unread` for the window title and `favico.badge`.
+///
+/// Open subscriptions with `hideUnreadStatus !== true` contribute. The sum of
+/// `unread` wins: above 999 the session value is the string `999+`, otherwise
+/// the number. A remaining alert with a zero sum is `•`. Mentions are not
+/// counted. `user_unread_alert` is `getUserPreference(_, 'unreadAlert')`,
+/// which is true when the account has not set it.
+pub fn session_unread(rooms: &[Room], user_unread_alert: bool) -> SessionUnread {
+    let mut count = 0i64;
+    let mut dot = false;
+    for room in rooms.iter().filter(|room| counts_toward_badge(room)) {
+        if !(room.alert || room.unread > 0) {
+            continue;
+        }
+        count += i64::from(room.unread.max(0));
+        if room_sets_unread_dot(room, user_unread_alert) {
+            dot = true;
+        }
+    }
+    if count > 999 {
+        SessionUnread::Overflow
+    } else if count > 0 {
+        SessionUnread::Count(count as u32)
+    } else if dot {
+        SessionUnread::Dot
+    } else {
+        SessionUnread::Clear
+    }
 }
 
 /// The DDP method a room notification field saves with, and whether the value
@@ -718,6 +802,105 @@ mod tests {
         assert_eq!(close_action(false, "windows"), CloseAction::Minimize);
         assert_eq!(close_action(true, "windows"), CloseAction::Hide);
         assert_eq!(close_action(false, "macos"), CloseAction::Hide);
+    }
+
+    #[test]
+    fn session_unread_matches_unread_js_title_and_favico_color() {
+        let rooms = vec![
+            room("a", 2, true, 1, false),
+            room("b", 3, true, 0, false),
+            room("hidden", 9, true, 4, true),
+        ];
+        assert_eq!(session_unread(&rooms, true), SessionUnread::Count(5));
+        assert_eq!(
+            window_title(SessionUnread::Count(5), "アオイ工業"),
+            "(5) アオイ工業"
+        );
+        assert_eq!(
+            SessionUnread::Count(5).badge_rgb(),
+            Some([0xac, 0x1b, 0x1b])
+        );
+
+        assert_eq!(
+            session_unread(&[room("full", 999, true, 0, false)], true),
+            SessionUnread::Count(999)
+        );
+        assert_eq!(
+            session_unread(
+                &[
+                    room("a", 600, true, 0, false),
+                    room("b", 500, false, 0, false)
+                ],
+                true
+            ),
+            SessionUnread::Overflow
+        );
+        assert_eq!(
+            window_title(SessionUnread::Overflow, "Rocket.Chat"),
+            "(999+) Rocket.Chat"
+        );
+        assert_eq!(
+            SessionUnread::Overflow.badge_rgb(),
+            Some([0x3d, 0x8a, 0x3a])
+        );
+
+        let mut quiet = room("c", 0, true, 0, false);
+        quiet.sub["unreadAlert"] = json!("all");
+        assert_eq!(session_unread(&[quiet], false), SessionUnread::Dot);
+        assert_eq!(
+            window_title(SessionUnread::Dot, "Rocket.Chat"),
+            "(•) Rocket.Chat"
+        );
+        assert_eq!(SessionUnread::Dot.badge_rgb(), Some([0x3d, 0x8a, 0x3a]));
+
+        let mut mentions_mode = room("d", 0, true, 0, false);
+        mentions_mode.sub["unreadAlert"] = json!("mentions");
+        assert_eq!(
+            session_unread(std::slice::from_ref(&mentions_mode), false),
+            SessionUnread::Clear
+        );
+        assert_eq!(
+            session_unread(std::slice::from_ref(&mentions_mode), true),
+            SessionUnread::Dot
+        );
+
+        let mut silenced = room("e", 0, true, 0, false);
+        silenced.sub["unreadAlert"] = json!("nothing");
+        assert_eq!(session_unread(&[silenced], true), SessionUnread::Clear);
+        assert_eq!(
+            window_title(SessionUnread::Clear, "Rocket.Chat"),
+            "Rocket.Chat"
+        );
+        assert_eq!(window_title(SessionUnread::Clear, ""), "");
+        assert_eq!(SessionUnread::Clear.badge_rgb(), None);
+
+        // An unset room preference follows the account flag. Mentions never
+        // become Session.unread (the tray still counts them).
+        assert_eq!(
+            session_unread(&[room("g", 0, true, 0, false)], false),
+            SessionUnread::Clear
+        );
+        assert_eq!(
+            session_unread(&[room("g", 0, true, 0, false)], true),
+            SessionUnread::Dot
+        );
+        let mentions_only = room("m", 0, false, 3, false);
+        assert_eq!(
+            session_unread(std::slice::from_ref(&mentions_only), true),
+            SessionUnread::Clear
+        );
+        assert_eq!(
+            tray_summary(std::slice::from_ref(&mentions_only), true).mark,
+            TrayMark::Count(3)
+        );
+
+        let mut counted = room("f", 2, true, 0, false);
+        counted.sub["unreadAlert"] = json!("all");
+        assert_eq!(session_unread(&[counted], true), SessionUnread::Count(2));
+
+        let mut closed = room("z", 4, true, 0, false);
+        closed.open = false;
+        assert_eq!(session_unread(&[closed], true), SessionUnread::Clear);
     }
 
     #[test]

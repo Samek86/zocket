@@ -2350,6 +2350,7 @@ struct Loaded {
 }
 
 const PUBLIC_SETTINGS: &[&str] = &[
+    "Site_Name",
     "UI_Use_Real_Name",
     "OTR_Enable",
     "Store_Last_Message",

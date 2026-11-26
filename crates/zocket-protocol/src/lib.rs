@@ -106,9 +106,9 @@ pub use logout::{
 pub use notify::{
     apply_marked_unread, apply_subscription, audio_notice, close_action, desktop_notice,
     desktop_plan, effective_duration, mark_all_read_rids, message_sound, notification_call,
-    play_audio, should_play_new_room, strip_tags, subscription_change, tray_menu, tray_summary,
-    tray_tooltip, AudioNotice, CloseAction, DesktopNotice, DesktopPlan, NotificationCall,
-    SubscriptionChange, TrayMark, TraySummary, UnreadRoom,
+    play_audio, session_unread, should_play_new_room, strip_tags, subscription_change, tray_menu,
+    tray_summary, tray_tooltip, window_title, AudioNotice, CloseAction, DesktopNotice, DesktopPlan,
+    NotificationCall, SessionUnread, SubscriptionChange, TrayMark, TraySummary, UnreadRoom,
 };
 pub use oembed::{
     apply_collapse, apply_download_images, can_hide_preview, collapse_update,
