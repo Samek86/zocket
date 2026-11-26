@@ -217,10 +217,12 @@ pub use typing::{
     is_own_typing, shown_name, typing_method_message, typing_params, ComposerTyping, TypingNotice,
 };
 pub use upload::{
-    attachment_media, check_upload, content_type_allowed, encode_uri, fetch_file, file_upload_path,
-    format_upload_bytes, max_file_bytes, mime_from_name, percent, post_rooms_upload,
-    progress_label, upload_mime, Media, MediaKind, Transfer, UploadBlock, UploadPolicy, UploadSpec,
-    CANCELLED, DEFAULT_WHITELIST,
+    apply_collapse_switch, attachment_collapsed, attachment_media, check_upload,
+    content_type_allowed, encode_uri, fetch_file, file_upload_path, format_upload_bytes,
+    keep_local_attachment_state, max_file_bytes, mime_from_name, pdf_canvas_link, percent,
+    post_rooms_upload, progress_label, render_pdf_first_page, upload_mime, Media, MediaKind,
+    Transfer, UploadBlock, UploadPolicy, UploadSpec, CANCELLED, DEFAULT_WHITELIST, PDF_CANVAS_DPI,
+    PDF_CANVAS_SCALE,
 };
 pub use video::{composer_actions, video_message_visible, ComposerEntry};
 

@@ -352,6 +352,180 @@ pub fn attachment_media(attachment: &Value) -> Option<Media> {
     })
 }
 
+/// `messageAttachment.js` `collapsed()`. A missing field and JSON `null` are
+/// both `null` in that helper, so the chevron starts open. This is not
+/// `mediaCollapsed`: `collapseMediaByDefault` does not move the chevron.
+pub fn attachment_collapsed(attachment: &Value) -> bool {
+    match attachment.get("collapsed") {
+        Some(value) if !value.is_null() => value.as_bool().unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// `room.js` `click .collapse-switch`. `shown_collapsed` is the boolean on
+/// `data-collapsed`. The update stores the opposite on the local message.
+/// `ChatMessage` is `new Mongo.Collection(null)`, so this is not a DDP method.
+/// The same handler writes `urls.<index>.collapsed` when `urls` is present.
+pub fn apply_collapse_switch(message: &mut Value, index: usize, shown_collapsed: bool) -> bool {
+    let next = Value::Bool(!shown_collapsed);
+    let mut changed = false;
+    if message.get("attachments").is_some() {
+        if let Some(Value::Object(obj)) = message.pointer_mut(&format!("/attachments/{index}")) {
+            obj.insert("collapsed".into(), next.clone());
+            changed = true;
+        }
+    }
+    if message.get("urls").is_some() {
+        if let Some(Value::Object(obj)) = message.pointer_mut(&format!("/urls/{index}")) {
+            obj.insert("collapsed".into(), next);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Keep a local chevron flag when a stream copy of the same attachment arrives.
+/// The server stores `collapsed` only when the sender set it. A click in this
+/// client is the newer value for that attachment.
+pub fn keep_local_attachment_state(previous: &Value, next: &mut Value) {
+    let Some(prev) = previous
+        .get("attachments")
+        .and_then(|value| value.as_array())
+    else {
+        return;
+    };
+    let Some(list) = next
+        .get_mut("attachments")
+        .and_then(|value| value.as_array_mut())
+    else {
+        return;
+    };
+    for (index, item) in list.iter_mut().enumerate() {
+        let Some(old) = prev.get(index) else {
+            continue;
+        };
+        if !same_attachment(old, item) {
+            continue;
+        }
+        let Some(flag) = old.get("collapsed").filter(|value| value.is_boolean()) else {
+            continue;
+        };
+        let Some(obj) = item.as_object_mut() else {
+            continue;
+        };
+        obj.insert("collapsed".into(), flag.clone());
+    }
+}
+
+fn same_attachment(old: &Value, new: &Value) -> bool {
+    let old_link = old.get("title_link");
+    let new_link = new.get("title_link");
+    if old_link.is_some() || new_link.is_some() {
+        return old_link == new_link;
+    }
+    old.get("title") == new.get("title") && old.get("text") == new.get("text")
+}
+
+/// pdf.js `getViewport` scale in `message.js` `renderPdfToCanvas`.
+/// User space is 72 dpi, so page 1 is rendered at 36 dpi.
+pub const PDF_CANVAS_SCALE: f64 = 0.5;
+pub const PDF_CANVAS_DPI: u32 = 36;
+
+/// The link `renderPdfToCanvas` draws, or `None` when the canvas stays hidden.
+///
+/// `isPDF` requires attachment `type` `file`, a `title_link` that
+/// `endsWith('.pdf')`, and a parent `file`. `onViewRendered` only calls the
+/// renderer when `file.type` is `application/pdf`. The canvas sits in
+/// `unless collapsed`, so `collapseMediaByDefault` does not hide it.
+pub fn pdf_canvas_link<'a>(message: &'a Value, attachment: &'a Value) -> Option<&'a str> {
+    let file_type = message
+        .pointer("/file/type")
+        .and_then(|value| value.as_str())?;
+    if file_type != "application/pdf" {
+        return None;
+    }
+    if attachment.get("type").and_then(|value| value.as_str()) != Some("file") {
+        return None;
+    }
+    let link = attachment
+        .get("title_link")
+        .and_then(|value| value.as_str())?;
+    if !link.ends_with(".pdf") {
+        return None;
+    }
+    if attachment_collapsed(attachment) {
+        return None;
+    }
+    Some(link)
+}
+
+/// Page 1 of a PDF as a PNG, at [`PDF_CANVAS_DPI`].
+/// `renderPdfToCanvas` uses pdf.js `getPage(1)` and `scale` 0.5.
+/// A file poppler will not open returns an error. The row then stays the
+/// title and the download.
+pub fn render_pdf_first_page(pdf: &[u8]) -> Result<Vec<u8>, String> {
+    if pdf.is_empty() {
+        return Err("empty pdf".into());
+    }
+    if pdf.len() > 25 * 1024 * 1024 {
+        return Err("pdf too large".into());
+    }
+    let stamp = PDF_RENDER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir();
+    let stem = format!("zocket-pdf-{}-{}", std::process::id(), stamp);
+    let pdf_path = dir.join(format!("{stem}.pdf"));
+    let prefix = dir.join(&stem);
+    let png_path = dir.join(format!("{stem}.png"));
+    let _guard = PdfTemp {
+        pdf: pdf_path.clone(),
+        png: png_path.clone(),
+    };
+    std::fs::write(&pdf_path, pdf).map_err(|err| err.to_string())?;
+    let output = std::process::Command::new("pdftoppm")
+        .args([
+            "-f",
+            "1",
+            "-l",
+            "1",
+            "-r",
+            &PDF_CANVAS_DPI.to_string(),
+            "-png",
+            "-singlefile",
+        ])
+        .arg(&pdf_path)
+        .arg(&prefix)
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let err = err.trim();
+        return Err(if err.is_empty() {
+            "pdftoppm failed".into()
+        } else {
+            err.to_string()
+        });
+    }
+    let png = std::fs::read(&png_path).map_err(|err| err.to_string())?;
+    if png.len() > 8 * 1024 * 1024 {
+        return Err("pdf page too large".into());
+    }
+    Ok(png)
+}
+
+static PDF_RENDER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+struct PdfTemp {
+    pdf: std::path::PathBuf,
+    png: std::path::PathBuf,
+}
+
+impl Drop for PdfTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.pdf);
+        let _ = std::fs::remove_file(&self.png);
+    }
+}
+
 fn text(value: &Value, key: &str) -> String {
     value
         .get(key)
@@ -1031,5 +1205,162 @@ mod tests {
         let cookie = header(&captured.head, "cookie").unwrap();
         assert!(cookie.contains("rc_uid=uid"), "{cookie}");
         assert!(cookie.contains("rc_token=tok"), "{cookie}");
+    }
+
+    #[test]
+    fn the_collapse_chevron_starts_open_until_the_field_is_set() {
+        assert!(!attachment_collapsed(&json!({"title": "notes"})));
+        assert!(!attachment_collapsed(&json!({"collapsed": null})));
+        assert!(!attachment_collapsed(&json!({"collapsed": false})));
+        assert!(attachment_collapsed(&json!({"collapsed": true})));
+    }
+
+    #[test]
+    fn the_collapse_switch_flips_the_local_attachment_and_the_url() {
+        let mut message = json!({
+            "attachments": [{
+                "title": "notes.txt",
+                "type": "file",
+                "title_link": "/file-upload/id/notes.txt"
+            }],
+            "urls": [{ "url": "https://example.com/notes" }]
+        });
+        // `data-collapsed` is false while the field is unset.
+        assert!(apply_collapse_switch(&mut message, 0, false));
+        assert_eq!(message["attachments"][0]["collapsed"], json!(true));
+        assert_eq!(message["urls"][0]["collapsed"], json!(true));
+        assert!(apply_collapse_switch(&mut message, 0, true));
+        assert_eq!(message["attachments"][0]["collapsed"], json!(false));
+        assert_eq!(message["urls"][0]["collapsed"], json!(false));
+
+        let mut files_only = json!({
+            "attachments": [{ "title": "a" }]
+        });
+        assert!(apply_collapse_switch(&mut files_only, 0, false));
+        assert!(files_only.get("urls").is_none());
+        assert!(!apply_collapse_switch(&mut files_only, 3, false));
+        assert_eq!(files_only["attachments"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_local_collapse_survives_the_same_attachment_on_the_stream() {
+        let previous = json!({
+            "attachments": [
+                { "title_link": "/file-upload/id/a.pdf", "collapsed": false },
+                { "title": "kept", "text": "body", "collapsed": true }
+            ]
+        });
+        let mut next = json!({
+            "attachments": [
+                { "title_link": "/file-upload/id/a.pdf", "collapsed": true },
+                { "title": "kept", "text": "body" },
+                { "title_link": "/file-upload/id/b.pdf" }
+            ]
+        });
+        keep_local_attachment_state(&previous, &mut next);
+        assert_eq!(next["attachments"][0]["collapsed"], json!(false));
+        assert_eq!(next["attachments"][1]["collapsed"], json!(true));
+        assert!(next["attachments"][2].get("collapsed").is_none());
+
+        let mut replaced = json!({
+            "attachments": [{ "title_link": "/file-upload/id/other.pdf", "collapsed": true }]
+        });
+        keep_local_attachment_state(&previous, &mut replaced);
+        assert_eq!(replaced["attachments"][0]["collapsed"], json!(true));
+    }
+
+    fn letter_pdf() -> Vec<u8> {
+        let stream = b"BT /F1 24 Tf 72 720 Td (Hello) Tj ET\n";
+        let objects: Vec<&[u8]> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        ];
+        let mut fourth = format!("<< /Length {} >>\nstream\n", stream.len()).into_bytes();
+        fourth.extend_from_slice(stream);
+        fourth.extend_from_slice(b"endstream");
+        let fifth = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
+        let bodies = [
+            objects[0].to_vec(),
+            objects[1].to_vec(),
+            objects[2].to_vec(),
+            fourth,
+            fifth,
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        for (index, body) in bodies.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", bodies.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets.iter().skip(1) {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                bodies.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn a_pdf_attachment_shows_page_one_unless_it_is_collapsed() {
+        let message = json!({
+            "file": { "_id": "id", "type": "application/pdf" },
+            "attachments": [{
+                "type": "file",
+                "title": "a.pdf",
+                "title_link": "/file-upload/id/a.pdf"
+            }]
+        });
+        assert_eq!(
+            pdf_canvas_link(&message, &message["attachments"][0]),
+            Some("/file-upload/id/a.pdf")
+        );
+        let mut collapsed = message.clone();
+        collapsed["attachments"][0]["collapsed"] = json!(true);
+        assert!(pdf_canvas_link(&collapsed, &collapsed["attachments"][0]).is_none());
+        let mut explicit = message.clone();
+        explicit["attachments"][0]["collapsed"] = json!(false);
+        assert!(pdf_canvas_link(&explicit, &explicit["attachments"][0]).is_some());
+
+        let mut image = message.clone();
+        image["file"]["type"] = json!("image/png");
+        assert!(pdf_canvas_link(&image, &image["attachments"][0]).is_none());
+        let mut upper = message.clone();
+        upper["attachments"][0]["title_link"] = json!("/file-upload/id/a.PDF");
+        assert!(pdf_canvas_link(&upper, &upper["attachments"][0]).is_none());
+        let mut quote = message.clone();
+        quote["attachments"][0]["type"] = json!("quote");
+        assert!(pdf_canvas_link(&quote, &quote["attachments"][0]).is_none());
+        let no_file = json!({
+            "attachments": [{
+                "type": "file",
+                "title_link": "/file-upload/id/a.pdf"
+            }]
+        });
+        assert!(pdf_canvas_link(&no_file, &no_file["attachments"][0]).is_none());
+        assert_eq!(PDF_CANVAS_SCALE, 0.5);
+        assert_eq!(PDF_CANVAS_DPI, 36);
+    }
+
+    #[test]
+    fn page_one_is_rendered_at_pdfjs_half_scale() {
+        let png = render_pdf_first_page(&letter_pdf()).expect("page 1");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+        // Letter is 612×792 pt. Scale 0.5 is 306×396 px.
+        assert_eq!((width, height), (306, 396));
+        assert!(render_pdf_first_page(b"not a pdf").is_err());
+        assert!(render_pdf_first_page(&[]).is_err());
     }
 }

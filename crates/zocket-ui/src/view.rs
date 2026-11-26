@@ -9,15 +9,15 @@ use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
-    admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_media,
-    can_hide_preview, composer_actions, edit_fields, embed_enabled, header_actions, image_box,
-    info_model, initial_draft, livechat_room_title, livechat_rows, livechat_sidebar_label,
-    livechat_status, livechat_visitor_status, local_spotlight, merge_spotlight, message_point,
-    message_previews, resolve_prune, room_facts, setting_groups, share_available, shared_place,
-    user_role_options, video_message_visible, AdminActionPerms, AgentGate, Clock, EditFields,
-    EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan,
-    Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
-    SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_collapsed,
+    attachment_media, can_hide_preview, composer_actions, edit_fields, embed_enabled,
+    header_actions, image_box, info_model, initial_draft, livechat_room_title, livechat_rows,
+    livechat_sidebar_label, livechat_status, livechat_visitor_status, local_spotlight,
+    merge_spotlight, message_point, message_previews, pdf_canvas_link, resolve_prune, room_facts,
+    setting_groups, share_available, shared_place, user_role_options, video_message_visible,
+    AdminActionPerms, AgentGate, Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind,
+    PruneError, PruneFields, PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts,
+    RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
@@ -1270,7 +1270,15 @@ fn attachments(
         flags,
     };
     for (index, attachment) in list.iter().enumerate() {
-        push_attachment(&ctx, attachment, index as i32, 0, "", &mut out);
+        push_attachment(
+            &ctx,
+            &message.raw,
+            attachment,
+            index as i32,
+            0,
+            "",
+            &mut out,
+        );
     }
     out
 }
@@ -1281,6 +1289,7 @@ fn attachments(
 /// a quoted message's own attachments.
 fn push_attachment(
     ctx: &AttachmentPaint<'_>,
+    message: &serde_json::Value,
     attachment: &serde_json::Value,
     file_index: i32,
     nest: i32,
@@ -1299,6 +1308,7 @@ fn push_attachment(
     let clock = clock_mode(flags);
     if let Some(media) = attachment_media(attachment) {
         let title = format!("{}: {}", t(lang, "Attachment_File_Uploaded"), media.title);
+        let chevron = attachment_collapsed(attachment);
         let collapsed = attachment.get("collapsed").and_then(|v| v.as_bool());
         let download = attachment
             .get("downloadImages")
@@ -1324,6 +1334,7 @@ fn push_attachment(
                 file_index,
                 nest,
                 link: link.into(),
+                collapsed: chevron,
                 ..Default::default()
             },
             MediaKind::Audio => Attachment {
@@ -1334,15 +1345,18 @@ fn push_attachment(
                 file_index,
                 nest,
                 link: link.into(),
+                collapsed: chevron,
                 ..Default::default()
             },
             MediaKind::Image if paint == crate::gallery::ImagePaint::Collapsed => Attachment {
                 kind: "file".into(),
                 title: title.into(),
-                description: media.description.into(),
+                // The caption sits inside the figure, which `unless mediaCollapsed` removes.
+                description: String::new().into(),
                 file_index,
                 nest,
                 link: link.into(),
+                collapsed: chevron,
                 ..Default::default()
             },
             MediaKind::Image if paint == crate::gallery::ImagePaint::ClickToLoad => Attachment {
@@ -1353,6 +1367,7 @@ fn push_attachment(
                 file_index,
                 nest,
                 link: link.into(),
+                collapsed: chevron,
                 ..Default::default()
             },
             MediaKind::Image => {
@@ -1387,18 +1402,22 @@ fn push_attachment(
                     file_index,
                     nest,
                     link: link.into(),
+                    collapsed: chevron,
                     ..Default::default()
                 }
             }
-            MediaKind::File | MediaKind::Video => Attachment {
-                kind: "file".into(),
-                title: title.into(),
-                description: media.description.into(),
-                file_index,
-                nest,
-                link: link.into(),
-                ..Default::default()
-            },
+            MediaKind::File | MediaKind::Video => {
+                pdf_page(ctx, message, attachment, file_index, nest, &link).unwrap_or(Attachment {
+                    kind: "file".into(),
+                    title: title.into(),
+                    description: media.description.into(),
+                    file_index,
+                    nest,
+                    link: link.into(),
+                    collapsed: chevron,
+                    ..Default::default()
+                })
+            }
         };
         out.push(row);
         return;
@@ -1450,8 +1469,56 @@ fn push_attachment(
         .into_iter()
         .flatten()
     {
-        push_attachment(ctx, child, -1, child_nest, child_link, out);
+        push_attachment(ctx, message, child, -1, child_nest, child_link, out);
     }
+}
+
+/// Page 1 of a PDF attachment. `None` when the canvas is hidden or the file
+/// could not be rendered (the caller keeps the title and download).
+fn pdf_page(
+    ctx: &AttachmentPaint<'_>,
+    message: &Value,
+    attachment: &Value,
+    file_index: i32,
+    nest: i32,
+    link: &str,
+) -> Option<Attachment> {
+    let href = pdf_canvas_link(message, attachment)?;
+    let slot = ctx.st.images.get(href);
+    let failed =
+        slot.is_some_and(|image| image.as_ref().is_some_and(|image| image.size().width == 0));
+    if failed {
+        return None;
+    }
+    let image = slot.and_then(|image| image.clone()).unwrap_or_default();
+    let size = image.size();
+    let (mut width, mut height) = (size.width as f32, size.height as f32);
+    if width > 0.0 && height > 0.0 {
+        let max_w = (ctx.column - 15.0 * (nest as f32 + 1.0)).max(40.0);
+        if width > max_w {
+            height *= max_w / width;
+            width = max_w;
+        }
+    }
+    let media = attachment_media(attachment)?;
+    let title = format!(
+        "{}: {}",
+        t(ctx.st.lang.as_str(), "Attachment_File_Uploaded"),
+        media.title
+    );
+    Some(Attachment {
+        kind: "pdf".into(),
+        title: title.into(),
+        description: media.description.into(),
+        image,
+        image_width: width,
+        image_height: height,
+        file_index,
+        nest,
+        link: link.into(),
+        collapsed: attachment_collapsed(attachment),
+        ..Default::default()
+    })
 }
 
 pub(crate) fn embed_policy(st: &crate::State, flags: prefs::RenderFlags) -> EmbedPolicy {
@@ -6250,7 +6317,7 @@ pub fn fetch_images(state: &Shared) {
     let Some(session) = crate::session(state) else {
         return;
     };
-    let (wanted, previews, maps) = {
+    let (wanted, previews, maps, pdfs) = {
         let mut st = state.borrow_mut();
         let flags = prefs::render_flags(&merged_prefs(&st));
         let urls: Vec<String> = st
@@ -6291,7 +6358,26 @@ pub fn fetch_images(state: &Shared) {
         }
         let policy = embed_policy(&st, flags);
         let mut previews = Vec::new();
+        let mut pdfs = Vec::new();
         for message in st.messages.iter().chain(st.flex_messages.iter()) {
+            if let Some(list) = message
+                .raw
+                .get("attachments")
+                .and_then(|value| value.as_array())
+            {
+                for attachment in list {
+                    let Some(link) = pdf_canvas_link(&message.raw, attachment) else {
+                        continue;
+                    };
+                    if st.images.contains_key(link)
+                        || wanted.iter().any(|url| url == link)
+                        || pdfs.iter().any(|url: &String| url == link)
+                    {
+                        continue;
+                    }
+                    pdfs.push(link.to_string());
+                }
+            }
             for preview in message_previews(&message.raw, &policy) {
                 if preview.collapsed || preview.click_to_load || preview.image.is_empty() {
                     continue;
@@ -6306,12 +6392,17 @@ pub fn fetch_images(state: &Shared) {
                 }
             }
         }
-        for url in wanted.iter().chain(previews.iter()).chain(maps.iter()) {
+        for url in wanted
+            .iter()
+            .chain(previews.iter())
+            .chain(maps.iter())
+            .chain(pdfs.iter())
+        {
             st.images.insert(url.clone(), None);
         }
-        (wanted, previews, maps)
+        (wanted, previews, maps, pdfs)
     };
-    if wanted.is_empty() && previews.is_empty() && maps.is_empty() {
+    if wanted.is_empty() && previews.is_empty() && maps.is_empty() && pdfs.is_empty() {
         return;
     }
     background(
@@ -6364,10 +6455,25 @@ pub fn fetch_images(state: &Shared) {
                 let (w, h) = image.dimensions();
                 found.push((url, Pixels::clone_from_slice(image.as_raw(), w, h)));
             }
-            found
+            let pdfs = pdfs
+                .into_iter()
+                .map(|url| {
+                    let page = session.get_bytes(&url).ok().and_then(|(_, bytes)| {
+                        let png = zocket_protocol::render_pdf_first_page(&bytes).ok()?;
+                        let image = image::load_from_memory(&png).ok()?.into_rgba8();
+                        let (w, h) = image.dimensions();
+                        if w == 0 || h == 0 || w as u64 * h as u64 > 8_000_000 {
+                            return None;
+                        }
+                        Some(Pixels::clone_from_slice(image.as_raw(), w, h))
+                    });
+                    (url, page)
+                })
+                .collect::<Vec<(String, Option<Pixels>)>>();
+            (found, pdfs)
         },
-        |ui, state, found| {
-            if found.is_empty() {
+        |ui, state, (found, pdfs)| {
+            if found.is_empty() && pdfs.is_empty() {
                 return;
             }
             {
@@ -6376,8 +6482,15 @@ pub fn fetch_images(state: &Shared) {
                     st.images
                         .insert(url, Some(slint::Image::from_rgba8(pixels)));
                 }
+                for (url, page) in pdfs {
+                    let image = page.map(slint::Image::from_rgba8).unwrap_or_default();
+                    st.images.insert(url, Some(image));
+                }
             }
             messages(ui, state);
+            if ui.get_flex_open() {
+                paint_flex_messages(ui, state);
+            }
         },
     );
 }
