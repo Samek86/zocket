@@ -21,6 +21,8 @@ export struct RoomRow {
     last-message: string,
     // Section size when `roomCounterSidebar` is on. Empty hides the badge.
     counter: string,
+    // Livechat agent switch. "" hides it. "on" is available, "off" is not.
+    toggle: string,
 }
 
 export struct ToolButton {
@@ -58,13 +60,18 @@ component SidebarItem inherits Rectangle {
         border-radius: 3px;
         background: root.data.status == "online" ? Theme.success : (root.data.status == "away" ? Theme.alert : (root.data.status == "busy" ? Theme.error : Theme.darkest));
     }
-    if root.data.kind == "c" || root.data.kind == "p": Icon {
+    if root.data.kind == "c" || root.data.kind == "p" || root.data.kind == "l": Icon {
         x: root.name-x;
-        y: root.line-y + 2px;
-        width: 20px;
-        height: 16px;
-        name: root.data.kind == "p" ? "lock" : "hashtag";
-        tint: root.ink;
+        y: root.line-y + (root.data.kind == "l" ? 1px : 2px);
+        width: root.data.kind == "l" ? 18px : 20px;
+        height: root.data.kind == "l" ? 18px : 16px;
+        name: root.data.kind == "p" ? "lock" : (root.data.kind == "l" ? "livechat" : "hashtag");
+        // `sidebar-item__icon-status--*` colors the livechat glyph. Offline inherits the row.
+        tint: root.data.kind == "l" && root.data.status == "online" ? Theme.success : (
+            root.data.kind == "l" && root.data.status == "away" ? Theme.alert : (
+                root.data.kind == "l" && root.data.status == "busy" ? Theme.error : root.ink
+            )
+        );
     }
     property <length> text-x: root.name-x + 22px;
     property <length> badge-w: badge.visible ? badge.width + 6px : 0px;
@@ -142,6 +149,7 @@ export component Sidebar inherits Rectangle {
     callback avatar-clicked();
     callback open(string);
     callback menu(string, length, length);
+    callback livechat-status();
     callback search-edited(string);
     callback search-closed();
     callback search-activate();
@@ -334,6 +342,23 @@ export component Sidebar inherits Rectangle {
                     y: row.first ? -3px : 19px;
                     text: row.counter;
                     fill: Theme.dark-medium;
+                }
+                // `.livechat-status`: 20px, `#9d9fa3`, green (`status-online`) when available.
+                if row.section && row.toggle != "": TouchArea {
+                    x: parent.width - 26px - 20px;
+                    y: row.first ? -4px : 16px;
+                    width: 22px;
+                    height: 22px;
+                    mouse-cursor: pointer;
+                    clicked => { root.livechat-status(); }
+                    Icon {
+                        x: 1px;
+                        y: 2px;
+                        width: 20px;
+                        height: 18px;
+                        name: row.toggle == "on" ? "toggle-on" : "toggle-off";
+                        tint: row.toggle == "on" ? Theme.success : #9d9fa3;
+                    }
                 }
                 item := SidebarItem {
                     visible: !row.section;

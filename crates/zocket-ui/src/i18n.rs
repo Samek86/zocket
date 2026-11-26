@@ -635,6 +635,10 @@ mod tests {
         assert_eq!(t("ja", "Channels"), "チャンネル");
         assert_eq!(t("ja", "Private_Groups"), "プライベートグループ");
         assert_eq!(t("ja", "Direct_Messages"), "ダイレクトメッセージ");
+        assert_eq!(t("en", "Available"), "Available");
+        assert_eq!(t("en", "Not_Available"), "Not Available");
+        assert_eq!(t("ja", "Available"), "利用できます");
+        assert_eq!(t("ja", "Not_Available"), "利用不可");
         assert_eq!(t("ja", "Unread"), "未読");
         assert_eq!(t("ja", "Message"), "メッセージ");
         assert_eq!(t("ja", "My_Account"), "マイアカウント");

@@ -20,6 +20,7 @@ mod group;
 mod highlight;
 mod history;
 mod host;
+mod livechat;
 mod location;
 mod logout;
 mod notify;
@@ -115,6 +116,14 @@ pub use history::{
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,
     validate_server, AddedHost, HostFailure, InfoRequest,
+};
+pub use livechat::{
+    apply_agent_status, change_status_params, header_icon as livechat_header_icon,
+    next_agent_status, room_title as livechat_room_title, rows as livechat_rows,
+    section_visible as livechat_section_visible, sidebar_label as livechat_sidebar_label,
+    status_after_failure as livechat_status_after_failure, status_of as livechat_status,
+    toggle_hint_key as livechat_toggle_hint, toggle_icon as livechat_toggle_icon,
+    visitor_status as livechat_visitor_status, AgentGate, CHANGE_STATUS as LIVECHAT_CHANGE_STATUS,
 };
 pub use location::{
     location_params, maps_link, message_point, preview_map, share_available, shared_place,

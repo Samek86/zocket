@@ -13,6 +13,8 @@ pub struct SideEntry {
     pub alert: bool,
     /// Rooms under this section when `roomCounterSidebar` is on. `0` draws no badge.
     pub count: i32,
+    /// Livechat agent switch on the section header. `""`, `"on"`, or `"off"`.
+    pub toggle: String,
 }
 
 /// Sidebar options from the user preferences (`sidebarShowUnread`,
@@ -111,6 +113,9 @@ fn sort_rooms(rooms: &mut [&Room], by_activity: bool) {
 
 /// Section titles are i18n keys: `Unread`, `Favorites`, `Channels`,
 /// `Private_Groups`, `Direct_Messages`, `Conversations`.
+///
+/// Room type `l` is not one of these groups. `livechat::rows` draws that
+/// section. Unread and Favorites still include those rooms.
 pub fn sidebar(rooms: &[Room], filter: &str, options: &SidebarOptions) -> Vec<SideEntry> {
     let filter = filter.trim().to_lowercase();
     let mut open: Vec<&Room> = rooms
@@ -143,14 +148,13 @@ pub fn sidebar(rooms: &[Room], filter: &str, options: &SidebarOptions) -> Vec<Si
     let rest: Vec<&Room> = open
         .iter()
         .copied()
-        .filter(|room| !taken.contains(&room.id.as_str()))
+        .filter(|room| !taken.contains(&room.id.as_str()) && room.kind != "l")
         .collect();
     if options.group_by_type {
         for (title, kinds) in [
             ("Channels", &["c"][..]),
             ("Private_Groups", &["p"][..]),
             ("Direct_Messages", &["d"][..]),
-            ("Livechat", &["l"][..]),
         ] {
             let group: Vec<&Room> = rest
                 .iter()
@@ -179,6 +183,7 @@ fn push_section(rows: &mut Vec<SideEntry>, title: &str, rooms: Vec<&Room>, count
         alert: false,
         // `{{#if .}}` on the cursor count. An empty section is not pushed.
         count: if counter { count } else { 0 },
+        toggle: String::new(),
     });
     for room in rooms {
         rows.push(SideEntry {
@@ -189,6 +194,7 @@ fn push_section(rows: &mut Vec<SideEntry>, title: &str, rooms: Vec<&Room>, count
             unread: room.unread,
             alert: room.alert,
             count: 0,
+            toggle: String::new(),
         });
     }
 }
@@ -218,6 +224,9 @@ pub struct HeaderContext {
 /// `RocketChat.TabBar` buttons in `order`, filtered by room type and permission.
 /// The bar shows the first four; the rest sit behind the kebab (`TabBar.size` = 4).
 pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> {
+    if kind == "l" {
+        return crate::livechat::room_header_actions();
+    }
     let direct = kind == "d";
     // Tab order is `TabBar.addButton` `order`, then package load order for ties.
     // Auto-translate (order 20) is registered before snippets (also 20).
@@ -535,6 +544,36 @@ mod tests {
             sub: json!({ "name": name }),
             room: serde_json::Value::Null,
         }
+    }
+
+    #[test]
+    fn livechat_rooms_stay_out_of_the_type_groups() {
+        let rooms = vec![
+            room("1", "c", "general", false, false),
+            room("2", "l", "visitor", true, false),
+            room("3", "l", "waiting", false, true),
+        ];
+        let grouped = sidebar(&rooms, "", &SidebarOptions::default());
+        let labels: Vec<&str> = grouped.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["Favorites", "visitor", "Channels", "general"]);
+
+        let unread = SidebarOptions {
+            show_unread: true,
+            ..SidebarOptions::default()
+        };
+        let grouped = sidebar(&rooms, "", &unread);
+        let labels: Vec<&str> = grouped.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Unread",
+                "waiting",
+                "Favorites",
+                "visitor",
+                "Channels",
+                "general"
+            ]
+        );
     }
 
     #[test]
