@@ -8,10 +8,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
-    admin_room_delete_permission, admin_room_facts, admin_room_lines, admin_rooms,
-    admin_user_actions, admin_users, attachment_media, can_hide_preview, composer_actions,
-    edit_fields, embed_enabled, group_settings, header_actions, image_box, info_model,
-    initial_draft, local_spotlight, merge_spotlight, message_point, message_previews,
+    admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
+    admin_rooms, admin_user_actions, admin_users, attachment_media, can_hide_preview,
+    composer_actions, edit_fields, embed_enabled, group_settings, header_actions, image_box,
+    info_model, initial_draft, local_spotlight, merge_spotlight, message_point, message_previews,
     resolve_prune, room_facts, setting_groups, share_available, shared_place, sidebar as group,
     user_role_options, video_message_visible, AdminActionPerms, Clock, EditFields, EmbedPolicy,
     InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan, Rc0743Session, Room,
@@ -21,12 +21,12 @@ use zocket_protocol::{
 
 use crate::i18n::{self, sprintf, t, tf};
 use crate::{
-    avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminLine, AdminNavItem,
-    AdminRoleOpt, AdminRoomRow, AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow,
-    EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm, MailPick,
-    MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm, Reaction,
-    ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
-    UserChip, UserInfoData,
+    avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminEmojiRow, AdminLine,
+    AdminNavItem, AdminRoleOpt, AdminRoomRow, AdminSettingRow, AdminUserRow, App, Attachment,
+    DirectoryRow, EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm,
+    MailPick, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm,
+    Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow,
+    ToolButton, UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -4495,6 +4495,14 @@ pub fn admin(ui: &App, state: &Shared) {
     if st.can("view-user-administration") {
         pages.push(nav_page("users", "team", t(lang, "Users"), page == "users"));
     }
+    if st.can("manage-emoji") {
+        pages.push(nav_page(
+            "emoji",
+            "emoji",
+            t(lang, "Custom_Emoji"),
+            page == "emoji",
+        ));
+    }
     let groups = if show_settings && st.admin.settings_ready {
         setting_groups(&st.admin.settings, &st.admin.settings_filter, |key| {
             t(lang, key)
@@ -4522,6 +4530,7 @@ pub fn admin(ui: &App, state: &Shared) {
     let unauthorized = match page {
         "rooms" => !st.can("view-room-administration"),
         "users" => !st.can("view-user-administration"),
+        "emoji" => !st.can("manage-emoji"),
         "group" => !show_settings,
         _ => false,
     };
@@ -4531,6 +4540,7 @@ pub fn admin(ui: &App, state: &Shared) {
     let (title, description) = match page {
         "rooms" => (t(lang, "Rooms"), String::new()),
         "users" => (t(lang, "Users"), String::new()),
+        "emoji" => (t(lang, "Custom_Emoji"), String::new()),
         "group" => group_heading(lang, &st),
         _ => (t(lang, "Info"), String::new()),
     };
@@ -4592,6 +4602,20 @@ pub fn admin(ui: &App, state: &Shared) {
     } else {
         Vec::new()
     }));
+    let (emojis, emojis_more) = admin_emoji_list(
+        &st.admin.emojis,
+        &st.admin.emoji_filter,
+        st.admin.emoji_limit as usize,
+    );
+    let emoji_selected = st.admin.selected_id.clone();
+    ui.set_admin_emojis(model(if page == "emoji" {
+        emojis
+            .iter()
+            .map(|emoji| emoji_row(ui, emoji, &emoji_selected))
+            .collect()
+    } else {
+        Vec::new()
+    }));
 
     let (count, more, loading) = match page {
         "users" => (
@@ -4603,6 +4627,11 @@ pub fn admin(ui: &App, state: &Shared) {
             shown(lang, rooms.len()),
             rooms_more && st.admin.rooms_ready,
             !st.admin.rooms_ready,
+        ),
+        "emoji" => (
+            shown(lang, emojis.len()),
+            emojis_more && st.admin.emojis_ready,
+            !st.admin.emojis_ready,
         ),
         "info" => (
             String::new(),
@@ -4621,8 +4650,69 @@ pub fn admin(ui: &App, state: &Shared) {
     ui.set_admin_loading(loading && !unauthorized);
     ui.set_admin_can_add(st.can("create-user"));
     ui.set_admin_can_invite(st.can("bulk-register-user"));
-    paint_admin_user(ui, &st);
+    ui.set_admin_can_emoji(st.can("manage-emoji"));
+    if st.admin.panel.starts_with("emoji-") {
+        paint_admin_emoji(ui, &st);
+    } else {
+        paint_admin_user(ui, &st);
+    }
     paint_admin_room(ui, &st);
+}
+
+fn emoji_row(ui: &App, emoji: &zocket_protocol::AdminEmoji, selected: &str) -> AdminEmojiRow {
+    AdminEmojiRow {
+        id: emoji.id.clone().into(),
+        name: emoji.name.clone().into(),
+        aliases: emoji.aliases.clone().into(),
+        selected: emoji.id == selected,
+        image: emoji::custom_image_at(&emoji.name, 28, ui_scale(ui)),
+    }
+}
+
+/// Paints the custom-emoji flex tab. The name and alias inputs are not written
+/// here: those fields keep an open Japanese preedit.
+fn paint_admin_emoji(ui: &App, st: &crate::State) {
+    let lang = st.lang.as_str();
+    let panel = st.admin.panel.as_str();
+    ui.set_admin_panel(panel.into());
+    ui.set_admin_busy(st.admin.busy);
+    let (title_key, icon) = if panel == "emoji-add" {
+        ("Custom_Emoji_Add", "plus")
+    } else {
+        ("Custom_Emoji_Info", "customize")
+    };
+    ui.set_admin_panel_title(t(lang, title_key).into());
+    ui.set_admin_panel_icon(icon.into());
+    ui.set_admin_emoji_allowed(st.can("manage-emoji"));
+    let name = text(&st.admin.selected, "/name");
+    let aliases =
+        zocket_protocol::admin_emoji_list(std::slice::from_ref(&st.admin.selected), "", 1)
+            .0
+            .into_iter()
+            .next()
+            .map(|row| row.aliases)
+            .unwrap_or_default();
+    ui.set_admin_emoji_shown_name(name.clone().into());
+    ui.set_admin_emoji_shown_aliases(aliases.into());
+    let heading = if panel == "emoji-add" {
+        t(lang, "Custom_Emoji_Add")
+    } else {
+        name.clone()
+    };
+    ui.set_admin_emoji_heading(heading.into());
+    ui.set_admin_emoji_has_preview(panel == "emoji-info" && !name.is_empty());
+    ui.set_admin_emoji_preview(if name.is_empty() {
+        slint::Image::default()
+    } else {
+        emoji::custom_image_at(&name, 120, ui_scale(ui))
+    });
+    let file = st
+        .admin
+        .emoji_file
+        .as_ref()
+        .map(|file| file.name.clone())
+        .unwrap_or_default();
+    ui.set_admin_emoji_file(file.into());
 }
 
 fn nav_page(id: &str, icon: &str, label: String, selected: bool) -> AdminNavItem {
@@ -5503,11 +5593,15 @@ fn apply_custom_emoji(ui: &App, state: &Shared, fetched: CustomFetch) {
         }
     }
     let became_ready = !was_ready && state.borrow().emoji_custom_ready;
+    let on_admin_emoji = ui.get_screen() == "admin" && state.borrow().admin.page == "emoji";
     if ui.get_emoji_open() && (changed || became_ready) {
         refresh_emoji(ui, state);
     }
     if changed {
         messages(ui, state);
+    }
+    if on_admin_emoji && changed {
+        admin(ui, state);
     }
 }
 
