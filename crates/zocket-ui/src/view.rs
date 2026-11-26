@@ -1040,6 +1040,7 @@ pub fn messages(ui: &App, state: &Shared) {
             use_real_name: real,
             pattern,
             emojis: flags.use_emojis,
+            at_mentions: true,
         };
         let column = text_column(ui);
         let flowed = rendered
@@ -1565,10 +1566,30 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
 pub enum FlexPayload {
     None,
     Messages(Vec<zocket_protocol::ChatMessage>),
-    Members { total: i64, records: Vec<Value> },
+    /// Search tab: provider `GlobalSearchEnabled` plus the message page.
+    Search {
+        global: bool,
+        messages: Vec<zocket_protocol::ChatMessage>,
+    },
+    Members {
+        total: i64,
+        records: Vec<Value>,
+    },
     Files(Vec<Value>),
     User(Box<UserProfile>),
     Languages(Vec<zocket_protocol::SupportedLanguage>),
+}
+
+/// What `load_flex` reads. `search_all` is the global-search checkbox:
+/// `None` until the person toggles it.
+#[derive(Clone, Copy)]
+pub struct FlexRequest<'a> {
+    pub id: &'a str,
+    pub query: &'a str,
+    pub show_all: bool,
+    pub username: &'a str,
+    pub user_language: &'a str,
+    pub search_all: Option<bool>,
 }
 
 /// Loads the open flex tab off the UI thread.
@@ -1580,12 +1601,16 @@ pub enum FlexPayload {
 pub fn load_flex(
     session: &Rc0743Session,
     room: &Room,
-    id: &str,
-    query: &str,
-    show_all: bool,
-    username: &str,
-    user_language: &str,
+    request: &FlexRequest<'_>,
 ) -> (String, String, FlexPayload) {
+    let FlexRequest {
+        id,
+        query,
+        show_all,
+        username,
+        user_language,
+        search_all,
+    } = *request;
     let payload = match id {
         "members-list" => session
             .users_of_room(&room.id, show_all)
@@ -1622,13 +1647,26 @@ pub fn load_flex(
             .map(|value| FlexPayload::Languages(zocket_protocol::parse_languages(&value)))
             .unwrap_or(FlexPayload::Languages(Vec::new())),
         "rocket-search" => {
-            if query.trim().is_empty() {
-                FlexPayload::None
-            } else {
-                session
-                    .search_messages(&room.id, query.trim())
-                    .map(FlexPayload::Messages)
-                    .unwrap_or(FlexPayload::Messages(Vec::new()))
+            match session.call("rocketchatSearch.getProvider", serde_json::json!([])) {
+                Ok(provider) => {
+                    let setup = zocket_protocol::search_setup(&provider);
+                    let all = zocket_protocol::effective_search_all(setup, search_all);
+                    let messages = if query.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        session
+                            .search_messages(&room.id, query.trim(), all, setup.page_size)
+                            .unwrap_or_default()
+                    };
+                    FlexPayload::Search {
+                        global: setup.global,
+                        messages,
+                    }
+                }
+                Err(_) => FlexPayload::Search {
+                    global: false,
+                    messages: Vec::new(),
+                },
             }
         }
         "user-info" => {
@@ -1654,6 +1692,17 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
     match payload {
         FlexPayload::Messages(messages) => {
             state.borrow_mut().flex_messages = messages;
+            paint_flex_messages(ui, state);
+        }
+        FlexPayload::Search { global, messages } => {
+            let chosen = {
+                let mut st = state.borrow_mut();
+                st.search_global = global;
+                st.flex_messages = messages;
+                st.search_all
+            };
+            ui.set_flex_global_search(global);
+            ui.set_flex_search_all(chosen.unwrap_or(global));
             paint_flex_messages(ui, state);
         }
         FlexPayload::Members { total, records } => {
@@ -1728,6 +1777,8 @@ pub fn flex(ui: &App, state: &Shared) {
                 .replace("</code>", "");
             ui.set_flex_note(hint.into());
             ui.set_flex_searched(!st.flex_query.trim().is_empty());
+            ui.set_flex_global_search(st.search_global);
+            ui.set_flex_search_all(st.search_all.unwrap_or(st.search_global));
         }
         "members-list" => {
             ui.set_flex_filter_label(
@@ -2152,6 +2203,9 @@ fn room_info(st: &crate::State, room: &Room) -> RoomInfoData {
             .get("cl")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+    let announcement = text(&room.room, "/announcement");
+    let topic = text(&room.room, "/topic");
+    let broadcast = is_broadcast(&room.room);
     RoomInfoData {
         direct,
         archived,
@@ -2159,12 +2213,53 @@ fn room_info(st: &crate::State, room: &Room) -> RoomInfoData {
         icon: icon.into(),
         avatar: avatar_for(st, &avatar_key(room)),
         description: text(&room.room, "/description").into(),
-        announcement: text(&room.room, "/announcement").into(),
-        topic: text(&room.room, "/topic").into(),
+        announcement: announcement.clone().into(),
+        topic: topic.clone().into(),
         can_edit: st.can("edit-room"),
         can_leave,
         can_delete: st.can("delete-c") || st.can("delete-p"),
+        broadcast,
+        announcement_body: room_markdown(&announcement),
+        topic_body: room_markdown(&topic),
+        broadcast_line: broadcast_line(st.lang.as_str()),
     }
+}
+
+/// `channelSettingsInfo` runs `RocketChatMarkdown` on announcement and topic.
+/// That helper is `Markdown.parse`, not the message renderer, so mentions and
+/// emoji shortcodes stay text.
+/// `channelSettingsInfo` `broadcast()`: the room document flag, missing means off.
+pub(crate) fn is_broadcast(room: &Value) -> bool {
+    room.get("broadcast")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+fn room_markdown(text: &str) -> slint::StyledText {
+    let mentions = markdown::Mentions {
+        me: "",
+        names: &[],
+        channels: &[],
+        use_real_name: false,
+        pattern: "",
+        emojis: false,
+        at_mentions: false,
+    };
+    let styled = markdown::to_styled(text, &mentions);
+    slint::StyledText::from_markdown(&styled)
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
+}
+
+fn broadcast_line(lang: &str) -> slint::StyledText {
+    let title = t(lang, "Broadcast_channel");
+    let body = t(lang, "Broadcast_channel_Description");
+    let styled = format!(
+        "**{}:** {}",
+        markdown::escape(&title),
+        markdown::escape(&body)
+    );
+    slint::StyledText::from_markdown(&styled)
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(&format!("{title}: {body}")))
 }
 
 /// Invite picker (`inviteUsers`) and the room-edit snapshot taken when Edit opens.
@@ -3210,6 +3305,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             use_real_name: real,
             pattern,
             emojis: flags.use_emojis,
+            at_mentions: true,
         };
         let rendered = system_render(lang, message);
         let system = rendered.is_some();
@@ -3277,6 +3373,19 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod info_tests {
+    use super::is_broadcast;
+    use serde_json::json;
+
+    #[test]
+    fn broadcast_label_follows_the_room_flag() {
+        assert!(is_broadcast(&json!({"broadcast": true})));
+        assert!(!is_broadcast(&json!({"broadcast": false})));
+        assert!(!is_broadcast(&json!({})));
+    }
 }
 
 #[cfg(test)]
@@ -5290,6 +5399,15 @@ pub fn fetch_avatars(state: &Shared) {
         }
         for message in &st.messages {
             keys.insert(message.username.clone());
+        }
+        if !st.flex_user.is_empty() {
+            keys.insert(st.flex_user.clone());
+        }
+        for member in &st.flex_members {
+            let username = text(member, "/username");
+            if !username.is_empty() {
+                keys.insert(username);
+            }
         }
         if let Some(open) = &st.receipts {
             for row in &open.rows {

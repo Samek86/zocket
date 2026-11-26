@@ -298,6 +298,126 @@ pub fn delete_emoji_custom_params(id: &str) -> Value {
     json!([id])
 }
 
+/// One `stream-notify-logged` event (`Notifications.onLogged`).
+///
+/// `updateEmojiCustom` and `deleteEmojiCustom` carry `{ emojiData }`.
+/// `updateAvatar` carries `{ username }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoggedNotice {
+    UpdateEmoji(EmojiChange),
+    DeleteEmoji(EmojiChange),
+    UpdateAvatar(String),
+}
+
+/// `emojiData` on a logged emoji event. `previous_name` is empty on create and delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmojiChange {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub extension: String,
+    pub previous_name: String,
+}
+
+pub fn logged_event(event: &str, args: &[Value]) -> Option<LoggedNotice> {
+    let body = args.first()?;
+    match event {
+        "updateEmojiCustom" => Some(LoggedNotice::UpdateEmoji(emoji_change(
+            body.get("emojiData")?,
+        )?)),
+        "deleteEmojiCustom" => Some(LoggedNotice::DeleteEmoji(emoji_change(
+            body.get("emojiData")?,
+        )?)),
+        "updateAvatar" => {
+            let username = body.get("username")?.as_str()?.trim();
+            if username.is_empty() {
+                None
+            } else {
+                Some(LoggedNotice::UpdateAvatar(username.to_string()))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Names whose decoded image must be dropped. An update with the same name
+/// and extension still busts the file, matching the `?_dc=` cache key.
+pub fn emoji_image_bust(notice: &LoggedNotice) -> Vec<String> {
+    match notice {
+        LoggedNotice::UpdateEmoji(change) => {
+            let mut names = vec![change.name.clone()];
+            if !change.previous_name.is_empty() && change.previous_name != change.name {
+                names.push(change.previous_name.clone());
+            }
+            names
+        }
+        LoggedNotice::DeleteEmoji(change) => vec![change.name.clone()],
+        LoggedNotice::UpdateAvatar(_) => Vec::new(),
+    }
+}
+
+/// `updateEmojiCustom` / `deleteEmojiCustom` against the in-memory list
+/// `emojiCustom.js` keeps in `RocketChat.emoji.list`.
+pub fn apply_emoji_change(list: &mut Vec<CustomEmoji>, notice: &LoggedNotice) {
+    match notice {
+        LoggedNotice::DeleteEmoji(change) => {
+            list.retain(|emoji| emoji.name != change.name);
+        }
+        LoggedNotice::UpdateEmoji(change) => {
+            if change.name.is_empty() || change.extension.is_empty() {
+                return;
+            }
+            if !change.previous_name.is_empty() && change.previous_name != change.name {
+                list.retain(|emoji| emoji.name != change.previous_name);
+            }
+            let emoji = CustomEmoji {
+                name: change.name.clone(),
+                aliases: change.aliases.clone(),
+                extension: change.extension.clone(),
+            };
+            if let Some(slot) = list.iter_mut().find(|item| item.name == change.name) {
+                *slot = emoji;
+            } else {
+                list.push(emoji);
+            }
+        }
+        LoggedNotice::UpdateAvatar(_) => {}
+    }
+}
+
+fn emoji_change(data: &Value) -> Option<EmojiChange> {
+    let name = data.get("name")?.as_str()?.trim().trim_matches(':');
+    if name.is_empty() || name.chars().any(|ch| ch.is_whitespace()) {
+        return None;
+    }
+    let extension = data
+        .get("extension")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('.');
+    let extension = if extension
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '/' | '\\' | '?' | '#'))
+    {
+        ""
+    } else {
+        extension
+    };
+    let previous_name = data
+        .get("previousName")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_matches(':')
+        .to_string();
+    Some(EmojiChange {
+        name: name.to_string(),
+        aliases: aliases_from(data.get("aliases"), name),
+        extension: extension.to_string(),
+        previous_name,
+    })
+}
+
 fn is_image_type(mime: &str) -> bool {
     let Some(rest) = mime.strip_prefix("image/") else {
         return false;
@@ -554,5 +674,54 @@ mod tests {
         assert_eq!(params[1], json!("image/png"));
         assert_eq!(params[2]["aliases"], json!("parrot"));
         assert_eq!(delete_emoji_custom_params("e1"), json!(["e1"]));
+    }
+
+    #[test]
+    fn logged_emoji_events_add_rename_and_delete() {
+        let created = super::logged_event(
+            "updateEmojiCustom",
+            &[json!({"emojiData": {"name": "party_parrot", "aliases": ["parrot"], "extension": "gif"}})],
+        )
+        .unwrap();
+        let mut list = Vec::new();
+        super::apply_emoji_change(&mut list, &created);
+        assert_eq!(list, vec![parrot()]);
+        assert_eq!(super::emoji_image_bust(&created), vec!["party_parrot"]);
+
+        let renamed = super::logged_event(
+            "updateEmojiCustom",
+            &[json!({
+                "emojiData": {
+                    "name": "bird",
+                    "previousName": "party_parrot",
+                    "aliases": "wave",
+                    "extension": ".png"
+                }
+            })],
+        )
+        .unwrap();
+        super::apply_emoji_change(&mut list, &renamed);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "bird");
+        assert_eq!(list[0].aliases, vec!["wave".to_string()]);
+        assert_eq!(list[0].extension, "png");
+        assert_eq!(
+            super::emoji_image_bust(&renamed),
+            vec!["bird".to_string(), "party_parrot".to_string()]
+        );
+
+        let removed = super::logged_event(
+            "deleteEmojiCustom",
+            &[json!({"emojiData": {"name": "bird", "aliases": ["wave"], "extension": "png"}})],
+        )
+        .unwrap();
+        super::apply_emoji_change(&mut list, &removed);
+        assert!(list.is_empty());
+
+        let avatar = super::logged_event("updateAvatar", &[json!({"username": "sato"})]).unwrap();
+        assert_eq!(avatar, super::LoggedNotice::UpdateAvatar("sato".into()));
+        assert!(super::emoji_image_bust(&avatar).is_empty());
+        assert!(super::logged_event("updateAvatar", &[json!({"username": "  "})]).is_none());
+        assert!(super::logged_event("other", &[json!({})]).is_none());
     }
 }

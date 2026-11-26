@@ -14,18 +14,18 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 14 | 3 | 6 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
-| Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
+| Room header and flex tabs | 23 | 6 | 5 | 0 | 34 |
 | Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
 | Messages | 29 | 0 | 6 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 31 | 4 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
-| Files, markdown, emoji, previews | 12 | 4 | 6 | 0 | 22 |
+| Files, markdown, emoji, previews | 16 | 2 | 4 | 0 | 22 |
 | Admin | 10 | 1 | 9 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **191** | **23** | **58** | **2** | **274** |
+| **Total** | **198** | **20** | **54** | **2** | **274** |
 
-191 of 272 in-scope rows are done (70%). 23 are partial. 58 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+198 of 272 in-scope rows are done (73%). 20 are partial. 54 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -36,7 +36,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 3. **Mark all as read** (done). Shift+Esc and Ctrl+Esc ask `Clear_all_unreads_question`, then call `readMessages` for every open room with `alert` or `unread`. The shortcut does nothing when the unread badge is blank, and Escape while editing a message stays with the composer. `notify.rs` `mark_all_read_rids`, `ddp.rs` `read_messages_params`, `main.rs` `ask_mark_all_read`.
 4. **Add users** (done). The header and the members button open the invite tab. The field subscribes to `userAutocomplete` and Add calls DDP `addUsersToRoom`. `room_edit.rs` `add_users_to_room_params`, `client.rs` `add_users_to_room`, `main.rs` `invite_add`, `room-edit.slint` `InvitePanel`.
 5. **Room info edit** (done). Edit saves each changed field with DDP `saveRoomSettings` (name, topic, announcement, description, type, read-only, react-when-read-only, system messages, encryption, join code, retention). Archive confirms, then calls `archiveRoom` or `unarchiveRoom`. Permissions follow `channelSettings.js`. `room_edit.rs` `diff_room_edit`, `client.rs` `save_room_setting`, `view.rs` `begin_room_edit`, `main.rs` `save_room_edit`, `room-edit.slint` `RoomEditFields`.
-6. **Jump to a message** (done). Search, starred, pinned, and mentions open Jump to message. The call is DDP `loadSurroundingMessages(message, 50)`. A message already on screen is scrolled to and highlighted. Otherwise the room list is replaced (`moreBefore` / `moreAfter`). `moreAfter` keeps Jump to recent messages up; that click reloads the latest `loadHistory`. `history.rs` `surrounding_params`, `client.rs` `load_surrounding`, `main.rs` `jump_to_message`, `room.slint`. Those lists still do not raise the publication limit on scroll, and search has no global-search checkbox. `loadNextMessages` is not called.
+6. **Jump to a message** (done). Search, starred, pinned, and mentions open Jump to message. The call is DDP `loadSurroundingMessages(message, 50)`. A message already on screen is scrolled to and highlighted. Otherwise the room list is replaced (`moreBefore` / `moreAfter`). `moreAfter` keeps Jump to recent messages up; that click reloads the latest `loadHistory`. `history.rs` `surrounding_params`, `client.rs` `load_surrounding`, `main.rs` `jump_to_message`, `room.slint`. Those lists still do not raise the publication limit on scroll. Search has the global-search checkbox. `loadNextMessages` is not called.
 7. **Mark message unread** (done). The menu calls DDP `unreadMessages` with the message and returns home. `ddp.rs` `unread_messages_params`, `client.rs` `mark_message_unread`, `view.rs` `settle_unread`.
 8. **Ignore on the message menu** (done). The row is Ignore or Unignore from `subscription.ignored`. Both call DDP `ignoreUser`. `ddp.rs` `ignore_user_params`, `client.rs` `set_ignore`, `view.rs` `ignore_menu_id`.
 9. **Reply and quote chrome** (done). Reply and Quote store the message and show the preview (username, message text, cancel cross) above the field. Send prepends `[ ](permalink) ` and, for a reply outside a direct message to someone else, `@username `, the same string as `chatMessages.send`. A blank field does not send and leaves the preview. `reply.rs` `reply_message`, `main.rs` `begin_reply`, `room.slint` `reply-preview`. The preview text is the message body, not a second flowed chip layout.
@@ -52,6 +52,8 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. A room row opens room info. Name, topic, type, archive, and read-only save one field at a time (`saveRoomSettings`, `archiveRoom`, `unarchiveRoom`). A default channel confirms before its type changes. Make default sends `saveRoomSettings` `default` as `"true"` or `"false"`. Delete confirms, then calls `eraseRoom`. Custom emoji is in. The nav item is `Custom_Emoji` when `manage-emoji` is granted. The list subscribes to `fullEmojiData` with an empty filter and a 50-row window (`Load more` adds 50). Search filters that window on name or alias. A row opens info. Add and edit save with `insertOrUpdateEmoji`. A new image is required on create, the type must be `image/*`, and the bytes go to `uploadEmojiCustom` as a binary string. Delete confirms, then calls `deleteEmojiCustom`. Custom sounds is in. The nav item is `Custom_Sounds` when `manage-sounds` is granted, and it sits before custom emoji. The list subscribes to `customSounds` with an empty filter and a 50-row window (`Load more` adds 50). Search filters that window on name. A row opens info. The play icon requests `GET /custom-sounds/{id}.{extension}?_dc=0` and plays the file. Add and edit save with `insertOrUpdateSound`. A new file is required on create. The type must match `audio/mp3`, `audio/mpeg`, or `audio/x-mpeg` (`audio/mpeg3` and `audio/x-mpeg-3` pass). The bytes go to `uploadCustomSound` as a binary string after the saved id is written onto the sound. Delete confirms, then calls `deleteCustomSound`. Permissions, integrations, OAuth apps, mailer, logs, apps, cloud, import, and `saveSettings` are not.
 20. **Livechat agent console** (missing). Every agent screen.
 21. **Window title / favico unread** (done). `client/startup/unread.js` sets `Session.unread` from open subscriptions that do not hide unread: the summed `unread`, `999+` above 999, `•` when an alert remains and the sum is 0, or `''`. The window title is `Site_Name`, or `(${ unread }) ${ Site_Name }`. Favico (position `up`, animation `none`) paints that text on the top of the window icon: `#ac1b1b` when the value is a number, `#3d8a3a` for `•` and `999+`. Mentions do not add to this total. `notify.rs` `session_unread`, `badge.rs` `window_icon`, `present.rs`, and `Site_Name` on the public settings query.
+22. **Room info markdown, broadcast label, global search** (done). Announcement and topic in room info are `RocketChatMarkdown` (`Markdown.parse`: `*bold*`, links). Description stays plain text. A broadcast room shows `Broadcast_channel` in bold and `Broadcast_channel_Description`. Search shows Global search when the provider's `GlobalSearchEnabled` is on. The box starts checked (`searchAll` true) and a click searches again with the new flag. The result list still does not raise `limit` on scroll. `view.rs` `room_info` / `is_broadcast`, `markdown.rs`, `history.rs` `search_setup`, `app.slint` `SearchPanel`. The room-info retention warning (`hasPurge`) is still absent.
+23. **Custom emoji and avatar live updates** (done). `stream-notify-logged` `updateEmojiCustom` and `deleteEmojiCustom` update the emoji list and drop the cached image so the next fetch loads the file. `updateAvatar` drops that username's picture and downloads `/avatar/:username` again. `emoji.rs` `apply_emoji_change`, `ddp.rs` `parse_frame`, `client.rs` subscribe, `main.rs` `poll`.
 
 ## Login, session, and shell
 
@@ -112,8 +114,8 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 
 | Feature | RC source | zocket | Call | Test | Status |
 | --- | --- | --- | --- | --- | --- |
-| Room info panel | `channel-settings` `channelSettings.html` | `flex` `"channel-settings"` | room document already loaded | no | partial |
-| Room info: description, announcement, topic | `channelSettingsInfo` (announcement and topic are markdown) | plain text in `room_info` | — | no | partial |
+| Room info panel | `channel-settings` `channelSettings.html` | `flex` `"channel-settings"`. The retention warning (`hasPurge`) is still absent | room document already loaded | no | partial |
+| Room info: description, announcement, topic | `channelSettingsInfo` (announcement and topic are markdown) | `room_info`: description plain, announcement and topic `RocketChatMarkdown` | — | `markdown.rs` | done |
 | Room info: edit | `channelSettings.js` `saveRoomSettings` | `view.rs` `begin_room_edit`, `main.rs` `save_room_edit` | DDP `saveRoomSettings` per changed field | `room_edit.rs` | done |
 | Fields inside edit: name, topic, announcement, description | `channelSettings.html` | `room-edit.slint` `RoomEditFields` | `saveRoomSettings` `roomName`, `roomTopic`, `roomAnnouncement`, `roomDescription` | `room_edit.rs` | done |
 | Private / read-only / react-when-read-only | `channelSettings.html` `t`, `ro`, `reactWhenReadOnly` | double switches, gated by `create-c` / `create-p`, `set-readonly`, `set-react-when-readonly` | `saveRoomSettings` `roomType`, `readOnly`, `reactWhenReadOnly` | `room_edit.rs` | done |
@@ -121,12 +123,12 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | Encrypted switch | `channelSettings.html` `encrypted` | edit switch when the room type allows it (`E2E_Enable` for groups and DMs) | `saveRoomSettings` `encrypted` | `room_edit.rs` | done |
 | Join code | `channelSettings.html` `joinCode` | Password field; `*****` until it is changed | `saveRoomSettings` `joinCode` | `room_edit.rs` | done |
 | Retention override | `channelSettings.html` retention fields | prune section when `RetentionPolicy_Enabled` and `edit-room-retention-policy` | `saveRoomSettings` `retentionEnabled`, `retentionOverrideGlobal`, `retentionMaxAge`, `retentionExcludePinned`, `retentionFilesOnly` | `room_edit.rs` | done |
-| Broadcast label | `channelSettingsInfo` | not shown | — | no | missing |
+| Broadcast label | `channelSettingsInfo` | `RoomInfoPanel` when `room.broadcast` | — | `view.rs` `is_broadcast` | done |
 | Hide room | `ChannelActions.js` `hideRoom` | `room_action` `"hide"` | DDP `hideRoom` | no | done |
 | Leave room | `leaveRoom` | `room_action` `"leave"` | DDP `leaveRoom` | no | done |
 | Delete room | `eraseRoom` | `room_action` `"delete"` | DDP `eraseRoom` | no | done |
-| Search messages | `packages/rocketchat-search` `RocketSearch` | `load_flex` `"rocket-search"`; the result menu jumps. No global-search checkbox | DDP `rocketchatSearch.getProvider`, `rocketchatSearch.search`, `loadSurroundingMessages` | `history.rs` | partial |
-| Global search checkbox | `result.js` `#global-search` | not on the form | same search with `searchAll` | no | missing |
+| Search messages | `packages/rocketchat-search` `RocketSearch` | `load_flex` `"rocket-search"`; the result menu jumps. The list does not raise `limit` on scroll | DDP `rocketchatSearch.getProvider`, `rocketchatSearch.search`, `loadSurroundingMessages` | `history.rs` | partial |
+| Global search checkbox | `result.js` `#global-search` | `SearchPanel` when `GlobalSearchEnabled` is on. Starts checked | `rocketchatSearch.search` `searchAll` | `history.rs` | done |
 | User info (DM header) | `defaultTabBars.js` `user-info` | `open_flex` `"user-info"` | `fullUserData` / `users.info` | `presence.rs` | done |
 | Members list | `membersList.js` `getUsersOfRoom` | `load_flex` `"members-list"` | DDP `getUsersOfRoom` | `view.rs` roles | partial |
 | Online / all filter and counter | `membersList.js` | `on_flex_filter` | `getUsersOfRoom` | no | done |
@@ -351,17 +353,17 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | `#channel` chips | mentions package | `Mentions.channels` | — | `markdown.rs` | done |
 | Unicode and `:shortcode:` emoji | `rocketchat-emoji-emojione` | `emoji.rs` atlas | — | `emoji.rs` | done |
 | Jumbo emoji | message CSS | `flow.rs` big flag | — | no | done |
-| Custom emoji | `listEmojiCustom`, `/emoji-custom/` | `emoji.rs` | DDP `listEmojiCustom` | `emoji.rs` | partial |
-| Custom emoji live add/remove | `updateEmojiCustom` / `deleteEmojiCustom` | not subscribed | — | no | missing |
+| Custom emoji | `listEmojiCustom`, `/emoji-custom/` | `emoji.rs` | DDP `listEmojiCustom` | `emoji.rs` | done |
+| Custom emoji live add/remove | `updateEmojiCustom` / `deleteEmojiCustom` | `stream-notify-logged`, then the list and image cache | same events | `emoji.rs` | done |
 | ASCII emoji conversion | `emojiParser` + emojione `ascii` | `emoji.rs` `convert_ascii` | — | `emoji.rs` | done |
 | oEmbed / link preview | `packages/rocketchat-oembed/client` `oembedUrlWidget`, `message.js` `hasOembed`, `room.js` `click .collapse-switch` | `oembed.rs` `message_previews`, `room.slint` `LinkPreviewView`. The X writes `urls.N.collapsed` locally (`collapse_update`); `API_Embed` and `collapseMediaByDefault` are honored. A direct image opens PhotoSwipe. Audio is the player. No iframe, video player, or Sandstorm grain | local minimongo `$set`, not a DDP method | `oembed.rs`, `gallery.rs` | partial |
 | KaTeX | `rocketchat-katex` | — | — | no | missing |
 | Highlight words | `rocketchat-highlight-words` `highlightWords` | `highlight.rs` `highlight_html`, drawn in `room.slint` | — | `highlight.rs` | done |
 | Quote attachment block | `message-attachments` | permalink markdown only | — | no | partial |
-| Avatars | `server/startup/avatar.js` `GET /avatar/:username` | `avatar.rs`, `fetch_avatars` | `GET /avatar/:name` | `avatar.rs` color | partial |
-| Avatar changed by someone else | `client/notifications/updateAvatar.js` | not subscribed | — | no | missing |
+| Avatars | `server/startup/avatar.js` `GET /avatar/:username` | `avatar.rs`, `fetch_avatars` | `GET /avatar/:name` | `avatar.rs` color | done |
+| Avatar changed by someone else | `client/notifications/updateAvatar.js` | `stream-notify-logged` `updateAvatar` drops the cached picture and downloads it again | same event | `ddp.rs` | done |
 
-Custom emoji renders after `listEmojiCustom`. An admin add, edit, or delete in this client reloads that list after the method returns. Another client's `updateEmojiCustom` / `deleteEmojiCustom` is still not subscribed, so the row stays partial. Avatars download real images and paint the generated initial when the server would; `updateAvatar` is the gap.
+Custom emoji renders after `listEmojiCustom`. An admin add, edit, or delete in this client reloads that list after the method returns. Another client's `updateEmojiCustom` / `deleteEmojiCustom` arrives on `stream-notify-logged` and updates the same list. Avatars download real images and paint the generated initial when the server would. `updateAvatar` drops that username's picture and downloads it again.
 
 ## Admin (what a permitted user sees)
 

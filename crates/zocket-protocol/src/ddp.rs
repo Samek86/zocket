@@ -29,6 +29,8 @@ pub enum LiveEvent {
     Subscription(SubscriptionChange),
     /// `activeUsers`: a `users` collection `added`, `changed`, or `removed`.
     Presence(crate::presence::PresenceUpdate),
+    /// `stream-notify-logged`: `updateEmojiCustom`, `deleteEmojiCustom`, `updateAvatar`.
+    Logged(crate::emoji::LoggedNotice),
     Disconnected(String),
 }
 
@@ -74,6 +76,9 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
     }
     if collection == "stream-notify-user" && event.ends_with("/otr") {
         return Some(LiveEvent::Otr(parse_otr_args(args?)?));
+    }
+    if collection == "stream-notify-logged" {
+        return crate::emoji::logged_event(event, args?).map(LiveEvent::Logged);
     }
     if collection == "stream-notify-room" {
         let (room, kind) = event.split_once('/')?;
@@ -914,6 +919,20 @@ mod tests {
         }
         let rooms = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/rooms-changed","args":["updated",{}]}}"#;
         assert_eq!(parse_frame(rooms), Some(LiveEvent::RoomsChanged));
+        let avatar = r#"{"msg":"changed","collection":"stream-notify-logged","fields":{"eventName":"updateAvatar","args":[{"username":"sato"}]}}"#;
+        assert_eq!(
+            parse_frame(avatar),
+            Some(LiveEvent::Logged(crate::emoji::LoggedNotice::UpdateAvatar(
+                "sato".into()
+            )))
+        );
+        let emoji = r#"{"msg":"changed","collection":"stream-notify-logged","fields":{"eventName":"deleteEmojiCustom","args":[{"emojiData":{"name":"bird","extension":"png"}}]}}"#;
+        match parse_frame(emoji) {
+            Some(LiveEvent::Logged(crate::emoji::LoggedNotice::DeleteEmoji(change))) => {
+                assert_eq!(change.name, "bird");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
         let otr = r#"{"msg":"changed","collection":"stream-notify-user","fields":{"eventName":"uid/otr","args":["handshake",{"roomId":"R1","userId":"PEER","publicKey":"{}","refresh":false}]}}"#;
         match parse_frame(otr) {
             Some(LiveEvent::Otr(event)) => {

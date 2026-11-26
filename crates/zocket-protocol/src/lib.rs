@@ -3,7 +3,7 @@
 //! open room, DDP `loadSurroundingMessages` when a search, star, pin, or
 //! mention jumps to a message, DDP `updateMessage` and `deleteMessage` for
 //! editing, DDP `listEmojiCustom` for custom emoji, and a DDP websocket for
-//! `stream-room-messages` and `stream-notify-user`.
+//! `stream-room-messages`, `stream-notify-user`, and `stream-notify-logged`.
 
 mod action_link;
 mod admin;
@@ -77,9 +77,10 @@ pub use dropzone::{
     RoomColumn,
 };
 pub use emoji::{
-    admin_emoji_list, delete_emoji_custom_params, emoji_asset_path, full_emoji_data_params,
-    list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, prepare_emoji,
-    upload_emoji_custom_params, AdminEmoji, CustomEmoji, EmojiDraft, EmojiFormError, EmojiPrepared,
+    admin_emoji_list, apply_emoji_change, delete_emoji_custom_params, emoji_asset_path,
+    emoji_image_bust, full_emoji_data_params, list_emoji_custom, list_emoji_custom_params,
+    logged_event, parse_emoji_custom, prepare_emoji, upload_emoji_custom_params, AdminEmoji,
+    CustomEmoji, EmojiChange, EmojiDraft, EmojiFormError, EmojiPrepared, LoggedNotice,
 };
 pub use external_login::{
     login_failure, login_flags_from_public, login_flags_path, login_kind, login_request,
@@ -94,8 +95,9 @@ pub use group::{
 };
 pub use highlight::{highlight_html, highlight_parts};
 pub use history::{
-    accept_stream_message, jump_action, parse_surrounding, prepend_unique, surrounding_params,
-    HistoryPage, HistoryWindow, Jump, SurroundingPage, HISTORY_LIMIT,
+    accept_stream_message, effective_search_all, jump_action, parse_surrounding, prepend_unique,
+    search_method_params, search_setup, surrounding_params, HistoryPage, HistoryWindow, Jump,
+    SearchSetup, SurroundingPage, HISTORY_LIMIT,
 };
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,
