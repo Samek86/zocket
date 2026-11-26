@@ -1,7 +1,7 @@
 //! My Account > Preferences, in the order of 0.74.3
 //! `packages/rocketchat-ui-account/client/accountPreferences.html`.
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::i18n::t;
 use crate::{PrefOption, PrefRow};
@@ -240,10 +240,20 @@ pub fn options(key: &str, lang: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-pub fn rows(prefs: &Map<String, Value>, lang: &str, download_enabled: bool) -> Vec<PrefRow> {
+pub fn rows(
+    prefs: &Map<String, Value>,
+    lang: &str,
+    download_enabled: bool,
+    dont_ask_selected: &str,
+) -> Vec<PrefRow> {
     let mut out = Vec::new();
     let mut first = true;
+    // `accountPreferences.js` hides `#convertAsciiEmoji` while `useEmojis` is off.
+    let emojis_on = flag(prefs, "useEmojis", true);
     for (key, label, kind, description) in FORM {
+        if *key == "convertAsciiEmoji" && !emojis_on {
+            continue;
+        }
         // `userDataDownloadEnabled` is `UserData_EnableDownload !== false`.
         if !download_enabled
             && (*key == "downloadMyData" || *key == "exportMyData" || *label == "My Data")
@@ -300,7 +310,23 @@ pub fn rows(prefs: &Map<String, Value>, lang: &str, download_enabled: bool) -> V
             }
             Kind::Number => row.kind = "number".into(),
             Kind::Textarea => row.kind = "textarea".into(),
-            Kind::DontAsk => row.kind = "dont-ask".into(),
+            Kind::DontAsk => {
+                row.kind = "dont-ask".into();
+                let entries = dont_ask_list(prefs.get(*key));
+                let opts: Vec<PrefOption> = entries
+                    .iter()
+                    .map(|entry| PrefOption {
+                        value: entry.action.clone().into(),
+                        label: if entry.label.is_empty() {
+                            entry.action.clone().into()
+                        } else {
+                            entry.label.clone().into()
+                        },
+                    })
+                    .collect();
+                row.options = std::rc::Rc::new(slint::VecModel::from(opts)).into();
+                row.value = dont_ask_selected.into();
+            }
             Kind::Button(text) => {
                 row.kind = "button".into();
                 row.placeholder = t(lang, text).into();
@@ -325,6 +351,11 @@ pub struct RenderFlags {
     pub convert_ascii: bool,
     pub auto_image_load: bool,
     pub collapse_media: bool,
+    /// `useEmojis`. Missing follows the server default, which is on.
+    /// Off skips `emojiParser` (no images, no ASCII conversion).
+    pub use_emojis: bool,
+    /// `saveMobileBandwidth`. Default on. Only a phone applies it.
+    pub save_mobile: bool,
     /// `0` default, `1` 12-hour, `2` 24-hour.
     pub clock_mode: i64,
     /// `messageViewMode`: `0` normal, `1` cozy, `2` compact.
@@ -448,9 +479,79 @@ pub fn render_flags(prefs: &Map<String, Value>) -> RenderFlags {
         convert_ascii: flag(prefs, "convertAsciiEmoji", true),
         auto_image_load: flag(prefs, "autoImageLoad", true),
         collapse_media: flag(prefs, "collapseMediaByDefault", false),
+        use_emojis: flag(prefs, "useEmojis", true),
+        save_mobile: flag(prefs, "saveMobileBandwidth", true),
         clock_mode: clock_number(prefs),
         message_view_mode: message_view_mode(prefs),
     }
+}
+
+/// One `dontAskAgainList` entry: `{ action, label }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DontAsk {
+    pub action: String,
+    pub label: String,
+}
+
+pub fn dont_ask_list(value: Option<&Value>) -> Vec<DontAsk> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let action = item.get("action").and_then(|value| value.as_str())?;
+            if action.is_empty() {
+                return None;
+            }
+            let label = item
+                .get("label")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            Some(DontAsk {
+                action: action.to_string(),
+                label,
+            })
+        })
+        .collect()
+}
+
+pub fn dont_ask_value(list: &[DontAsk]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|entry| json!({"action": entry.action, "label": entry.label}))
+            .collect(),
+    )
+}
+
+/// `modal.js` skips the dialog when the list already has this `action`.
+pub fn dont_ask_skipped(list: &[DontAsk], action: &str) -> bool {
+    list.iter().any(|entry| entry.action == action)
+}
+
+/// `js-dont-ask-remove` calls `HTMLSelectElement.remove(index)`.
+/// Nothing selected yields index `-1`, and that removes nothing.
+pub fn remove_dont_ask(list: &[DontAsk], selected: &str) -> Vec<DontAsk> {
+    if selected.is_empty() {
+        return list.to_vec();
+    }
+    let Some(index) = list.iter().position(|entry| entry.action == selected) else {
+        return list.to_vec();
+    };
+    let mut next = list.to_vec();
+    next.remove(index);
+    next
+}
+
+/// Confirm with the checkbox checked appends `{ action, label }`.
+pub fn push_dont_ask(list: &[DontAsk], action: &str, label: &str) -> Vec<DontAsk> {
+    let mut next = list.to_vec();
+    next.push(DontAsk {
+        action: action.to_string(),
+        label: label.to_string(),
+    });
+    next
 }
 
 /// The value `saveUserPreferences` expects for a key edited as text.
@@ -480,15 +581,16 @@ pub fn typed(key: &str, raw: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        auto_away_ms, data_download_enabled, highlight_words, message_inset, render_flags, rows,
-        typed,
+        auto_away_ms, data_download_enabled, dont_ask_list, dont_ask_skipped, dont_ask_value,
+        highlight_words, message_inset, push_dont_ask, remove_dont_ask, render_flags, rows, typed,
     };
     use serde_json::json;
+    use slint::Model;
 
     #[test]
     fn form_follows_the_0743_template() {
         let prefs = json!({"language": "ja", "enableAutoAway": true, "idleTimeLimit": 300});
-        let rows = rows(prefs.as_object().unwrap(), "ja", true);
+        let rows = rows(prefs.as_object().unwrap(), "ja", true, "");
         let sections: Vec<String> = rows
             .iter()
             .filter(|row| row.kind == "section")
@@ -517,6 +619,8 @@ mod tests {
         assert!(!flags.hide_usernames);
         assert!(!flags.hide_avatars);
         assert!(flags.convert_ascii);
+        assert!(flags.use_emojis);
+        assert!(flags.save_mobile);
         assert!(flags.auto_image_load);
         assert!(!flags.collapse_media);
         assert_eq!(flags.clock_mode, 0);
@@ -531,6 +635,8 @@ mod tests {
             "hideAvatars": true,
             "convertAsciiEmoji": false,
             "autoImageLoad": false,
+            "useEmojis": false,
+            "saveMobileBandwidth": false,
             "collapseMediaByDefault": true,
             "clockMode": 2,
             "messageViewMode": 2,
@@ -542,6 +648,8 @@ mod tests {
         assert!(flags.hide_usernames);
         assert!(flags.hide_avatars);
         assert!(!flags.convert_ascii);
+        assert!(!flags.use_emojis);
+        assert!(!flags.save_mobile);
         assert!(!flags.auto_image_load);
         assert!(flags.collapse_media);
         assert_eq!(flags.clock_mode, 2);
@@ -610,13 +718,61 @@ mod tests {
     #[test]
     fn my_data_buttons_hide_when_the_setting_is_off() {
         let prefs = json!({});
-        let hidden = rows(prefs.as_object().unwrap(), "en", false);
+        let hidden = rows(prefs.as_object().unwrap(), "en", false, "");
         assert!(hidden
             .iter()
             .all(|row| row.key != "downloadMyData" && row.key != "exportMyData"));
         assert!(hidden.iter().all(|row| row.label != "My Data"));
-        let shown = rows(prefs.as_object().unwrap(), "en", true);
+        let shown = rows(prefs.as_object().unwrap(), "en", true, "");
         assert!(shown.iter().any(|row| row.key == "downloadMyData"));
         assert!(shown.iter().any(|row| row.key == "exportMyData"));
+    }
+
+    #[test]
+    fn use_emojis_hides_the_ascii_row() {
+        let on = json!({});
+        let shown = rows(on.as_object().unwrap(), "en", true, "");
+        assert!(shown.iter().any(|row| row.key == "convertAsciiEmoji"));
+        let off = json!({"useEmojis": false});
+        let hidden = rows(off.as_object().unwrap(), "en", true, "");
+        assert!(hidden.iter().all(|row| row.key != "convertAsciiEmoji"));
+        assert!(hidden.iter().any(|row| row.key == "useEmojis"));
+    }
+
+    #[test]
+    fn dont_ask_list_selects_removes_and_appends_hide_room() {
+        let stored = json!([
+            {"action": "hideRoom", "label": "Hide Room"},
+            {"action": "other", "label": "Other"}
+        ]);
+        let list = dont_ask_list(Some(&stored));
+        assert!(dont_ask_skipped(&list, "hideRoom"));
+        assert!(!dont_ask_skipped(&list, "leaveRoom"));
+        assert_eq!(remove_dont_ask(&list, ""), list);
+        assert_eq!(remove_dont_ask(&list, "missing"), list);
+        let removed = remove_dont_ask(&list, "hideRoom");
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].action, "other");
+        assert!(!dont_ask_skipped(&removed, "hideRoom"));
+        let added = push_dont_ask(&removed, "hideRoom", "Hide Room");
+        assert_eq!(
+            dont_ask_value(&added),
+            json!([
+                {"action": "other", "label": "Other"},
+                {"action": "hideRoom", "label": "Hide Room"}
+            ])
+        );
+
+        let prefs = json!({"dontAskAgainList": stored});
+        let rows = rows(prefs.as_object().unwrap(), "en", true, "hideRoom");
+        let row = rows
+            .iter()
+            .find(|row| row.key == "dontAskAgainList")
+            .unwrap();
+        assert_eq!(row.kind, "dont-ask");
+        assert_eq!(row.value, "hideRoom");
+        assert_eq!(row.options.row_count(), 2);
+        assert_eq!(row.options.row_data(0).unwrap().label, "Hide Room");
+        assert_eq!(row.options.row_data(0).unwrap().value, "hideRoom");
     }
 }

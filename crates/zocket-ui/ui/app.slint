@@ -2367,6 +2367,7 @@ export component App inherits Window {
     in property <string> otr-phase: "offline";
     in property <bool> otr-live;
     in property <bool> audio-enabled: true;
+    in property <bool> emoji-enabled: true;
     in-out property <string> audio-phase;
     in-out property <string> audio-time: "00:00";
     in property <string> playing-id;
@@ -2386,6 +2387,8 @@ export component App inherits Window {
     in property <string> modal-cancel;
     in property <bool> modal-danger;
     in property <bool> modal-ask: false;
+    in property <bool> modal-dont-ask: false;
+    in-out property <bool> modal-dont-ask-checked: false;
     in property <string> modal-placeholder;
     in-out property <string> modal-input;
     in property <string> modal-codes;
@@ -3149,6 +3152,7 @@ export component App inherits Window {
                 audio-phase: root.audio-phase;
                 audio-time: root.audio-time;
                 audio-enabled: root.audio-enabled;
+                emoji-enabled: root.emoji-enabled;
                 popup-open: root.popup-open;
                 popup-title: root.popup-title;
                 popup-rows: root.popup-rows;
@@ -3556,6 +3560,8 @@ export component App inherits Window {
         cancel: root.modal-cancel;
         danger: root.modal-danger;
         ask: root.modal-ask;
+        dont-ask: root.modal-dont-ask;
+        dont-ask-checked <=> root.modal-dont-ask-checked;
         input <=> root.modal-input;
         input-placeholder: root.modal-placeholder == "" ? T.tr("Enter_authentication_code") : root.modal-placeholder;
         codes: root.modal-codes;

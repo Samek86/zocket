@@ -29,7 +29,7 @@ pub enum PreviewKind {
     Link,
     /// `headers.contentType` matches `image/*`.
     Image,
-    /// `headers.contentType` matches `audio/*`. The player is not drawn.
+    /// `headers.contentType` matches `audio/*`. Drawn as `<audio controls>`.
     Audio,
     /// Video content type, or `twitterPlayerStreamContentType`. The player is not drawn.
     Video,
@@ -65,6 +65,10 @@ pub struct EmbedPolicy {
     pub disabled_for: String,
     pub collapse_media: bool,
     pub auto_image_load: bool,
+    /// `Meteor.Device.isPhone()`. This desktop client is never a phone.
+    pub phone: bool,
+    /// `saveMobileBandwidth`. The image widget reads it only on a phone.
+    pub save_mobile: bool,
 }
 
 /// `API_Embed` defaults to true in `settings.js`. A missing value stays on.
@@ -287,7 +291,7 @@ fn preview_from(item: &Value, index: usize, policy: &EmbedPolicy) -> Option<Prev
     let meta = item.get("meta");
     let kind = widget_kind(item, meta);
     let collapsed = shown_collapsed(item, policy.collapse_media);
-    let click_to_load = kind == PreviewKind::Image && !load_image(policy.auto_image_load, item);
+    let click_to_load = kind == PreviewKind::Image && !load_image(policy, item);
     let (title, description, site, image, image_cap) = match kind {
         PreviewKind::Link => {
             let meta = meta?;
@@ -406,10 +410,36 @@ fn shown_collapsed(item: &Value, collapse_default: bool) -> bool {
     }
 }
 
-/// `downloadImages == null` is the only case `autoImageLoad === false` hides the image.
-fn load_image(auto_image_load: bool, item: &Value) -> bool {
+/// `oembedImageWidget` `loadImage`.
+///
+/// `autoImageLoad === false` hides the image only while `downloadImages == null`.
+/// An explicit boolean, including `false`, still loads (`false == null` is false).
+/// On a phone, `saveMobileBandwidth` does the same. Desktop never takes that branch.
+fn load_image(policy: &EmbedPolicy, item: &Value) -> bool {
     let explicit = matches!(item.get("downloadImages"), Some(Value::Bool(_)));
-    auto_image_load || explicit
+    if !policy.auto_image_load && !explicit {
+        return false;
+    }
+    if policy.phone && policy.save_mobile && !explicit {
+        return false;
+    }
+    true
+}
+
+/// The row `room.slint` draws. Audio is the `<audio controls>` player.
+/// Video, frames, and Sandstorm stay on the text card.
+pub fn row_kind(preview: &Preview) -> &'static str {
+    if preview.collapsed {
+        "collapsed"
+    } else if preview.click_to_load {
+        "click"
+    } else {
+        match preview.kind {
+            PreviewKind::Image => "image",
+            PreviewKind::Audio => "audio",
+            _ => "card",
+        }
+    }
 }
 
 fn page_parts(item: &Value) -> (String, String) {
@@ -552,6 +582,8 @@ mod tests {
             disabled_for: String::new(),
             collapse_media: false,
             auto_image_load: true,
+            phone: false,
+            save_mobile: true,
         }
     }
 
@@ -746,6 +778,73 @@ mod tests {
         // `false == null` is false, so an explicit false still loads.
         forced["urls"][0]["downloadImages"] = json!(false);
         assert!(!message_previews(&forced, &lazy)[0].click_to_load);
+    }
+
+    #[test]
+    fn save_mobile_bandwidth_hides_images_only_on_a_phone() {
+        let message = json!({
+            "u": { "username": "ada" },
+            "urls": [{
+                "url": "https://example.com/pic.png",
+                "parsedUrl": { "host": "example.com", "protocol": "https:" },
+                "headers": { "contentType": "image/png" }
+            }]
+        });
+        let mut phone = policy();
+        phone.phone = true;
+        phone.save_mobile = true;
+        let hidden = &message_previews(&message, &phone)[0];
+        assert!(hidden.click_to_load);
+        assert_eq!(row_kind(hidden), "click");
+
+        phone.save_mobile = false;
+        let shown = &message_previews(&message, &phone)[0];
+        assert!(!shown.click_to_load);
+        assert_eq!(row_kind(shown), "image");
+
+        // Desktop ignores the preference even when it is on (the server default).
+        let desktop = &message_previews(&message, &policy())[0];
+        assert!(!desktop.click_to_load);
+        assert_eq!(row_kind(desktop), "image");
+
+        let mut clicked = message.clone();
+        clicked["urls"][0]["downloadImages"] = json!(true);
+        phone.save_mobile = true;
+        assert!(!message_previews(&clicked, &phone)[0].click_to_load);
+    }
+
+    #[test]
+    fn audio_is_the_player_row_and_video_stays_a_card() {
+        let audio = json!({
+            "u": { "username": "ada" },
+            "urls": [{
+                "url": "https://cdn.example/note.mp3",
+                "parsedUrl": { "host": "cdn.example", "protocol": "https:" },
+                "headers": { "contentType": "audio/mpeg" }
+            }]
+        });
+        let preview = &message_previews(&audio, &policy())[0];
+        assert_eq!(preview.kind, PreviewKind::Audio);
+        assert_eq!(preview.url, "https://cdn.example/note.mp3");
+        assert_eq!(row_kind(preview), "audio");
+
+        let mut collapsed = policy();
+        collapsed.collapse_media = true;
+        assert_eq!(
+            row_kind(&message_previews(&audio, &collapsed)[0]),
+            "collapsed"
+        );
+
+        let video = json!({
+            "u": { "username": "ada" },
+            "urls": [{
+                "url": "https://cdn.example/clip.mp4",
+                "parsedUrl": { "host": "cdn.example", "protocol": "https:" },
+                "headers": { "contentType": "video/mp4" },
+                "meta": { "ogTitle": "Clip" }
+            }]
+        });
+        assert_eq!(row_kind(&message_previews(&video, &policy())[0]), "card");
     }
 
     #[test]
