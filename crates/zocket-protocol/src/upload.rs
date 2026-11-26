@@ -568,6 +568,54 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_file_in_a_multiple_selection_stops_the_rest() {
+        // `fileUpload` pops, then returns from `uploadNextFile` on the first
+        // empty file or disallowed type. Later files are not previewed.
+        let gate = policy("image/png,text/plain", -1, false);
+        let selected = [
+            ("notes.txt", "text/plain", 4u64),
+            ("photo.png", "image/png", 8u64),
+            ("empty.txt", "text/plain", 0u64),
+        ];
+        let ordered = crate::preview_order(selected.to_vec());
+        assert_eq!(
+            ordered,
+            [
+                ("empty.txt", "text/plain", 0),
+                ("photo.png", "image/png", 8),
+                ("notes.txt", "text/plain", 4),
+            ]
+        );
+        let mut shown = Vec::new();
+        let mut stopped = None;
+        for (name, mime, size) in ordered {
+            match check_upload(&gate, name, mime, size) {
+                Ok(()) => shown.push(name),
+                Err(block) => {
+                    stopped = Some(block);
+                    break;
+                }
+            }
+        }
+        assert!(shown.is_empty());
+        assert!(matches!(stopped, Some(UploadBlock::Empty)));
+
+        let selected = [
+            ("bad.exe", "", 3u64),
+            ("photo.png", "image/png", 8u64),
+            ("notes.txt", "text/plain", 4u64),
+        ];
+        let mut shown = Vec::new();
+        for (name, mime, size) in crate::preview_order(selected.to_vec()) {
+            if check_upload(&gate, name, mime, size).is_err() {
+                break;
+            }
+            shown.push(name);
+        }
+        assert_eq!(shown, ["notes.txt", "photo.png"]);
+    }
+
+    #[test]
     fn the_whitelist_matches_fileuploadisvalidcontenttype() {
         assert!(content_type_allowed("", "image/png"));
         assert!(content_type_allowed("*", "application/octet-stream"));
