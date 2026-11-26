@@ -12,7 +12,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 
 | | done | partial | missing | n/a | rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Login, session, shell | 13 | 4 | 6 | 0 | 23 |
+| Login, session, shell | 14 | 3 | 6 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 12 | 4 | 6 | 0 | 22 |
 | Admin | 9 | 1 | 10 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **189** | **24** | **59** | **2** | **274** |
+| **Total** | **190** | **23** | **59** | **2** | **274** |
 
-189 of 272 in-scope rows are done (69%). 24 are partial. 59 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+190 of 272 in-scope rows are done (70%). 23 are partial. 59 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -51,6 +51,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 18. **External login** (partial). Password, register, forgot password, and TOTP are in. LDAP (`LDAP_Enable` → `loginWithLDAP`), Crowd (`CROWD_Enable` → `loginWithCrowd`; Crowd wins when both are on), and token login (`/login-token/:token`) are in. SAML, OAuth, CAS, iframe, and Blockstack are not. OAuth buttons stay missing: `services.js` calls `Meteor.loginWith*`, which is a same-origin popup (`OAuth.launchLogin`) this client has no browser surface for.
 19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. A room row opens room info. Name, topic, type, archive, and read-only save one field at a time (`saveRoomSettings`, `archiveRoom`, `unarchiveRoom`). A default channel confirms before its type changes. Make default sends `saveRoomSettings` `default` as `"true"` or `"false"`. Delete confirms, then calls `eraseRoom`. Custom emoji is in. The nav item is `Custom_Emoji` when `manage-emoji` is granted. The list subscribes to `fullEmojiData` with an empty filter and a 50-row window (`Load more` adds 50). Search filters that window on name or alias. A row opens info. Add and edit save with `insertOrUpdateEmoji`. A new image is required on create, the type must be `image/*`, and the bytes go to `uploadEmojiCustom` as a binary string. Delete confirms, then calls `deleteEmojiCustom`. Permissions, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, import, and `saveSettings` are not.
 20. **Livechat agent console** (missing). Every agent screen.
+21. **Window title / favico unread** (done). `client/startup/unread.js` sets `Session.unread` from open subscriptions that do not hide unread: the summed `unread`, `999+` above 999, `•` when an alert remains and the sum is 0, or `''`. The window title is `Site_Name`, or `(${ unread }) ${ Site_Name }`. Favico (position `up`, animation `none`) paints that text on the top of the window icon: `#ac1b1b` when the value is a number, `#3d8a3a` for `•` and `999+`. Mentions do not add to this total. `notify.rs` `session_unread`, `badge.rs` `window_icon`, `present.rs`, and `Site_Name` on the public settings query.
 
 ## Login, session, and shell
 
@@ -78,7 +79,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 | About dialog | Electron | About card, no updater | local | no | partial |
 | Tray Show/Hide and Quit | Electron `tray.js`; badge from `client/startup/unread.js` | `present.rs`, `ZocketTray` | local | no | done |
 | Taskbar overlay badge | Electron; count from `unread.js` | `taskbar.rs` | local | no | done |
-| Window title / favico unread | `client/startup/unread.js` `Favico`, `Session.set('unread')` | tray badge only | — | `notify.rs` counts | partial |
+| Window title / favico unread | `client/startup/unread.js` `Favico`, `Session.set('unread')` | `present.rs` title and window icon | local | `notify.rs` `session_unread`, `badge.rs` | done |
 
 ## Sidebar and directory
 
