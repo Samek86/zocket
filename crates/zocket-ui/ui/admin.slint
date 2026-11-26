@@ -49,11 +49,13 @@ export struct AdminRoleOpt {
 }
 
 export struct AdminRoomRow {
+    id: string,
     name: string,
     kind: string,
     users: string,
     messages: string,
     default: string,
+    selected: bool,
 }
 
 export struct AdminSettingRow {
@@ -346,8 +348,9 @@ component UserRow inherits Rectangle {
 
 component RoomRow inherits Rectangle {
     in property <AdminRoomRow> data;
+    callback picked(string);
     height: 44px;
-    background: touch.has-hover ? Theme.gray-lightest : transparent;
+    background: root.data.selected ? #e7f0fe : (touch.has-hover ? Theme.gray-lightest : transparent);
     HorizontalLayout {
         padding-left: 4px;
         padding-right: 8px;
@@ -392,7 +395,10 @@ component RoomRow inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    touch := TouchArea {}
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.data.id); }
+    }
 }
 
 component ColumnHead inherits Rectangle {
@@ -546,6 +552,7 @@ export component AdminPage inherits Rectangle {
     callback room-type(string);
     callback docs();
     callback pick-user(string);
+    callback pick-room(string);
     callback user-command(string);
     background: #ffffff;
 
@@ -689,7 +696,10 @@ export component AdminPage inherits Rectangle {
                     data: user;
                     picked(id) => { root.pick-user(id); }
                 }
-                for room in root.rooms: RoomRow { data: room; }
+                for room in root.rooms: RoomRow {
+                    data: room;
+                    picked(id) => { root.pick-room(id); }
+                }
                 for setting in root.settings: SettingRow { data: setting; }
                 if root.has-more && !root.loading: TouchArea {
                     height: 40px;
@@ -1118,6 +1128,354 @@ export component AdminUserFlex inherits Rectangle {
                     text: T.tr("Save");
                     enabled: !root.busy && root.allowed;
                     clicked => { root.user-command("save"); }
+                }
+            }
+        }
+    }
+}
+
+component Pencil inherits Rectangle {
+    callback edit();
+    width: 24px;
+    height: 24px;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.edit(); }
+        Icon {
+            x: 3px;
+            y: 4px;
+            width: 18px;
+            height: 16px;
+            name: "edit";
+            tint: Theme.primary;
+        }
+    }
+}
+
+component RoomActions inherits HorizontalLayout {
+    in property <bool> busy;
+    callback command(string);
+    spacing: 8px;
+    alignment: start;
+    RcButton {
+        kind: "secondary";
+        text: T.tr("Cancel");
+        clicked => { root.command("cancel"); }
+    }
+    RcButton {
+        text: T.tr("Save");
+        enabled: !root.busy;
+        clicked => { root.command("save"); }
+    }
+}
+
+component RadioLine inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    callback picked();
+    height: 28px;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+    Rectangle {
+        y: 6px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.checked ? Theme.primary : Theme.gray-medium;
+        background: #ffffff;
+        if root.checked: Rectangle {
+            x: 3px;
+            y: 3px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.primary;
+        }
+    }
+    Text {
+        x: 24px;
+        width: parent.width - 24px;
+        height: 100%;
+        text: root.text;
+        font-size: 14px;
+        color: Theme.dark;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Admin room info (`adminRoomInfo` plus `channelSettingsDefault`). The name
+// and topic inputs stay on this component so a Japanese preedit is not rewritten.
+export component AdminRoomFlex inherits Rectangle {
+    in property <string> title;
+    in property <bool> busy;
+    in property <bool> show-name;
+    in property <string> name-value;
+    in property <bool> name-edit;
+    in property <bool> show-owner;
+    in property <string> owner;
+    in property <string> topic-value;
+    in property <bool> topic-edit;
+    in property <bool> show-type;
+    in property <string> type-value;
+    in property <bool> type-edit;
+    in property <bool> show-archive;
+    in property <string> archive-value;
+    in property <bool> archive-edit;
+    in property <bool> show-readonly;
+    in property <string> readonly-value;
+    in property <bool> readonly-edit;
+    in property <bool> show-default;
+    in property <string> default-value;
+    in property <bool> default-edit;
+    in property <string> editing;
+    in property <string> choice;
+    in property <bool> can-delete;
+    // Name or topic, while that field is open. Not painted from Rust.
+    in-out property <string> draft;
+    callback room-command(string);
+    background: #ffffff;
+
+    Rectangle {
+        width: 1px;
+        height: 100%;
+        background: Theme.gray-light;
+    }
+    VerticalLayout {
+        x: 1px;
+        width: parent.width - 1px;
+        height: 100%;
+        spacing: 0;
+        Rectangle {
+            height: 64px;
+            Icon {
+                x: 16px;
+                y: 21px;
+                width: 22px;
+                height: 22px;
+                name: "info-circled";
+                tint: Theme.dark;
+            }
+            Text {
+                x: 46px;
+                width: parent.width - 96px;
+                height: 64px;
+                text: root.title;
+                font-size: 16px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                x: parent.width - 44px;
+                y: 22px;
+                width: 20px;
+                height: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.room-command("close"); }
+                Text {
+                    width: 20px;
+                    height: 20px;
+                    text: "×";
+                    font-size: 22px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height + 8px;
+            body := VerticalLayout {
+                width: parent.width;
+                padding: 16px;
+                spacing: 10px;
+                alignment: start;
+                if root.show-name: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Name"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    if root.editing != "roomName": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.name-value;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        if root.name-edit: Pencil { edit => { root.room-command("edit:roomName"); } }
+                    }
+                    if root.editing == "roomName": VerticalLayout {
+                        spacing: 8px;
+                        name-input := RcInput {
+                            text <=> root.draft;
+                            submit-on-enter: true;
+                            submitted(_) => { root.room-command("save"); }
+                            init => { name-input.focus-field(); }
+                        }
+                        RoomActions { busy: root.busy; command(command) => { root.room-command(command); } }
+                    }
+                }
+                if root.show-owner: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Owner"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    Text { text: root.owner; font-size: 14px; color: Theme.dark; wrap: word-wrap; }
+                }
+                VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Topic"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    if root.editing != "roomTopic": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.topic-value;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        if root.topic-edit: Pencil { edit => { root.room-command("edit:roomTopic"); } }
+                    }
+                    if root.editing == "roomTopic": VerticalLayout {
+                        spacing: 8px;
+                        topic-input := RcInput {
+                            text <=> root.draft;
+                            submit-on-enter: true;
+                            submitted(_) => { root.room-command("save"); }
+                            init => { topic-input.focus-field(); }
+                        }
+                        RoomActions { busy: root.busy; command(command) => { root.room-command(command); } }
+                    }
+                }
+                if root.show-type: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Type"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    if root.editing != "roomType": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.type-value;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        if root.type-edit: Pencil { edit => { root.room-command("edit:roomType"); } }
+                    }
+                    if root.editing == "roomType": VerticalLayout {
+                        spacing: 4px;
+                        RadioLine {
+                            text: T.tr("Channel");
+                            checked: root.choice == "c";
+                            picked => { root.room-command("choice:c"); }
+                        }
+                        RadioLine {
+                            text: T.tr("Private_Group");
+                            checked: root.choice == "p";
+                            picked => { root.room-command("choice:p"); }
+                        }
+                        RoomActions { busy: root.busy; command(command) => { root.room-command(command); } }
+                    }
+                }
+                if root.show-archive: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Room_archivation_state"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    if root.editing != "archivationState": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.archive-value;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        if root.archive-edit: Pencil { edit => { root.room-command("edit:archivationState"); } }
+                    }
+                    if root.editing == "archivationState": VerticalLayout {
+                        spacing: 4px;
+                        RadioLine {
+                            text: T.tr("Room_archivation_state_true");
+                            checked: root.choice == "true";
+                            picked => { root.room-command("choice:true"); }
+                        }
+                        RadioLine {
+                            text: T.tr("Room_archivation_state_false");
+                            checked: root.choice == "false";
+                            picked => { root.room-command("choice:false"); }
+                        }
+                        RoomActions { busy: root.busy; command(command) => { root.room-command(command); } }
+                    }
+                }
+                if root.show-readonly: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Read_only_channel"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    if root.editing != "readOnly": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.readonly-value;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        if root.readonly-edit: Pencil { edit => { root.room-command("edit:readOnly"); } }
+                    }
+                    if root.editing == "readOnly": VerticalLayout {
+                        spacing: 4px;
+                        RadioLine {
+                            text: T.tr("True");
+                            checked: root.choice == "true";
+                            picked => { root.room-command("choice:true"); }
+                        }
+                        RadioLine {
+                            text: T.tr("False");
+                            checked: root.choice == "false";
+                            picked => { root.room-command("choice:false"); }
+                        }
+                        RoomActions { busy: root.busy; command(command) => { root.room-command(command); } }
+                    }
+                }
+                if root.show-default: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Default"); font-size: 12px; color: Theme.gray; height: 16px; }
+                    if root.editing != "default": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.default-value;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        if root.default-edit: Pencil { edit => { root.room-command("edit:default"); } }
+                    }
+                    if root.editing == "default": VerticalLayout {
+                        spacing: 4px;
+                        RadioLine {
+                            text: T.tr("True");
+                            checked: root.choice == "true";
+                            picked => { root.room-command("choice:true"); }
+                        }
+                        RadioLine {
+                            text: T.tr("False");
+                            checked: root.choice == "false";
+                            picked => { root.room-command("choice:false"); }
+                        }
+                        RoomActions { busy: root.busy; command(command) => { root.room-command(command); } }
+                    }
+                }
+                if root.can-delete: RcButton {
+                    kind: "danger";
+                    text: T.tr("Delete");
+                    clicked => { root.room-command("delete"); }
                 }
             }
         }

@@ -8,25 +8,25 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
-    admin_rooms, admin_user_actions, admin_users, attachment_media, can_hide_preview,
-    composer_actions, edit_fields,
-    embed_enabled, group_settings, header_actions, image_box, info_model, initial_draft,
-    local_spotlight, merge_spotlight, message_point, message_previews, resolve_prune, room_facts,
-    setting_groups, share_available, shared_place, sidebar as group, user_role_options,
-    video_message_visible, AdminActionPerms, Clock,
-    EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan,
-    Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
-    SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    admin_room_delete_permission, admin_room_facts, admin_room_lines, admin_rooms,
+    admin_user_actions, admin_users, attachment_media, can_hide_preview, composer_actions,
+    edit_fields, embed_enabled, group_settings, header_actions, image_box, info_model,
+    initial_draft, local_spotlight, merge_spotlight, message_point, message_previews,
+    resolve_prune, room_facts, setting_groups, share_available, shared_place, sidebar as group,
+    user_role_options, video_message_visible, AdminActionPerms, Clock, EditFields, EmbedPolicy,
+    InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan, Rc0743Session, Room,
+    RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub,
+    UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
 use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminLine, AdminNavItem,
     AdminRoleOpt, AdminRoomRow, AdminSettingRow, AdminUserRow, App, Attachment, DirectoryRow,
-    EmojiCell, EmojiTab, FileRow,
-    FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece,
-    NotifyRow, PopItem, ProfileData, PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData,
-    RoomRow, ServerEntry, Shared, TokenRow, ToolButton, UserChip, UserInfoData,
+    EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm, MailPick,
+    MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm, Reaction,
+    ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow, ToolButton,
+    UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -4572,7 +4572,7 @@ pub fn admin(ui: &App, state: &Shared) {
         st.admin.room_limit as usize,
     );
     ui.set_admin_rooms(model(if page == "rooms" {
-        rooms.iter().map(|room| room_row(lang, room)).collect()
+        rooms.iter().map(|room| room_row(&st, lang, room)).collect()
     } else {
         Vec::new()
     }));
@@ -4611,6 +4611,7 @@ pub fn admin(ui: &App, state: &Shared) {
     ui.set_admin_can_add(st.can("create-user"));
     ui.set_admin_can_invite(st.can("bulk-register-user"));
     paint_admin_user(ui, &st);
+    paint_admin_room(ui, &st);
 }
 
 fn nav_page(id: &str, icon: &str, label: String, selected: bool) -> AdminNavItem {
@@ -4819,12 +4820,14 @@ fn paint_admin_user(ui: &App, st: &crate::State) {
         .filter_map(|id| admin_role_description(st, id))
         .map(SharedString::from)
         .collect::<Vec<_>>();
-    ui.set_admin_info_name(if raw_name.is_empty() {
-        t(lang, "Unnamed")
-    } else {
-        raw_name
-    }
-    .into());
+    ui.set_admin_info_name(
+        if raw_name.is_empty() {
+            t(lang, "Unnamed")
+        } else {
+            raw_name
+        }
+        .into(),
+    );
     ui.set_admin_info_username(username.clone().into());
     ui.set_admin_info_status(status.clone().into());
     ui.set_admin_info_status_label(status_label(lang, &status).into());
@@ -4918,14 +4921,99 @@ fn status_label(lang: &str, status: &str) -> String {
     t(lang, key)
 }
 
-fn room_row(lang: &str, room: &zocket_protocol::AdminRoom) -> AdminRoomRow {
+fn room_row(state: &crate::State, lang: &str, room: &zocket_protocol::AdminRoom) -> AdminRoomRow {
     AdminRoomRow {
+        id: room.id.clone().into(),
+        selected: state.admin.panel == "room" && state.admin.selected_id == room.id,
         name: room.name.clone().into(),
         kind: t(lang, &room.type_key).into(),
         users: room.users.to_string().into(),
         messages: room.messages.to_string().into(),
         default: t(lang, if room.default { "True" } else { "False" }).into(),
     }
+}
+
+/// Paints the admin room info tab. The name and topic drafts stay in Slint.
+fn paint_admin_room(ui: &App, st: &crate::State) {
+    let lang = st.lang.as_str();
+    if st.admin.panel != "room" {
+        clear_admin_room(ui);
+        return;
+    }
+    let Some(facts) = admin_room_facts(&st.admin.selected) else {
+        clear_admin_room(ui);
+        return;
+    };
+    let lines = admin_room_lines(
+        &facts,
+        &st.admin.room_owner,
+        st.can("edit-room"),
+        st.can("view-room-administration"),
+    );
+    let editing = st.admin.room_field.as_str();
+    let editing = if lines.iter().any(|line| line.id == editing && line.editable) {
+        editing
+    } else {
+        ""
+    };
+    let line = |id: &str| lines.iter().find(|line| line.id == id);
+    let text_of = |id: &str| match line(id) {
+        Some(row) if row.value_key => t(lang, &row.value),
+        Some(row) => row.value.clone(),
+        None => String::new(),
+    };
+    let editable = |id: &str| line(id).is_some_and(|row| row.editable);
+    ui.set_admin_room_show_name(line("roomName").is_some());
+    ui.set_admin_room_name(text_of("roomName").into());
+    ui.set_admin_room_name_edit(editable("roomName"));
+    ui.set_admin_room_show_owner(line("owner").is_some());
+    ui.set_admin_room_owner(text_of("owner").into());
+    ui.set_admin_room_topic(text_of("roomTopic").into());
+    ui.set_admin_room_topic_edit(editable("roomTopic"));
+    ui.set_admin_room_show_type(line("roomType").is_some());
+    ui.set_admin_room_type_label(text_of("roomType").into());
+    ui.set_admin_room_type_edit(editable("roomType"));
+    ui.set_admin_room_show_archive(line("archivationState").is_some());
+    ui.set_admin_room_archive(text_of("archivationState").into());
+    ui.set_admin_room_archive_edit(editable("archivationState"));
+    ui.set_admin_room_show_readonly(line("readOnly").is_some());
+    ui.set_admin_room_readonly(text_of("readOnly").into());
+    ui.set_admin_room_readonly_edit(editable("readOnly"));
+    ui.set_admin_room_show_default(line("default").is_some());
+    ui.set_admin_room_default_label(text_of("default").into());
+    ui.set_admin_room_default_edit(editable("default"));
+    ui.set_admin_room_editing(editing.into());
+    ui.set_admin_room_choice(st.admin.room_choice.clone().into());
+    ui.set_admin_room_can_delete(
+        admin_room_delete_permission(&facts.kind).is_some_and(|id| st.can(&id)),
+    );
+    ui.set_admin_panel_title(t(lang, "Room_Info").into());
+    ui.set_admin_panel_icon("info-circled".into());
+}
+
+fn clear_admin_room(ui: &App) {
+    ui.set_admin_room_show_name(false);
+    ui.set_admin_room_name(SharedString::default());
+    ui.set_admin_room_name_edit(false);
+    ui.set_admin_room_show_owner(false);
+    ui.set_admin_room_owner(SharedString::default());
+    ui.set_admin_room_topic(SharedString::default());
+    ui.set_admin_room_topic_edit(false);
+    ui.set_admin_room_show_type(false);
+    ui.set_admin_room_type_label(SharedString::default());
+    ui.set_admin_room_type_edit(false);
+    ui.set_admin_room_show_archive(false);
+    ui.set_admin_room_archive(SharedString::default());
+    ui.set_admin_room_archive_edit(false);
+    ui.set_admin_room_show_readonly(false);
+    ui.set_admin_room_readonly(SharedString::default());
+    ui.set_admin_room_readonly_edit(false);
+    ui.set_admin_room_show_default(false);
+    ui.set_admin_room_default_label(SharedString::default());
+    ui.set_admin_room_default_edit(false);
+    ui.set_admin_room_editing(SharedString::default());
+    ui.set_admin_room_choice(SharedString::default());
+    ui.set_admin_room_can_delete(false);
 }
 
 fn group_heading(lang: &str, state: &crate::State) -> (String, String) {
