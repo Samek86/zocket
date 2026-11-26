@@ -9,6 +9,7 @@ mod action_link;
 mod admin;
 mod audio;
 mod client;
+mod custom_sound;
 mod ddp;
 mod directory;
 mod dropzone;
@@ -57,6 +58,11 @@ pub use audio::{
 };
 
 pub use client::Rc0743Session;
+pub use custom_sound::{
+    admin_sound_list, custom_sound_asset_path, custom_sounds_params, delete_custom_sound_params,
+    prepare_sound, sound_for_upload, sound_random, upload_custom_sound_params, AdminSound,
+    SoundDraft, SoundFormError, SoundPrepared,
+};
 pub use ddp::{
     apply_local_edit, delete_message_params, iso_millis, message_from_value, parse_frame,
     parse_publication, remove_bulk, remove_message, ts_string, update_message_params,
