@@ -52,9 +52,9 @@ use zocket_protocol::{
     mark_room_hidden, mark_room_read, mark_room_unread, merge_messages, missed_cursor, next_cursor,
     prepend_unique, returns_home, room_warning_key, shown_name, sole_room_owner, AddedHost,
     BrowsePage, BrowseQuery, ChatMessage, ComposerTyping, HeaderContext, HistoryPage,
-    HistoryWindow, HostFailure, Jump, LiveEvent, Rc0743Session, Room, Session, SidebarOptions,
-    SlashCommand, SlashMessage, SpotlightAction, SpotlightHit, SpotlightSelf, SurroundingPage,
-    UnreadRoom, HISTORY_LIMIT,
+    HistoryWindow, HostFailure, Jump, LiveEvent, Rc0743Session, Room, RoomExtras, Session,
+    SidebarOptions, SlashCommand, SlashMessage, SpotlightAction, SpotlightHit, SpotlightSelf,
+    SurroundingPage, TokenNeed, UnreadRoom, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -434,6 +434,8 @@ pub struct DirectoryView {
 pub struct CreateView {
     pub members: Vec<Value>,
     pub suggestions: Vec<Value>,
+    /// Tokens added on the Tokenpass fieldset. Cleared when that fieldset closes.
+    pub tokens: Vec<TokenNeed>,
     pub exists: Option<bool>,
     pub busy: bool,
     pub name_gen: u64,
@@ -637,6 +639,7 @@ impl State {
             create: CreateView {
                 members: Vec::new(),
                 suggestions: Vec::new(),
+                tokens: Vec::new(),
                 exists: None,
                 busy: false,
                 name_gen: 0,
@@ -2698,10 +2701,13 @@ fn wire(ui: &App, state: &Shared) {
         ui.set_screen("main".into());
     });
     on!(ui, state, on_create_toggle_private, |ui, state, on| {
-        let _ = state;
         if !on {
             ui.set_create_encrypted(false);
+            // The fieldset unmounts. The token list does not survive that.
+            state.borrow_mut().create.tokens.clear();
+            view::create_form(&ui, state);
         }
+        refresh_create_flags(&ui, state);
     });
     on!(ui, state, on_create_toggle_broadcast, |ui, state, on| {
         let _ = state;
@@ -2709,6 +2715,24 @@ fn wire(ui: &App, state: &Shared) {
             ui.set_create_read_only(true);
             ui.set_create_encrypted(false);
         }
+    });
+    on!(ui, state, on_create_toggle_tokens, |ui, state, on| {
+        if !on {
+            state.borrow_mut().create.tokens.clear();
+            view::create_form(&ui, state);
+        }
+        refresh_create_flags(&ui, state);
+    });
+    on!(
+        ui,
+        state,
+        on_create_add_token,
+        |ui, state, token, balance| {
+            create_add_token(&ui, state, token.to_string(), balance.to_string());
+        }
+    );
+    on!(ui, state, on_create_remove_token, |ui, state, token| {
+        create_remove_token(&ui, state, token.to_string());
     });
     on!(ui, state, on_create_name_edited, |ui, state, text| {
         create_name_edited(&ui, state, text.to_string());
@@ -10061,9 +10085,15 @@ fn refresh_create_flags(ui: &App, state: &Shared) {
     let (allow, rule) = channel_rule(state);
     let raw = ui.get_create_name().to_string();
     let parsed = zocket_protocol::channel_name(&raw, allow, &rule);
-    let (lang, exists, busy) = {
+    let (lang, exists, busy, tokenpass, token_count) = {
         let st = state.borrow();
-        (st.lang.clone(), st.create.exists, st.create.busy)
+        (
+            st.lang.clone(),
+            st.create.exists,
+            st.create.busy,
+            !st.setting_str("API_Tokenpass_URL", "").is_empty(),
+            st.create.tokens.len(),
+        )
     };
     let error = if !parsed.valid {
         i18n::plain(&i18n::tf(
@@ -10086,10 +10116,16 @@ fn refresh_create_flags(ui: &App, state: &Shared) {
     } else {
         !parsed.value.is_empty()
     };
+    let blocked = zocket_protocol::tokenpass_blocks_create(
+        tokenpass,
+        ui.get_create_private(),
+        ui.get_create_tokens_on(),
+        token_count,
+    );
     ui.set_create_error(error.into());
     ui.set_create_hint(hint.into());
     ui.set_create_busy(busy);
-    ui.set_create_enabled(parsed.valid && named && exists == Some(false) && !busy);
+    ui.set_create_enabled(parsed.valid && named && exists == Some(false) && !busy && !blocked);
 }
 
 fn open_create(ui: &App, state: &Shared) {
@@ -10107,6 +10143,7 @@ fn open_create(ui: &App, state: &Shared) {
         let mut st = state.borrow_mut();
         st.create.members.clear();
         st.create.suggestions.clear();
+        st.create.tokens.clear();
         st.create.exists = None;
         st.create.busy = false;
         st.create.name_gen += 1;
@@ -10118,6 +10155,10 @@ fn open_create(ui: &App, state: &Shared) {
     ui.set_create_broadcast(false);
     ui.set_create_encrypted(false);
     ui.set_create_show_encrypted(encrypted);
+    ui.set_create_tokens_on(false);
+    ui.set_create_require_all(true);
+    ui.set_create_token_draft("".into());
+    ui.set_create_balance_draft("".into());
     ui.set_create_name("".into());
     ui.set_create_user_query("".into());
     ui.set_create_error("".into());
@@ -10285,6 +10326,25 @@ fn create_remove(ui: &App, state: &Shared, username: String) {
     view::create_form(ui, state);
 }
 
+fn create_add_token(ui: &App, state: &Shared, token: String, balance: String) {
+    if !zocket_protocol::token_add_ready(&token, &balance) {
+        return;
+    }
+    zocket_protocol::upsert_token(&mut state.borrow_mut().create.tokens, &token, &balance);
+    view::create_form(ui, state);
+    refresh_create_flags(ui, state);
+}
+
+fn create_remove_token(ui: &App, state: &Shared, token: String) {
+    state
+        .borrow_mut()
+        .create
+        .tokens
+        .retain(|need| need.token != token);
+    view::create_form(ui, state);
+    refresh_create_flags(ui, state);
+}
+
 struct CreatedRoom {
     result: Result<Value, String>,
     rooms: Option<Vec<Room>>,
@@ -10310,6 +10370,20 @@ fn create_submit(ui: &App, state: &Shared) {
     let broadcast = ui.get_create_broadcast();
     let read_only = broadcast || ui.get_create_read_only();
     let encrypted = ui.get_create_encrypted() && private && !broadcast;
+    let extra = {
+        let st = state.borrow();
+        RoomExtras {
+            broadcast,
+            encrypted,
+            tokenpass: zocket_protocol::tokenpass_rule(
+                !st.setting_str("API_Tokenpass_URL", "").is_empty(),
+                private,
+                ui.get_create_tokens_on(),
+                ui.get_create_require_all(),
+                &st.create.tokens,
+            ),
+        }
+    };
     let members: Vec<String> = state
         .borrow()
         .create
@@ -10330,7 +10404,7 @@ fn create_submit(ui: &App, state: &Shared) {
     background(
         move || CreatedRoom {
             result: session
-                .create_room(private, &name, &members, read_only, broadcast, encrypted)
+                .create_room(private, &name, &members, read_only, &extra)
                 .map_err(|err| err.to_string()),
             rooms: session.rooms().ok(),
         },

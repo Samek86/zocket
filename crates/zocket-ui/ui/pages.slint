@@ -24,6 +24,12 @@ export struct UserChip {
     avatar: AvatarData,
 }
 
+// One Tokenpass tag. `balance` is the string the number field submitted.
+export struct TokenChip {
+    token: string,
+    balance: string,
+}
+
 component SwitchRow inherits Rectangle {
     in property <string> title;
     in property <string> description;
@@ -48,7 +54,7 @@ component SwitchRow inherits Rectangle {
             color: Theme.dark;
             wrap: word-wrap;
         }
-        Text {
+        if root.description != "": Text {
             text: root.description;
             font-size: 14px;
             color: Theme.gray;
@@ -383,6 +389,14 @@ export component CreateChannelPage inherits Rectangle {
     in-out property <bool> encrypted: false;
     in property <bool> can-toggle-private: true;
     in property <bool> show-encrypted: false;
+    // `API_Tokenpass_URL !== ''`. The switch stays hidden when the URL is empty.
+    in property <bool> show-tokenpass: false;
+    in-out property <bool> tokens-on: false;
+    in-out property <bool> require-all: true;
+    // Drafts stay here so a Japanese preedit is not rewritten from Rust.
+    in-out property <string> token-draft;
+    in-out property <string> balance-draft;
+    in property <[TokenChip]> tokens;
     in-out property <string> name;
     in-out property <string> user-query;
     in property <string> error;
@@ -394,11 +408,26 @@ export component CreateChannelPage inherits Rectangle {
     callback cancel();
     callback toggle-private(bool);
     callback toggle-broadcast(bool);
+    callback toggle-tokens(bool);
     callback name-edited(string);
     callback user-edited(string);
     callback pick-user(string);
     callback remove-user(string);
+    callback add-token(string, string);
+    callback remove-token(string);
     callback submit();
+    // `addIsDisabled`: both fields need a length. Enter during a preedit
+    // never reaches this; `RcInput` rejects that key.
+    pure function token-ready() -> bool {
+        root.token-draft != "" && root.balance-draft != ""
+    }
+    public function try-add() {
+        if root.token-ready() {
+            root.add-token(root.token-draft, root.balance-draft);
+            root.token-draft = "";
+            root.balance-draft = "";
+        }
+    }
     background: #ffffff;
 
     Flickable {
@@ -432,7 +461,16 @@ export component CreateChannelPage inherits Rectangle {
                 enabled: root.can-toggle-private;
                 title: root.private ? T.tr("Private_Channel") : T.tr("Public_Channel");
                 description: root.private ? T.tr("Just_invited_people_can_access_this_channel") : T.tr("Everyone_can_access_this_channel");
-                toggled(on) => { root.toggle-private(on); }
+                toggled(on) => {
+                    // Leaving private destroys `Template.tokenpass`. The next
+                    // visit starts with Require all tokens and an empty list.
+                    if !on {
+                        root.require-all = true;
+                        root.token-draft = "";
+                        root.balance-draft = "";
+                    }
+                    root.toggle-private(on);
+                }
             }
             Rectangle { height: 22px; }
             SwitchRow {
@@ -552,6 +590,151 @@ export component CreateChannelPage inherits Rectangle {
                     pick := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.pick-user(user.username); }
+                    }
+                }
+            }
+            if root.show-tokenpass: VerticalLayout {
+                spacing: 0px;
+                Rectangle { height: 22px; }
+                SwitchRow {
+                    checked <=> root.tokens-on;
+                    // `tokenIsDisabled` when the channel is not private.
+                    enabled: root.private;
+                    title: T.tr("Token_Controlled_Access");
+                    description: "";
+                    toggled(on) => {
+                        if !on {
+                            root.require-all = true;
+                            root.token-draft = "";
+                            root.balance-draft = "";
+                        }
+                        root.toggle-tokens(on);
+                    }
+                }
+            }
+            // `{{#if tokensRequired}}` is the switch and a private channel.
+            if root.show-tokenpass && root.tokens-on && root.private: VerticalLayout {
+                spacing: 0px;
+                Rectangle { height: 16px; }
+                Rectangle {
+                    height: fields.preferred-height;
+                    border-width: 2px;
+                    border-radius: 2px;
+                    border-color: root.tokens.length == 0 ? Theme.error : Theme.gray-light;
+                    fields := VerticalLayout {
+                        padding: 16px;
+                        spacing: 0px;
+                        alignment: start;
+                        Text {
+                            text: "Tokenpass";
+                            font-size: 16px;
+                            font-weight: 600;
+                            color: Theme.dark;
+                        }
+                        Rectangle { height: 16px; }
+                        SwitchRow {
+                            checked <=> root.require-all;
+                            title: root.require-all ? T.tr("Require_all_tokens") : T.tr("Require_any_token");
+                            description: root.require-all ? T.tr("All_added_tokens_will_be_required_by_the_user") : T.tr("At_least_one_added_token_is_required_by_the_user");
+                        }
+                        Rectangle { height: 16px; }
+                        Text {
+                            text: T.tr("Tokens_Required");
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.dark;
+                        }
+                        Rectangle { height: 8px; }
+                        RcInput {
+                            placeholder: T.tr("Tokens_Required_Input_Placeholder");
+                            text <=> root.token-draft;
+                            submit-on-enter: true;
+                            submitted(text) => { root.try-add(); }
+                        }
+                        Rectangle { height: 4px; }
+                        Text {
+                            text: T.tr("Tokens_Required_Input_Description");
+                            font-size: 13px;
+                            color: Theme.gray;
+                            wrap: word-wrap;
+                        }
+                        Rectangle { height: 16px; }
+                        Text {
+                            text: T.tr("Tokens_Minimum_Needed_Balance");
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.dark;
+                        }
+                        Rectangle { height: 8px; }
+                        RcInput {
+                            placeholder: T.tr("Tokens_Minimum_Needed_Balance_Placeholder");
+                            text <=> root.balance-draft;
+                            submit-on-enter: true;
+                            submitted(text) => { root.try-add(); }
+                        }
+                        Rectangle { height: 4px; }
+                        Text {
+                            text: T.tr("Tokens_Minimum_Needed_Balance_Description");
+                            font-size: 13px;
+                            color: Theme.gray;
+                            wrap: word-wrap;
+                        }
+                        if root.tokens.length > 0: VerticalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Rectangle { height: 8px; }
+                            for need in root.tokens: Rectangle {
+                                height: 28px;
+                                background: Theme.gray-lightest;
+                                border-radius: 2px;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    alignment: center;
+                                    Text {
+                                        text: need.token;
+                                        font-size: 14px;
+                                        color: Theme.dark;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: "balance: " + need.balance;
+                                        font-size: 12px;
+                                        color: Theme.gray;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    TouchArea {
+                                        width: 20px;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.remove-token(need.token); }
+                                        Icon { y: 8px; width: 12px; height: 12px; name: "cross"; tint: Theme.gray; }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { height: 16px; }
+                        // `rc-button--full`. Disabled until both fields have a length.
+                        Rectangle {
+                            height: 40px;
+                            border-radius: 2px;
+                            background: root.token-ready() ? (add-touch.has-hover ? Theme.primary-light : Theme.primary) : Theme.gray-light;
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: T.tr("Add");
+                                font-size: 14px;
+                                color: root.token-ready() ? #ffffff : Theme.gray;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            add-touch := TouchArea {
+                                enabled: root.token-ready();
+                                mouse-cursor: root.token-ready() ? pointer : default;
+                                clicked => { root.try-add(); }
+                            }
+                        }
                     }
                 }
             }
