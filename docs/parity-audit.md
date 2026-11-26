@@ -12,7 +12,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 
 | | done | partial | missing | n/a | rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Login, session, shell | 10 | 4 | 9 | 0 | 23 |
+| Login, session, shell | 13 | 4 | 6 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 20 | 7 | 7 | 0 | 34 |
 | Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 12 | 4 | 6 | 0 | 22 |
 | Admin | 1 | 3 | 16 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **175** | **29** | **68** | **2** | **274** |
+| **Total** | **178** | **29** | **65** | **2** | **274** |
 
-175 of 272 in-scope rows are done (64%). 29 are partial. 68 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+178 of 272 in-scope rows are done (65%). 29 are partial. 65 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -48,7 +48,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 15. **Prune and mail-messages** (done). The header kebab opens Prune Messages and Mail Messages. Prune confirms, then calls DDP `cleanRoomHistory` in pages of 2000 with the 0.74.3 filters: newer/older date and time, users, inclusive, exclude pinned, and files only. Discussions are not a filter on 0.74.3. Mail calls DDP `mailMessages` with usernames, comma-joined emails, the subject, the language, and the selected message ids. `crates/zocket-protocol/src/prune.rs`, `crates/zocket-protocol/src/client.rs` `clean_room_history` / `mail_messages`, `crates/zocket-ui/src/main.rs`, `crates/zocket-ui/src/view.rs`, `crates/zocket-ui/ui/mail-prune.slint`.
 16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (partial). Action links, snippets, and auto-translate are done. WebDAV (the `+` menu and Save to WebDAV) and KaTeX remain missing.
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
-18. **External login** (missing). Password, register, forgot password, and TOTP are in. LDAP, Crowd, SAML, OAuth, CAS, iframe, token, and Blockstack are not.
+18. **External login** (partial). Password, register, forgot password, and TOTP are in. LDAP (`LDAP_Enable` → `loginWithLDAP`), Crowd (`CROWD_Enable` → `loginWithCrowd`; Crowd wins when both are on), and token login (`/login-token/:token`) are in. SAML, OAuth, CAS, iframe, and Blockstack are not. OAuth buttons stay missing: `services.js` calls `Meteor.loginWith*`, which is a same-origin popup (`OAuth.launchLogin`) this client has no browser surface for.
 19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. Permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, import, room edit, and `saveSettings` are not.
 20. **Livechat agent console** (missing). Every agent screen.
 
@@ -63,13 +63,13 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 | Resume sealed token | Meteor `{resume}` | `hosts.rs` sealed blob, `begin_resume` | DDP `login` `{resume}` | `hosts.rs` | done |
 | Logout | `sidebarHeader.js` `Meteor.logout` then `logoutCleanUp` | `popover_action` `"logout"` | DDP `logout`, then `logoutCleanUp` | `logout.rs` | done |
 | Login language button | `login/footer.html` `js-switch-language` | `LoginScreen` footer button | local | `i18n.rs` | done |
-| LDAP login | `form.js` `loginWithLDAP` when `LDAP_Enable` | password form only | — | no | missing |
-| Crowd login | `form.js` `loginWithCrowd` | — | — | no | missing |
+| LDAP login | `form.js` `loginWithLDAP` when `LDAP_Enable` | `external_login.rs` `login_request`, `client.rs` `login_for_form` | REST `POST /api/v1/login` `{ldap, username, ldapPass, ldapOptions}` | `external_login.rs` | done |
+| Crowd login | `form.js` `loginWithCrowd` when `CROWD_Enable` | `external_login.rs` `login_kind` (Crowd overwrites LDAP) | REST `POST /api/v1/login` `{crowd, username, crowdPassword}` | `external_login.rs` | done |
 | OAuth buttons | `login/services.js` | — | Meteor OAuth | no | missing |
 | SAML | `packages/meteor-accounts-saml/client/saml_client.js` | — | DDP `{saml, credentialToken}` | no | missing |
 | CAS | `packages/rocketchat-cas` | — | `/_cas/` | no | missing |
 | iframe login | `packages/rocketchat-iframe-login` | — | `iframe` | no | missing |
-| Token login | `packages/rocketchat-token-login` | — | `login-token` | no | missing |
+| Token login | `login_token_client.js` route `/login-token/:token` | add-server Connect and the login server field, `login_with_token` | REST `POST /api/v1/login` `{loginToken}` | `external_login.rs` | done |
 | Blockstack | `packages/rocketchat-blockstack` | — | `blockstack` | no | missing |
 | Add server / `GET /api/info` | Electron `validateHost`; web client has no server field | `host.rs` `info_request` | `GET /api/info` | `host.rs` | done |
 | Menu bar (Electron 2.17.11) | not in this tree; zocket draws the 2.17.11 list | `app.slint` MenuBar | local | no | partial |
