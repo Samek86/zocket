@@ -275,10 +275,10 @@ export component RoomHeader inherits Rectangle {
             tint: #008000;
         }
         if !root.direct: Icon {
-            y: 2px;
-            width: 20px;
-            height: 16px;
-            name: root.data.kind == "p" ? "lock" : "hashtag";
+            y: root.data.kind == "l" ? 1px : 2px;
+            width: root.data.kind == "l" ? 18px : 20px;
+            height: root.data.kind == "l" ? 18px : 16px;
+            name: root.data.kind == "p" ? "lock" : (root.data.kind == "l" ? "livechat" : "hashtag");
             tint: Theme.dark;
         }
         Text {

@@ -1628,6 +1628,9 @@ fn wire(ui: &App, state: &Shared) {
             open_room(&ui, state, id);
         }
     });
+    on!(ui, state, on_livechat_status, |ui, state| {
+        toggle_livechat_status(&ui, state);
+    });
     on!(ui, state, on_room_menu, |ui, state, id, x, y| {
         view::open_room_menu(&ui, state, id.to_string(), x, y);
     });
@@ -5397,6 +5400,51 @@ fn refresh_after_menu(ui: &App, state: &Shared, action: &str, room_id: &str) {
             view::header(ui, state);
         }
     }
+}
+
+/// `.livechat-status` calls `livechat:changeLivechatStatus`. The client stub
+/// writes `statusLivechat` immediately; a method error puts that value back
+/// unless a later click already changed it.
+fn toggle_livechat_status(ui: &App, state: &Shared) {
+    let previous = zocket_protocol::livechat_status(&state.borrow().me);
+    let next = zocket_protocol::next_agent_status(&previous);
+    {
+        let mut st = state.borrow_mut();
+        zocket_protocol::apply_agent_status(&mut st.me, next);
+    }
+    view::sidebar(ui, state);
+    let Some(session) = session(state) else {
+        return;
+    };
+    let attempted = next.to_string();
+    background(
+        move || {
+            let error = session
+                .call(
+                    zocket_protocol::LIVECHAT_CHANGE_STATUS,
+                    zocket_protocol::change_status_params(),
+                )
+                .err()
+                .map(|err| err.to_string());
+            (previous, attempted, error)
+        },
+        on_livechat_status,
+    );
+}
+
+fn on_livechat_status(ui: &App, state: &Shared, result: (String, String, Option<String>)) {
+    let (previous, attempted, error) = result;
+    let Some(text) = error else {
+        return;
+    };
+    let current = zocket_protocol::livechat_status(&state.borrow().me);
+    let restored = zocket_protocol::livechat_status_after_failure(&current, &attempted, &previous);
+    if restored != current {
+        let mut st = state.borrow_mut();
+        zocket_protocol::apply_agent_status(&mut st.me, &restored);
+    }
+    view::sidebar(ui, state);
+    show_error_modal(ui, state, &text);
 }
 
 fn go_home(ui: &App, state: &Shared) {

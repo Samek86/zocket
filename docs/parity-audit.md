@@ -22,10 +22,10 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 16 | 2 | 4 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
-| Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **209** | **16** | **47** | **2** | **274** |
+| Livechat agent console | 3 | 0 | 14 | 0 | 17 |
+| **Total** | **212** | **16** | **47** | **2** | **277** |
 
-209 of 272 in-scope rows are done (77%). 16 are partial. 47 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+212 of 275 in-scope rows are done (77%). 16 are partial. 47 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -50,7 +50,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
 18. **External login** (partial). Password, register, forgot password, and TOTP are in. LDAP (`LDAP_Enable` → `loginWithLDAP`), Crowd (`CROWD_Enable` → `loginWithCrowd`; Crowd wins when both are on), and token login (`/login-token/:token`) are in. SAML, OAuth, CAS, iframe, and Blockstack are not. OAuth buttons stay missing: `services.js` calls `Meteor.loginWith*`, which is a same-origin popup (`OAuth.launchLogin`) this client has no browser surface for.
 19. **Admin writes** (partial). Info, user list, room list, and settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. A room row opens room info. Name, topic, type, archive, and read-only save one field at a time (`saveRoomSettings`, `archiveRoom`, `unarchiveRoom`). A default channel confirms before its type changes. Make default sends `saveRoomSettings` `default` as `"true"` or `"false"`. Delete confirms, then calls `eraseRoom`. Custom emoji is in. The nav item is `Custom_Emoji` when `manage-emoji` is granted. The list subscribes to `fullEmojiData` with an empty filter and a 50-row window (`Load more` adds 50). Search filters that window on name or alias. A row opens info. Add and edit save with `insertOrUpdateEmoji`. A new image is required on create, the type must be `image/*`, and the bytes go to `uploadEmojiCustom` as a binary string. Delete confirms, then calls `deleteEmojiCustom`. Custom sounds is in. The nav item is `Custom_Sounds` when `manage-sounds` is granted, and it sits before custom emoji. The list subscribes to `customSounds` with an empty filter and a 50-row window (`Load more` adds 50). Search filters that window on name. A row opens info. The play icon requests `GET /custom-sounds/{id}.{extension}?_dc=0` and plays the file. Add and edit save with `insertOrUpdateSound`. A new file is required on create. The type must match `audio/mp3`, `audio/mpeg`, or `audio/x-mpeg` (`audio/mpeg3` and `audio/x-mpeg-3` pass). The bytes go to `uploadCustomSound` as a binary string after the saved id is written onto the sound. Delete confirms, then calls `deleteCustomSound`. A settings group edits in place. Save calls `saveSettings` with the changed rows (`admin_pages.rs`). Cancel drops the drafts. Reset writes `packageValue`. Permissions is the role grid when `access-permissions` is granted. A checkbox calls `authorization:addPermissionToRole` or `authorization:removeRoleFromPermission`. New and edit call `authorization:saveRole`. Delete calls `authorization:deleteRole` unless the role is protected. Users in a global role come from `usersInRole`. Integrations lists the `integrations` publication when `manage-integrations` or `manage-own-integrations` is granted. New, edit, and delete call the incoming and outgoing add, update, and delete methods. Outgoing history and the Zapier embed are not in this client. Mailer calls `Mailer.sendMail` when `access-mailer` is granted, after a from address and `[unsubscribe]` are present. View logs subscribes to `stdout` when `view-logs` is granted. OAuth apps, apps, cloud, and import are not.
-20. **Livechat agent console** (missing). Every agent screen.
+20. **Livechat agent console** (partial). The sidebar Livechat section lists open `t: l` rooms and the agent switch calls `livechat:changeLivechatStatus`. A livechat room header uses the livechat icon and `roomName`. Current chats, the queue, and the other manager screens are still missing.
 21. **Window title / favico unread** (done). `client/startup/unread.js` sets `Session.unread` from open subscriptions that do not hide unread: the summed `unread`, `999+` above 999, `•` when an alert remains and the sum is 0, or `''`. The window title is `Site_Name`, or `(${ unread }) ${ Site_Name }`. Favico (position `up`, animation `none`) paints that text on the top of the window icon: `#ac1b1b` when the value is a number, `#3d8a3a` for `•` and `999+`. Mentions do not add to this total. `notify.rs` `session_unread`, `badge.rs` `window_icon`, `present.rs`, and `Site_Name` on the public settings query.
 22. **Room info markdown, broadcast label, global search** (done). Announcement and topic in room info are `RocketChatMarkdown` (`Markdown.parse`: `*bold*`, links). Description stays plain text. A broadcast room shows `Broadcast_channel` in bold and `Broadcast_channel_Description`. Search shows Global search when the provider's `GlobalSearchEnabled` is on. The box starts checked (`searchAll` true) and a click searches again with the new flag. The result list still does not raise `limit` on scroll. `view.rs` `room_info` / `is_broadcast`, `markdown.rs`, `history.rs` `search_setup`, `app.slint` `SearchPanel`. The room-info retention warning (`hasPurge`) is still absent.
 23. **Custom emoji and avatar live updates** (done). `stream-notify-logged` `updateEmojiCustom` and `deleteEmojiCustom` update the emoji list and drop the cached image so the next fetch loads the file. `updateAvatar` drops that username's picture and downloads `/avatar/:username` again. `emoji.rs` `apply_emoji_change`, `ddp.rs` `parse_frame`, `client.rs` subscribe, `main.rs` `poll`.
@@ -395,24 +395,27 @@ Custom emoji renders after `listEmojiCustom`. An admin add, edit, or delete in t
 
 ## Livechat agent console
 
-Every template under `packages/rocketchat-livechat/client/views` is missing. There is no livechat route in zocket.
+The agent sidebar is `packages/rocketchat-livechat/client/views/sideNav/livechat.html`. Manager screens under `client/views/app` are still missing. There is no livechat manager route in zocket.
 
-| Screen | Status |
-| --- | --- |
-| Current chats | missing |
-| Queue | missing |
-| Dashboard | missing |
-| Departments and department form | missing |
-| Custom fields and custom field form | missing |
-| Triggers, conditions, actions | missing |
-| Appearance | missing |
-| Installation | missing |
-| Integrations, webhook, Facebook | missing |
-| Users (agents) | missing |
-| Office hours | missing |
-| Analytics, date range, real-time monitor | missing |
-| Visitor info, edit, history, navigation, forward | missing |
-| Not subscribed / external search | missing |
+| Feature | RC source | zocket | Call | Test | Status |
+| --- | --- | --- | --- | --- | --- |
+| Agent status toggle | `sideNav/livechat.js` `.livechat-status` | Livechat section header. Available is `icon-toggle-on` in green; anything else is `icon-toggle-off` | DDP `livechat:changeLivechatStatus` | `livechat.rs` | done |
+| Open livechat rooms | `sideNav/livechat.html` `rooms` | Livechat section first (room-type order 5). Open `t: l` subscriptions, sorted by `fname`. Unread lifts them out when that section is on. Favorites stay in both lists. Hidden when `Livechat_enabled` is off or `view-l-room` is missing | `subscriptions.get` `t: l` | `livechat.rs` | done |
+| Livechat room header | `header.js` `channelIcon` `l`, `LivechatRoomType.roomName` | livechat icon, room document `name` then `fname` then `label`, topic. The bar is the `live` group buttons this client already opens: files, starred, notifications. Visitor info, past chats, and knowledge base are not on the bar yet | — | `livechat.rs` | done |
+| Current chats | `livechatCurrentChats` | — | — | no | missing |
+| Queue | `livechatQueue` | — | — | no | missing |
+| Dashboard | `livechatDashboard` | — | — | no | missing |
+| Departments and department form | `livechatDepartments`, `livechatDepartmentForm` | — | — | no | missing |
+| Custom fields and custom field form | `livechatCustomFields`, `livechatCustomFieldForm` | — | — | no | missing |
+| Triggers, conditions, actions | `livechatTriggers`, `triggers/` | — | — | no | missing |
+| Appearance | `livechatAppearance` | — | — | no | missing |
+| Installation | `livechatInstallation` | — | — | no | missing |
+| Integrations, webhook, Facebook | `livechatIntegrations`, `integrations/` | — | — | no | missing |
+| Users (agents) | `livechatUsers` | — | — | no | missing |
+| Office hours | `livechatOfficeHours` | — | — | no | missing |
+| Analytics, date range, real-time monitor | `analytics/` | — | — | no | missing |
+| Visitor info, edit, history, navigation, forward | `tabbar/visitor*` | — | — | no | missing |
+| Not subscribed / external search | `livechatNotSubscribed`, `externalSearch` | — | — | no | missing |
 
 ## How to read this against the matrix
 
