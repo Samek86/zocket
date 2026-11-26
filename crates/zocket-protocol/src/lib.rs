@@ -30,6 +30,8 @@ mod oembed;
 mod otr;
 mod presence;
 mod prune;
+mod quote;
+mod reaction;
 mod receipt;
 mod reply;
 mod room_edit;
@@ -167,11 +169,13 @@ pub use prune::{
     run_clean_room_history, send_mail, CleanCall, Clock, MailBlock, MailDraft, MailInput, MailPrep,
     PruneError, PruneFields, PrunePlan, PruneSpan, LATEST_MS, OLDEST_MS, PRUNE_LIMIT,
 };
+pub use quote::{parse_message_link, MessageLink};
+pub use reaction::{reaction_tip, ReactionTip};
 pub use receipt::{
     get_read_receipts_frame, get_read_receipts_params, message_unread, parse_read_receipts,
     receipt_display_name, receipt_mark, ReadReceipt,
 };
-pub use reply::{composer_has_text, reply_message, ReplyDraft};
+pub use reply::{composer_has_text, reply_message, show_broadcast_reply, ReplyDraft};
 pub use room_edit::{
     add_users_to_room_params, can_add_users, diff_room_edit, edit_fields, initial_draft,
     method_frame, purge_notice, purge_timeout, room_facts, room_id_params,
