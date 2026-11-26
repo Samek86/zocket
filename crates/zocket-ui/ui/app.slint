@@ -2565,6 +2565,7 @@ export component App inherits Window {
     callback quit();
     callback open-room(string);
     callback room-menu(string, length, length);
+    callback livechat-status();
     callback tool(string, length);
     callback avatar-clicked();
     callback search-edited(string);
@@ -3045,6 +3046,7 @@ export component App inherits Window {
             avatar-clicked => { root.avatar-clicked(); }
             open(id) => { root.open-room(id); }
             menu(id, x, y) => { root.room-menu(id, x - root.strip, y); }
+            livechat-status => { root.livechat-status(); }
             search-edited(text) => { root.search-edited(text); }
             search-closed => { root.search-closed(); }
             search-activate => { root.search-activate(); }

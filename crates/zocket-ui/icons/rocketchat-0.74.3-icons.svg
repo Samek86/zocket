@@ -866,4 +866,16 @@
             <path d="M10 3l8 14H2z" />
         </g>
     </symbol>
+    <!-- fontello icon-toggle-off (e8c3) and icon-toggle-on (e8c4). The glyph
+         box is the font em (ascent 850, units-per-em 1000), flipped into SVG. -->
+    <symbol id="icon-toggle-off" viewBox="0 0 1142.9 1000">
+        <g transform="translate(0 850) scale(1 -1)">
+            <path fill="currentColor" d="M643 350q0 58-23 111t-61 91-91 61-111 23-111-23-91-61-61-91-23-111 23-111 61-91 91-61 111-23 111 23 91 61 61 91 23 111z m428 0q0 58-22 111t-61 91-91 61-111 23h-216q67-50 106-125t38-161-38-161-106-125h216q58 0 111 23t91 61 61 91 22 111z m72 0q0-72-29-139t-76-113-114-77-138-28h-429q-72 0-138 28t-114 77-76 113-29 139 29 139 76 114 114 76 138 28h429q72 0 138-28t114-76 76-114 29-139z"/>
+        </g>
+    </symbol>
+    <symbol id="icon-toggle-on" viewBox="0 0 1142.9 1000">
+        <g transform="translate(0 850) scale(1 -1)">
+            <path fill="currentColor" d="M0 350q0 73 29 139t76 114 114 76 138 28h429q72 0 138-28t114-76 76-114 29-139-29-139-76-113-114-77-138-28h-429q-72 0-138 28t-114 77-76 113-29 139z m786-286q58 0 111 23t91 61 61 91 22 111-22 111-61 91-91 61-111 23-111-23-91-61-61-91-23-111 23-111 61-91 91-61 111-23z"/>
+        </g>
+    </symbol>
 </svg>
