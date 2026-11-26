@@ -1014,6 +1014,20 @@ pub fn custom_image_at(name: &str, logical: u32, scale: f32) -> Image {
     image
 }
 
+pub fn custom_image_loaded(name: &str) -> bool {
+    CUSTOM_SOURCES.with(|sources| sources.borrow().contains_key(name))
+}
+
+/// Drop a decoded custom emoji so the next `listEmojiCustom` fetches the file again.
+pub fn drop_custom_image(name: &str) {
+    CUSTOM_SOURCES.with(|sources| {
+        sources.borrow_mut().remove(name);
+    });
+    CUSTOM_SCALED.with(|tiles| {
+        tiles.borrow_mut().retain(|(cached, _), _| cached != name);
+    });
+}
+
 pub fn set_custom_pixels(name: &str, pixels: SharedPixelBuffer<Rgba8Pixel>) {
     let width = pixels.width();
     let height = pixels.height();

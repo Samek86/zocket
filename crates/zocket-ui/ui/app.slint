@@ -14,9 +14,9 @@ import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe,
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
-import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
+import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2610,6 +2610,7 @@ export component App inherits Window {
     in property <[AdminLine]> admin-lines;
     in property <[AdminUserRow]> admin-users;
     in property <[AdminRoomRow]> admin-rooms;
+    in property <[AdminEmojiRow]> admin-emojis;
     in property <[AdminSettingRow]> admin-settings;
     in property <string> admin-count;
     in property <bool> admin-more;
@@ -2630,6 +2631,7 @@ export component App inherits Window {
     callback admin-docs();
     callback admin-pick-user(string);
     callback admin-pick-room(string);
+    callback admin-pick-emoji(string);
     callback admin-user-command(string);
     callback admin-room-command(string);
     in property <bool> admin-room-show-name;
@@ -2657,6 +2659,17 @@ export component App inherits Window {
     in-out property <string> admin-room-draft;
     in property <bool> admin-can-add;
     in property <bool> admin-can-invite;
+    in property <bool> admin-can-emoji;
+    in property <string> admin-emoji-heading;
+    in property <string> admin-emoji-shown-name;
+    in property <string> admin-emoji-shown-aliases;
+    in property <image> admin-emoji-preview;
+    in property <bool> admin-emoji-has-preview;
+    in property <string> admin-emoji-file;
+    in property <bool> admin-emoji-allowed;
+    // Name and aliases of the emoji form. Not painted from Rust, so IME preedit stays.
+    in-out property <string> admin-emoji-name;
+    in-out property <string> admin-emoji-aliases;
     in property <string> admin-panel;
     in property <string> admin-panel-title;
     in property <string> admin-panel-icon;
@@ -3300,6 +3313,7 @@ export component App inherits Window {
             lines: root.admin-lines;
             users: root.admin-users;
             rooms: root.admin-rooms;
+            emojis: root.admin-emojis;
             settings: root.admin-settings;
             count: root.admin-count;
             has-more: root.admin-more;
@@ -3311,6 +3325,7 @@ export component App inherits Window {
             room-groups: root.admin-room-groups;
             can-add: root.admin-can-add;
             can-invite: root.admin-can-invite;
+            can-emoji: root.admin-can-emoji;
             query-edited(text) => { root.admin-query-edited(text); }
             refresh => { root.admin-refresh(); }
             more => { root.admin-load-more(); }
@@ -3318,9 +3333,10 @@ export component App inherits Window {
             docs => { root.admin-docs(); }
             pick-user(id) => { root.admin-pick-user(id); }
             pick-room(id) => { root.admin-pick-room(id); }
+            pick-emoji(id) => { root.admin-pick-emoji(id); }
             user-command(command) => { root.admin-user-command(command); }
         }
-        if root.screen == "admin" && root.admin-panel != "" && root.admin-panel != "room": AdminUserFlex {
+        if root.screen == "admin" && root.admin-panel != "" && root.admin-panel != "room" && root.admin-panel != "emoji-info" && root.admin-panel != "emoji-add" && root.admin-panel != "emoji-edit": AdminUserFlex {
             x: parent.width - Theme.flex-width;
             width: Theme.flex-width;
             height: parent.height;
@@ -3390,6 +3406,25 @@ export component App inherits Window {
             can-delete: root.admin-room-can-delete;
             draft <=> root.admin-room-draft;
             room-command(command) => { root.admin-room-command(command); }
+        }
+        if root.screen == "admin" && (root.admin-panel == "emoji-info" || root.admin-panel == "emoji-add" || root.admin-panel == "emoji-edit"): AdminEmojiFlex {
+            x: parent.width - Theme.flex-width;
+            width: Theme.flex-width;
+            height: parent.height;
+            mode: root.admin-panel == "emoji-info" ? "info" : (root.admin-panel == "emoji-add" ? "add" : "edit");
+            title: root.admin-panel-title;
+            icon: root.admin-panel-icon;
+            busy: root.admin-busy;
+            allowed: root.admin-emoji-allowed;
+            heading: root.admin-emoji-heading;
+            shown-name: root.admin-emoji-shown-name;
+            shown-aliases: root.admin-emoji-shown-aliases;
+            preview: root.admin-emoji-preview;
+            has-preview: root.admin-emoji-has-preview;
+            file-name: root.admin-emoji-file;
+            name <=> root.admin-emoji-name;
+            aliases <=> root.admin-emoji-aliases;
+            command(command) => { root.admin-user-command(command); }
         }
 
         if root.screen == "directory": DirectoryPage {

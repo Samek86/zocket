@@ -121,6 +121,198 @@ fn aliases_from(value: Option<&Value>, name: &str) -> Vec<String> {
     out
 }
 
+/// One admin row (`adminEmoji.js` `customemoji()`). `aliases` is the Blaze
+/// `{{aliases}}` text: an array's `toString()` joins with commas and no spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminEmoji {
+    pub id: String,
+    pub name: String,
+    pub aliases: String,
+    pub extension: String,
+}
+
+/// `subscribe('fullEmojiData', '', limit)`. The search box never goes in the
+/// publication filter; `adminEmoji.js` always passes `''` and filters the
+/// loaded window locally.
+pub fn full_emoji_data_params(limit: i64) -> Value {
+    json!(["", limit])
+}
+
+/// `adminEmoji.js` `customemoji()` plus `hasMore`.
+///
+/// Names sort ascending (`{ name: 1 }`). A trimmed filter is a case-insensitive
+/// substring of the name or any alias (`escapeRegExp` + `i`, so `.` is literal).
+/// The list is capped at `limit`. `more` is true when that cap is full, which
+/// is how the template decides Load more (`limit === rows.length`).
+pub fn admin_emoji_list(docs: &[Value], filter: &str, limit: usize) -> (Vec<AdminEmoji>, bool) {
+    let filter = filter.trim();
+    let mut rows: Vec<AdminEmoji> = docs
+        .iter()
+        .filter(|doc| filter.is_empty() || emoji_doc_matches(doc, filter))
+        .filter_map(admin_emoji)
+        .collect();
+    rows.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    let more = limit > 0 && rows.len() >= limit;
+    rows.truncate(limit);
+    (rows, more)
+}
+
+fn admin_emoji(doc: &Value) -> Option<AdminEmoji> {
+    let id = doc
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if id.is_empty() {
+        return None;
+    }
+    let name = doc
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let extension = doc
+        .get("extension")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    Some(AdminEmoji {
+        id: id.to_string(),
+        name: name.to_string(),
+        aliases: alias_label(doc.get("aliases")),
+        extension: extension.to_string(),
+    })
+}
+
+fn alias_label(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Mongo `{ name: regex }` or `{ aliases: regex }` matches the name or one
+/// array element. The joined `a,b` text is not itself a search field.
+fn emoji_doc_matches(doc: &Value, filter: &str) -> bool {
+    let name = doc
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    if contains_ci(name, filter) {
+        return true;
+    }
+    match doc.get("aliases") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .any(|alias| contains_ci(alias, filter)),
+        Some(Value::String(text)) => contains_ci(text, filter),
+        _ => false,
+    }
+}
+
+fn contains_ci(hay: &str, needle: &str) -> bool {
+    hay.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// Fields `emojiEdit.js` reads before `insertOrUpdateEmoji`.
+#[derive(Debug, Clone, Copy)]
+pub struct EmojiDraft<'a> {
+    /// Empty when the form is adding.
+    pub id: &'a str,
+    pub previous_name: &'a str,
+    pub previous_extension: &'a str,
+    pub name: &'a str,
+    pub aliases: &'a str,
+    /// Empty when the file input has nothing. The extension is `name.split('.').pop()`.
+    pub file_name: &'a str,
+    /// `File.type`. The form accepts `/image\/.+/` only.
+    pub file_type: &'a str,
+}
+
+/// Why `emojiEdit.validate` refuses to call the method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmojiFormError {
+    /// i18n keys passed to `error-the-field-is-required` (`Name`, then `Image`).
+    pub missing: Vec<&'static str>,
+    pub bad_type: bool,
+}
+
+/// The object `insertOrUpdateEmoji` receives. Colons stay; the server strips them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmojiPrepared {
+    pub data: Value,
+    pub new_file: bool,
+}
+
+/// Client checks in `emojiEdit.validate`, then the object `save` sends.
+///
+/// Name and aliases are trimmed only. A create with no file asks for Image.
+/// A file whose type is not `image/` plus at least one more character is
+/// `error-invalid-file-type`. Both failures are reported together.
+pub fn prepare_emoji(draft: &EmojiDraft<'_>) -> Result<EmojiPrepared, EmojiFormError> {
+    let name = draft.name.trim();
+    let aliases = draft.aliases.trim();
+    let mut missing = Vec::new();
+    if name.is_empty() {
+        missing.push("Name");
+    }
+    let new_file = !draft.file_name.is_empty();
+    if draft.id.is_empty() && !new_file {
+        missing.push("Image");
+    }
+    let bad_type = new_file && !is_image_type(draft.file_type);
+    if !missing.is_empty() || bad_type {
+        return Err(EmojiFormError { missing, bad_type });
+    }
+    let mut data = serde_json::Map::new();
+    if !draft.id.is_empty() {
+        data.insert("_id".into(), json!(draft.id));
+        data.insert("previousName".into(), json!(draft.previous_name));
+        data.insert("extension".into(), json!(draft.previous_extension));
+        data.insert("previousExtension".into(), json!(draft.previous_extension));
+    }
+    data.insert("name".into(), json!(name));
+    data.insert("aliases".into(), json!(aliases));
+    data.insert("newFile".into(), json!(new_file));
+    if new_file {
+        data.insert("extension".into(), json!(file_extension(draft.file_name)));
+    }
+    Ok(EmojiPrepared {
+        data: Value::Object(data),
+        new_file,
+    })
+}
+
+/// `FileReader.readAsBinaryString`: each byte becomes a code point 0–255.
+/// `uploadEmojiCustom` does `new Buffer(binaryContent, 'binary')`.
+pub fn upload_emoji_custom_params(bytes: &[u8], content_type: &str, emoji: &Value) -> Value {
+    let binary: String = bytes.iter().copied().map(char::from).collect();
+    json!([binary, content_type, emoji])
+}
+
+/// `deleteEmojiCustom(_id)`.
+pub fn delete_emoji_custom_params(id: &str) -> Value {
+    json!([id])
+}
+
+fn is_image_type(mime: &str) -> bool {
+    let Some(rest) = mime.strip_prefix("image/") else {
+        return false;
+    };
+    !rest.is_empty()
+}
+
+/// `file.name.split('.').pop()` — the last segment, or the whole name.
+fn file_extension(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((_, ext)) => ext.to_string(),
+        None => name.to_string(),
+    }
+}
+
 /// `encodeURIComponent`: leave `A-Z a-z 0-9 - _ . ! ~ * ' ( )` as they are.
 fn encode_uri_component(text: &str) -> String {
     let mut out = String::new();
@@ -146,7 +338,11 @@ fn encode_uri_component(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{emoji_asset_path, list_emoji_custom_params, parse_emoji_custom, CustomEmoji};
+    use super::{
+        admin_emoji_list, delete_emoji_custom_params, emoji_asset_path, full_emoji_data_params,
+        list_emoji_custom_params, parse_emoji_custom, prepare_emoji, upload_emoji_custom_params,
+        CustomEmoji, EmojiDraft, EmojiFormError,
+    };
     use serde_json::json;
 
     fn parrot() -> CustomEmoji {
@@ -218,5 +414,145 @@ mod tests {
             emoji_asset_path(&niko),
             "/emoji-custom/%E3%81%AB%E3%81%93.png"
         );
+    }
+
+    fn emoji_doc(
+        id: &str,
+        name: &str,
+        aliases: serde_json::Value,
+        extension: &str,
+    ) -> serde_json::Value {
+        json!({ "_id": id, "name": name, "aliases": aliases, "extension": extension })
+    }
+
+    #[test]
+    fn admin_list_sorts_filters_and_pages_like_the_template() {
+        assert_eq!(full_emoji_data_params(50), json!(["", 50]));
+        let docs = vec![
+            emoji_doc("2", "にこ", json!(["smile"]), "png"),
+            emoji_doc("3", "a", json!(["wave"]), "png"),
+            emoji_doc("1", "A", json!([]), "gif"),
+        ];
+        let (rows, more) = admin_emoji_list(&docs, "", 2);
+        assert!(more);
+        assert_eq!(rows[0].name, "A");
+        assert_eq!(rows[1].name, "a");
+        let (all, more) = admin_emoji_list(&docs, "  ", 50);
+        assert!(!more);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[2].name, "にこ");
+        assert_eq!(all[2].aliases, "smile");
+        let (found, more) = admin_emoji_list(&docs, "SMILE", 50);
+        assert!(!more);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "2");
+        let (dot, _) = admin_emoji_list(&docs, "a.", 50);
+        assert!(dot.is_empty());
+        let joined = vec![emoji_doc("9", "party", json!(["smile", "wave"]), "png")];
+        let (gap, _) = admin_emoji_list(&joined, "e,w", 50);
+        assert!(gap.is_empty());
+        let (window, more) = admin_emoji_list(&docs, "a", 1);
+        assert!(more);
+        assert_eq!(window.len(), 1);
+        assert_eq!(window[0].name, "A");
+    }
+
+    #[test]
+    fn alias_string_is_shown_as_stored() {
+        let docs = vec![emoji_doc("1", "wave", json!("hello, wave"), "png")];
+        let (rows, _) = admin_emoji_list(&docs, "HELLO", 50);
+        assert_eq!(rows[0].aliases, "hello, wave");
+    }
+
+    fn draft<'a>(
+        id: &'a str,
+        name: &'a str,
+        aliases: &'a str,
+        file_name: &'a str,
+        file_type: &'a str,
+    ) -> EmojiDraft<'a> {
+        EmojiDraft {
+            id,
+            previous_name: "party",
+            previous_extension: "gif",
+            name,
+            aliases,
+            file_name,
+            file_type,
+        }
+    }
+
+    #[test]
+    fn create_requires_a_name_and_an_image_file() {
+        let err = prepare_emoji(&draft("", "  ", " ", "", "")).unwrap_err();
+        assert_eq!(
+            err,
+            EmojiFormError {
+                missing: vec!["Name", "Image"],
+                bad_type: false,
+            }
+        );
+        let err = prepare_emoji(&draft("", "party", "", "notes.txt", "text/plain")).unwrap_err();
+        assert_eq!(
+            err,
+            EmojiFormError {
+                missing: vec![],
+                bad_type: true,
+            }
+        );
+        let err = prepare_emoji(&draft("", "", "", "x.png", "IMAGE/PNG")).unwrap_err();
+        assert!(err.missing.contains(&"Name"));
+        assert!(err.bad_type);
+    }
+
+    #[test]
+    fn save_sends_the_trimmed_form_and_the_filename_extension() {
+        let prepared = prepare_emoji(&draft(
+            "",
+            "  :party parrot: ",
+            " parrot, wave ",
+            "にこ.PNG",
+            "image/png",
+        ))
+        .unwrap();
+        assert!(prepared.new_file);
+        assert_eq!(
+            prepared.data,
+            json!({
+                "name": ":party parrot:",
+                "aliases": "parrot, wave",
+                "newFile": true,
+                "extension": "PNG"
+            })
+        );
+        let edited = prepare_emoji(&draft("e1", "bird", "", "", "")).unwrap();
+        assert!(!edited.new_file);
+        assert_eq!(
+            edited.data,
+            json!({
+                "_id": "e1",
+                "previousName": "party",
+                "previousExtension": "gif",
+                "extension": "gif",
+                "name": "bird",
+                "aliases": "",
+                "newFile": false
+            })
+        );
+        let replaced = prepare_emoji(&draft("e1", "bird", "a", "noext", "image/gif")).unwrap();
+        assert_eq!(replaced.data["extension"], json!("noext"));
+        assert_eq!(replaced.data["newFile"], json!(true));
+        assert_eq!(replaced.data["previousExtension"], json!("gif"));
+    }
+
+    #[test]
+    fn upload_uses_a_binary_string_and_delete_sends_the_id() {
+        let data =
+            json!({"name": "party", "aliases": "parrot", "extension": "png", "newFile": true});
+        let params = upload_emoji_custom_params(&[0, 255, b'A'], "image/png", &data);
+        assert_eq!(params[0], json!("\u{0000}\u{00ff}A"));
+        assert_eq!(params[1], json!("image/png"));
+        assert_eq!(params[2]["aliases"], json!("parrot"));
+        assert_eq!(delete_emoji_custom_params("e1"), json!(["e1"]));
     }
 }

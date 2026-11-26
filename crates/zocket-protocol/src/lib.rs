@@ -71,7 +71,9 @@ pub use dropzone::{
     RoomColumn,
 };
 pub use emoji::{
-    emoji_asset_path, list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, CustomEmoji,
+    admin_emoji_list, delete_emoji_custom_params, emoji_asset_path, full_emoji_data_params,
+    list_emoji_custom, list_emoji_custom_params, parse_emoji_custom, prepare_emoji,
+    upload_emoji_custom_params, AdminEmoji, CustomEmoji, EmojiDraft, EmojiFormError, EmojiPrepared,
 };
 pub use external_login::{
     login_failure, login_flags_from_public, login_flags_path, login_kind, login_request,
