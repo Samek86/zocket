@@ -11,12 +11,13 @@ use zocket_protocol::{
     admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
     admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_media,
     can_hide_preview, composer_actions, edit_fields, embed_enabled, header_actions, image_box,
-    info_model, initial_draft, local_spotlight, merge_spotlight, message_point, message_previews,
-    resolve_prune, room_facts, setting_groups, share_available, shared_place, sidebar as group,
-    user_role_options, video_message_visible, AdminActionPerms, Clock, EditFields, EmbedPolicy,
-    InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan, Rc0743Session, Room,
-    RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub,
-    UserProfile, DEFAULT_WHITELIST,
+    info_model, initial_draft, livechat_room_title, livechat_rows, livechat_sidebar_label,
+    livechat_status, livechat_visitor_status, local_spotlight, merge_spotlight, message_point,
+    message_previews, resolve_prune, room_facts, setting_groups, share_available, shared_place,
+    user_role_options, video_message_visible, AdminActionPerms, AgentGate, Clock, EditFields,
+    EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan,
+    Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
+    SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
@@ -286,7 +287,13 @@ pub fn sidebar(ui: &App, state: &Shared) {
 fn paint_groups(ui: &App, state: &Shared) {
     let st = state.borrow();
     let options = st.sidebar_options();
-    let entries = group(&st.rooms, "", &options);
+    let gate = AgentGate {
+        enabled: st.setting_bool("Livechat_enabled", false),
+        can_view: st.can("view-l-room"),
+        status: livechat_status(&st.me),
+    };
+    let special_names = st.setting_bool("UI_Allow_room_names_with_special_chars", false);
+    let entries = livechat_rows(&st.rooms, "", &options, &gate);
     let mut first = true;
     let rows: Vec<RoomRow> = entries
         .into_iter()
@@ -301,6 +308,7 @@ fn paint_groups(ui: &App, state: &Shared) {
                     } else {
                         "".into()
                     },
+                    toggle: entry.toggle.clone().into(),
                     ..Default::default()
                 };
                 first = false;
@@ -310,17 +318,27 @@ fn paint_groups(ui: &App, state: &Shared) {
             let (label, key, mentions, status, last) = match room {
                 Some(room) => {
                     let name = text(&room.sub, "/name");
+                    let status = if room.kind == "l" {
+                        livechat_visitor_status(room)
+                    } else {
+                        st.presence
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_else(|| "offline".into())
+                    };
+                    let label = if room.kind == "l" {
+                        livechat_sidebar_label(room, special_names)
+                    } else {
+                        room_label(&st, room)
+                    };
                     (
-                        room_label(&st, room),
+                        label,
                         avatar_key(room),
                         room.sub
                             .get("userMentions")
                             .and_then(|v| v.as_i64())
                             .unwrap_or(0) as i32,
-                        st.presence
-                            .get(&name)
-                            .cloned()
-                            .unwrap_or_else(|| "offline".into()),
+                        status,
                         text(&room.room, "/lastMessage/msg"),
                     )
                 }
@@ -350,6 +368,7 @@ fn paint_groups(ui: &App, state: &Shared) {
                 avatar: avatar_for(&st, &key),
                 last_message: last.into(),
                 counter: "".into(),
+                toggle: "".into(),
             }
         })
         .collect();
@@ -508,6 +527,7 @@ fn spotlight_row(
         avatar: avatar_for(&st, &key),
         last_message: last.into(),
         counter: "".into(),
+        toggle: "".into(),
     }
 }
 
@@ -526,7 +546,11 @@ pub fn header(ui: &App, state: &Shared) {
         .unwrap_or_else(|| "offline".into());
     let data = RoomHeaderData {
         kind: room.kind.clone().into(),
-        name: room_label(&st, room).into(),
+        name: if room.kind == "l" {
+            livechat_room_title(room).into()
+        } else {
+            room_label(&st, room).into()
+        },
         username: if room.kind == "d" && real_names(&st) {
             username.clone().into()
         } else {
