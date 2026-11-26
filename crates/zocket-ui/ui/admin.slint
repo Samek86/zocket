@@ -5,7 +5,43 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Icon, Avatar, AvatarData, RcButton, RcInput, RcSwitch } from "widgets.slint";
+import { Icon, Avatar, AvatarData, RcButton, RcInput, RcRadio, RcSelect, RcSwitch } from "widgets.slint";
+
+// Text of the role, integration, and mailer forms. Paint does not write these,
+// so a Japanese preedit in the field is kept.
+export global AdminForm {
+    in-out property <string> role-name;
+    in-out property <string> role-description;
+    in-out property <string> role-scope: "Users";
+    in-out property <bool> role-mfa;
+    in-out property <string> role-user;
+    in-out property <string> role-room;
+    in-out property <string> int-name;
+    in-out property <string> int-channel;
+    in-out property <string> int-username;
+    in-out property <string> int-alias;
+    in-out property <string> int-emoji;
+    in-out property <string> int-avatar;
+    in-out property <string> int-script;
+    in-out property <bool> int-enabled: true;
+    in-out property <bool> int-script-on;
+    in-out property <string> int-event;
+    in-out property <string> int-urls;
+    in-out property <string> int-token;
+    in-out property <string> int-words;
+    in-out property <string> int-target;
+    in-out property <bool> int-impersonate;
+    in-out property <bool> int-anywhere;
+    in-out property <bool> int-edits;
+    in-out property <bool> int-retry;
+    in-out property <string> int-retry-count: "6";
+    in-out property <string> int-retry-delay: "powers-of-ten";
+    in-out property <string> mail-from;
+    in-out property <string> mail-subject;
+    in-out property <string> mail-body;
+    in-out property <string> mail-query;
+    in-out property <bool> mail-dry;
+}
 
 export struct AdminNavItem {
     id: string,
@@ -72,12 +108,75 @@ export struct AdminSoundRow {
     selected: bool,
 }
 
+export struct AdminChoice {
+    key: string,
+    label: string,
+}
+
 export struct AdminSettingRow {
+    id: string,
+    // "string", "text", "password", "int", "bool", "select", "color", "action", "readonly"
+    kind: string,
     heading: string,
     label: string,
     value: string,
+    placeholder: string,
+    description: string,
+    alert: string,
     swatch: color,
     has-swatch: bool,
+    disabled: bool,
+    read-only: bool,
+    multiline: bool,
+    secret: bool,
+    choices: [AdminChoice],
+    editor: string,
+    editors: [AdminChoice],
+    show-reset: bool,
+    section: string,
+    section-start: bool,
+    section-open: bool,
+    section-end: bool,
+    changed: bool,
+    action-label: string,
+    hold: bool,
+    // Visible label of the current select value.
+    current: string,
+}
+
+export struct AdminPermRole {
+    id: string,
+    description: string,
+}
+
+export struct AdminPermCell {
+    role: string,
+    granted: bool,
+}
+
+export struct AdminPermRow {
+    id: string,
+    name: string,
+    detail: string,
+    cells: [AdminPermCell],
+}
+
+export struct AdminIntegrationRow {
+    id: string,
+    title: string,
+    detail: string,
+    meta: string,
+}
+
+export struct AdminRoleUser {
+    id: string,
+    name: string,
+    username: string,
+    email: string,
+}
+
+export struct AdminLogLine {
+    text: string,
 }
 
 component NavRow inherits Rectangle {
@@ -586,51 +685,216 @@ component ColumnHead inherits Rectangle {
     }
 }
 
-component SettingRow inherits Rectangle {
+component SettingEditor inherits Rectangle {
     in property <AdminSettingRow> data;
-    VerticalLayout {
+    callback edited(string, string);
+    callback command(string);
+    // Seeded when the row is created. Later paints do not write it, so an
+    // IME preedit in the field survives.
+    in-out property <string> draft;
+    property <bool> open-menu: false;
+    property <bool> shown: root.data.section == "" || root.data.section-open || root.data.section-start;
+    property <string> choice-label: root.data.current;
+    init => {
+        root.draft = root.data.value;
+    }
+    height: root.shown ? body.preferred-height : 0px;
+    clip: true;
+    body := VerticalLayout {
         alignment: start;
-        spacing: 2px;
-        if root.data.heading != "": Text {
-            height: 32px;
-            text: root.data.heading;
-            font-size: 13px;
-            font-weight: 600;
-            color: Theme.gray;
-            vertical-alignment: bottom;
-        }
-        HorizontalLayout {
-            spacing: 12px;
-            alignment: start;
-            Text {
-                horizontal-stretch: 1;
-                text: root.data.label;
-                font-size: 14px;
-                color: Theme.darkest;
-                wrap: word-wrap;
-            }
+        spacing: 4px;
+        if root.data.section-start && root.data.heading != "": Rectangle {
+            height: 36px;
             HorizontalLayout {
-                width: 280px;
                 spacing: 8px;
                 alignment: center;
-                if root.data.has-swatch: Rectangle {
-                    width: 14px;
-                    height: 14px;
-                    border-radius: 2px;
-                    border-width: 1px;
-                    border-color: Theme.gray-light;
-                    background: root.data.swatch;
-                }
                 Text {
                     horizontal-stretch: 1;
-                    text: root.data.value;
+                    text: root.data.heading;
                     font-size: 14px;
+                    font-weight: 600;
                     color: Theme.dark;
+                    vertical-alignment: center;
+                }
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    name: root.data.section-open ? "sort-up" : "angle-down";
+                    tint: Theme.gray;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.command("toggle\n" + root.data.section); }
+            }
+        }
+        if root.data.section == "" || root.data.section-open: Rectangle {
+            background: root.draft != root.data.value || root.data.changed ? #f4f8ff : transparent;
+            VerticalLayout {
+                padding-top: 6px;
+                padding-bottom: 6px;
+                padding-left: 4px;
+                spacing: 4px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.data.label;
+                        font-size: 14px;
+                        color: root.data.disabled ? Theme.gray : Theme.darkest;
+                        wrap: word-wrap;
+                    }
+                    VerticalLayout {
+                        width: 300px;
+                        spacing: 4px;
+                        alignment: start;
+                        if root.data.kind == "readonly": HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            if root.data.has-swatch: Rectangle {
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 2px;
+                                border-width: 1px;
+                                border-color: Theme.gray-light;
+                                background: root.data.swatch;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.data.value;
+                                font-size: 14px;
+                                color: Theme.dark;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.data.kind == "string" || root.data.kind == "password" || root.data.kind == "int" || root.data.kind == "text" || root.data.kind == "color": RcInput {
+                            secret: root.data.secret;
+                            area: root.data.multiline;
+                            read-only: root.data.read-only;
+                            placeholder: root.data.placeholder;
+                            text <=> root.draft;
+                            edited(text) => { root.edited(root.data.id, text); }
+                        }
+                        if root.data.kind == "bool": HorizontalLayout {
+                            height: 28px;
+                            spacing: 16px;
+                            RcRadio {
+                                label: T.tr("True");
+                                selected: root.draft == "1";
+                                clicked => {
+                                    if !root.data.read-only {
+                                        root.draft = "1";
+                                        root.edited(root.data.id, "1");
+                                    }
+                                }
+                            }
+                            RcRadio {
+                                label: T.tr("False");
+                                selected: root.draft == "0";
+                                clicked => {
+                                    if !root.data.read-only {
+                                        root.draft = "0";
+                                        root.edited(root.data.id, "0");
+                                    }
+                                }
+                            }
+                        }
+                        if root.data.kind == "select": RcSelect {
+                            label: root.choice-label;
+                            open => { root.open-menu = !root.open-menu; }
+                        }
+                        if root.data.kind == "color" && root.data.editors.length > 0: HorizontalLayout {
+                            spacing: 12px;
+                            height: 28px;
+                            for choice in root.data.editors: RcRadio {
+                                label: choice.label;
+                                selected: root.data.editor == choice.key;
+                                clicked => { root.command("editor\n" + root.data.id + "\n" + choice.key); }
+                            }
+                        }
+                        if root.data.kind == "action" && root.data.hold: Text {
+                            height: 36px;
+                            text: T.tr("Save_to_enable_this_action");
+                            font-size: 14px;
+                            color: Theme.gray;
+                            vertical-alignment: center;
+                        }
+                        if root.data.kind == "action" && !root.data.hold: RcButton {
+                            text: root.data.action-label;
+                            clicked => { root.command("action\n" + root.data.id); }
+                        }
+                        if root.open-menu && root.data.kind == "select": VerticalLayout {
+                            for choice in root.data.choices: Rectangle {
+                                height: 32px;
+                                background: touch.has-hover ? Theme.gray-lightest : #ffffff;
+                                Text {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    text: choice.label;
+                                    font-size: 14px;
+                                    color: Theme.dark;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.draft = choice.key;
+                                        root.choice-label = choice.label;
+                                        root.open-menu = false;
+                                        root.edited(root.data.id, choice.key);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.data.show-reset: TouchArea {
+                        width: 28px;
+                        height: 28px;
+                        mouse-cursor: pointer;
+                        clicked => { root.command("reset\n" + root.data.id); }
+                        Icon {
+                            x: 4px;
+                            y: 6px;
+                            width: 16px;
+                            height: 16px;
+                            name: "reload";
+                            tint: Theme.error;
+                        }
+                    }
+                }
+                if root.data.description != "": Text {
+                    text: root.data.description;
+                    font-size: 12px;
+                    color: Theme.gray;
                     wrap: word-wrap;
+                }
+                if root.data.alert != "": Text {
+                    text: root.data.alert;
+                    font-size: 12px;
+                    color: Theme.error;
+                    wrap: word-wrap;
+                }
+                if root.data.section-end && (root.data.section == "" || root.data.section-open): HorizontalLayout {
+                    spacing: 12px;
+                    height: 40px;
+                    alignment: center;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: T.tr("Reset_section_settings");
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                    RcButton {
+                        text: T.tr("Reset");
+                        kind: "danger";
+                        clicked => { root.command("section\n" + root.data.section); }
+                    }
                 }
             }
         }
-        Rectangle { height: 8px; }
     }
 }
 
@@ -661,6 +925,28 @@ export component AdminPage inherits Rectangle {
     in property <bool> can-invite;
     in property <bool> can-emoji;
     in property <bool> can-sound;
+    in property <bool> settings-dirty;
+    in property <string> group-id;
+    in property <[AdminPermRole]> perm-roles;
+    in property <[AdminPermRow]> perm-rows;
+    in property <[AdminIntegrationRow]> integrations;
+    in property <[AdminRoleUser]> role-users;
+    in property <bool> role-editing;
+    in property <bool> role-protected;
+    in property <bool> role-room-scope;
+    in property <bool> role-more;
+    in property <bool> int-incoming;
+    in property <bool> int-show-channel;
+    in property <bool> int-show-words;
+    in property <bool> int-show-target;
+    in property <bool> int-can-save;
+    in property <bool> int-can-delete;
+    in property <string> int-webhook;
+    in property <string> int-complete-token;
+    in property <string> int-curl;
+    in property <string> mail-placeholder;
+    in property <[AdminLogLine]> logs;
+    in property <[AdminChoice]> int-events;
     callback query-edited(string);
     callback refresh();
     callback more();
@@ -672,6 +958,16 @@ export component AdminPage inherits Rectangle {
     callback pick-sound(string);
     callback play-sound(string);
     callback user-command(string);
+    callback setting-edited(string, string);
+    callback setting-command(string);
+    callback permission-toggle(string, string);
+    callback pick-role(string);
+    callback role-command(string);
+    callback pick-integration(string);
+    callback integration-command(string);
+    callback mailer-send();
+    callback copy-text(string);
+    property <bool> list-page: root.page == "info" || root.page == "users" || root.page == "rooms" || root.page == "emoji" || root.page == "sounds" || root.page == "group" || root.page == "integrations";
     background: #ffffff;
 
     VerticalLayout {
@@ -711,6 +1007,43 @@ export component AdminPage inherits Rectangle {
             if !root.unauthorized && root.page == "sounds" && root.can-sound: RcButton {
                 text: T.tr("Custom_Sound_Add");
                 clicked => { root.user-command("add"); }
+            }
+            if !root.unauthorized && root.page == "permissions": RcButton {
+                text: T.tr("New_role");
+                clicked => { root.role-command("new"); }
+            }
+            if !root.unauthorized && root.page == "integrations": RcButton {
+                text: T.tr("New_integration");
+                clicked => { root.integration-command("new"); }
+            }
+            if !root.unauthorized && root.page == "group" && root.settings-dirty: RcButton {
+                text: T.tr("Cancel");
+                kind: "secondary";
+                clicked => { root.setting-command("cancel"); }
+            }
+            if !root.unauthorized && root.page == "group": RcButton {
+                text: T.tr("Save_changes");
+                enabled: root.settings-dirty;
+                clicked => { root.setting-command("save"); }
+            }
+            if !root.unauthorized && root.page == "group" && root.group-id == "OAuth": RcButton {
+                text: T.tr("Refresh_oauth_services");
+                kind: "secondary";
+                clicked => { root.setting-command("oauth-refresh"); }
+            }
+            if !root.unauthorized && root.page == "group" && root.group-id == "OAuth": RcButton {
+                text: T.tr("Add_custom_oauth");
+                kind: "secondary";
+                clicked => { root.setting-command("oauth-add"); }
+            }
+            if !root.unauthorized && root.page == "group" && root.group-id == "Assets": RcButton {
+                text: T.tr("Apply_and_refresh_all_clients");
+                kind: "secondary";
+                clicked => { root.setting-command("assets-refresh"); }
+            }
+            if !root.unauthorized && root.page == "logs": RcButton {
+                text: T.tr("Refresh");
+                clicked => { root.refresh(); }
             }
             if root.can-refresh: RcButton {
                 text: T.tr("Refresh");
@@ -801,7 +1134,7 @@ export component AdminPage inherits Rectangle {
         if !root.unauthorized && (root.page == "users" || root.page == "rooms" || root.page == "emoji" || root.page == "sounds"): ColumnHead {
             page: root.page;
         }
-        if !root.unauthorized: Flickable {
+        if !root.unauthorized && root.list-page: Flickable {
             vertical-stretch: 1;
             content-height: body.preferred-height + 12px;
             body := VerticalLayout {
@@ -835,7 +1168,74 @@ export component AdminPage inherits Rectangle {
                     picked(id) => { root.pick-sound(id); }
                     play(id) => { root.play-sound(id); }
                 }
-                for setting in root.settings: SettingRow { data: setting; }
+                if root.page == "integrations": Text {
+                    text: T.tr("Zapier");
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.darkest;
+                    wrap: word-wrap;
+                }
+                if root.page == "integrations": Text {
+                    text: T.tr("additional_integrations_Zapier");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                if root.page == "integrations": Text {
+                    text: T.tr("Bots");
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.darkest;
+                    wrap: word-wrap;
+                }
+                if root.page == "integrations": Text {
+                    text: T.tr("additional_integrations_Bots");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                for item in root.integrations: Rectangle {
+                    height: max(64px, integ.preferred-height + 12px);
+                    background: integ-touch.has-hover ? Theme.gray-lightest : transparent;
+                    integ := VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: item.title;
+                            font-size: 14px;
+                            color: Theme.darkest;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: item.detail;
+                            font-size: 13px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: item.meta;
+                            font-size: 12px;
+                            color: Theme.gray;
+                            wrap: word-wrap;
+                        }
+                    }
+                    integ-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick-integration(item.id); }
+                    }
+                }
+                if root.page == "integrations" && root.integrations.length == 0 && !root.loading: Text {
+                    height: 36px;
+                    text: T.tr("There_are_no_integrations");
+                    font-size: 14px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+                for setting in root.settings: SettingEditor {
+                    data: setting;
+                    edited(id, value) => { root.setting-edited(id, value); }
+                    command(command) => { root.setting-command(command); }
+                }
                 if root.has-more && !root.loading: TouchArea {
                     height: 40px;
                     mouse-cursor: pointer;
@@ -849,6 +1249,435 @@ export component AdminPage inherits Rectangle {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "permissions": Flickable {
+            vertical-stretch: 1;
+            content-width: max(root.width - 56px, perm-body.preferred-width);
+            content-height: perm-body.preferred-height + 8px;
+            perm-body := VerticalLayout {
+                alignment: start;
+                if root.loading: Text {
+                    height: 36px;
+                    text: T.tr("Loading...");
+                    font-size: 14px;
+                    color: Theme.gray;
+                }
+                HorizontalLayout {
+                    height: 44px;
+                    alignment: center;
+                    Rectangle { width: 240px; }
+                    for role in root.perm-roles: Rectangle {
+                        width: 88px;
+                        height: 44px;
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: role.id;
+                                font-size: 12px;
+                                color: Theme.link;
+                                wrap: word-wrap;
+                            }
+                            if role.description != "": Text {
+                                text: role.description;
+                                font-size: 10px;
+                                color: Theme.gray;
+                                overflow: elide;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pick-role(role.id); }
+                        }
+                    }
+                }
+                for perm in root.perm-rows: HorizontalLayout {
+                    height: 48px;
+                    alignment: center;
+                    VerticalLayout {
+                        width: 240px;
+                        alignment: center;
+                        Text {
+                            text: perm.name;
+                            font-size: 13px;
+                            color: Theme.darkest;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: perm.detail;
+                            font-size: 11px;
+                            color: Theme.gray;
+                            overflow: elide;
+                        }
+                    }
+                    for cell in perm.cells: Rectangle {
+                        width: 88px;
+                        height: 48px;
+                        Check {
+                            x: 34px;
+                            y: 14px;
+                            text: "";
+                            checked: cell.granted;
+                            toggled => { root.permission-toggle(perm.id, cell.role); }
+                        }
+                    }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "role": Flickable {
+            vertical-stretch: 1;
+            content-height: role-form.preferred-height + 24px;
+            role-form := VerticalLayout {
+                width: min(640px, parent.width);
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    height: 24px;
+                    Text { text: T.tr("Back_to_permissions"); font-size: 14px; color: Theme.link; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.role-command("back"); } }
+                }
+                Text { text: T.tr("Role"); font-size: 14px; color: Theme.dark; }
+                if root.role-editing: Text { text: AdminForm.role-name; font-size: 14px; color: Theme.darkest; }
+                if !root.role-editing: RcInput { text <=> AdminForm.role-name; }
+                Text { text: T.tr("Description"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.role-description; }
+                Text { text: T.tr("Scope"); font-size: 14px; color: Theme.dark; }
+                if root.role-protected: Text {
+                    text: AdminForm.role-scope == "Subscriptions" ? T.tr("Rooms") : T.tr("Global");
+                    font-size: 14px;
+                    color: Theme.darkest;
+                }
+                if !root.role-protected: HorizontalLayout {
+                    height: 28px;
+                    spacing: 16px;
+                    RcRadio {
+                        label: T.tr("Global");
+                        selected: AdminForm.role-scope != "Subscriptions";
+                        clicked => { AdminForm.role-scope = "Users"; }
+                    }
+                    RcRadio {
+                        label: T.tr("Rooms");
+                        selected: AdminForm.role-scope == "Subscriptions";
+                        clicked => { AdminForm.role-scope = "Subscriptions"; }
+                    }
+                }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 8px;
+                    alignment: center;
+                    Check {
+                        text: T.tr("Users must use Two Factor Authentication");
+                        checked: AdminForm.role-mfa;
+                        toggled => { AdminForm.role-mfa = !AdminForm.role-mfa; }
+                    }
+                }
+                HorizontalLayout {
+                    height: 40px;
+                    spacing: 8px;
+                    if root.role-editing && !root.role-protected: RcButton {
+                        text: T.tr("Delete");
+                        kind: "danger";
+                        clicked => { root.role-command("delete"); }
+                    }
+                    RcButton {
+                        text: T.tr("Save");
+                        clicked => { root.role-command("save"); }
+                    }
+                }
+                if root.role-editing: Text {
+                    text: T.tr("Users_in_role");
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.darkest;
+                }
+                if root.role-editing && root.role-room-scope: VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Choose_a_room"); font-size: 14px; color: Theme.dark; }
+                    RcInput {
+                        placeholder: T.tr("Enter_a_room_name");
+                        text <=> AdminForm.role-room;
+                        submit-on-enter: true;
+                        submitted(text) => { root.role-command("room"); }
+                    }
+                }
+                if root.role-editing && (!root.role-room-scope || AdminForm.role-room != ""): VerticalLayout {
+                    spacing: 4px;
+                    Text { text: T.tr("Add_user"); font-size: 14px; color: Theme.dark; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        RcInput {
+                            horizontal-stretch: 1;
+                            placeholder: T.tr("Enter_a_username");
+                            text <=> AdminForm.role-user;
+                        }
+                        RcButton {
+                            text: T.tr("Add");
+                            clicked => { root.role-command("add-user"); }
+                        }
+                    }
+                }
+                if root.role-editing: VerticalLayout {
+                    alignment: start;
+                    for user in root.role-users: Rectangle {
+                        height: 36px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Text { horizontal-stretch: 2; text: user.name; font-size: 14px; overflow: elide; }
+                            Text { horizontal-stretch: 2; text: user.username; font-size: 14px; overflow: elide; }
+                            Text { horizontal-stretch: 3; text: user.email; font-size: 14px; color: Theme.gray; overflow: elide; }
+                            TouchArea {
+                                width: 28px;
+                                height: 28px;
+                                mouse-cursor: pointer;
+                                clicked => { root.role-command("remove\n" + user.username); }
+                                Icon { width: 16px; height: 16px; name: "ban"; tint: Theme.error; }
+                            }
+                        }
+                    }
+                    if root.role-users.length == 0: Text {
+                        text: T.tr("There_are_no_users_in_this_role");
+                        font-size: 14px;
+                        color: Theme.gray;
+                    }
+                    if root.role-more: TouchArea {
+                        height: 36px;
+                        mouse-cursor: pointer;
+                        clicked => { root.role-command("more"); }
+                        Text {
+                            text: T.tr("Load_more");
+                            color: Theme.primary;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "integration-new": VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            Rectangle {
+                height: 24px;
+                Text { text: T.tr("Back_to_integrations"); font-size: 14px; color: Theme.link; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("back"); } }
+            }
+            Rectangle {
+                height: 64px;
+                background: in-touch.has-hover ? Theme.gray-lightest : #ffffff;
+                border-width: 1px;
+                border-color: Theme.gray-light;
+                VerticalLayout {
+                    padding: 12px;
+                    Text { text: T.tr("Incoming_WebHook"); font-size: 15px; color: Theme.darkest; }
+                    Text { text: T.tr("Send_data_into_RocketChat_in_realtime"); font-size: 13px; color: Theme.gray; wrap: word-wrap; }
+                }
+                in-touch := TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("incoming"); } }
+            }
+            Rectangle {
+                height: 64px;
+                background: out-touch.has-hover ? Theme.gray-lightest : #ffffff;
+                border-width: 1px;
+                border-color: Theme.gray-light;
+                VerticalLayout {
+                    padding: 12px;
+                    Text { text: T.tr("Outgoing_WebHook"); font-size: 15px; color: Theme.darkest; }
+                    Text { text: T.tr("Outgoing_WebHook_Description"); font-size: 13px; color: Theme.gray; wrap: word-wrap; }
+                }
+                out-touch := TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("outgoing"); } }
+            }
+        }
+        if !root.unauthorized && root.page == "integration": Flickable {
+            vertical-stretch: 1;
+            content-height: int-form.preferred-height + 24px;
+            int-form := VerticalLayout {
+                width: min(640px, parent.width);
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    height: 24px;
+                    Text { text: T.tr("Back_to_integrations"); font-size: 14px; color: Theme.link; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("back"); } }
+                }
+                if !root.int-incoming: Text { text: T.tr("Event_Trigger"); font-size: 14px; color: Theme.dark; }
+                if !root.int-incoming: VerticalLayout {
+                    for event in root.int-events: Rectangle {
+                        height: 28px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            RcRadio {
+                                label: event.label;
+                                selected: AdminForm.int-event == event.key;
+                                clicked => {
+                                    AdminForm.int-event = event.key;
+                                    root.integration-command("event");
+                                }
+                            }
+                        }
+                    }
+                }
+                Text { text: T.tr("Enabled"); font-size: 14px; color: Theme.dark; }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 16px;
+                    RcRadio { label: T.tr("True"); selected: AdminForm.int-enabled; clicked => { AdminForm.int-enabled = true; } }
+                    RcRadio { label: T.tr("False"); selected: !AdminForm.int-enabled; clicked => { AdminForm.int-enabled = false; } }
+                }
+                Text { text: T.tr("Name") + " (" + T.tr("optional") + ")"; font-size: 14px; color: Theme.dark; }
+                RcInput { placeholder: T.tr("optional"); text <=> AdminForm.int-name; }
+                if root.int-incoming || root.int-show-channel: Text { text: root.int-incoming ? T.tr("Post_to_Channel") : T.tr("Channel"); font-size: 14px; color: Theme.dark; }
+                if root.int-incoming || root.int-show-channel: RcInput {
+                    placeholder: T.tr("User_or_channel_name");
+                    text <=> AdminForm.int-channel;
+                }
+                if root.int-show-words: Text { text: T.tr("Trigger_Words"); font-size: 14px; color: Theme.dark; }
+                if root.int-show-words: RcInput { text <=> AdminForm.int-words; }
+                if root.int-show-target: Text { text: T.tr("TargetRoom"); font-size: 14px; color: Theme.dark; }
+                if root.int-show-target: RcInput {
+                    placeholder: T.tr("User_or_channel_name");
+                    text <=> AdminForm.int-target;
+                }
+                if !root.int-incoming: Text { text: T.tr("URL"); font-size: 14px; color: Theme.dark; }
+                if !root.int-incoming: RcInput { area: true; text <=> AdminForm.int-urls; }
+                Text { text: root.int-incoming ? T.tr("Post_as") : T.tr("Post_as"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.int-username; }
+                if !root.int-incoming: Text { text: T.tr("Impersonate_user"); font-size: 14px; color: Theme.dark; }
+                if !root.int-incoming: HorizontalLayout {
+                    height: 28px;
+                    spacing: 16px;
+                    RcRadio { label: T.tr("True"); selected: AdminForm.int-impersonate; clicked => { AdminForm.int-impersonate = true; } }
+                    RcRadio { label: T.tr("False"); selected: !AdminForm.int-impersonate; clicked => { AdminForm.int-impersonate = false; } }
+                }
+                Text { text: T.tr("Alias"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.int-alias; }
+                Text { text: T.tr("Avatar_URL"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.int-avatar; }
+                Text { text: T.tr("Emoji"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.int-emoji; }
+                if !root.int-incoming: RcInput { placeholder: "Token"; text <=> AdminForm.int-token; }
+                Text { text: T.tr("Script_Enabled"); font-size: 14px; color: Theme.dark; }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 16px;
+                    RcRadio { label: T.tr("True"); selected: AdminForm.int-script-on; clicked => { AdminForm.int-script-on = true; } }
+                    RcRadio { label: T.tr("False"); selected: !AdminForm.int-script-on; clicked => { AdminForm.int-script-on = false; } }
+                }
+                Text { text: "Script"; font-size: 14px; color: Theme.dark; }
+                RcInput { area: true; text <=> AdminForm.int-script; }
+                if root.int-show-words: HorizontalLayout {
+                    height: 28px;
+                    spacing: 16px;
+                    Check {
+                        text: T.tr("Trigger_Words");
+                        checked: AdminForm.int-anywhere;
+                        toggled => { AdminForm.int-anywhere = !AdminForm.int-anywhere; }
+                    }
+                    Check {
+                        text: T.tr("Edit");
+                        checked: AdminForm.int-edits;
+                        toggled => { AdminForm.int-edits = !AdminForm.int-edits; }
+                    }
+                }
+                if !root.int-incoming: HorizontalLayout {
+                    height: 28px;
+                    Check {
+                        text: T.tr("Integration_Retry_Failed_Url_Calls");
+                        checked: AdminForm.int-retry;
+                        toggled => { AdminForm.int-retry = !AdminForm.int-retry; }
+                    }
+                }
+                if !root.int-incoming && AdminForm.int-retry: RcInput { text <=> AdminForm.int-retry-count; }
+                if !root.int-incoming && AdminForm.int-retry: HorizontalLayout {
+                    spacing: 8px;
+                    height: 28px;
+                    RcRadio { label: "powers-of-ten"; selected: AdminForm.int-retry-delay == "powers-of-ten"; clicked => { AdminForm.int-retry-delay = "powers-of-ten"; } }
+                    RcRadio { label: "powers-of-two"; selected: AdminForm.int-retry-delay == "powers-of-two"; clicked => { AdminForm.int-retry-delay = "powers-of-two"; } }
+                    RcRadio { label: "increments-of-two"; selected: AdminForm.int-retry-delay == "increments-of-two"; clicked => { AdminForm.int-retry-delay = "increments-of-two"; } }
+                }
+                if root.int-webhook != "": Text { text: T.tr("Webhook_URL"); font-size: 14px; color: Theme.dark; }
+                if root.int-webhook != "": HorizontalLayout {
+                    spacing: 8px;
+                    RcInput { horizontal-stretch: 1; read-only: true; text: root.int-webhook; }
+                    RcButton { text: T.tr("COPY_TO_CLIPBOARD"); kind: "secondary"; clicked => { root.copy-text(root.int-webhook); } }
+                }
+                if root.int-complete-token != "": HorizontalLayout {
+                    spacing: 8px;
+                    RcInput { horizontal-stretch: 1; read-only: true; text: root.int-complete-token; }
+                    RcButton { text: T.tr("COPY_TO_CLIPBOARD"); kind: "secondary"; clicked => { root.copy-text(root.int-complete-token); } }
+                }
+                HorizontalLayout {
+                    height: 40px;
+                    spacing: 8px;
+                    if root.int-can-delete: RcButton {
+                        text: T.tr("Delete");
+                        kind: "danger";
+                        clicked => { root.integration-command("delete"); }
+                    }
+                    RcButton {
+                        text: T.tr("Save_changes");
+                        enabled: root.int-can-save;
+                        clicked => { root.integration-command("save"); }
+                    }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "mailer": Flickable {
+            vertical-stretch: 1;
+            content-height: mail-form.preferred-height + 24px;
+            mail-form := VerticalLayout {
+                width: min(640px, parent.width);
+                spacing: 8px;
+                alignment: start;
+                Text { text: T.tr("Email_from"); font-size: 14px; color: Theme.dark; }
+                RcInput { placeholder: root.mail-placeholder; text <=> AdminForm.mail-from; }
+                Text { text: T.tr("From_email_warning"); font-size: 12px; color: Theme.gray; wrap: word-wrap; }
+                Check {
+                    text: T.tr("Dry_run");
+                    checked: AdminForm.mail-dry;
+                    toggled => { AdminForm.mail-dry = !AdminForm.mail-dry; }
+                }
+                Text { text: T.tr("Dry_run_description"); font-size: 12px; color: Theme.gray; wrap: word-wrap; }
+                Text { text: T.tr("Query"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.mail-query; }
+                Text { text: T.tr("Query_description"); font-size: 12px; color: Theme.gray; wrap: word-wrap; }
+                Text { text: T.tr("Email_subject"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.mail-subject; }
+                Text { text: T.tr("Email_body"); font-size: 14px; color: Theme.dark; }
+                RcInput { area: true; text <=> AdminForm.mail-body; }
+                Text { text: T.tr("Mailer_body_tags"); font-size: 12px; color: Theme.gray; wrap: word-wrap; }
+                RcButton {
+                    text: T.tr("Send_email");
+                    clicked => { root.mailer-send(); }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "logs": Rectangle {
+            vertical-stretch: 1;
+            background: #1d2126;
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-height: log-col.preferred-height + 16px;
+                log-col := VerticalLayout {
+                    padding: 12px;
+                    alignment: start;
+                    if root.loading: Text { text: T.tr("Loading..."); color: #c5cdd6; font-size: 13px; }
+                    for line in root.logs: Text {
+                        text: line.text;
+                        font-size: 12px;
+                        color: #d7dee6;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Rectangle {
+                x: parent.width - 140px;
+                y: parent.height - 44px;
+                RcButton {
+                    text: T.tr("New_logs");
+                    kind: "secondary";
+                    clicked => { root.refresh(); }
                 }
             }
         }

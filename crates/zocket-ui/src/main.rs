@@ -347,6 +347,28 @@ pub struct AdminView {
     pub settings_ready: bool,
     pub info_gen: u64,
     pub settings_gen: u64,
+    /// Unsaved `admin.js` values. The text fields themselves stay in Slint.
+    pub setting_drafts: HashMap<String, zocket_protocol::SettingDraft>,
+    /// Section titles the person has expanded. Titled sections start collapsed.
+    pub open_sections: HashSet<String>,
+    pub permissions: Vec<Value>,
+    pub permissions_ready: bool,
+    pub permissions_gen: u64,
+    pub integrations: Vec<Value>,
+    pub integrations_ready: bool,
+    pub integrations_gen: u64,
+    pub integration_id: String,
+    pub integration_incoming: bool,
+    pub logs: Vec<Value>,
+    pub logs_ready: bool,
+    pub logs_gen: u64,
+    pub role_users: Vec<Value>,
+    pub role_users_limit: i64,
+    pub role_users_ready: bool,
+    pub role_users_gen: u64,
+    /// Room id for a subscription-scoped role. Empty until a room is chosen.
+    pub role_room_id: String,
+    pub role_editing: bool,
     /// "", "invite", "add", "info", "edit", "room", "emoji-info", "emoji-add",
     /// "emoji-edit", "sound-info", "sound-add", or "sound-edit". The text
     /// fields stay in Slint.
@@ -438,6 +460,25 @@ impl AdminView {
             settings_ready: false,
             info_gen: 0,
             settings_gen: 0,
+            setting_drafts: HashMap::new(),
+            open_sections: HashSet::new(),
+            permissions: Vec::new(),
+            permissions_ready: false,
+            permissions_gen: 0,
+            integrations: Vec::new(),
+            integrations_ready: false,
+            integrations_gen: 0,
+            integration_id: String::new(),
+            integration_incoming: true,
+            logs: Vec::new(),
+            logs_ready: false,
+            logs_gen: 0,
+            role_users: Vec::new(),
+            role_users_limit: 50,
+            role_users_ready: false,
+            role_users_gen: 0,
+            role_room_id: String::new(),
+            role_editing: false,
             panel: String::new(),
             selected_id: String::new(),
             selected: Value::Null,
@@ -1901,6 +1942,48 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "role-delete" {
+            if ok {
+                admin_method(
+                    &ui,
+                    state,
+                    "authorization:deleteRole",
+                    zocket_protocol::delete_role_params(&id),
+                    "role-delete",
+                    &id,
+                );
+            }
+            return;
+        }
+        if kind == "role-user-remove" {
+            if ok {
+                remove_role_user(&ui, state, &id);
+            }
+            return;
+        }
+        if kind == "integration-delete" {
+            if ok {
+                let incoming = state.borrow().admin.integration_incoming;
+                let method = if incoming {
+                    "deleteIncomingIntegration"
+                } else {
+                    "deleteOutgoingIntegration"
+                };
+                admin_method(&ui, state, method, json!([id]), "integration-delete", &id);
+            }
+            return;
+        }
+        if kind == "oauth-add" {
+            if ok {
+                let name = code.trim().to_string();
+                if name.is_empty() {
+                    notice(&ui, i18n::t(&state.borrow().lang, "Name_cant_be_empty"));
+                } else {
+                    admin_method(&ui, state, "addOAuthService", json!([name]), "oauth", "");
+                }
+            }
+            return;
+        }
         if kind == "admin-room-type" {
             if ok {
                 let rid = state.borrow().admin.selected_id.clone();
@@ -2357,7 +2440,59 @@ fn wire(ui: &App, state: &Shared) {
         ui.set_screen("main".into());
     });
     on!(ui, state, on_admin_refresh, |ui, state| {
-        refresh_admin_stats(&ui, state);
+        if state.borrow().admin.page == "logs" {
+            {
+                let mut st = state.borrow_mut();
+                st.admin.logs_ready = false;
+                st.admin.logs_gen += 1;
+            }
+            view::admin(&ui, state);
+            load_admin_logs(state);
+        } else {
+            refresh_admin_stats(&ui, state);
+        }
+    });
+    on!(
+        ui,
+        state,
+        on_admin_setting_edited,
+        |ui, state, id, value| {
+            admin_setting_edited(&ui, state, id.to_string(), value.to_string());
+        }
+    );
+    on!(ui, state, on_admin_setting_command, |ui, state, command| {
+        admin_setting_command(&ui, state, command.to_string());
+    });
+    on!(
+        ui,
+        state,
+        on_admin_permission_toggle,
+        |ui, state, permission, role| {
+            admin_permission_toggle(&ui, state, permission.to_string(), role.to_string());
+        }
+    );
+    on!(ui, state, on_admin_pick_role, |ui, state, id| {
+        open_admin_role(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_admin_role_command, |ui, state, command| {
+        admin_role_command(&ui, state, command.to_string());
+    });
+    on!(ui, state, on_admin_pick_integration, |ui, state, id| {
+        open_admin_integration(&ui, state, id.to_string());
+    });
+    on!(
+        ui,
+        state,
+        on_admin_integration_command,
+        |ui, state, command| {
+            admin_integration_command(&ui, state, command.to_string());
+        }
+    );
+    on!(ui, state, on_admin_mailer_send, |ui, state| {
+        send_admin_mail(&ui, state);
+    });
+    on!(ui, state, on_admin_copy_text, |_ui, _state, text| {
+        let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text.to_string()));
     });
     on!(ui, state, on_admin_query_edited, |ui, state, text| {
         admin_query(&ui, state, text.to_string());
@@ -9942,6 +10077,19 @@ fn open_admin(ui: &App, state: &Shared) {
         st.admin.settings.clear();
         st.admin.settings_filter.clear();
         st.admin.settings_ready = false;
+        st.admin.setting_drafts.clear();
+        st.admin.open_sections.clear();
+        st.admin.permissions.clear();
+        st.admin.permissions_ready = false;
+        st.admin.integrations.clear();
+        st.admin.integrations_ready = false;
+        st.admin.integration_id.clear();
+        st.admin.logs.clear();
+        st.admin.logs_ready = false;
+        st.admin.role_users.clear();
+        st.admin.role_users_ready = false;
+        st.admin.role_room_id.clear();
+        st.admin.role_editing = false;
         st.admin.info_gen += 1;
         st.admin.settings_gen += 1;
         st.admin.panel.clear();
@@ -9981,6 +10129,8 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.page = "group".into();
                 st.admin.group = id;
                 st.admin.panel.clear();
+                st.admin.setting_drafts.clear();
+                st.admin.open_sections.clear();
                 None
             }
             "page" if id == "users" => {
@@ -10030,6 +10180,35 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.sound_file = None;
                 Some("sounds")
             }
+            "page" if id == "permissions" => {
+                st.admin.page = "permissions".into();
+                st.admin.panel.clear();
+                st.admin.permissions_ready = false;
+                st.admin.permissions_gen += 1;
+                st.admin.role_users.clear();
+                st.admin.role_editing = false;
+                Some("permissions")
+            }
+            "page" if id == "integrations" => {
+                st.admin.page = "integrations".into();
+                st.admin.panel.clear();
+                st.admin.integrations_ready = false;
+                st.admin.integrations_gen += 1;
+                st.admin.integration_id.clear();
+                Some("integrations")
+            }
+            "page" if id == "logs" => {
+                st.admin.page = "logs".into();
+                st.admin.panel.clear();
+                st.admin.logs_ready = false;
+                st.admin.logs_gen += 1;
+                Some("logs")
+            }
+            "page" if id == "mailer" => {
+                st.admin.page = "mailer".into();
+                st.admin.panel.clear();
+                Some("mailer")
+            }
             "page" => {
                 st.admin.page = id;
                 st.admin.panel.clear();
@@ -10056,6 +10235,12 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
         Some("rooms") => load_admin_rooms(state),
         Some("emoji") => load_admin_emoji(state),
         Some("sounds") => load_admin_sounds(state),
+        Some("permissions") => {
+            load_admin_roles(state);
+            load_admin_permissions(state);
+        }
+        Some("integrations") => load_admin_integrations(state),
+        Some("logs") => load_admin_logs(state),
         _ => {}
     }
 }
@@ -10314,6 +10499,981 @@ fn load_admin_settings(state: &Shared) {
         },
         finish_admin_settings,
     );
+}
+
+fn admin_setting_edited(ui: &App, state: &Shared, id: String, value: String) {
+    let rebuild = {
+        let mut st = state.borrow_mut();
+        let kind = st
+            .admin
+            .settings
+            .iter()
+            .find(|doc| json_str(doc, "_id") == id)
+            .map(|doc| json_str(doc, "type"))
+            .unwrap_or_default();
+        let editor = st
+            .admin
+            .setting_drafts
+            .get(&id)
+            .and_then(|draft| draft.editor.clone());
+        st.admin.setting_drafts.insert(
+            id,
+            zocket_protocol::SettingDraft {
+                text: value,
+                editor,
+            },
+        );
+        matches!(kind.as_str(), "boolean" | "select" | "language")
+    };
+    if rebuild {
+        view::admin(ui, state);
+    } else {
+        let dirty = {
+            let st = state.borrow();
+            zocket_protocol::settings_dirty(
+                &st.admin.settings,
+                &st.admin.group,
+                &st.admin.setting_drafts,
+            )
+        };
+        ui.set_admin_settings_dirty(dirty);
+    }
+}
+
+fn admin_setting_command(ui: &App, state: &Shared, command: String) {
+    if let Some(id) = command.strip_prefix("toggle\n") {
+        let mut st = state.borrow_mut();
+        if !st.admin.open_sections.remove(id) {
+            st.admin.open_sections.insert(id.to_string());
+        }
+        drop(st);
+        view::admin(ui, state);
+        return;
+    }
+    if let Some(rest) = command.strip_prefix("editor\n") {
+        let mut parts = rest.splitn(2, '\n');
+        let Some(id) = parts.next() else { return };
+        let Some(editor) = parts.next() else { return };
+        let mut st = state.borrow_mut();
+        let text = st
+            .admin
+            .setting_drafts
+            .get(id)
+            .map(|draft| draft.text.clone())
+            .unwrap_or_else(|| setting_field_text(&st.admin.settings, id));
+        st.admin.setting_drafts.insert(
+            id.to_string(),
+            zocket_protocol::SettingDraft {
+                text,
+                editor: Some(editor.to_string()),
+            },
+        );
+        drop(st);
+        view::admin(ui, state);
+        return;
+    }
+    if let Some(id) = command.strip_prefix("reset\n") {
+        let mut st = state.borrow_mut();
+        let Some(doc) = st
+            .admin
+            .settings
+            .iter()
+            .find(|doc| json_str(doc, "_id") == id)
+            .cloned()
+        else {
+            return;
+        };
+        st.admin.setting_drafts.insert(
+            id.to_string(),
+            zocket_protocol::SettingDraft {
+                text: zocket_protocol::package_field(&doc),
+                editor: None,
+            },
+        );
+        drop(st);
+        view::admin(ui, state);
+        return;
+    }
+    if let Some(section) = command.strip_prefix("section\n") {
+        let mut st = state.borrow_mut();
+        let group = st.admin.group.clone();
+        let ids = zocket_protocol::section_setting_ids(&st.admin.settings, &group, section);
+        for id in ids {
+            if let Some(doc) = st
+                .admin
+                .settings
+                .iter()
+                .find(|doc| json_str(doc, "_id") == id)
+                .cloned()
+            {
+                let text = zocket_protocol::package_field(&doc);
+                st.admin
+                    .setting_drafts
+                    .insert(id, zocket_protocol::SettingDraft { text, editor: None });
+            }
+        }
+        drop(st);
+        view::admin(ui, state);
+        return;
+    }
+    if command == "cancel" {
+        state.borrow_mut().admin.setting_drafts.clear();
+        view::admin(ui, state);
+        return;
+    }
+    if command == "save" {
+        save_admin_settings(ui, state);
+        return;
+    }
+    if let Some(id) = command.strip_prefix("action\n") {
+        let method = state.borrow().admin.settings.iter().find_map(|doc| {
+            (json_str(doc, "_id") == id)
+                .then(|| zocket_protocol::setting_action_method(doc))
+                .flatten()
+        });
+        if let Some(method) = method {
+            admin_method(ui, state, &method, json!([]), "setting-action", id);
+        }
+        return;
+    }
+    if command == "oauth-refresh" {
+        admin_method(ui, state, "refreshOAuthService", json!([]), "oauth", "");
+        return;
+    }
+    if command == "assets-refresh" {
+        admin_method(ui, state, "refreshClients", json!([]), "oauth", "");
+        return;
+    }
+    if command == "oauth-add" {
+        let lang = state.borrow().lang.clone();
+        show_modal(
+            ui,
+            state,
+            "oauth-add",
+            &i18n::t(&lang, "Add_custom_oauth"),
+            &i18n::t(&lang, "Give_a_unique_name_for_the_custom_oauth"),
+            &i18n::t(&lang, "Add"),
+            &i18n::t(&lang, "Cancel"),
+            false,
+            true,
+            "",
+        );
+    }
+}
+
+fn setting_field_text(docs: &[Value], id: &str) -> String {
+    let Some(doc) = docs.iter().find(|doc| json_str(doc, "_id") == id) else {
+        return String::new();
+    };
+    match json_str(doc, "type").as_str() {
+        "boolean" => {
+            if doc
+                .get("value")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+            {
+                "1".into()
+            } else {
+                "0".into()
+            }
+        }
+        _ => doc
+            .get("value")
+            .and_then(|value| {
+                value
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| value.as_i64().map(|n| n.to_string()))
+                    .or_else(|| value.as_f64().map(|n| n.to_string()))
+            })
+            .unwrap_or_default(),
+    }
+}
+
+fn save_admin_settings(ui: &App, state: &Shared) {
+    if state.borrow().admin.busy {
+        return;
+    }
+    let (group, changes) = {
+        let st = state.borrow();
+        let changes = zocket_protocol::changed_settings(
+            &st.admin.settings,
+            &st.admin.group,
+            &st.admin.setting_drafts,
+        );
+        (st.admin.group.clone(), changes)
+    };
+    if changes.is_empty() || group.is_empty() {
+        return;
+    }
+    let params = zocket_protocol::save_server_settings_params(&changes);
+    admin_method(ui, state, "saveSettings", params, "settings", &group);
+}
+
+fn load_admin_permissions(state: &Shared) {
+    if !state.borrow().can("access-permissions") {
+        return;
+    }
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.admin.permissions_gen = st.admin.permissions_gen.wrapping_add(1);
+        st.admin.permissions_gen
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .call("permissions/get", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_permissions,
+    );
+}
+
+fn finish_admin_permissions(ui: &App, state: &Shared, loaded: (u64, Result<Value, String>)) {
+    if state.borrow().admin.permissions_gen != loaded.0 {
+        return;
+    }
+    match loaded.1 {
+        Ok(value) => {
+            let mut st = state.borrow_mut();
+            st.admin.permissions = value.as_array().cloned().unwrap_or_default();
+            st.admin.permissions_ready = true;
+            sync_permission_set_in(&mut st);
+        }
+        Err(err) => {
+            state.borrow_mut().admin.permissions_ready = true;
+            notice(ui, err);
+        }
+    }
+    view::admin(ui, state);
+}
+
+fn sync_permission_set(state: &Shared) {
+    let mut st = state.borrow_mut();
+    sync_permission_set_in(&mut st);
+}
+
+fn sync_permission_set_in(st: &mut crate::State) {
+    let roles = json_strings(&st.me, "roles");
+    let roles: Vec<&str> = roles.iter().map(String::as_str).collect();
+    let ids = zocket_protocol::permissions_for_roles(&st.admin.permissions, &roles);
+    if !ids.is_empty() {
+        st.permissions = ids.into_iter().collect();
+    }
+}
+
+fn admin_permission_toggle(ui: &App, state: &Shared, permission: String, role: String) {
+    if state.borrow().admin.busy || !state.borrow().can("access-permissions") {
+        return;
+    }
+    let granted = state.borrow().admin.permissions.iter().any(|doc| {
+        json_str(doc, "_id") == permission
+            && json_strings(doc, "roles").iter().any(|item| item == &role)
+    });
+    {
+        let mut st = state.borrow_mut();
+        if let Some(doc) = st
+            .admin
+            .permissions
+            .iter_mut()
+            .find(|doc| json_str(doc, "_id") == permission)
+        {
+            zocket_protocol::apply_permission_toggle(doc, &role);
+        }
+        sync_permission_set_in(&mut st);
+    }
+    view::admin(ui, state);
+    let method = zocket_protocol::permission_toggle_method(granted);
+    admin_method(
+        ui,
+        state,
+        method,
+        zocket_protocol::permission_toggle_params(&permission, &role),
+        "perm",
+        &permission,
+    );
+}
+
+fn open_admin_role(ui: &App, state: &Shared, id: String) {
+    if !state.borrow().can("access-permissions") {
+        return;
+    }
+    let doc = state
+        .borrow()
+        .admin
+        .role_docs
+        .iter()
+        .find(|doc| json_str(doc, "_id") == id)
+        .cloned();
+    let Some(doc) = doc else { return };
+    let form = ui.global::<crate::AdminForm>();
+    form.set_role_name(json_str(&doc, "_id").into());
+    form.set_role_description(json_str(&doc, "description").into());
+    form.set_role_scope(json_str(&doc, "scope").into());
+    form.set_role_mfa(
+        doc.get("mandatory2fa")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    form.set_role_user(String::new().into());
+    form.set_role_room(String::new().into());
+    {
+        let mut st = state.borrow_mut();
+        st.admin.page = "role".into();
+        st.admin.selected_id = id;
+        st.admin.role_editing = true;
+        st.admin.role_users.clear();
+        st.admin.role_users_limit = 50;
+        st.admin.role_users_ready = false;
+        st.admin.role_room_id.clear();
+        st.admin.panel.clear();
+    }
+    view::admin(ui, state);
+    if json_str(&doc, "scope") != "Subscriptions" {
+        load_role_users(state);
+    }
+}
+
+fn admin_role_command(ui: &App, state: &Shared, command: String) {
+    if state.borrow().admin.busy && !matches!(command.as_str(), "back" | "new" | "room" | "more") {
+        return;
+    }
+    if command == "back" {
+        state.borrow_mut().admin.page = "permissions".into();
+        view::admin(ui, state);
+        return;
+    }
+    if command == "new" {
+        let form = ui.global::<crate::AdminForm>();
+        form.set_role_name(String::new().into());
+        form.set_role_description(String::new().into());
+        form.set_role_scope("Users".into());
+        form.set_role_mfa(false);
+        form.set_role_user(String::new().into());
+        form.set_role_room(String::new().into());
+        {
+            let mut st = state.borrow_mut();
+            st.admin.page = "role".into();
+            st.admin.selected_id.clear();
+            st.admin.role_editing = false;
+            st.admin.role_users.clear();
+            st.admin.role_room_id.clear();
+        }
+        view::admin(ui, state);
+        return;
+    }
+    if command == "save" {
+        save_admin_role(ui, state);
+        return;
+    }
+    if command == "delete" {
+        confirm_role_delete(ui, state);
+        return;
+    }
+    if command == "add-user" {
+        add_role_user(ui, state);
+        return;
+    }
+    if command == "room" {
+        choose_role_room(ui, state);
+        return;
+    }
+    if command == "more" {
+        state.borrow_mut().admin.role_users_limit += 50;
+        state.borrow_mut().admin.role_users_ready = false;
+        load_role_users(state);
+        return;
+    }
+    if let Some(username) = command.strip_prefix("remove\n") {
+        let lang = state.borrow().lang.clone();
+        state.borrow_mut().confirm = Some(("role-user-remove".into(), username.to_string()));
+        show_modal(
+            ui,
+            state,
+            "role-user-remove",
+            &i18n::t(&lang, "Are_you_sure"),
+            &i18n::t(&lang, "User_removed"),
+            &i18n::t(&lang, "Yes"),
+            &i18n::t(&lang, "Cancel"),
+            true,
+            false,
+            "",
+        );
+        state.borrow_mut().confirm = Some(("role-user-remove".into(), username.to_string()));
+    }
+}
+
+fn confirm_role_delete(ui: &App, state: &Shared) {
+    let (id, protected) = {
+        let st = state.borrow();
+        let id = st.admin.selected_id.clone();
+        let protected = st.admin.role_docs.iter().any(|doc| {
+            json_str(doc, "_id") == id
+                && doc
+                    .get("protected")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+        });
+        (id, protected)
+    };
+    let lang = state.borrow().lang.clone();
+    if let Some(key) = zocket_protocol::role_delete_error(protected) {
+        notice(ui, i18n::t(&lang, key));
+        return;
+    }
+    if id.is_empty() {
+        return;
+    }
+    show_modal(
+        ui,
+        state,
+        "role-delete",
+        &i18n::t(&lang, "Are_you_sure"),
+        &i18n::t(&lang, "Delete"),
+        &i18n::t(&lang, "Yes_delete_it"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("role-delete".into(), id));
+}
+
+fn save_admin_role(ui: &App, state: &Shared) {
+    let form = ui.global::<crate::AdminForm>();
+    let name = if state.borrow().admin.role_editing {
+        state.borrow().admin.selected_id.clone()
+    } else {
+        form.get_role_name().trim().to_string()
+    };
+    let lang = state.borrow().lang.clone();
+    if name.is_empty() {
+        notice(ui, i18n::t(&lang, "error-role-name-required"));
+        return;
+    }
+    let params = zocket_protocol::save_role_params(
+        &name,
+        form.get_role_description().trim(),
+        &form.get_role_scope(),
+        form.get_role_mfa(),
+    );
+    admin_method(ui, state, "authorization:saveRole", params, "role", &name);
+}
+
+fn add_role_user(ui: &App, state: &Shared) {
+    let username = ui.global::<crate::AdminForm>().get_role_user().to_string();
+    let (role, room) = {
+        let st = state.borrow();
+        let room = st.admin.role_room_id.clone();
+        (st.admin.selected_id.clone(), room)
+    };
+    let room_scope = state
+        .borrow()
+        .admin
+        .role_docs
+        .iter()
+        .any(|doc| json_str(doc, "_id") == role && json_str(doc, "scope") == "Subscriptions");
+    let scope = if room_scope {
+        Some(room.as_str())
+    } else {
+        None
+    };
+    match zocket_protocol::add_user_to_role_params(
+        &role,
+        username.trim(),
+        scope.filter(|id| !id.is_empty()),
+    ) {
+        Err(key) => notice(ui, i18n::t(&state.borrow().lang, key)),
+        Ok(params) => {
+            admin_method(
+                ui,
+                state,
+                "authorization:addUserToRole",
+                params,
+                "role-user",
+                "User_added",
+            );
+        }
+    }
+}
+
+fn remove_role_user(ui: &App, state: &Shared, username: &str) {
+    let (role, room, room_scope) = {
+        let st = state.borrow();
+        let role = st.admin.selected_id.clone();
+        let room_scope =
+            st.admin.role_docs.iter().any(|doc| {
+                json_str(doc, "_id") == role && json_str(doc, "scope") == "Subscriptions"
+            });
+        (role, st.admin.role_room_id.clone(), room_scope)
+    };
+    let scope = if room_scope {
+        Some(room.as_str())
+    } else {
+        None
+    };
+    let params = zocket_protocol::remove_user_from_role_params(&role, username, scope);
+    admin_method(
+        ui,
+        state,
+        "authorization:removeUserFromRole",
+        params,
+        "role-user",
+        "User_removed",
+    );
+}
+
+fn choose_role_room(ui: &App, state: &Shared) {
+    let name = ui
+        .global::<crate::AdminForm>()
+        .get_role_room()
+        .trim()
+        .to_string();
+    let name = name.trim_start_matches(['#', '@']).to_string();
+    if name.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call("getRoomIdByNameOrId", json!([name]))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(Value::String(id)) => {
+                state.borrow_mut().admin.role_room_id = id;
+                state.borrow_mut().admin.role_users_ready = false;
+                state.borrow_mut().admin.role_users_limit = 50;
+                load_role_users(state);
+                view::admin(ui, state);
+            }
+            Ok(other) => {
+                if let Some(id) = other.as_str() {
+                    state.borrow_mut().admin.role_room_id = id.to_string();
+                    load_role_users(state);
+                }
+            }
+            Err(err) => notice(ui, err),
+        },
+    );
+}
+
+fn load_role_users(state: &Shared) {
+    let (gen, role, room, limit, room_scope) = {
+        let mut st = state.borrow_mut();
+        st.admin.role_users_gen = st.admin.role_users_gen.wrapping_add(1);
+        let role = st.admin.selected_id.clone();
+        let room_scope =
+            st.admin.role_docs.iter().any(|doc| {
+                json_str(doc, "_id") == role && json_str(doc, "scope") == "Subscriptions"
+            });
+        (
+            st.admin.role_users_gen,
+            role,
+            st.admin.role_room_id.clone(),
+            st.admin.role_users_limit,
+            room_scope,
+        )
+    };
+    if role.is_empty() || (room_scope && room.is_empty()) {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let scope = if room_scope { Some(room) } else { None };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe(
+                        "usersInRole",
+                        zocket_protocol::users_in_role_params(&role, scope.as_deref(), limit),
+                    )
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_role_users,
+    );
+}
+
+fn finish_role_users(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.role_users_gen != loaded.0 {
+        return;
+    }
+    match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.role_users = docs;
+            st.admin.role_users_ready = true;
+        }
+        Err(err) => {
+            state.borrow_mut().admin.role_users_ready = true;
+            notice(ui, err);
+        }
+    }
+    view::admin(ui, state);
+}
+
+fn load_admin_integrations(state: &Shared) {
+    if !state.borrow().can("manage-integrations") && !state.borrow().can("manage-own-integrations")
+    {
+        return;
+    }
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.admin.integrations_gen = st.admin.integrations_gen.wrapping_add(1);
+        st.admin.integrations_gen
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("integrations", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_integrations,
+    );
+}
+
+fn finish_admin_integrations(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.integrations_gen != loaded.0 {
+        return;
+    }
+    match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.integrations = docs;
+            st.admin.integrations_ready = true;
+        }
+        Err(err) => {
+            state.borrow_mut().admin.integrations_ready = true;
+            notice(ui, err);
+        }
+    }
+    view::admin(ui, state);
+    if state.borrow().admin.page == "integration" && !state.borrow().admin.integration_id.is_empty()
+    {
+        seed_integration_form(ui, state);
+    }
+}
+
+fn load_admin_logs(state: &Shared) {
+    if !state.borrow().can("view-logs") {
+        return;
+    }
+    let gen = state.borrow().admin.logs_gen;
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("stdout", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_logs,
+    );
+}
+
+fn finish_admin_logs(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.logs_gen != loaded.0 {
+        return;
+    }
+    match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.logs = docs;
+            st.admin.logs_ready = true;
+        }
+        Err(err) => {
+            state.borrow_mut().admin.logs_ready = true;
+            notice(ui, err);
+        }
+    }
+    view::admin(ui, state);
+}
+
+fn admin_integration_command(ui: &App, state: &Shared, command: String) {
+    match command.as_str() {
+        "back" => {
+            state.borrow_mut().admin.page = "integrations".into();
+            view::admin(ui, state);
+        }
+        "new" => {
+            state.borrow_mut().admin.page = "integration-new".into();
+            view::admin(ui, state);
+        }
+        "incoming" => open_blank_integration(ui, state, true),
+        "outgoing" => open_blank_integration(ui, state, false),
+        "event" => view::admin(ui, state),
+        "save" => save_admin_integration(ui, state),
+        "delete" => {
+            let lang = state.borrow().lang.clone();
+            let id = state.borrow().admin.integration_id.clone();
+            show_modal(
+                ui,
+                state,
+                "integration-delete",
+                &i18n::t(&lang, "Are_you_sure"),
+                &i18n::t(&lang, "Yes_delete_it"),
+                &i18n::t(&lang, "Yes_delete_it"),
+                &i18n::t(&lang, "Cancel"),
+                true,
+                false,
+                "",
+            );
+            state.borrow_mut().confirm = Some(("integration-delete".into(), id));
+        }
+        _ => {}
+    }
+}
+
+fn open_blank_integration(ui: &App, state: &Shared, incoming: bool) {
+    let form = ui.global::<crate::AdminForm>();
+    form.set_int_name(String::new().into());
+    form.set_int_channel(String::new().into());
+    form.set_int_username(String::new().into());
+    form.set_int_alias(String::new().into());
+    form.set_int_emoji(String::new().into());
+    form.set_int_avatar(String::new().into());
+    form.set_int_script(String::new().into());
+    form.set_int_enabled(true);
+    form.set_int_script_on(false);
+    form.set_int_event(String::new().into());
+    form.set_int_urls(String::new().into());
+    form.set_int_token(String::new().into());
+    form.set_int_words(String::new().into());
+    form.set_int_target(String::new().into());
+    form.set_int_impersonate(false);
+    form.set_int_anywhere(false);
+    form.set_int_edits(false);
+    form.set_int_retry(false);
+    form.set_int_retry_count("6".into());
+    form.set_int_retry_delay("powers-of-ten".into());
+    {
+        let mut st = state.borrow_mut();
+        st.admin.page = "integration".into();
+        st.admin.integration_incoming = incoming;
+        st.admin.integration_id.clear();
+    }
+    view::admin(ui, state);
+}
+
+fn open_admin_integration(ui: &App, state: &Shared, id: String) {
+    let incoming = state
+        .borrow()
+        .admin
+        .integrations
+        .iter()
+        .any(|doc| json_str(doc, "_id") == id && json_str(doc, "type") == "webhook-incoming");
+    state.borrow_mut().admin.integration_id = id;
+    state.borrow_mut().admin.integration_incoming = incoming;
+    state.borrow_mut().admin.page = "integration".into();
+    seed_integration_form(ui, state);
+    view::admin(ui, state);
+}
+
+fn seed_integration_form(ui: &App, state: &Shared) {
+    let doc = {
+        let st = state.borrow();
+        st.admin
+            .integrations
+            .iter()
+            .find(|doc| json_str(doc, "_id") == st.admin.integration_id)
+            .cloned()
+    };
+    let Some(doc) = doc else { return };
+    let form = ui.global::<crate::AdminForm>();
+    form.set_int_name(json_str(&doc, "name").into());
+    form.set_int_channel(json_str(&doc, "channel").into());
+    form.set_int_username(json_str(&doc, "username").into());
+    form.set_int_alias(json_str(&doc, "alias").into());
+    form.set_int_emoji(json_str(&doc, "emoji").into());
+    form.set_int_avatar(json_str(&doc, "avatar").into());
+    form.set_int_script(json_str(&doc, "script").into());
+    form.set_int_enabled(
+        doc.get("enabled")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    form.set_int_script_on(
+        doc.get("scriptEnabled")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    form.set_int_event(json_str(&doc, "event").into());
+    let urls = doc
+        .get("urls")
+        .and_then(|value| value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    form.set_int_urls(urls.into());
+    form.set_int_token(json_str(&doc, "token").into());
+    let words = doc
+        .get("triggerWords")
+        .and_then(|value| value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_default();
+    form.set_int_words(words.into());
+    form.set_int_target(json_str(&doc, "targetRoom").into());
+    form.set_int_impersonate(
+        doc.get("impersonateUser")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    form.set_int_anywhere(
+        doc.get("triggerWordAnywhere")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    form.set_int_edits(
+        doc.get("runOnEdits")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    form.set_int_retry(
+        doc.get("retryFailedCalls")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    );
+    let count = doc
+        .get("retryCount")
+        .and_then(|value| value.as_i64())
+        .map(|count| count.to_string())
+        .unwrap_or_else(|| "6".into());
+    form.set_int_retry_count(count.into());
+    let delay = json_str(&doc, "retryDelay");
+    form.set_int_retry_delay(
+        (if delay.is_empty() {
+            "powers-of-ten"
+        } else {
+            &delay
+        })
+        .into(),
+    );
+}
+
+fn save_admin_integration(ui: &App, state: &Shared) {
+    let form = ui.global::<crate::AdminForm>();
+    let incoming = state.borrow().admin.integration_incoming;
+    let id = state.borrow().admin.integration_id.clone();
+    let lang = state.borrow().lang.clone();
+    let result = if incoming {
+        zocket_protocol::incoming_integration(zocket_protocol::IncomingDraft {
+            enabled: form.get_int_enabled(),
+            name: &form.get_int_name(),
+            channel: &form.get_int_channel(),
+            username: &form.get_int_username(),
+            alias: &form.get_int_alias(),
+            emoji: &form.get_int_emoji(),
+            avatar: &form.get_int_avatar(),
+            script_enabled: form.get_int_script_on(),
+            script: &form.get_int_script(),
+        })
+    } else {
+        zocket_protocol::outgoing_integration(zocket_protocol::OutgoingDraft {
+            event: &form.get_int_event(),
+            enabled: form.get_int_enabled(),
+            name: &form.get_int_name(),
+            channel: &form.get_int_channel(),
+            username: &form.get_int_username(),
+            alias: &form.get_int_alias(),
+            emoji: &form.get_int_emoji(),
+            avatar: &form.get_int_avatar(),
+            urls: &form.get_int_urls(),
+            token: &form.get_int_token(),
+            script_enabled: form.get_int_script_on(),
+            script: &form.get_int_script(),
+            impersonate: form.get_int_impersonate(),
+            words: &form.get_int_words(),
+            word_anywhere: form.get_int_anywhere(),
+            run_on_edits: form.get_int_edits(),
+            target_room: &form.get_int_target(),
+            retry: form.get_int_retry(),
+            retry_count: &form.get_int_retry_count(),
+            retry_delay: &form.get_int_retry_delay(),
+        })
+    };
+    let body = match result {
+        Ok(body) => body,
+        Err(key) => {
+            let message = if key == "Channel" || key == "TargetRoom" {
+                i18n::tf(
+                    &lang,
+                    "error-the-field-is-required",
+                    &[("field", &i18n::t(&lang, key))],
+                )
+            } else if key == "Event_Trigger" {
+                i18n::t(&lang, "Event_Trigger_Description")
+            } else {
+                i18n::t(&lang, key)
+            };
+            notice(ui, message);
+            return;
+        }
+    };
+    if id.is_empty() {
+        let method = if incoming {
+            "addIncomingIntegration"
+        } else {
+            "addOutgoingIntegration"
+        };
+        admin_method(ui, state, method, json!([body]), "integration", "add");
+    } else {
+        let method = if incoming {
+            "updateIncomingIntegration"
+        } else {
+            "updateOutgoingIntegration"
+        };
+        admin_method(ui, state, method, json!([id, body]), "integration", "edit");
+    }
+}
+
+fn send_admin_mail(ui: &App, state: &Shared) {
+    if !state.borrow().can("access-mailer") {
+        return;
+    }
+    let form = ui.global::<crate::AdminForm>();
+    let lang = state.borrow().lang.clone();
+    match zocket_protocol::mailer_params(
+        &form.get_mail_from(),
+        &form.get_mail_subject(),
+        &form.get_mail_body(),
+        form.get_mail_dry(),
+        &form.get_mail_query(),
+    ) {
+        Ok(params) => admin_method(ui, state, "Mailer.sendMail", params, "mailer", ""),
+        Err(key) => notice(ui, i18n::t(&lang, key)),
+    }
 }
 
 fn finish_admin_settings(ui: &App, state: &Shared, loaded: (u64, Result<Value, String>)) {
@@ -11500,7 +12660,22 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
     let mut reload_sounds = false;
     let room_write = wrote.kind == "room" || wrote.kind == "room-delete";
     // `uploadEmojiCustom` returns undefined. A null result is still success.
-    let null_ok = room_write || wrote.kind == "emoji-upload" || wrote.kind == "sound-upload";
+    let null_ok = room_write
+        || wrote.kind == "emoji-upload"
+        || wrote.kind == "sound-upload"
+        || matches!(
+            wrote.kind.as_str(),
+            "perm"
+                | "role"
+                | "role-delete"
+                | "role-user"
+                | "integration"
+                | "integration-delete"
+                | "mailer"
+                | "setting-action"
+                | "oauth"
+                | "settings"
+        );
     match &wrote.result {
         Err(err) => {
             if wrote.kind == "emoji-save" || wrote.kind == "emoji-upload" {
@@ -11511,6 +12686,11 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
             }
             if wrote.kind == "emoji-upload" {
                 refresh_emoji = true;
+            }
+            if wrote.kind == "perm" {
+                state.borrow_mut().admin.permissions_ready = false;
+                state.borrow_mut().admin.permissions_gen += 1;
+                load_admin_permissions(state);
             }
             notice(ui, err.clone());
         }
@@ -11699,6 +12879,81 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 let pending = state.borrow().admin.pending_invites.clone();
                 state.borrow_mut().admin.invited = pending;
                 ui.set_admin_invite(String::new().into());
+            }
+            "perm" => {
+                notice(ui, i18n::t(&lang, "Saved"));
+                sync_permission_set(state);
+            }
+            "settings" => {
+                notice(ui, i18n::t(&lang, "Settings_updated"));
+                state.borrow_mut().admin.setting_drafts.clear();
+                state.borrow_mut().admin.settings_gen += 1;
+                load_admin_settings(state);
+            }
+            "setting-action" | "oauth" => {
+                notice(ui, i18n::t(&lang, "Done"));
+            }
+            "role" => {
+                notice(ui, i18n::t(&lang, "Saved"));
+                let name = wrote.detail.clone();
+                {
+                    let mut st = state.borrow_mut();
+                    st.admin.page = "role".into();
+                    st.admin.role_editing = true;
+                    st.admin.selected_id = name;
+                    st.admin.roles_ready = false;
+                }
+                load_admin_roles(state);
+                load_role_users(state);
+            }
+            "role-delete" => {
+                notice(ui, i18n::t(&lang, "Role_removed"));
+                state.borrow_mut().admin.page = "permissions".into();
+                state.borrow_mut().admin.roles_ready = false;
+                load_admin_roles(state);
+                load_admin_permissions(state);
+            }
+            "role-user" => {
+                notice(ui, i18n::t(&lang, &wrote.detail));
+                ui.global::<crate::AdminForm>()
+                    .set_role_user(String::new().into());
+                load_role_users(state);
+            }
+            "integration" => {
+                let added = wrote.detail == "add";
+                notice(
+                    ui,
+                    i18n::t(
+                        &lang,
+                        if added {
+                            "Integration_added"
+                        } else {
+                            "Integration_updated"
+                        },
+                    ),
+                );
+                if let Some(id) = wrote.result.as_ref().ok().and_then(|value| {
+                    value
+                        .get("_id")
+                        .and_then(|item| item.as_str())
+                        .map(str::to_string)
+                }) {
+                    state.borrow_mut().admin.integration_id = id;
+                }
+                state.borrow_mut().admin.integrations_ready = false;
+                state.borrow_mut().admin.integrations_gen += 1;
+                load_admin_integrations(state);
+            }
+            "integration-delete" => {
+                notice(ui, i18n::t(&lang, "Your_entry_has_been_deleted"));
+                state.borrow_mut().admin.page = "integrations".into();
+                state.borrow_mut().admin.integration_id.clear();
+                state.borrow_mut().admin.integrations_ready = false;
+                state.borrow_mut().admin.integrations_gen += 1;
+                load_admin_integrations(state);
+            }
+            "mailer" => {
+                notice(ui, i18n::t(&lang, "The_emails_are_being_sent"));
             }
             _ => {}
         },
