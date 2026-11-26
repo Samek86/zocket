@@ -1590,6 +1590,9 @@ pub struct FlexRequest<'a> {
     pub username: &'a str,
     pub user_language: &'a str,
     pub search_all: Option<bool>,
+    /// `mentionedMessages` / `starredMessages` / `pinnedMessages` limit.
+    /// Other tabs ignore it. The first page is 50.
+    pub limit: i64,
 }
 
 /// Loads the open flex tab off the UI thread.
@@ -1610,7 +1613,13 @@ pub fn load_flex(
         username,
         user_language,
         search_all,
+        limit,
     } = *request;
+    let limit = if limit > 0 {
+        limit
+    } else {
+        zocket_protocol::FLEX_LIST_LIMIT
+    };
     let payload = match id {
         "members-list" => session
             .users_of_room(&room.id, show_all)
@@ -1624,15 +1633,15 @@ pub fn load_flex(
             .map(FlexPayload::Files)
             .unwrap_or(FlexPayload::Files(Vec::new())),
         "mentions" => session
-            .mentions(room)
+            .mentioned(&room.id, limit)
             .map(FlexPayload::Messages)
             .unwrap_or(FlexPayload::Messages(Vec::new())),
         "starred-messages" => session
-            .starred(&room.id)
+            .starred(&room.id, limit)
             .map(FlexPayload::Messages)
             .unwrap_or(FlexPayload::Messages(Vec::new())),
         "pinned-messages" => session
-            .pinned(&room.id)
+            .pinned(&room.id, limit)
             .map(FlexPayload::Messages)
             .unwrap_or(FlexPayload::Messages(Vec::new())),
         "snippeted-messages" => session
@@ -3262,8 +3271,17 @@ fn paint_flex_messages(ui: &App, state: &Shared) {
         },
     );
     ui.set_flex_searched(!st.flex_query.trim().is_empty());
-    let messages = flex_message_models(&st, ui);
+    let paging = zocket_protocol::flex_list_pages(&id);
+    let has_more = st.flex_has_more;
+    let mut messages = flex_message_models(&st, ui);
     drop(st);
+    // `{{#if hasMore}}` draws `.load-more` > `{{> loading}}` under the rows.
+    if paging && has_more {
+        messages.push(Msg {
+            id: "__flexmore".into(),
+            ..Default::default()
+        });
+    }
     ui.set_flex_messages(model(messages));
 }
 

@@ -26,6 +26,16 @@ pub fn reached_top(previous_y: f32, content_y: f32, visible: f32, content: f32) 
     toward_top && at_top && overflows
 }
 
+/// Mentions, starred, and pinned (`scroll .js-list`, throttled): the list was
+/// moved downward and landed on the bottom
+/// (`scrollTop >= scrollHeight - clientHeight`). A short list does not
+/// overflow, so the first layout does not ask for the next page.
+pub fn reached_bottom(previous_y: f32, content_y: f32, visible: f32, content: f32) -> bool {
+    let toward_bottom = content_y < previous_y - 0.5;
+    let overflows = content > visible + 1.0;
+    toward_bottom && overflows && is_at_bottom(content_y, visible, content, 1.0)
+}
+
 /// Row index in the message list. A start or load-more banner occupies row 0.
 pub fn focus_row(has_banner: bool, index: usize) -> i32 {
     (usize::from(has_banner) + index) as i32
@@ -86,6 +96,17 @@ mod tests {
         assert!(!super::reached_top(0.0, 0.0, 400.0, 2000.0));
         assert!(!super::reached_top(-5.0, 0.0, 400.0, 200.0));
         assert!(!super::reached_top(-200.0, -80.0, 400.0, 2000.0));
+    }
+
+    #[test]
+    fn scrolling_down_to_the_bottom_loads_the_next_flex_page() {
+        let bottom = bottom_offset(400.0, 2000.0);
+        assert!(super::reached_bottom(-200.0, bottom, 400.0, 2000.0));
+        assert!(super::reached_bottom(-400.0, bottom + 0.5, 400.0, 2000.0));
+        assert!(!super::reached_bottom(bottom, -200.0, 400.0, 2000.0));
+        assert!(!super::reached_bottom(-100.0, -400.0, 400.0, 2000.0));
+        assert!(!super::reached_bottom(bottom, bottom, 400.0, 2000.0));
+        assert!(!super::reached_bottom(-20.0, -40.0, 400.0, 200.0));
     }
 
     #[test]
