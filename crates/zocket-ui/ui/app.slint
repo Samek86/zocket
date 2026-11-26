@@ -13,10 +13,10 @@ import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
-import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
+import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminForm } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2613,6 +2613,12 @@ export component App inherits Window {
     in-out property <bool> create-encrypted: false;
     in property <bool> create-can-toggle: true;
     in property <bool> create-show-encrypted: false;
+    in property <bool> create-show-tokenpass: false;
+    in-out property <bool> create-tokens-on: false;
+    in-out property <bool> create-require-all: true;
+    in-out property <string> create-token-draft;
+    in-out property <string> create-balance-draft;
+    in property <[TokenChip]> create-tokens;
     in-out property <string> create-name;
     in-out property <string> create-user-query;
     in property <string> create-error;
@@ -2905,6 +2911,9 @@ export component App inherits Window {
     callback create-cancel();
     callback create-toggle-private(bool);
     callback create-toggle-broadcast(bool);
+    callback create-toggle-tokens(bool);
+    callback create-add-token(string, string);
+    callback create-remove-token(string);
     callback create-name-edited(string);
     callback create-user-edited(string);
     callback create-pick(string);
@@ -3727,6 +3736,12 @@ export component App inherits Window {
             encrypted <=> root.create-encrypted;
             can-toggle-private: root.create-can-toggle;
             show-encrypted: root.create-show-encrypted;
+            show-tokenpass: root.create-show-tokenpass;
+            tokens-on <=> root.create-tokens-on;
+            require-all <=> root.create-require-all;
+            token-draft <=> root.create-token-draft;
+            balance-draft <=> root.create-balance-draft;
+            tokens: root.create-tokens;
             name <=> root.create-name;
             user-query <=> root.create-user-query;
             error: root.create-error;
@@ -3738,10 +3753,13 @@ export component App inherits Window {
             cancel => { root.create-cancel(); }
             toggle-private(on) => { root.create-toggle-private(on); }
             toggle-broadcast(on) => { root.create-toggle-broadcast(on); }
+            toggle-tokens(on) => { root.create-toggle-tokens(on); }
             name-edited(text) => { root.create-name-edited(text); }
             user-edited(text) => { root.create-user-edited(text); }
             pick-user(username) => { root.create-pick(username); }
             remove-user(username) => { root.create-remove(username); }
+            add-token(token, balance) => { root.create-add-token(token, balance); }
+            remove-token(token) => { root.create-remove-token(token); }
             submit => { root.create-submit(); }
         }
 

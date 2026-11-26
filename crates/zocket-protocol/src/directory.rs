@@ -76,23 +76,105 @@ pub fn parse_browse_page(body: &Value) -> BrowsePage {
     BrowsePage { results, total }
 }
 
+/// One token the create form's Add button stored.
+///
+/// `balance` stays the string from the number field. `createPrivateGroup`
+/// checks `balance: String`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenNeed {
+    pub token: String,
+    pub balance: String,
+}
+
+/// `extraData.tokenpass` from `Template.tokenpass` `submits`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenRule {
+    /// `tokenRequireAll` starts checked, which sends `require: "all"`.
+    pub require_all: bool,
+    pub tokens: Vec<TokenNeed>,
+}
+
+/// Broadcast, encrypted, and the optional Tokenpass block.
+///
+/// `createChannel.js` always sends `broadcast` and `encrypted`. `tokenpass`
+/// is added only while the Tokenpass fieldset is on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomExtras {
+    pub broadcast: bool,
+    pub encrypted: bool,
+    pub tokenpass: Option<TokenRule>,
+}
+
+/// Add is enabled when both fields have a length (`addIsDisabled`).
+/// The values are not trimmed; a space counts, an empty string does not.
+pub fn token_add_ready(token: &str, balance: &str) -> bool {
+    !token.is_empty() && !balance.is_empty()
+}
+
+/// Add replaces a token of the same name and appends the new row.
+pub fn upsert_token(tokens: &mut Vec<TokenNeed>, token: &str, balance: &str) {
+    tokens.retain(|row| row.token != token);
+    tokens.push(TokenNeed {
+        token: token.to_string(),
+        balance: balance.to_string(),
+    });
+}
+
+/// `extensions_validations.tokenpass` fails, so Create stays disabled, when
+/// `API_Tokenpass_URL` is set, the channel is private, Token Controlled Access
+/// is checked, and no token has been added.
+pub fn tokenpass_blocks_create(enabled: bool, private: bool, required: bool, count: usize) -> bool {
+    enabled && private && required && count == 0
+}
+
+/// The `tokenpass` object to submit.
+///
+/// The fieldset exists only when the URL is set, the channel is private, and
+/// the switch is on. Hiding it (public, or the switch off) drops the list,
+/// the same as Blaze destroying `Template.tokenpass`. An empty list is not
+/// sent; Create is disabled instead.
+pub fn tokenpass_rule(
+    enabled: bool,
+    private: bool,
+    required: bool,
+    require_all: bool,
+    tokens: &[TokenNeed],
+) -> Option<TokenRule> {
+    if !enabled || !private || !required || tokens.is_empty() {
+        return None;
+    }
+    Some(TokenRule {
+        require_all,
+        tokens: tokens.to_vec(),
+    })
+}
+
 /// `createChannel` / `createPrivateGroup` arguments:
 /// `(name, members, readOnly, customFields, extraData)`.
-/// `extraData` is `{ broadcast, encrypted }`, which is what `createChannel.js` submits.
+/// `extraData` is `{ broadcast, encrypted }` plus `tokenpass` when the
+/// create form's Tokenpass fieldset is submitted.
 pub fn create_room_params(
     name: &str,
     members: &[String],
     read_only: bool,
-    broadcast: bool,
-    encrypted: bool,
+    extra: &RoomExtras,
 ) -> Value {
-    json!([
-        name,
-        members,
-        read_only,
-        {},
-        { "broadcast": broadcast, "encrypted": encrypted }
-    ])
+    let mut body = serde_json::Map::new();
+    body.insert("broadcast".into(), json!(extra.broadcast));
+    body.insert("encrypted".into(), json!(extra.encrypted));
+    if let Some(rule) = &extra.tokenpass {
+        body.insert(
+            "tokenpass".into(),
+            json!({
+                "require": if rule.require_all { "all" } else { "any" },
+                "tokens": rule.tokens.iter().map(|need| json!({
+                    "token": need.token,
+                    "balance": need.balance,
+                })).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    json!([name, members, read_only, {}, Value::Object(body)])
 }
 
 /// The name the create form will submit.
@@ -160,7 +242,8 @@ fn encode(text: &str) -> String {
 mod tests {
     use super::{
         browse_channels_params, channel_name, create_room_params, directory_path,
-        parse_browse_page, BrowseQuery,
+        parse_browse_page, token_add_ready, tokenpass_blocks_create, tokenpass_rule, upsert_token,
+        BrowseQuery, RoomExtras, TokenNeed,
     };
     use serde_json::json;
 
@@ -219,14 +302,83 @@ mod tests {
 
     #[test]
     fn create_room_params_match_create_channel_js() {
+        let extra = RoomExtras {
+            broadcast: true,
+            encrypted: false,
+            tokenpass: None,
+        };
         assert_eq!(
-            create_room_params("ops", &["sato".into(), "yamada".into()], true, true, false),
+            create_room_params("ops", &["sato".into(), "yamada".into()], true, &extra),
             json!([
                 "ops",
                 ["sato", "yamada"],
                 true,
                 {},
                 { "broadcast": true, "encrypted": false }
+            ])
+        );
+    }
+
+    #[test]
+    fn tokenpass_extra_matches_the_create_form() {
+        assert!(!token_add_ready("", "1"));
+        assert!(!token_add_ready("ABC", ""));
+        assert!(token_add_ready("ABC", "0"));
+
+        let mut tokens = Vec::new();
+        upsert_token(&mut tokens, "ABC", "1");
+        upsert_token(&mut tokens, "DEF", "2");
+        upsert_token(&mut tokens, "ABC", "9");
+        assert_eq!(
+            tokens,
+            vec![
+                TokenNeed {
+                    token: "DEF".into(),
+                    balance: "2".into(),
+                },
+                TokenNeed {
+                    token: "ABC".into(),
+                    balance: "9".into(),
+                },
+            ]
+        );
+
+        assert!(tokenpass_blocks_create(true, true, true, 0));
+        assert!(!tokenpass_blocks_create(true, true, true, 1));
+        assert!(!tokenpass_blocks_create(true, false, true, 0));
+        assert!(!tokenpass_blocks_create(true, true, false, 0));
+        assert!(!tokenpass_blocks_create(false, true, true, 0));
+
+        assert!(tokenpass_rule(true, false, true, true, &tokens).is_none());
+        assert!(tokenpass_rule(true, true, false, true, &tokens).is_none());
+        assert!(tokenpass_rule(false, true, true, true, &tokens).is_none());
+        assert!(tokenpass_rule(true, true, true, true, &[]).is_none());
+
+        let rule = tokenpass_rule(true, true, true, false, &tokens).expect("rule");
+        assert!(!rule.require_all);
+        let extra = RoomExtras {
+            broadcast: false,
+            encrypted: false,
+            tokenpass: Some(rule),
+        };
+        assert_eq!(
+            create_room_params("ops", &[], false, &extra),
+            json!([
+                "ops",
+                [],
+                false,
+                {},
+                {
+                    "broadcast": false,
+                    "encrypted": false,
+                    "tokenpass": {
+                        "require": "any",
+                        "tokens": [
+                            { "token": "DEF", "balance": "2" },
+                            { "token": "ABC", "balance": "9" }
+                        ]
+                    }
+                }
             ])
         );
     }

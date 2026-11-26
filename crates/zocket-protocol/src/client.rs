@@ -419,14 +419,14 @@ impl Rc0743Session {
 
     /// DDP `createChannel` or `createPrivateGroup`.
     /// Returns the room object (`rid`, `name`) from `createRoom`.
+    /// `extra.tokenpass` is set only for a private channel with Token Controlled Access.
     pub fn create_room(
         &self,
         private: bool,
         name: &str,
         members: &[String],
         read_only: bool,
-        broadcast: bool,
-        encrypted: bool,
+        extra: &directory::RoomExtras,
     ) -> Result<Value, Error> {
         let method = if private {
             "createPrivateGroup"
@@ -435,7 +435,7 @@ impl Rc0743Session {
         };
         self.call(
             method,
-            directory::create_room_params(name, members, read_only, broadcast, encrypted),
+            directory::create_room_params(name, members, read_only, extra),
         )
     }
 
