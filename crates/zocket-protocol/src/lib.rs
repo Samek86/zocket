@@ -3,12 +3,14 @@
 //! open room, DDP `loadSurroundingMessages` when a search, star, pin, or
 //! mention jumps to a message, DDP `updateMessage` and `deleteMessage` for
 //! editing, DDP `listEmojiCustom` for custom emoji, and a DDP websocket for
-//! `stream-room-messages`, `stream-notify-user`, and `stream-notify-logged`.
+//! `stream-room-messages`, `stream-notify-user`, `stream-notify-logged`, and
+//! `stream-notify-all` for custom notification sounds.
 
 mod action_link;
 mod admin;
 mod admin_pages;
 mod audio;
+mod audio_assets;
 mod client;
 mod custom_sound;
 mod ddp;
@@ -68,6 +70,12 @@ pub use admin_pages::{
 pub use audio::{
     attachment_url, file_name, format_elapsed, recording_allowed, wav_duration_ms, wav_s16le,
     MIME as AUDIO_MIME,
+};
+pub use audio_assets::{
+    account_sounds, apply_sound_change, builtin_assets, desktop_allowed,
+    desktop_notification_control, desktop_permission, merge_audio_assets, notification_sound_path,
+    requests_desktop_permission, room_sounds, sound_change, AudioAsset, DesktopNotificationControl,
+    DesktopPermission, ListedSound, SoundChange, SoundFile,
 };
 
 pub use client::Rc0743Session;

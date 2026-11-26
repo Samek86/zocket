@@ -1093,6 +1093,17 @@ async fn ddp_loop(
         )
         .await?;
     }
+    // `Notifications.onAll`: Meteor.Streamer('notify-all'). Custom sounds.
+    for (id, event) in [
+        ("sound-update", "updateCustomSound"),
+        ("sound-delete", "deleteCustomSound"),
+    ] {
+        send(
+            &mut socket,
+            json!({"msg":"sub","id":id,"name":"stream-notify-all","params":[event, false]}),
+        )
+        .await?;
+    }
     // `activeUsers` stays open. `ready` does not unsubscribe it: the cursor
     // keeps sending `added` / `changed` / `removed` for users who are not offline.
     send(

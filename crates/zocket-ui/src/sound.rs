@@ -1,8 +1,7 @@
-//! The two built-in notification sounds the 0.74.3 account form offers,
-//! `chime` and `door`. The server's custom-sound files are not bundled;
-//! any other id plays the chime so a room override still makes a noise.
+//! Fallback tones for `chime` and `door` when `/sounds/{id}.mp3` cannot be
+//! fetched. Custom and built-in assets play the file `CustomSounds` loads.
 //! Volume is `notificationsSoundVolume` (0–100), as `KonchatNotification`
-//! sets `audio.volume`.
+//! sets `audio.volume`. The account preview plays the same way.
 
 const RATE: u32 = 22_050;
 
@@ -55,12 +54,18 @@ pub fn play(kind: &str, volume_percent: u8) {
 }
 
 /// Plays bytes fetched for a custom sound (`audio#id`.play in `adminSounds.js`).
-/// Notification chimes stay on [`play`]. An empty buffer does nothing, the same
-/// as a missing `<audio>` element.
+/// Volume stays at 100, which is how the admin play icon leaves `audio.volume`.
 pub fn play_file(bytes: &[u8], extension: &str) {
-    if bytes.is_empty() {
+    play_file_at(bytes, extension, 100);
+}
+
+/// Same file, with `audio.volume` from `notificationsSoundVolume`.
+/// An empty buffer or a zero volume does nothing.
+pub fn play_file_at(bytes: &[u8], extension: &str, volume_percent: u8) {
+    if bytes.is_empty() || volume_percent == 0 {
         return;
     }
+    let volume_percent = volume_percent.min(100);
     let extension: String = extension
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric())
@@ -84,11 +89,28 @@ pub fn play_file(bytes: &[u8], extension: &str) {
         if std::fs::write(&path, &bytes).is_err() {
             return;
         }
+        let ff_volume = volume_percent.to_string();
+        let mpv_volume = format!("--volume={volume_percent}");
+        let gst_volume = format!("{:.2}", volume_percent as f32 / 100.0);
+        let pa_volume = ((u32::from(volume_percent) * 65536) / 100).to_string();
         let attempts: &[(&str, &[&str])] = &[
-            ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
-            ("mpv", &["--no-video", "--really-quiet"]),
-            ("gst-play-1.0", &[]),
-            ("paplay", &[]),
+            (
+                "ffplay",
+                &[
+                    "-nodisp",
+                    "-autoexit",
+                    "-loglevel",
+                    "quiet",
+                    "-volume",
+                    ff_volume.as_str(),
+                ],
+            ),
+            (
+                "mpv",
+                &["--no-video", "--really-quiet", mpv_volume.as_str()],
+            ),
+            ("gst-play-1.0", &["--volume", gst_volume.as_str()]),
+            ("paplay", &["--volume", pa_volume.as_str()]),
             ("pw-play", &[]),
         ];
         for (program, args) in attempts {

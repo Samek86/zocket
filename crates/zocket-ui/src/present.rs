@@ -10,7 +10,7 @@ use zocket_protocol::{
     CloseAction, DesktopNotice, SessionUnread, TrayMark,
 };
 
-use crate::{badge, desktop, i18n, sound, taskbar, App, Shared, ZocketTray};
+use crate::{badge, desktop, i18n, taskbar, App, Shared, ZocketTray};
 
 thread_local! {
     static TRAY: RefCell<Option<ZocketTray>> = const { RefCell::new(None) };
@@ -189,11 +189,12 @@ pub fn on_desktop(ui: &App, state: &Shared, notice: &DesktopNotice) {
         snapshot.busy,
     );
     if plan.play_sound {
-        if let Some(kind) = snapshot.sound {
-            sound::play(&kind, snapshot.volume);
+        if let Some(kind) = snapshot.sound.clone() {
+            crate::play_named(state, &kind, snapshot.volume);
         }
     }
-    if plan.show_desktop {
+    let allowed = zocket_protocol::desktop_allowed(&state.borrow().desktop_permission);
+    if plan.show_desktop && allowed {
         show_notice(
             ui,
             state,
@@ -212,14 +213,18 @@ pub fn on_audio(ui: &App, state: &Shared, room_id: &str) {
         snapshot.busy,
     ) {
         if let Some(kind) = snapshot.sound {
-            sound::play(&kind, snapshot.volume);
+            crate::play_named(state, &kind, snapshot.volume);
         }
     }
 }
 
-/// The account form's "Test Desktop Notifications" button. It always shows,
-/// the same way `KonchatNotification.notify` does, without the focus filter.
+/// The account form's "Test Desktop Notifications" button.
+/// `KonchatNotification.notify` shows it only after permission is granted,
+/// and it skips the focus filter `showDesktop` uses.
 pub fn show_test(ui: &App, state: &Shared) {
+    if !zocket_protocol::desktop_allowed(&state.borrow().desktop_permission) {
+        return;
+    }
     let (lang, seconds) = {
         let st = state.borrow();
         let seconds = st
@@ -278,7 +283,7 @@ pub fn maybe_new_room(
     }
     state.borrow_mut().rung.insert(room_id.to_string());
     if sound_name != "none" {
-        sound::play(&sound_name, volume);
+        crate::play_named(state, &sound_name, volume);
     }
 }
 
