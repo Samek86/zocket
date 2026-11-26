@@ -939,6 +939,13 @@ pub fn hold_composer(state: &Shared) -> ComposerHold<'_> {
     ComposerHold { state }
 }
 
+/// `applyMd` writes the composer without a `keyup`, so typing stays quiet.
+fn write_markdown(ui: &App, state: &Shared, pattern: &str, text: &str, anchor: i32, caret: i32) {
+    let _hold = hold_composer(state);
+    let edit = compose::apply_markdown(text, anchor, caret, pattern);
+    ui.invoke_format_composer(edit.text.into(), edit.anchor, edit.focus);
+}
+
 fn typing_shown(state: &Shared) -> String {
     let st = state.borrow();
     shown_name(
@@ -1464,47 +1471,85 @@ fn wire(ui: &App, state: &Shared) {
     {
         let weak = ui.as_weak();
         let shared = state.clone();
-        ui.on_composer_key(move |key, shift, control, alt, meta, composing, caret| {
-            let Some(app) = weak.upgrade() else {
-                return 0;
-            };
-            let text_len = app.get_composer_text().len() as i32;
-            let (editing, popup_open) = {
-                let st = shared.borrow();
-                (st.editing.is_some(), st.popup.open)
-            };
-            match editmsg::arrow(
-                key.as_str(),
-                shift,
-                composing,
-                caret,
-                text_len,
-                editing,
-                popup_open,
-            ) {
-                editmsg::Arrow::Pass => popup::on_key(
-                    &app,
-                    &shared,
-                    key.as_str(),
-                    compose::Modifiers {
-                        shift,
+        ui.on_composer_key(
+            move |key, shift, control, alt, meta, composing, caret, anchor| {
+                let Some(app) = weak.upgrade() else {
+                    return 0;
+                };
+                if !composing {
+                    if let Some(command) = compose::format_shortcut(
+                        key.as_str(),
                         control,
-                        alt,
                         meta,
-                    },
+                        cfg!(target_os = "macos"),
+                    ) {
+                        let parser = shared.borrow().setting_str("Markdown_Parser", "original");
+                        if let Some(pattern) = compose::pattern_for_command(&parser, command) {
+                            let text = app.get_composer_text().to_string();
+                            write_markdown(&app, &shared, pattern, &text, anchor, caret);
+                            return 2;
+                        }
+                    }
+                }
+                let text_len = app.get_composer_text().len() as i32;
+                let selection_end = caret.max(anchor);
+                let (editing, popup_open) = {
+                    let st = shared.borrow();
+                    (st.editing.is_some(), st.popup.open)
+                };
+                match editmsg::arrow(
+                    key.as_str(),
+                    shift,
+                    alt,
                     composing,
-                ),
-                editmsg::Arrow::Swallow => 2,
-                editmsg::Arrow::Older => {
-                    step_edit(&app, &shared, true);
-                    2
+                    selection_end,
+                    text_len,
+                    editing,
+                    popup_open,
+                ) {
+                    editmsg::Arrow::Pass => popup::on_key(
+                        &app,
+                        &shared,
+                        key.as_str(),
+                        compose::Modifiers {
+                            shift,
+                            control,
+                            alt,
+                            meta,
+                        },
+                        composing,
+                    ),
+                    editmsg::Arrow::Swallow => 2,
+                    editmsg::Arrow::Older => {
+                        step_edit(&app, &shared, true);
+                        2
+                    }
+                    editmsg::Arrow::Newer => {
+                        step_edit(&app, &shared, false);
+                        2
+                    }
+                    editmsg::Arrow::JumpStart => {
+                        app.invoke_select_composer(0, 0);
+                        2
+                    }
+                    editmsg::Arrow::JumpEnd => {
+                        app.invoke_select_composer(text_len, text_len);
+                        2
+                    }
+                    editmsg::Arrow::OlderThenStart => {
+                        step_edit(&app, &shared, true);
+                        app.invoke_select_composer(0, 0);
+                        2
+                    }
+                    editmsg::Arrow::NewerThenEnd => {
+                        step_edit(&app, &shared, false);
+                        let len = app.get_composer_text().len() as i32;
+                        app.invoke_select_composer(len, len);
+                        2
+                    }
                 }
-                editmsg::Arrow::Newer => {
-                    step_edit(&app, &shared, false);
-                    2
-                }
-            }
-        });
+            },
+        );
     }
     on!(
         ui,
@@ -1752,16 +1797,29 @@ fn wire(ui: &App, state: &Shared) {
             true,
         );
     });
-    on!(ui, state, on_format, |ui, state, id| {
-        let marker = match id.as_str() {
-            "bold" => "**",
-            "italic" => "__",
-            "strike" => "~~",
-            "code" => "``",
-            _ => "\n```\n\n```",
+    on!(ui, state, on_format, |ui,
+                               state,
+                               id,
+                               text,
+                               anchor,
+                               caret| {
+        if id.as_str() == "katex" {
+            let url = compose::KATEX_DOCS.to_string();
+            background(
+                move || opener::open(&url).map_err(|err| err.to_string()),
+                |ui, _state, result| {
+                    if let Err(err) = result {
+                        notice(ui, err);
+                    }
+                },
+            );
+            return;
+        }
+        let parser = state.borrow().setting_str("Markdown_Parser", "original");
+        let Some(pattern) = compose::pattern_for_id(&parser, id.as_str()) else {
+            return;
         };
-        let _hold = hold_composer(state);
-        ui.invoke_insert_composer(marker.into());
+        write_markdown(&ui, state, pattern, text.as_str(), anchor, caret);
     });
     ui.on_copy_message(|msg| {
         let text = copy::copy_message(&msg.name, &msg.time, &msg.plain);
@@ -2613,6 +2671,11 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "API_Embed",
     "API_EmbedDisabledFor",
     "UserData_EnableDownload",
+    "Message_ShowFormattingTips",
+    "Markdown_Parser",
+    "Katex_Enabled",
+    "Katex_Dollar_Syntax",
+    "Katex_Parenthesis_Syntax",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {

@@ -46,6 +46,14 @@ pub enum Arrow {
     Older,
     /// Edit a newer own message, or leave edit mode past the last one.
     Newer,
+    /// Alt+Up while the caret is not at 0. Move the caret to the start.
+    JumpStart,
+    /// Alt+Down. Move the caret to the end of the field.
+    JumpEnd,
+    /// Alt+Up at offset 0. Edit the previous own message, then put the caret at 0.
+    OlderThenStart,
+    /// Alt+Down at the end while editing. Step, then put the caret at the end.
+    NewerThenEnd,
 }
 
 /// Where Up/Down moves inside the `.own:not(.system)` list.
@@ -151,9 +159,17 @@ fn within_block(minutes: i64, ts: &str, now_secs: i64, menu: bool) -> bool {
     }
 }
 
+/// Up and Down from `chatMessages.keydown`.
+///
+/// `caret` is `selectionEnd` (the higher offset). Shift lets the field extend
+/// the selection. An open popup or a preedit owns the key. Alt+Up moves to
+/// offset 0 and Alt+Down to the end (`setCursorPosition`). At offset 0 or the
+/// end the edit step still runs, and the alt branch then places the caret.
+#[allow(clippy::too_many_arguments)]
 pub fn arrow(
     key: &str,
     shift: bool,
+    alt: bool,
     composing: bool,
     caret: i32,
     text_len: i32,
@@ -165,17 +181,31 @@ pub fn arrow(
     }
     if key == KEY_UP {
         if caret <= 0 {
-            Arrow::Older
+            if alt {
+                Arrow::OlderThenStart
+            } else {
+                Arrow::Older
+            }
+        } else if alt {
+            Arrow::JumpStart
         } else {
             Arrow::Pass
         }
     } else if key == KEY_DOWN {
         if caret >= text_len {
-            if editing {
+            if alt {
+                if editing {
+                    Arrow::NewerThenEnd
+                } else {
+                    Arrow::JumpEnd
+                }
+            } else if editing {
                 Arrow::Newer
             } else {
                 Arrow::Swallow
             }
+        } else if alt {
+            Arrow::JumpEnd
         } else {
             Arrow::Pass
         }
@@ -387,34 +417,82 @@ mod tests {
     #[test]
     fn up_at_the_start_edits_and_ime_keys_pass_through() {
         assert_eq!(
-            arrow(KEY_UP, false, false, 0, 0, false, false),
+            arrow(KEY_UP, false, false, false, 0, 0, false, false),
             Arrow::Older
         );
-        assert_eq!(arrow(KEY_UP, false, false, 3, 10, true, false), Arrow::Pass);
         assert_eq!(
-            arrow(KEY_UP, false, true, 0, 0, false, false),
+            arrow(KEY_UP, false, false, false, 3, 10, true, false),
+            Arrow::Pass
+        );
+        assert_eq!(
+            arrow(KEY_UP, false, false, true, 0, 0, false, false),
             Arrow::Pass,
             "a preedit owns the arrow"
         );
-        assert_eq!(arrow(KEY_UP, true, false, 0, 0, false, false), Arrow::Pass);
         assert_eq!(
-            arrow(KEY_UP, false, false, 0, 0, false, true),
+            arrow(KEY_UP, true, false, false, 0, 0, false, false),
+            Arrow::Pass
+        );
+        assert_eq!(
+            arrow(KEY_UP, false, false, false, 0, 0, false, true),
             Arrow::Pass,
             "the mention popup owns Up"
         );
         assert_eq!(
-            arrow(KEY_DOWN, false, false, 4, 4, false, false),
+            arrow(KEY_DOWN, false, false, false, 4, 4, false, false),
             Arrow::Swallow
         );
         assert_eq!(
-            arrow(KEY_DOWN, false, false, 4, 4, true, false),
+            arrow(KEY_DOWN, false, false, false, 4, 4, true, false),
             Arrow::Newer
         );
         assert_eq!(
-            arrow(KEY_DOWN, false, false, 1, 4, true, false),
+            arrow(KEY_DOWN, false, false, false, 1, 4, true, false),
             Arrow::Pass
         );
-        assert_eq!(arrow("a", false, false, 0, 0, false, false), Arrow::Pass);
+        assert_eq!(
+            arrow("a", false, false, false, 0, 0, false, false),
+            Arrow::Pass
+        );
+    }
+
+    #[test]
+    fn alt_arrows_jump_to_the_ends_and_still_step_at_the_boundary() {
+        assert_eq!(
+            arrow(KEY_UP, false, true, false, 4, 10, false, false),
+            Arrow::JumpStart
+        );
+        assert_eq!(
+            arrow(KEY_UP, false, true, false, 0, 10, false, false),
+            Arrow::OlderThenStart
+        );
+        assert_eq!(
+            arrow(KEY_DOWN, false, true, false, 2, 10, true, false),
+            Arrow::JumpEnd
+        );
+        assert_eq!(
+            arrow(KEY_DOWN, false, true, false, 10, 10, true, false),
+            Arrow::NewerThenEnd
+        );
+        assert_eq!(
+            arrow(KEY_DOWN, false, true, false, 10, 10, false, false),
+            Arrow::JumpEnd
+        );
+        assert_eq!(
+            arrow(KEY_UP, true, true, false, 4, 10, false, false),
+            Arrow::Pass,
+            "shift wins over alt"
+        );
+        assert_eq!(
+            arrow(KEY_DOWN, false, true, true, 2, 10, false, false),
+            Arrow::Pass,
+            "a preedit owns alt+down"
+        );
+        assert_eq!(
+            arrow(KEY_UP, false, true, false, 4, 10, false, true),
+            Arrow::Pass,
+            "the popup owns alt+up"
+        );
     }
 
     #[test]

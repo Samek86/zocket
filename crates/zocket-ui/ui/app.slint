@@ -2448,6 +2448,9 @@ export component App inherits Window {
     in property <bool> otr-live;
     in property <bool> audio-enabled: true;
     in property <bool> emoji-enabled: true;
+    in property <bool> format-tips: true;
+    in property <string> format-parser: "original";
+    in property <string> katex-label: "\\[KaTeX\\]";
     in-out property <string> audio-phase;
     in-out property <string> audio-time: "00:00";
     in property <string> playing-id;
@@ -2572,7 +2575,7 @@ export component App inherits Window {
     callback header-action(string, length);
     callback popover-picked(string);
     callback submit-message(string);
-    callback composer-key(string, bool, bool, bool, bool, bool, int) -> int;
+    callback composer-key(string, bool, bool, bool, bool, bool, int, int) -> int;
     callback composer-edited(string, int, bool);
     callback popup-pick(int);
     callback popup-hover(int);
@@ -2600,7 +2603,7 @@ export component App inherits Window {
     callback audio-confirm();
     callback play-audio(string, int);
     callback composer-actions(length, length);
-    callback format(string);
+    callback format(string, string, int, int);
     callback copy-message(Msg);
     callback copy-all();
     callback open-attachment(string, int);
@@ -2867,6 +2870,12 @@ export component App inherits Window {
     }
     public function replace-composer(text: string, caret: int) {
         composer.replace-text(text, caret);
+    }
+    public function format-composer(text: string, anchor: int, focus: int) {
+        composer.format-text(text, anchor, focus);
+    }
+    public function select-composer(anchor: int, focus: int) {
+        composer.select-range(anchor, focus);
     }
     public function scroll-to-end() {
         list.scroll-to-end();
@@ -3289,11 +3298,14 @@ export component App inherits Window {
                 audio-time: root.audio-time;
                 audio-enabled: root.audio-enabled;
                 emoji-enabled: root.emoji-enabled;
+                format-tips: root.format-tips;
+                format-parser: root.format-parser;
+                katex-label: root.katex-label;
                 popup-open: root.popup-open;
                 popup-title: root.popup-title;
                 popup-rows: root.popup-rows;
                 cancel-edit => { root.cancel-edit(); }
-                composer-key(key, shift, control, alt, meta, composing, caret) => { return root.composer-key(key, shift, control, alt, meta, composing, caret); }
+                composer-key(key, shift, control, alt, meta, composing, caret, anchor) => { return root.composer-key(key, shift, control, alt, meta, composing, caret, anchor); }
                 composer-edited(text, caret, composing) => { root.composer-edited(text, caret, composing); }
                 popup-pick(index) => { root.popup-pick(index); }
                 popup-hover(index) => { root.popup-hover(index); }
@@ -3305,7 +3317,7 @@ export component App inherits Window {
                 audio-cancel => { root.audio-cancel(); }
                 audio-confirm => { root.audio-confirm(); }
                 actions(x, y) => { root.composer-actions(x + room.x, y + self.y); }
-                format(id) => { root.format(id); }
+                format(id, text, anchor, caret) => { root.format(id, text, anchor, caret); }
             }
         }
 
