@@ -49,11 +49,12 @@ use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
     accept_stream_message, is_last_owner_error, is_own_typing, jump_action, mark_room_favorite,
-    mark_room_hidden, mark_room_read, mark_room_unread, prepend_unique, returns_home,
-    room_warning_key, shown_name, sole_room_owner, AddedHost, BrowsePage, BrowseQuery, ChatMessage,
-    ComposerTyping, HeaderContext, HistoryPage, HistoryWindow, HostFailure, Jump, LiveEvent,
-    Rc0743Session, Room, Session, SidebarOptions, SlashCommand, SlashMessage, SpotlightAction,
-    SpotlightHit, SpotlightSelf, SurroundingPage, UnreadRoom, HISTORY_LIMIT,
+    mark_room_hidden, mark_room_read, mark_room_unread, merge_messages, missed_cursor, next_cursor,
+    prepend_unique, returns_home, room_warning_key, shown_name, sole_room_owner, AddedHost,
+    BrowsePage, BrowseQuery, ChatMessage, ComposerTyping, HeaderContext, HistoryPage,
+    HistoryWindow, HostFailure, Jump, LiveEvent, Rc0743Session, Room, Session, SidebarOptions,
+    SlashCommand, SlashMessage, SpotlightAction, SpotlightHit, SpotlightSelf, SurroundingPage,
+    UnreadRoom, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -4225,6 +4226,151 @@ fn return_to_latest(ui: &App, state: &Shared) {
     );
 }
 
+struct NextLoad {
+    id: String,
+    gen: u64,
+    page: Result<zocket_protocol::NextPage, String>,
+    user_roles: HashMap<String, Vec<String>>,
+}
+
+/// `RoomHistoryManager.getMoreNext`: `loadNextMessages` from the newest `ts`.
+/// The view stays put (`atBottom = false`); a short page clears `hasMoreNext`.
+fn load_next(ui: &App, state: &Shared) {
+    let job = {
+        let mut st = state.borrow_mut();
+        if st.history_loading || !st.history_next || st.selected.is_empty() {
+            return;
+        }
+        let Some(session) = st.session.clone() else {
+            return;
+        };
+        let Some(end) = next_cursor(&st.messages) else {
+            return;
+        };
+        let room_id = st.selected.clone();
+        st.history_gen += 1;
+        st.history_loading = true;
+        let known = st.user_roles.keys().cloned().collect::<HashSet<_>>();
+        (session, room_id, end, st.history_gen, known)
+    };
+    view::messages(ui, state);
+    let (session, room_id, end, gen, known) = job;
+    background(
+        move || {
+            let page = session
+                .load_next(&room_id, &end)
+                .map_err(|err| err.to_string());
+            let user_roles = page
+                .as_ref()
+                .map(|page| sender_roles(&session, &page.messages, &known))
+                .unwrap_or_default();
+            NextLoad {
+                id: room_id,
+                gen,
+                page,
+                user_roles,
+            }
+        },
+        apply_next,
+    );
+}
+
+fn apply_next(ui: &App, state: &Shared, loaded: NextLoad) {
+    if state.borrow().selected != loaded.id || state.borrow().history_gen != loaded.gen {
+        return;
+    }
+    match loaded.page {
+        Ok(page) => {
+            {
+                let mut st = state.borrow_mut();
+                st.history_loading = false;
+                st.history_next = page.has_more_next;
+                merge_messages(&mut st.messages, page.messages);
+                st.user_roles.extend(loaded.user_roles);
+            }
+            view::messages(ui, state);
+            view::fetch_avatars(state);
+            view::fetch_images(state);
+        }
+        Err(err) => {
+            state.borrow_mut().history_loading = false;
+            view::messages(ui, state);
+            notice(ui, err);
+        }
+    }
+}
+
+struct MissedLoad {
+    id: String,
+    messages: Result<Vec<ChatMessage>, String>,
+    user_roles: HashMap<String, Vec<String>>,
+}
+
+/// `RoomManager.loadMissedMessages` for the open room. zocket keeps one room
+/// subscription (`rc-maxRoomsOpen` is still one), so this is that room.
+fn load_missed(_ui: &App, state: &Shared) {
+    let job = {
+        let st = state.borrow();
+        if st.selected.is_empty() {
+            return;
+        }
+        let Some(session) = st.session.clone() else {
+            return;
+        };
+        let Some(start) = missed_cursor(&st.messages) else {
+            return;
+        };
+        let room_id = st.selected.clone();
+        let known = st.user_roles.keys().cloned().collect::<HashSet<_>>();
+        (session, room_id, start, known)
+    };
+    let (session, room_id, start, known) = job;
+    background(
+        move || {
+            let messages = session
+                .load_missed(&room_id, &start)
+                .map_err(|err| err.to_string());
+            let user_roles = messages
+                .as_ref()
+                .map(|messages| sender_roles(&session, messages, &known))
+                .unwrap_or_default();
+            MissedLoad {
+                id: room_id,
+                messages,
+                user_roles,
+            }
+        },
+        apply_missed,
+    );
+}
+
+fn apply_missed(ui: &App, state: &Shared, loaded: MissedLoad) {
+    if state.borrow().selected != loaded.id {
+        return;
+    }
+    let Ok(messages) = loaded.messages else {
+        return;
+    };
+    if messages.is_empty() {
+        return;
+    }
+    let follow = ui.invoke_is_at_bottom();
+    {
+        let mut st = state.borrow_mut();
+        if st.selected != loaded.id {
+            return;
+        }
+        merge_messages(&mut st.messages, messages);
+        st.user_roles.extend(loaded.user_roles);
+    }
+    view::messages(ui, state);
+    view::fetch_avatars(state);
+    view::fetch_images(state);
+    if follow {
+        schedule_scroll(ui);
+    }
+}
+
 fn apply_latest(ui: &App, state: &Shared, latest: LatestLoad) {
     if state.borrow().selected != latest.id || state.borrow().history_gen != latest.gen {
         return;
@@ -4322,6 +4468,10 @@ fn on_history_scrolled(
     }
     if scroll::reached_top(previous, y, visible, content) {
         load_older(ui, state);
+    } else if scroll::reached_bottom(previous, y, visible, content) {
+        // `scroll .wrapper`: at the bottom, `getMoreNext` (`loadNextMessages`).
+        // The top edge wins when both could match, same as the `if / else if`.
+        load_next(ui, state);
     }
 }
 
@@ -9557,6 +9707,7 @@ fn poll(ui: &App, state: &Shared) {
         return;
     }
     let mut refresh = false;
+    let mut reconnected = false;
     let mut changed = false;
     let mut arrived = false;
     let mut typing = false;
@@ -9582,6 +9733,7 @@ fn poll(ui: &App, state: &Shared) {
             LiveEvent::Otr(event) => otr_events.push(event),
             LiveEvent::Subscription(change) => subs.push(change),
             LiveEvent::Disconnected(_) => {}
+            LiveEvent::Reconnected => reconnected = true,
             LiveEvent::Presence(update) => {
                 let mine = st.my_username();
                 let mut ids = std::mem::take(&mut st.presence_ids);
@@ -9872,6 +10024,9 @@ fn poll(ui: &App, state: &Shared) {
     }
     if typing {
         view::typing(ui, state);
+    }
+    if reconnected {
+        load_missed(ui, state);
     }
 }
 
