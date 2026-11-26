@@ -733,6 +733,57 @@ component LinkPreviewView inherits Rectangle {
     }
 }
 
+// `.load-more` > `.loading-animation` on the mentions, starred, and pinned
+// lists. Three 10px dots, 2px margin, 1.4s bounce. Delays are -0.32s,
+// -0.16s, and 0. The flex tab paints them in the primary font color.
+component LoadingDots inherits Rectangle {
+    width: 100%;
+    height: 40px;
+    property <float> ms: animation-tick() / 1ms;
+    function scale(delay-ms: float) -> float {
+        let raw = Math.mod(root.ms - delay-ms, 1400);
+        let elapsed = raw < 0 ? raw + 1400 : raw;
+        if elapsed >= 1120 {
+            return 0;
+        }
+        if elapsed <= 560 {
+            let t = elapsed / 560;
+            return t * t * (3 - 2 * t);
+        }
+        let t = (elapsed - 560) / 560;
+        let eased = t * t * (3 - 2 * t);
+        return 1 - eased;
+    }
+    property <length> span: 38px;
+    property <float> s0: root.scale(-320);
+    property <float> s1: root.scale(-160);
+    property <float> s2: root.scale(0);
+    Rectangle {
+        x: (parent.width - root.span) / 2 + (10px - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 10px * root.s0;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.dark;
+    }
+    Rectangle {
+        x: (parent.width - root.span) / 2 + 14px + (10px - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 10px * root.s1;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.dark;
+    }
+    Rectangle {
+        x: (parent.width - root.span) / 2 + 28px + (10px - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 10px * root.s2;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.dark;
+    }
+}
+
 component MessageView inherits Rectangle {
     in property <Msg> msg;
     in property <length> list-width;
@@ -775,7 +826,9 @@ component MessageView inherits Rectangle {
     property <bool> is-start: root.msg.id == "__start";
     property <bool> is-more: root.msg.id == "__more" || root.msg.id == "__loading";
     property <bool> is-pad: root.msg.id == "__pad";
-    property <bool> is-banner: root.is-start || root.is-more || root.is-pad;
+    // Mentions, starred, and pinned keep the loading dots while `hasMore`.
+    property <bool> is-flexmore: root.msg.id == "__flexmore";
+    property <bool> is-banner: root.is-start || root.is-more || root.is-pad || root.is-flexmore;
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
     property <bool> compact: root.view-mode == 2;
     property <bool> cozy: root.view-mode == 1;
@@ -804,7 +857,7 @@ component MessageView inherits Rectangle {
     width: root.list-width;
     // The date band is `top-gap` once. The row under it is the avatar slot beside the text,
     // measured at `text-width`, so wrapped lines and the avatar are inside the height.
-    height: root.is-start ? 35px : (root.is-more ? 42px : (root.is-pad ? 24px : root.top-gap + content.preferred-height));
+    height: root.is-start ? 35px : (root.is-flexmore ? 40px : (root.is-more ? 42px : (root.is-pad ? 24px : root.top-gap + content.preferred-height)));
     out property <length> avatar-top: root.show-avatar ? content.y + root.row-pad : -1px;
     out property <length> header-top: root.msg.sequential || root.is-banner ? -1px : content.y + root.row-pad;
     out property <length> text-col-width: column.width;
@@ -832,6 +885,7 @@ component MessageView inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
+    if root.is-flexmore: LoadingDots { }
     if root.msg.day != "": Rectangle {
         y: 20px;
         width: 100%;

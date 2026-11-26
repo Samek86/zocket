@@ -287,23 +287,29 @@ impl Rc0743Session {
     }
 
     /// `mentionedMessages`: messages in the room that mention the logged-in user.
-    pub fn mentioned(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
-        self.message_publication("mentionedMessages", room_id)
+    /// `limit` starts at 50 and grows by 50 when the list is scrolled to the bottom.
+    pub fn mentioned(&self, room_id: &str, limit: i64) -> Result<Vec<ChatMessage>, Error> {
+        self.message_publication("mentionedMessages", room_id, limit)
     }
 
     /// `starredMessages`: messages this user starred in the room.
-    pub fn starred(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
-        self.message_publication("starredMessages", room_id)
+    pub fn starred(&self, room_id: &str, limit: i64) -> Result<Vec<ChatMessage>, Error> {
+        self.message_publication("starredMessages", room_id, limit)
     }
 
     /// `pinnedMessages`.
-    pub fn pinned(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
-        self.message_publication("pinnedMessages", room_id)
+    pub fn pinned(&self, room_id: &str, limit: i64) -> Result<Vec<ChatMessage>, Error> {
+        self.message_publication("pinnedMessages", room_id, limit)
     }
 
     /// `snippetedMessages`: messages in the room with `snippeted: true`.
+    /// The 0.74.3 tab does not raise this limit on scroll.
     pub fn snippeted(&self, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
-        self.message_publication("snippetedMessages", room_id)
+        self.message_publication(
+            "snippetedMessages",
+            room_id,
+            crate::history::FLEX_LIST_LIMIT,
+        )
     }
 
     /// `snippetedMessage`: one snippet, for `/snippet/:id/:name`.
@@ -312,8 +318,18 @@ impl Rc0743Session {
         Ok(docs.into_iter().next())
     }
 
-    fn message_publication(&self, name: &str, room_id: &str) -> Result<Vec<ChatMessage>, Error> {
-        let docs = self.subscribe(name, json!([room_id, 50]))?;
+    fn message_publication(
+        &self,
+        name: &str,
+        room_id: &str,
+        limit: i64,
+    ) -> Result<Vec<ChatMessage>, Error> {
+        let limit = if limit > 0 {
+            limit
+        } else {
+            crate::history::FLEX_LIST_LIMIT
+        };
+        let docs = self.subscribe(name, json!([room_id, limit]))?;
         let mut messages: Vec<ChatMessage> = docs.iter().map(message_from_value).collect();
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
         Ok(messages)
@@ -936,7 +952,7 @@ impl Session for Rc0743Session {
     }
 
     fn mentions(&self, room: &Room) -> Result<Vec<ChatMessage>, Error> {
-        self.mentioned(&room.id)
+        self.mentioned(&room.id, crate::history::FLEX_LIST_LIMIT)
     }
 
     fn watch(&self, room_id: &str) {
