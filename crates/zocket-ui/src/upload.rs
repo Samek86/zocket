@@ -1,8 +1,10 @@
 //! Composer file picker, preview, and the `.upload-progress` bar.
 //!
 //! `messageBoxActions.js` adds Computer under `+` when `FileUpload_Enabled`
-//! is on. The action opens a file input. A drop on the room calls the same
-//! `fileUpload` path (`dropfile.rs`). `fileUpload.js` then
+//! is on. The file input is `multiple`. `fileUpload` pops that list, so the
+//! last chosen file is previewed first. Send starts that upload and opens
+//! the next preview. Cancel, or a file the preview refuses, stops the rest.
+//! A drop on the room calls the same path (`dropfile.rs`). `fileUpload.js` then
 //! checks the type, size and emptiness, and asks for a name and description.
 //! UploadFS is not practical here, so the bytes go to `rooms.upload/:rid`.
 //! The bar is the `room.html` row: `[n%] name` and Cancel, which aborts the
@@ -59,7 +61,8 @@ pub fn pick(ui: &App, state: &Shared) {
         },
         |ui, state, pick| {
             if let Pick::Files(files) = pick {
-                enqueue(ui, state, files);
+                // `fileUpload` does `files.pop()`: last selected file first.
+                enqueue(ui, state, queue_picked(files));
             } else if let Pick::Failed(err) = pick {
                 notice(ui, err);
             }
@@ -71,6 +74,11 @@ enum Pick {
     Cancelled,
     Files(Vec<Picked>),
     Failed(String),
+}
+
+/// Computer's `multiple` input, in the order `fileUpload` previews them.
+fn queue_picked(files: Vec<Picked>) -> Vec<Picked> {
+    zocket_protocol::preview_order(files)
 }
 
 fn load_paths(paths: &[std::path::PathBuf]) -> Pick {
@@ -464,6 +472,29 @@ pub fn block_text(lang: &str, block: &UploadBlock) -> String {
 mod tests {
     use super::block_text;
     use zocket_protocol::UploadBlock;
+
+    #[test]
+    fn multiple_files_are_previewed_last_first() {
+        let queued = super::queue_picked(vec![
+            super::Picked {
+                name: "a.png".into(),
+                mime: "image/png".into(),
+                bytes: vec![1],
+            },
+            super::Picked {
+                name: "b.txt".into(),
+                mime: "text/plain".into(),
+                bytes: vec![2],
+            },
+            super::Picked {
+                name: "c.pdf".into(),
+                mime: "application/pdf".into(),
+                bytes: vec![3],
+            },
+        ]);
+        let names: Vec<&str> = queued.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["c.pdf", "b.txt", "a.png"]);
+    }
 
     #[test]
     fn a_refused_file_uses_the_0743_strings() {

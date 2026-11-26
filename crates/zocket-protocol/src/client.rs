@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -689,6 +689,30 @@ impl Rc0743Session {
         crate::history::parse_surrounding(&result)
             .ok_or_else(|| Error::Message("loadSurroundingMessages returned no messages".into()))
     }
+
+    /// `loadNextMessages(rid, end, 50)`. `end` is the newest loaded `ts`.
+    /// Same arguments as `RoomHistoryManager.getMoreNext`.
+    pub fn load_next(&self, room_id: &str, end: &Value) -> Result<crate::NextPage, Error> {
+        let result = self.call(
+            "loadNextMessages",
+            crate::history::next_params(room_id, end, crate::HISTORY_LIMIT),
+        )?;
+        Ok(crate::history::parse_next(&result, crate::HISTORY_LIMIT))
+    }
+
+    /// `loadMissedMessages(rid, start)`. `start` is the newest non-temp `ts`.
+    /// Same arguments as `RoomManager.loadMissedMessages` after reconnect.
+    pub fn load_missed(
+        &self,
+        room_id: &str,
+        start: &Value,
+    ) -> Result<Vec<crate::ChatMessage>, Error> {
+        let result = self.call(
+            "loadMissedMessages",
+            crate::history::missed_params(room_id, start),
+        )?;
+        Ok(crate::history::parse_missed(&result))
+    }
 }
 
 impl Rc0743Session {
@@ -1022,6 +1046,16 @@ impl Session for Rc0743Session {
     }
 }
 
+/// Commands that arrived while the socket was down, replayed on the next connect.
+struct Resume {
+    /// Room the UI last asked to watch. Resubscribed after the socket returns.
+    watched: Option<String>,
+    /// True once a connection has finished login and its subscriptions.
+    /// The next successful connect is a Meteor reconnect.
+    online: bool,
+    buffered: Vec<Command>,
+}
+
 fn ddp_thread(auth: Auth, commands: Receiver<Command>, events: Sender<LiveEvent>) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1033,9 +1067,81 @@ fn ddp_thread(auth: Auth, commands: Receiver<Command>, events: Sender<LiveEvent>
             return;
         }
     };
-    let result = runtime.block_on(ddp_loop(auth, commands, events.clone()));
+    let result = runtime.block_on(ddp_session(auth, commands, events.clone()));
     if let Err(err) = result {
         let _ = events.send(LiveEvent::Disconnected(err));
+    }
+}
+
+/// Meteor's DDP client retries after the socket drops. `Stop` (logout) ends it.
+/// A connect that follows an online session emits [`LiveEvent::Reconnected`].
+async fn ddp_session(
+    auth: Auth,
+    mut commands: Receiver<Command>,
+    events: Sender<LiveEvent>,
+) -> Result<(), String> {
+    let mut resume = Resume {
+        watched: None,
+        online: false,
+        buffered: Vec::new(),
+    };
+    let mut backoff = 1u64;
+    loop {
+        match ddp_loop(&auth, &mut commands, &events, &mut resume).await {
+            Ok(()) => {
+                release_commands(std::mem::take(&mut resume.buffered));
+                return Ok(());
+            }
+            Err(err) => {
+                let _ = events.send(LiveEvent::Disconnected(err));
+                if !backoff_or_stop(&mut commands, &mut resume, backoff).await {
+                    release_commands(std::mem::take(&mut resume.buffered));
+                    return Ok(());
+                }
+                backoff = (backoff * 2).min(30);
+            }
+        }
+    }
+}
+
+/// Wait `seconds`, parking commands that arrive so the next connect can send them.
+/// `false` means logout or a dropped command channel: stop retrying.
+async fn backoff_or_stop(
+    commands: &mut Receiver<Command>,
+    resume: &mut Resume,
+    seconds: u64,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return true;
+        }
+        match commands.try_recv() {
+            Ok(Command::Stop) => return false,
+            Ok(command) => resume.buffered.push(command),
+            Err(TryRecvError::Empty) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
+fn release_commands(commands: Vec<Command>) {
+    for command in commands {
+        match command {
+            Command::Method { reply, .. } => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err("disconnected".into()));
+                }
+            }
+            Command::Subscribe { events, .. } => {
+                let _ = events.send(crate::ddp::PubEvent::Ready {
+                    error: Some("disconnected".into()),
+                });
+            }
+            Command::Watch(_) | Command::Stop => {}
+        }
     }
 }
 
@@ -1049,10 +1155,38 @@ async fn send(socket: &mut Socket, value: Value) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+async fn subscribe_room(
+    socket: &mut Socket,
+    room_subs: &mut Vec<String>,
+    next_id: &mut u32,
+    room_id: &str,
+) -> Result<(), String> {
+    for id in room_subs.drain(..) {
+        send(socket, json!({"msg":"unsub","id":id})).await?;
+    }
+    for (name, event) in [
+        ("stream-room-messages", room_id.to_string()),
+        ("stream-notify-room", format!("{room_id}/typing")),
+        ("stream-notify-room", format!("{room_id}/deleteMessage")),
+        ("stream-notify-room", format!("{room_id}/deleteMessageBulk")),
+    ] {
+        *next_id += 1;
+        let id = format!("room-{next_id}");
+        send(
+            socket,
+            json!({"msg":"sub","id":id,"name":name,"params":[event, false]}),
+        )
+        .await?;
+        room_subs.push(id);
+    }
+    Ok(())
+}
+
 async fn ddp_loop(
-    auth: Auth,
-    commands: Receiver<Command>,
-    events: Sender<LiveEvent>,
+    auth: &Auth,
+    commands: &mut Receiver<Command>,
+    events: &Sender<LiveEvent>,
+    resume: &mut Resume,
 ) -> Result<(), String> {
     let url = ws_url(&auth.server)?;
     let (mut socket, _) = connect_async(url).await.map_err(|err| err.to_string())?;
@@ -1067,7 +1201,7 @@ async fn ddp_loop(
         json!({"msg":"method","method":"login","id":"login","params":[{ "resume": auth.token }]}),
     )
     .await?;
-    let user = auth.user_id;
+    let user = &auth.user_id;
     for (id, event) in [
         ("sub-user", format!("{user}/subscriptions-changed")),
         ("room-user", format!("{user}/rooms-changed")),
@@ -1115,29 +1249,30 @@ async fn ddp_loop(
     let mut pending: HashMap<String, Sender<Result<Value, String>>> = HashMap::new();
     let mut publications: HashMap<String, Sender<PubEvent>> = HashMap::new();
     let mut next_id = 0u32;
+    let mut booted = false;
+    let buffered = std::mem::take(&mut resume.buffered);
+    for command in &buffered {
+        if let Command::Watch(room_id) = command {
+            resume.watched = Some(room_id.clone());
+        }
+    }
+    let mut buffered = buffered.into_iter();
     loop {
-        while let Ok(command) = commands.try_recv() {
+        let command = if let Some(command) = buffered.next() {
+            Some(command)
+        } else {
+            match commands.try_recv() {
+                Ok(command) => Some(command),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        };
+        if let Some(command) = command {
             match command {
                 Command::Stop => return Ok(()),
                 Command::Watch(room_id) => {
-                    for id in room_subs.drain(..) {
-                        send(&mut socket, json!({"msg":"unsub","id":id})).await?;
-                    }
-                    for (name, event) in [
-                        ("stream-room-messages", room_id.clone()),
-                        ("stream-notify-room", format!("{room_id}/typing")),
-                        ("stream-notify-room", format!("{room_id}/deleteMessage")),
-                        ("stream-notify-room", format!("{room_id}/deleteMessageBulk")),
-                    ] {
-                        next_id += 1;
-                        let id = format!("room-{next_id}");
-                        send(
-                            &mut socket,
-                            json!({"msg":"sub","id":id,"name":name,"params":[event, false]}),
-                        )
-                        .await?;
-                        room_subs.push(id);
-                    }
+                    resume.watched = Some(room_id.clone());
+                    subscribe_room(&mut socket, &mut room_subs, &mut next_id, &room_id).await?;
                 }
                 Command::Method {
                     id,
@@ -1154,9 +1289,9 @@ async fn ddp_loop(
                     id,
                     name,
                     params,
-                    events,
+                    events: sub_events,
                 } => {
-                    publications.insert(id.clone(), events);
+                    publications.insert(id.clone(), sub_events);
                     send(
                         &mut socket,
                         json!({"msg":"sub","id":id,"name":name,"params":params}),
@@ -1164,6 +1299,22 @@ async fn ddp_loop(
                     .await?;
                 }
             }
+            continue;
+        }
+        if !booted {
+            booted = true;
+            if room_subs.is_empty() {
+                if let Some(room_id) = resume.watched.clone() {
+                    subscribe_room(&mut socket, &mut room_subs, &mut next_id, &room_id).await?;
+                }
+            }
+            // First connect leaves this false until the subscriptions are up,
+            // matching `connectionWasOnline` starting true (no missed load).
+            // A later connect is the offline → connected edge.
+            if resume.online {
+                let _ = events.send(LiveEvent::Reconnected);
+            }
+            resume.online = true;
         }
         let next = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
         let message = match next {

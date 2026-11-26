@@ -1,7 +1,9 @@
 //! Rocket.Chat 0.74.3 client. The web UI talks DDP. This crate uses the REST
 //! wrappers for login, the room list, and send, DDP `loadHistory` for the
 //! open room, DDP `loadSurroundingMessages` when a search, star, pin, or
-//! mention jumps to a message, DDP `updateMessage` and `deleteMessage` for
+//! mention jumps to a message, DDP `loadNextMessages` when that window is
+//! scrolled forward, DDP `loadMissedMessages` after the socket reconnects,
+//! DDP `updateMessage` and `deleteMessage` for
 //! editing, DDP `listEmojiCustom` for custom emoji, and a DDP websocket for
 //! `stream-room-messages`, `stream-notify-user`, `stream-notify-logged`, and
 //! `stream-notify-all` for custom notification sounds.
@@ -118,10 +120,11 @@ pub use group::{
 };
 pub use highlight::{highlight_html, highlight_parts};
 pub use history::{
-    accept_stream_message, effective_search_all, flex_list_pages, jump_action,
-    next_flex_list_limit, next_search_limit, parse_surrounding, prepend_unique,
+    accept_stream_message, effective_search_all, flex_list_pages, jump_action, merge_messages,
+    missed_after_reconnect, missed_cursor, missed_params, next_cursor, next_flex_list_limit,
+    next_params, next_search_limit, parse_missed, parse_next, parse_surrounding, prepend_unique,
     publication_has_more, search_method_params, search_setup, snippet_shows_more,
-    surrounding_params, HistoryPage, HistoryWindow, Jump, SearchSetup, SurroundingPage,
+    surrounding_params, HistoryPage, HistoryWindow, Jump, NextPage, SearchSetup, SurroundingPage,
     FLEX_LIST_LIMIT, HISTORY_LIMIT,
 };
 pub use host::{

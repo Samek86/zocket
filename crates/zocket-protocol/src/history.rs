@@ -1,5 +1,5 @@
-//! `loadHistory` and `loadSurroundingMessages` as `RoomHistoryManager` calls
-//! them at tag 0.74.3.
+//! `loadHistory`, `loadSurroundingMessages`, `loadNextMessages`, and
+//! `loadMissedMessages` as the 0.74.3 client calls them.
 //!
 //! `packages/rocketchat-ui-utils/client/lib/RoomHistoryManager.js` `getMore`
 //! calls `loadHistory(rid, end, limit, ls)`. `end` is the oldest loaded
@@ -12,7 +12,12 @@
 //! the id is not already loaded (`server/methods/loadSurroundingMessages.js`).
 //! `moreBefore` is `hasMore`. `moreAfter` is `hasMoreNext`, which shows
 //! Jump to recent messages. That button clears the window and loads the latest
-//! page again.
+//! page again. Scrolling the message list to the bottom while `hasMoreNext`
+//! is set calls `getMoreNext`: `loadNextMessages(rid, newestTs, 50)`.
+//!
+//! `RoomManager.js` calls `loadMissedMessages(rid, lastMessage.ts)` when the
+//! DDP connection becomes `connected` after it had been offline. The cursor
+//! is the newest loaded message that has no `temp` field.
 
 use std::collections::HashSet;
 
@@ -198,6 +203,147 @@ pub fn parse_surrounding(result: &Value) -> Option<SurroundingPage> {
 /// a live message does not land in the middle of a surrounding window.
 pub fn accept_stream_message(has_more_next: bool) -> bool {
     !has_more_next
+}
+
+/// One `loadNextMessages` page. The server sorts `ts` ascending and limits
+/// the raw array (`server/methods/loadNextMessages.js`). `t == "command"`
+/// rows are dropped, matching `getMoreNext`, but they still count toward
+/// `hasMoreNext` (`result.messages.length < limit` clears the flag).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NextPage {
+    pub messages: Vec<ChatMessage>,
+    /// False when this page is shorter than `limit`: nothing newer remains.
+    pub has_more_next: bool,
+}
+
+/// DDP params `[rid, end, limit]`. `end` is the newest loaded message `ts`.
+/// `getMoreNext` passes `RoomHistoryManager.defaultLimit` (50), not the
+/// server's default of 20.
+pub fn next_params(room_id: &str, end: &Value, limit: i64) -> Value {
+    json!([room_id, date_param(Some(end)), limit])
+}
+
+/// `result` of `loadNextMessages`. `false` (no access) and a missing
+/// `messages` array are an empty page that clears `hasMoreNext`: the call
+/// would throw on `result.messages` and the window cannot move forward.
+pub fn parse_next(result: &Value, limit: i64) -> NextPage {
+    let Some(list) = result.get("messages").and_then(|value| value.as_array()) else {
+        return NextPage {
+            messages: Vec::new(),
+            has_more_next: false,
+        };
+    };
+    let has_more_next = limit > 0 && list.len() as i64 >= limit;
+    let mut messages: Vec<ChatMessage> = list.iter().filter_map(visible_message).collect();
+    sort_oldest_first(&mut messages);
+    NextPage {
+        messages,
+        has_more_next,
+    }
+}
+
+/// `loadMissedMessages` after the socket comes back.
+///
+/// `RoomManager.js` starts `connectionWasOnline` true, so the first connect
+/// does not call. The call runs only when `connected` is true and the
+/// previous status was not.
+pub fn missed_after_reconnect(was_online: bool, connected: bool) -> bool {
+    connected && !was_online
+}
+
+/// Newest loaded message that is not an optimistic `temp` row.
+/// `ChatMessage.findOne({ rid, temp: { $exists: false } }, { sort: { ts: -1 } })`.
+/// `None` means `loadMissedMessages` returns without calling.
+pub fn missed_cursor(messages: &[ChatMessage]) -> Option<Value> {
+    let message = messages
+        .iter()
+        .filter(|message| message.raw.get("temp").is_none())
+        .max_by(|left, right| message_order(left, right))?;
+    cursor_ts(message)
+}
+
+/// Newest loaded `ts`, including a `temp` row. `getMoreNext` uses this and
+/// skips the call when it is missing (`if (ts)`).
+pub fn next_cursor(messages: &[ChatMessage]) -> Option<Value> {
+    let message = messages
+        .iter()
+        .max_by(|left, right| message_order(left, right))?;
+    cursor_ts(message)
+}
+
+/// DDP params `[rid, start]`. `start` is a Meteor date.
+pub fn missed_params(room_id: &str, start: &Value) -> Value {
+    json!([room_id, date_param(Some(start))])
+}
+
+/// `result` of `loadMissedMessages`: an array (newest first on the server),
+/// or `false` when the room is not accessible. Command rows stay. The client
+/// upserts every element and does not filter `t == "command"`.
+pub fn parse_missed(result: &Value) -> Vec<ChatMessage> {
+    let Some(list) = result.as_array() else {
+        return Vec::new();
+    };
+    let mut messages: Vec<ChatMessage> = list
+        .iter()
+        .map(message_from_value)
+        .filter(|message| !message.id.is_empty())
+        .collect();
+    sort_oldest_first(&mut messages);
+    messages
+}
+
+/// Upsert each incoming row, then keep the list oldest-first, the order the
+/// room draws. Same `_id` replaces the row (`ChatMessage.upsert`).
+pub fn merge_messages(existing: &mut Vec<ChatMessage>, incoming: Vec<ChatMessage>) {
+    for message in incoming {
+        if message.id.is_empty() {
+            continue;
+        }
+        if let Some(slot) = existing.iter_mut().find(|item| item.id == message.id) {
+            *slot = message;
+        } else {
+            existing.push(message);
+        }
+    }
+    sort_oldest_first(existing);
+}
+
+fn visible_message(value: &Value) -> Option<ChatMessage> {
+    if value.get("t").and_then(|kind| kind.as_str()) == Some("command") {
+        return None;
+    }
+    let message = message_from_value(value);
+    if message.id.is_empty() {
+        None
+    } else {
+        Some(message)
+    }
+}
+
+fn cursor_ts(message: &ChatMessage) -> Option<Value> {
+    let raw = message.raw.get("ts").cloned();
+    let value = match raw {
+        Some(Value::Null) | None => {
+            if message.ts.is_empty() {
+                return None;
+            }
+            Value::String(message.ts.clone())
+        }
+        Some(value) => value,
+    };
+    if date_param(Some(&value)).is_null() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn message_order(left: &ChatMessage, right: &ChatMessage) -> std::cmp::Ordering {
+    left.ts.cmp(&right.ts).then_with(|| left.id.cmp(&right.id))
+}
+
+fn sort_oldest_first(messages: &mut [ChatMessage]) {
+    messages.sort_by(message_order);
 }
 
 /// Older page first, then the messages already on screen. Duplicate ids in
@@ -524,5 +670,107 @@ mod tests {
         assert_eq!(super::next_search_limit(10, 0, true), None);
         assert!(super::publication_has_more(10, 10));
         assert!(!super::publication_has_more(9, 10));
+    }
+
+    fn stamped(id: &str, ts: &str, kind: &str, temp: bool) -> ChatMessage {
+        let mut raw = json!({
+            "_id": id,
+            "rid": "ROOM",
+            "msg": id,
+            "ts": ts,
+            "u": {"_id": "USER", "username": "alice"}
+        });
+        if !kind.is_empty() {
+            raw["t"] = json!(kind);
+        }
+        if temp {
+            raw["temp"] = json!(true);
+        }
+        let mut message = crate::ddp::message_from_value(&raw);
+        message.ts = ts.to_string();
+        message
+    }
+
+    #[test]
+    fn load_next_messages_drops_commands_and_keeps_a_full_page_open() {
+        let params = super::next_params("ROOM", &json!("2023-11-14T22:13:20.000Z"), HISTORY_LIMIT);
+        assert_eq!(params[0], "ROOM");
+        assert_eq!(params[1]["$date"], 1_700_000_000_000_i64);
+        assert_eq!(params[2], 50);
+        let page = super::parse_next(
+            &json!({
+                "messages": [
+                    {"_id":"a","rid":"ROOM","msg":"one","ts":"2020-01-01T00:00:00.000Z","u":{"username":"a"}},
+                    {"_id":"b","rid":"ROOM","msg":"cmd","t":"command","ts":"2020-01-02T00:00:00.000Z","u":{"username":"a"}},
+                    {"_id":"","rid":"ROOM","msg":"blank","ts":"2020-01-03T00:00:00.000Z","u":{"username":"a"}}
+                ]
+            }),
+            3,
+        );
+        assert!(page.has_more_next);
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].id, "a");
+        let short = super::parse_next(
+            &json!({"messages": [
+                {"_id":"z","rid":"ROOM","msg":"tail","ts":"2020-01-04T00:00:00.000Z","u":{"username":"a"}}
+            ]}),
+            50,
+        );
+        assert!(!short.has_more_next);
+        assert!(super::parse_next(&json!(false), 50).messages.is_empty());
+        assert!(!super::parse_next(&json!(false), 50).has_more_next);
+    }
+
+    #[test]
+    fn the_next_cursor_is_the_newest_loaded_timestamp() {
+        let messages = vec![
+            stamped("a", "2020-01-01T00:00:00.000Z", "", false),
+            stamped("b", "2020-01-03T00:00:00.000Z", "", true),
+            stamped("c", "2020-01-02T00:00:00.000Z", "", false),
+        ];
+        assert_eq!(
+            super::next_cursor(&messages),
+            Some(json!("2020-01-03T00:00:00.000Z"))
+        );
+        assert_eq!(
+            super::missed_cursor(&messages),
+            Some(json!("2020-01-02T00:00:00.000Z"))
+        );
+        let only_temp = vec![stamped("b", "2020-01-03T00:00:00.000Z", "", true)];
+        assert!(super::missed_cursor(&only_temp).is_none());
+        assert!(super::next_cursor(&[]).is_none());
+    }
+
+    #[test]
+    fn missed_messages_run_only_after_the_connection_returns() {
+        assert!(!super::missed_after_reconnect(true, true));
+        assert!(!super::missed_after_reconnect(false, false));
+        assert!(super::missed_after_reconnect(false, true));
+        let params = super::missed_params("ROOM", &json!({"$date": 1_700_000_000_000_i64}));
+        assert_eq!(params, json!(["ROOM", {"$date": 1_700_000_000_000_i64}]));
+        let page = super::parse_missed(&json!([
+            {"_id":"c","rid":"ROOM","msg":"new","ts":"2020-01-03T00:00:00.000Z","u":{"username":"a"}},
+            {"_id":"b","rid":"ROOM","msg":"cmd","t":"command","ts":"2020-01-02T00:00:00.000Z","u":{"username":"a"}},
+            {"_id":"a","rid":"ROOM","msg":"old","ts":"2020-01-01T00:00:00.000Z","u":{"username":"a"}}
+        ]));
+        let ids: Vec<&str> = page.iter().map(|message| message.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(page[1].kind, "command");
+        assert!(super::parse_missed(&json!(false)).is_empty());
+    }
+
+    #[test]
+    fn merging_keeps_oldest_first_and_replaces_the_same_id() {
+        let mut existing = vec![
+            stamped("a", "2020-01-01T00:00:00.000Z", "", false),
+            stamped("b", "2020-01-02T00:00:00.000Z", "", false),
+        ];
+        let mut updated = stamped("b", "2020-01-02T00:00:00.000Z", "", false);
+        updated.text = "edited".into();
+        let incoming = vec![updated, stamped("c", "2020-01-03T00:00:00.000Z", "", false)];
+        super::merge_messages(&mut existing, incoming);
+        let ids: Vec<&str> = existing.iter().map(|message| message.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(existing[1].text, "edited");
     }
 }
