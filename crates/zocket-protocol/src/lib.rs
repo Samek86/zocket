@@ -109,9 +109,10 @@ pub use group::{
 pub use highlight::{highlight_html, highlight_parts};
 pub use history::{
     accept_stream_message, effective_search_all, flex_list_pages, jump_action,
-    next_flex_list_limit, parse_surrounding, prepend_unique, publication_has_more,
-    search_method_params, search_setup, surrounding_params, HistoryPage, HistoryWindow, Jump,
-    SearchSetup, SurroundingPage, FLEX_LIST_LIMIT, HISTORY_LIMIT,
+    next_flex_list_limit, next_search_limit, parse_surrounding, prepend_unique,
+    publication_has_more, search_method_params, search_setup, snippet_shows_more,
+    surrounding_params, HistoryPage, HistoryWindow, Jump, SearchSetup, SurroundingPage,
+    FLEX_LIST_LIMIT, HISTORY_LIMIT,
 };
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,
@@ -165,9 +166,10 @@ pub use receipt::{
 pub use reply::{composer_has_text, reply_message, ReplyDraft};
 pub use room_edit::{
     add_users_to_room_params, can_add_users, diff_room_edit, edit_fields, initial_draft,
-    method_frame, room_facts, room_id_params, save_room_settings_params, user_autocomplete_params,
-    user_autocomplete_sub, EditFields, FieldGate, RoomDraft, RoomEditCall, RoomEditConfirm,
-    RoomEditPlan, RoomFacts, RoomPerms, RoomPolicy,
+    method_frame, purge_notice, purge_timeout, room_facts, room_id_params,
+    save_room_settings_params, user_autocomplete_params, user_autocomplete_sub, EditFields,
+    FieldGate, PurgeNotice, RoomDraft, RoomEditCall, RoomEditConfirm, RoomEditPlan, RoomFacts,
+    RoomPerms, RoomPolicy,
 };
 pub use slash::{
     client_slash_commands, commands_list_path, merge_commands, meteor_id, parse_commands_list,

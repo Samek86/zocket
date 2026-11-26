@@ -1602,9 +1602,14 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
 pub enum FlexPayload {
     None,
     Messages(Vec<zocket_protocol::ChatMessage>),
-    /// Search tab: provider `GlobalSearchEnabled` plus the message page.
+    /// Search tab: provider flags plus the message page.
+    ///
+    /// `limit` is the value sent as `payload.limit` (`PageSize` when the
+    /// payload had none). `page_size` is the step the scroll handler adds.
     Search {
         global: bool,
+        page_size: i64,
+        limit: i64,
         messages: Vec<zocket_protocol::ChatMessage>,
     },
     Members {
@@ -1626,8 +1631,9 @@ pub struct FlexRequest<'a> {
     pub username: &'a str,
     pub user_language: &'a str,
     pub search_all: Option<bool>,
-    /// `mentionedMessages` / `starredMessages` / `pinnedMessages` limit.
-    /// Other tabs ignore it. The first page is 50.
+    /// Publication limit, or the search `payload.limit`. `0` on search means
+    /// the provider page size (`payload.limit || PageSize`). The message
+    /// lists use 50 when this is 0.
     pub limit: i64,
 }
 
@@ -1651,7 +1657,7 @@ pub fn load_flex(
         search_all,
         limit,
     } = *request;
-    let limit = if limit > 0 {
+    let list_limit = if limit > 0 {
         limit
     } else {
         zocket_protocol::FLEX_LIST_LIMIT
@@ -1669,15 +1675,15 @@ pub fn load_flex(
             .map(FlexPayload::Files)
             .unwrap_or(FlexPayload::Files(Vec::new())),
         "mentions" => session
-            .mentioned(&room.id, limit)
+            .mentioned(&room.id, list_limit)
             .map(FlexPayload::Messages)
             .unwrap_or(FlexPayload::Messages(Vec::new())),
         "starred-messages" => session
-            .starred(&room.id, limit)
+            .starred(&room.id, list_limit)
             .map(FlexPayload::Messages)
             .unwrap_or(FlexPayload::Messages(Vec::new())),
         "pinned-messages" => session
-            .pinned(&room.id, limit)
+            .pinned(&room.id, list_limit)
             .map(FlexPayload::Messages)
             .unwrap_or(FlexPayload::Messages(Vec::new())),
         "snippeted-messages" => session
@@ -1696,20 +1702,25 @@ pub fn load_flex(
                 Ok(provider) => {
                     let setup = zocket_protocol::search_setup(&provider);
                     let all = zocket_protocol::effective_search_all(setup, search_all);
+                    let used = if limit > 0 { limit } else { setup.page_size };
                     let messages = if query.trim().is_empty() {
                         Vec::new()
                     } else {
                         session
-                            .search_messages(&room.id, query.trim(), all, setup.page_size)
+                            .search_messages(&room.id, query.trim(), all, used)
                             .unwrap_or_default()
                     };
                     FlexPayload::Search {
                         global: setup.global,
+                        page_size: setup.page_size,
+                        limit: used,
                         messages,
                     }
                 }
                 Err(_) => FlexPayload::Search {
                     global: false,
+                    page_size: 10,
+                    limit: 10,
                     messages: Vec::new(),
                 },
             }
@@ -1739,10 +1750,20 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
             state.borrow_mut().flex_messages = messages;
             paint_flex_messages(ui, state);
         }
-        FlexPayload::Search { global, messages } => {
+        FlexPayload::Search {
+            global,
+            page_size,
+            limit,
+            messages,
+        } => {
             let chosen = {
                 let mut st = state.borrow_mut();
                 st.search_global = global;
+                st.search_page_size = page_size;
+                st.search_limit = limit;
+                let queried = !st.flex_query.trim().is_empty();
+                st.flex_has_more =
+                    queried && zocket_protocol::publication_has_more(messages.len(), limit);
                 st.flex_messages = messages;
                 st.search_all
             };
@@ -2267,7 +2288,25 @@ fn room_info(st: &crate::State, room: &Room) -> RoomInfoData {
         announcement_body: room_markdown(&announcement),
         topic_body: room_markdown(&topic),
         broadcast_line: broadcast_line(st.lang.as_str()),
+        purge_warning: retention_warning(st, room).into(),
     }
+}
+
+/// `channelSettingsInfo` `{{#if hasPurge}}`. Empty hides the banner.
+fn retention_warning(st: &crate::State, room: &Room) -> String {
+    let facts = facts_for(room);
+    let policy = room_policy(st);
+    let Some(notice) = zocket_protocol::purge_notice(
+        &facts,
+        &policy,
+        setting_flag(st, "RetentionPolicy_FilesOnly"),
+        setting_flag(st, "RetentionPolicy_ExcludePinned"),
+    ) else {
+        return String::new();
+    };
+    let ja = st.lang.to_ascii_lowercase().starts_with("ja");
+    let time = zocket_protocol::purge_timeout(notice.days, ja);
+    crate::i18n::tf(st.lang.as_str(), notice.key, &[("time", &time)])
 }
 
 /// `channelSettingsInfo` runs `RocketChatMarkdown` on announcement and topic.
@@ -3277,7 +3316,7 @@ pub fn refresh_open_lists(ui: &App, state: &Shared) {
     fetch_images(state);
 }
 
-fn paint_flex_messages(ui: &App, state: &Shared) {
+pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
     let st = state.borrow();
@@ -3309,10 +3348,14 @@ fn paint_flex_messages(ui: &App, state: &Shared) {
     ui.set_flex_searched(!st.flex_query.trim().is_empty());
     let paging = zocket_protocol::flex_list_pages(&id);
     let has_more = st.flex_has_more;
+    // Search draws `{{> loading}}` while `searching`, not while `hasMore`.
+    let searching = id == "rocket-search" && st.flex_loading && !st.flex_query.trim().is_empty();
+    let snippet_dots = zocket_protocol::snippet_shows_more(&id) && has_more;
     let mut messages = flex_message_models(&st, ui);
     drop(st);
     // `{{#if hasMore}}` draws `.load-more` > `{{> loading}}` under the rows.
-    if paging && has_more {
+    // The snippet tab does that too, and never raises the limit.
+    if (paging && has_more) || snippet_dots || searching {
         messages.push(Msg {
             id: "__flexmore".into(),
             ..Default::default()
