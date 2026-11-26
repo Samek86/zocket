@@ -2103,7 +2103,7 @@ pub fn paint_alerts(ui: &App, state: &Shared) {
         rows.push(choice_row(
             "audioNotificationValue",
             t(lang, "Sound"),
-            sound_label(lang, &alerts.sound),
+            sound_label(lang, &alerts.sound, &st.audio_assets),
         ));
         rows.push(choice_row(
             "desktopNotificationDuration",
@@ -2171,11 +2171,15 @@ fn level_label(lang: &str, value: &str) -> String {
     t(lang, key)
 }
 
-fn sound_label(lang: &str, value: &str) -> String {
+fn sound_label(lang: &str, value: &str, assets: &[zocket_protocol::AudioAsset]) -> String {
     match value {
         "none" => t(lang, "None"),
         "0" => t(lang, "Use_account_preference"),
-        other => other.to_string(),
+        other => assets
+            .iter()
+            .find(|asset| asset.id == other)
+            .map(|asset| asset.name.clone())
+            .unwrap_or_else(|| other.to_string()),
     }
 }
 
@@ -2216,14 +2220,23 @@ pub fn set_alert_field(state: &Shared, field: &str, value: &str) {
     }
 }
 
-pub fn alert_menu(lang: &str, field: &str) -> Vec<PopItem> {
+pub fn alert_menu(lang: &str, field: &str, assets: &[zocket_protocol::AudioAsset]) -> Vec<PopItem> {
     match field {
-        "audioNotificationValue" => vec![
-            item("item", "0", t(lang, "Use_account_preference"), "", false),
-            item("item", "none", t(lang, "None"), "", false),
-            item("item", "chime", "chime".into(), "", false),
-            item("item", "door", "door".into(), "", false),
-        ],
+        "audioNotificationValue" => zocket_protocol::room_sounds(assets)
+            .into_iter()
+            .filter_map(|slot| match slot {
+                zocket_protocol::ListedSound::None => {
+                    Some(item("item", "none", t(lang, "None"), "", false))
+                }
+                zocket_protocol::ListedSound::AccountDefault => {
+                    Some(item("item", "0", t(lang, "Default"), "", false))
+                }
+                zocket_protocol::ListedSound::Asset { id, name } => {
+                    Some(item("item", &id, name, "", false))
+                }
+                zocket_protocol::ListedSound::Door | zocket_protocol::ListedSound::Chime => None,
+            })
+            .collect(),
         "desktopNotificationDuration" => (0..=5)
             .map(|seconds| {
                 let label = if seconds == 0 {
@@ -4182,10 +4195,10 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
         )],
         other => {
             if let Some(field) = other.strip_prefix("notify:") {
-                alert_menu(lang, field)
+                alert_menu(lang, field, &st.audio_assets)
             } else {
                 match other.strip_prefix("pref:") {
-                    Some(key) => prefs::options(key, lang)
+                    Some(key) => prefs::options(key, lang, &st.audio_assets)
                         .into_iter()
                         .map(|(value, label)| item("item", &value, label, "", false))
                         .collect(),
@@ -4514,6 +4527,8 @@ pub fn preferences(ui: &App, state: &Shared) {
         &st.lang,
         download,
         &st.dont_ask_selected,
+        &st.desktop_permission,
+        &st.audio_assets,
     )));
 }
 

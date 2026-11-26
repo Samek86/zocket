@@ -957,6 +957,14 @@ mod tests {
                 .1,
             NotificationCall::Audio(json!("chime"))
         );
+        assert_eq!(
+            notification_call("audioNotificationValue", "morning")
+                .unwrap()
+                .1,
+            NotificationCall::Audio(json!("morning"))
+        );
+        assert_eq!(message_sound(Some("morning"), "chime"), Some("morning"));
+        assert_eq!(message_sound(Some("0"), "door"), Some("door"));
         assert!(notification_call("notAField", "1").is_none());
     }
 

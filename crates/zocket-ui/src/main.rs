@@ -82,6 +82,12 @@ pub struct State {
     pub presence_ids: HashMap<String, String>,
     pub prefs: Map<String, Value>,
     pub pref_edits: Map<String, Value>,
+    /// `CustomSounds.getList`: built-ins plus `listCustomSounds`.
+    pub audio_assets: Vec<zocket_protocol::AudioAsset>,
+    /// Bytes already fetched for a notification sound path.
+    pub sound_cache: HashMap<String, Vec<u8>>,
+    /// `Notification.permission` for the open server.
+    pub desktop_permission: String,
     /// Selected `action` in the don't-ask list. Remove uses it. Not saved.
     pub dont_ask_selected: String,
     pub selected: String,
@@ -522,6 +528,9 @@ impl State {
             presence_ids: HashMap::new(),
             prefs: Map::new(),
             pref_edits: Map::new(),
+            audio_assets: zocket_protocol::builtin_assets(),
+            sound_cache: HashMap::new(),
+            desktop_permission: "default".into(),
             dont_ask_selected: String::new(),
             selected: String::new(),
             messages: Vec::new(),
@@ -769,6 +778,8 @@ impl State {
         self.presence_ids.clear();
         self.prefs.clear();
         self.pref_edits.clear();
+        self.audio_assets = zocket_protocol::builtin_assets();
+        self.sound_cache.clear();
         self.dont_ask_selected.clear();
         self.selected.clear();
         self.messages.clear();
@@ -1115,6 +1126,8 @@ fn main() -> Result<(), slint::PlatformError> {
             st.user_language = filtered.clone();
             st.lang = i18n::ui_language(&filtered).into();
         }
+        let server = st.server.clone();
+        st.desktop_permission = stored_desktop_permission(&st.hosts, &server);
     }
     ui.global::<T>()
         .set_lang(state.borrow().lang.clone().into());
@@ -2030,6 +2043,12 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "desktop-permission" {
+            // Allow grants. Block, the close cross, and the backdrop deny,
+            // which is `Notification.requestPermission` returning `denied`.
+            set_desktop_permission(&ui, state, if ok { "granted" } else { "denied" });
+            return;
+        }
         if kind == "role-delete" {
             if ok {
                 admin_method(
@@ -2360,7 +2379,13 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_pref_pressed, |ui, state, key| {
         if key.as_str() == "desktopNotificationsTest" {
-            present::show_test(&ui, state);
+            if zocket_protocol::desktop_allowed(&state.borrow().desktop_permission) {
+                present::show_test(&ui, state);
+            } else if zocket_protocol::requests_desktop_permission(
+                zocket_protocol::desktop_permission(&state.borrow().desktop_permission),
+            ) {
+                ask_desktop_permission(&ui, state);
+            }
             return;
         }
         if key.as_str() == "dontAskAgainList" {
@@ -3041,6 +3066,9 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
         st.selected.clear();
         st.loaded = false;
         st.server = url.clone();
+        st.desktop_permission = stored_desktop_permission(&st.hosts, &url);
+        st.audio_assets = zocket_protocol::builtin_assets();
+        st.sound_cache.clear();
         // Public `Language` belongs to the server we just left. The login
         // footer reads it again for the server we are opening.
         st.settings.remove("Language");
@@ -3496,6 +3524,12 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
     view::sidebar(ui, state);
     view::fetch_avatars(state);
     view::fetch_custom_emoji(state);
+    load_audio_assets(state);
+    {
+        let server = state.borrow().server.clone();
+        let permission = stored_desktop_permission(&state.borrow().hosts, &server);
+        state.borrow_mut().desktop_permission = permission;
+    }
     if state.borrow().screen_script.is_none() {
         let first = {
             let st = state.borrow();
@@ -6666,6 +6700,131 @@ fn flex_action(ui: &App, state: &Shared, id: String) {
     }
 }
 
+fn stored_desktop_permission(book: &hosts::Book, url: &str) -> String {
+    book.hosts
+        .iter()
+        .find(|host| host.url == url)
+        .map(|host| host.notification_permission.as_str())
+        .filter(|value| *value == "granted" || *value == "denied")
+        .unwrap_or("default")
+        .to_string()
+}
+
+fn set_desktop_permission(ui: &App, state: &Shared, permission: &str) {
+    let server = state.borrow().server.clone();
+    let stored = if permission == "granted" || permission == "denied" {
+        permission.to_string()
+    } else {
+        "default".into()
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.desktop_permission = stored.clone();
+        st.hosts.set_notification_permission(&server, &stored);
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    }
+    if ui.get_screen() == "account" && ui.get_account_page() == "preferences" {
+        view::preferences(ui, state);
+    }
+}
+
+/// `click .js-enable-notifications` → `KonchatNotification.getDesktopPermission`.
+fn ask_desktop_permission(ui: &App, state: &Shared) {
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "desktop-permission",
+        &i18n::t(&lang, "Enable_Desktop_Notifications"),
+        &i18n::t(&lang, "Desktop_Notifications_Not_Enabled"),
+        &i18n::t(&lang, "Allow"),
+        &i18n::t(&lang, "Block"),
+        false,
+        false,
+        "",
+    );
+}
+
+fn sound_cache_matches(path: &str, id: &str) -> bool {
+    let encoded = zocket_protocol::encode_uri_component(id);
+    path.contains(&format!("/sounds/{encoded}."))
+        || path.contains(&format!("/custom-sounds/{encoded}."))
+}
+
+fn refresh_sound_surfaces(ui: &App, state: &Shared) {
+    if ui.get_screen() == "account" && ui.get_account_page() == "preferences" {
+        view::preferences(ui, state);
+    }
+    if state.borrow().flex == "push-notifications" {
+        view::paint_alerts(ui, state);
+    }
+}
+
+/// `CustomSounds` calls `listCustomSounds` once the user is logged in.
+fn load_audio_assets(state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || session.call("listCustomSounds", json!([])).ok(),
+        |ui, state, result| {
+            let Some(docs) = result.as_ref().and_then(|value| value.as_array()) else {
+                return;
+            };
+            state.borrow_mut().audio_assets = zocket_protocol::merge_audio_assets(docs);
+            refresh_sound_surfaces(ui, state);
+        },
+    );
+}
+
+/// Play the `<audio id>` the saved preference names. `chime` and `door` fall
+/// back to the bundled tone when the server file is missing.
+pub fn play_named(state: &Shared, id: &str, volume: u8) {
+    if volume == 0 || id.is_empty() || id == "none" {
+        return;
+    }
+    let assets = state.borrow().audio_assets.clone();
+    let Some(file) = zocket_protocol::notification_sound_path(id, &assets) else {
+        if id == "chime" || id == "door" {
+            sound::play(id, volume);
+        }
+        return;
+    };
+    if let Some(bytes) = state.borrow().sound_cache.get(&file.path).cloned() {
+        sound::play_file_at(&bytes, &file.extension, volume);
+        return;
+    }
+    let fallback = (id == "chime" || id == "door").then(|| id.to_string());
+    let Some(session) = session(state) else {
+        if let Some(id) = fallback {
+            sound::play(&id, volume);
+        }
+        return;
+    };
+    let path = file.path.clone();
+    let extension = file.extension.clone();
+    background(
+        move || {
+            let bytes = session
+                .get_bytes(&path)
+                .ok()
+                .map(|(_, bytes)| bytes)
+                .filter(|bytes| !bytes.is_empty());
+            (path, extension, volume, fallback, bytes)
+        },
+        |_ui, state, (path, extension, volume, fallback, bytes)| {
+            if let Some(bytes) = bytes {
+                state.borrow_mut().sound_cache.insert(path, bytes.clone());
+                sound::play_file_at(&bytes, &extension, volume);
+            } else if let Some(id) = fallback {
+                sound::play(&id, volume);
+            }
+        },
+    );
+}
+
 fn save_pref(state: &Shared, key: &str, value: Value) {
     state
         .borrow_mut()
@@ -6721,7 +6880,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
                 .and_then(|value| value.as_i64())
                 .unwrap_or(100)
                 .clamp(0, 100) as u8;
-            sound::play(&id, volume);
+            play_named(state, &id, volume);
         }
         return;
     }
@@ -6745,7 +6904,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
                 (kind, volume)
             };
             if kind != "none" {
-                sound::play(&kind, volume);
+                play_named(state, &kind, volume);
             }
         }
         return;
@@ -9137,6 +9296,7 @@ fn poll(ui: &App, state: &Shared) {
     let mut flex_dirty = false;
     let mut drop_edit = false;
     let mut emoji_dirty = false;
+    let mut sounds_dirty = false;
     let mut avatar_names: Vec<String> = Vec::new();
     let mut emoji_events = Vec::new();
     for event in events {
@@ -9243,6 +9403,13 @@ fn poll(ui: &App, state: &Shared) {
                 }
                 other => emoji_events.push(other),
             },
+            LiveEvent::CustomSound(change) => {
+                let id = change.id().to_string();
+                zocket_protocol::apply_sound_change(&mut st.audio_assets, change);
+                st.sound_cache
+                    .retain(|path, _| !sound_cache_matches(path, &id));
+                sounds_dirty = true;
+            }
             LiveEvent::Typing(room, user, on) => {
                 let mine = shown_name(
                     st.setting_bool("UI_Use_Real_Name", false),
@@ -9267,6 +9434,9 @@ fn poll(ui: &App, state: &Shared) {
             emoji::apply_logged_emoji(&notice);
         }
         emoji_dirty = true;
+    }
+    if sounds_dirty {
+        refresh_sound_surfaces(ui, state);
     }
     if emoji_dirty {
         if ui.get_emoji_open() {
