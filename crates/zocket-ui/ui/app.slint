@@ -116,6 +116,12 @@ export struct RoomInfoData {
     can-edit: bool,
     can-leave: bool,
     can-delete: bool,
+    // `room.broadcast`. The label is `Broadcast_channel` plus its description.
+    broadcast: bool,
+    // `RocketChatMarkdown` of announcement and topic. Description stays plain.
+    announcement-body: styled-text,
+    topic-body: styled-text,
+    broadcast-line: styled-text,
 }
 
 export struct ServerEntry {
@@ -805,6 +811,7 @@ component FlexOutline inherits Rectangle {
 component RoomInfoPanel inherits Rectangle {
     in property <RoomInfoData> data;
     callback action(string);
+    callback open-link(string);
     property <bool> edit-dirty:
         (RoomForm.show-name && RoomForm.name != RoomForm.name-was)
         || (RoomForm.show-topic && RoomForm.topic != RoomForm.topic-was)
@@ -908,11 +915,13 @@ component RoomInfoPanel inherits Rectangle {
                     spacing: 0px;
                     alignment: start;
                     Text { text: T.tr("Announcement"); font-size: 15px; color: Theme.dark; }
-                    Text {
-                        text: root.data.announcement;
-                        font-size: 14px;
-                        color: Theme.gray;
-                        wrap: word-wrap;
+                    StyledText {
+                        text: root.data.announcement-body;
+                        width: 100%;
+                        default-color: Theme.gray;
+                        default-font-size: 14px;
+                        link-color: Theme.link;
+                        link-clicked(url) => { root.open-link(url); }
                     }
                 }
                 if !RoomForm.open: VerticalLayout {
@@ -921,11 +930,24 @@ component RoomInfoPanel inherits Rectangle {
                     spacing: 0px;
                     alignment: start;
                     Text { text: T.tr("Topic"); font-size: 15px; color: Theme.dark; }
-                    Text {
-                        text: root.data.topic;
-                        font-size: 14px;
-                        color: Theme.gray;
-                        wrap: word-wrap;
+                    StyledText {
+                        text: root.data.topic-body;
+                        width: 100%;
+                        default-color: Theme.gray;
+                        default-font-size: 14px;
+                        link-color: Theme.link;
+                        link-clicked(url) => { root.open-link(url); }
+                    }
+                }
+                if !RoomForm.open && root.data.broadcast: VerticalLayout {
+                    padding-bottom: 16px;
+                    spacing: 0px;
+                    alignment: start;
+                    StyledText {
+                        text: root.data.broadcast-line;
+                        width: 100%;
+                        default-color: Theme.dark;
+                        default-font-size: 14px;
                     }
                 }
             }
@@ -1551,8 +1573,12 @@ component SearchPanel inherits Rectangle {
     in property <string> hint;
     in property <string> empty;
     in property <bool> searched;
+    // `#global-search`, shown when the provider's GlobalSearchEnabled is on.
+    in property <bool> global-enabled: false;
+    in-out property <bool> global-on: false;
     in-out property <string> query;
     callback query-edited(string);
+    callback global-toggled(bool);
     callback user-clicked(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
@@ -1580,6 +1606,43 @@ component SearchPanel inherits Rectangle {
             icon: "magnifier";
             placeholder: T.tr("Search_Messages");
             edited(text) => { root.query-edited(text); }
+        }
+        if root.global-enabled: Rectangle {
+            height: 22px;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.global-on = !root.global-on;
+                    root.global-toggled(root.global-on);
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Rectangle {
+                        y: 2px;
+                        width: 16px;
+                        height: 16px;
+                        border-width: 1px;
+                        border-radius: 2px;
+                        border-color: root.global-on ? Theme.primary : Theme.gray;
+                        background: root.global-on ? Theme.primary : #ffffff;
+                        if root.global-on: Icon {
+                            x: 1px;
+                            y: 1px;
+                            width: 12px;
+                            height: 12px;
+                            name: "check";
+                            tint: #ffffff;
+                        }
+                    }
+                    Text {
+                        text: T.tr("Global_Search");
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
         if root.searched && root.empty != "": Text {
             text: root.empty;
@@ -2041,6 +2104,8 @@ component FlexPanel inherits Rectangle {
     in property <string> filter-label;
     in property <bool> can-invite;
     in property <bool> searched;
+    in property <bool> global-search: false;
+    in-out property <bool> search-all: false;
     in property <RoomInfoData> info;
     in property <[MemberRow]> members;
     in property <[FileRow]> files;
@@ -2058,6 +2123,7 @@ component FlexPanel inherits Rectangle {
     in-out property <string> query;
     callback close();
     callback search-edited(string);
+    callback global-toggled(bool);
     callback action(string);
     callback toggle-filter();
     callback notify-toggle(string);
@@ -2121,6 +2187,7 @@ component FlexPanel inherits Rectangle {
                 height: 100%;
                 data: root.info;
                 action(id) => { root.action(id); }
+                open-link(url) => { root.open-link(url); }
             }
             if root.kind == "members": MembersPanel {
                 width: 100%;
@@ -2158,8 +2225,11 @@ component FlexPanel inherits Rectangle {
                 open-link(url) => { root.open-link(url); }
                 empty: root.empty;
                 searched: root.searched;
+                global-enabled: root.global-search;
+                global-on <=> root.search-all;
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
+                global-toggled(on) => { root.global-toggled(on); }
             }
             if root.kind == "note": NotePanel {
                 width: 100%;
@@ -2358,6 +2428,8 @@ export component App inherits Window {
     in property <string> flex-filter-label;
     in property <bool> flex-can-invite;
     in property <bool> flex-searched;
+    in property <bool> flex-global-search: false;
+    in-out property <bool> flex-search-all: false;
     in property <RoomInfoData> flex-info;
     in property <[MemberRow]> flex-members;
     in property <UserInfoData> user-info;
@@ -2542,6 +2614,7 @@ export component App inherits Window {
     callback cancel-edit();
     callback close-flex();
     callback flex-search-edited(string);
+    callback flex-global-toggled(bool);
     callback flex-action(string);
     callback flex-filter();
     callback jump-unread();
@@ -3211,6 +3284,8 @@ export component App inherits Window {
             filter-label: root.flex-filter-label;
             can-invite: root.flex-can-invite;
             searched: root.flex-searched;
+            global-search: root.flex-global-search;
+            search-all <=> root.flex-search-all;
             info: root.flex-info;
             members: root.flex-members;
             user: root.user-info;
@@ -3229,6 +3304,7 @@ export component App inherits Window {
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
+            global-toggled(on) => { root.flex-global-toggled(on); }
             action(id) => { root.flex-action(id); }
             toggle-filter => { root.flex-filter(); }
             notify-toggle(id) => { root.notify-toggle(id); }

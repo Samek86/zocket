@@ -179,6 +179,51 @@ pub fn prepend_unique(older: Vec<ChatMessage>, existing: Vec<ChatMessage>) -> Ve
     out
 }
 
+/// What `rocketchatSearch.getProvider` tells the default result template.
+///
+/// `result.js` reads `settings.GlobalSearchEnabled` and `settings.PageSize`.
+/// A missing page size is 10, the same fallback the search call uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchSetup {
+    pub global: bool,
+    pub page_size: i64,
+}
+
+pub fn search_setup(provider: &Value) -> SearchSetup {
+    let global = provider
+        .pointer("/settings/GlobalSearchEnabled")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let page_size = provider
+        .pointer("/settings/PageSize")
+        .and_then(|value| value.as_i64())
+        .filter(|size| *size > 0)
+        .unwrap_or(10);
+    SearchSetup { global, page_size }
+}
+
+/// The checkbox starts checked when global search is enabled
+/// (`parentPayload.searchAll = globalSearchEnabled`, and the input has `checked`).
+/// `None` means the person has not toggled it yet.
+pub fn effective_search_all(setup: SearchSetup, chosen: Option<bool>) -> bool {
+    chosen.unwrap_or(setup.global)
+}
+
+/// `Meteor.call('rocketchatSearch.search', text, {rid, uid}, {searchAll, limit})`.
+pub fn search_method_params(
+    text: &str,
+    room_id: &str,
+    uid: &str,
+    search_all: bool,
+    limit: i64,
+) -> Value {
+    json!([
+        text,
+        { "rid": room_id, "uid": uid },
+        { "searchAll": search_all, "limit": limit }
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::{history_params, parse_history, prepend_unique, HISTORY_LIMIT};
@@ -371,5 +416,28 @@ mod tests {
     fn live_messages_wait_until_the_tail_is_loaded() {
         assert!(!super::accept_stream_message(true));
         assert!(super::accept_stream_message(false));
+    }
+
+    #[test]
+    fn global_search_starts_checked_only_when_the_provider_allows_it() {
+        let off = super::search_setup(&json!({"settings": {"PageSize": 20}}));
+        assert!(!off.global);
+        assert_eq!(off.page_size, 20);
+        assert!(!super::effective_search_all(off, None));
+        let on = super::search_setup(&json!({
+            "settings": { "GlobalSearchEnabled": true, "PageSize": 0 }
+        }));
+        assert!(on.global);
+        assert_eq!(on.page_size, 10);
+        assert!(super::effective_search_all(on, None));
+        assert!(!super::effective_search_all(on, Some(false)));
+        assert_eq!(
+            super::search_method_params("hello", "ROOM", "user", false, 10),
+            json!([
+                "hello",
+                { "rid": "ROOM", "uid": "user" },
+                { "searchAll": false, "limit": 10 }
+            ])
+        );
     }
 }
