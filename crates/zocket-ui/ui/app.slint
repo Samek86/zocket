@@ -1620,6 +1620,7 @@ component SearchPanel inherits Rectangle {
     callback user-clicked(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
+    callback collapse-attachment(string, int);
     callback action-link(string, string);
     callback open-link(string);
     callback react(string, string);
@@ -1703,6 +1704,7 @@ component SearchPanel inherits Rectangle {
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
         preview(id, index, action) => { root.preview(id, index, action); }
+        collapse-attachment(id, index) => { root.collapse-attachment(id, index); }
         action-link(id, link) => { root.action-link(id, link); }
         open-link(url) => { root.open-link(url); }
         react(id, emoji) => { root.react(id, emoji); }
@@ -1722,6 +1724,7 @@ component MessageFlex inherits Rectangle {
     callback user-clicked(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
+    callback collapse-attachment(string, int);
     callback action-link(string, string);
     callback open-link(string);
     callback react(string, string);
@@ -1750,6 +1753,7 @@ component MessageFlex inherits Rectangle {
         user-clicked(id) => { root.user-clicked(id); }
         action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
         preview(id, index, action) => { root.preview(id, index, action); }
+        collapse-attachment(id, index) => { root.collapse-attachment(id, index); }
         action-link(id, link) => { root.action-link(id, link); }
         open-link(url) => { root.open-link(url); }
         react(id, emoji) => { root.react(id, emoji); }
@@ -2188,6 +2192,7 @@ component FlexPanel inherits Rectangle {
     callback message-user(string);
     callback message-action(string, string, length, length);
     callback preview(string, int, string);
+    callback collapse-attachment(string, int);
     callback action-link(string, string);
     callback open-link(string);
     callback react(string, string);
@@ -2280,6 +2285,7 @@ component FlexPanel inherits Rectangle {
                 user-clicked(id) => { root.message-user(id); }
                 message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
                 preview(id, index, action) => { root.preview(id, index, action); }
+                collapse-attachment(id, index) => { root.collapse-attachment(id, index); }
                 action-link(id, link) => { root.action-link(id, link); }
                 open-link(url) => { root.open-link(url); }
                 react(id, emoji) => { root.react(id, emoji); }
@@ -2350,6 +2356,7 @@ component FlexPanel inherits Rectangle {
             user-clicked(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.message-action(kind, id, x, y); }
             preview(id, index, action) => { root.preview(id, index, action); }
+            collapse-attachment(id, index) => { root.collapse-attachment(id, index); }
             action-link(id, link) => { root.action-link(id, link); }
             open-link(url) => { root.open-link(url); }
             react(id, emoji) => { root.react(id, emoji); }
@@ -2684,6 +2691,7 @@ export component App inherits Window {
     callback copy-all();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
+    callback collapse-attachment(string, int);
     callback open-location(string);
     callback preview(string, int, string);
     callback react(string, string);
@@ -3181,6 +3189,7 @@ export component App inherits Window {
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }
                 save-attachment(id, index) => { root.save-attachment(id, index); }
+                collapse-attachment(id, index) => { root.collapse-attachment(id, index); }
                 open-location(url) => { root.open-location(url); }
                 preview(id, index, action) => { root.preview(id, index, action); }
                 play-audio(id, index) => { root.play-audio(id, index); }
@@ -3452,6 +3461,7 @@ export component App inherits Window {
             message-user(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.flex-message-action(kind, id, x - root.strip, y); }
             preview(id, index, action) => { root.preview(id, index, action); }
+            collapse-attachment(id, index) => { root.collapse-attachment(id, index); }
             action-link(id, link) => { root.action-link(id, link); }
             open-link(url) => { root.open-link(url); }
             react(id, emoji) => { root.react(id, emoji); }

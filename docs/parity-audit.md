@@ -20,12 +20,12 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Account (preferences, profile, security, tokens) | 34 | 1 | 0 | 0 | 35 |
 | Room notifications and toasts | 10 | 0 | 0 | 0 | 10 |
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
-| Files, markdown, emoji, previews | 17 | 1 | 4 | 0 | 22 |
+| Files, markdown, emoji, previews | 19 | 1 | 2 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 3 | 0 | 14 | 0 | 17 |
-| **Total** | **230** | **8** | **37** | **2** | **277** |
+| **Total** | **231** | **8** | **36** | **2** | **277** |
 
-230 of 275 in-scope rows are done (84%). 8 are partial. 37 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+231 of 275 in-scope rows are done (84%). 8 are partial. 36 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -59,6 +59,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 26. **Account notification sounds and the desktop permission button** (done). While `Notification.permission` is `default`, the row shows `Desktop_Notifications_Not_Enabled` and Enable desktop notifications. That click is `getDesktopPermission`: Allow stores `granted` and the Test button appears; Block stores `denied` and the button hides. Toasts wait for `granted`. New room sound is None, `Door (Default)`, then `CustomSounds.getList` (beep, chelle, ding, droplet, highbell, seasons, plus `listCustomSounds`). New message sound is None, `Chime (Default)`, then the same list. Changing either plays that `<audio>`. The room Sound menu is None, Default (`0`), then the assets. Save is `saveAudioNotificationValue`. A notification plays the room id, or `newMessageNotification` when the value is `0`, from `/sounds/{id}.mp3` or `/custom-sounds/{id}.{ext}`. `audio_assets.rs`, `prefs.rs`, `present.rs` `play_named`.
 27. **Who reacted, broadcast reply, quote block** (done). Hovering a reaction waits 300ms and shows the `.people` line: the first 15 names (`You` for the viewer, `@user` otherwise), `and` before the last name, or `And_more` past 15, then `Reacted with` and the `:emoji:` key (`reaction.rs` `reaction_tip`, `room.slint` `ReactionTip`). A broadcast room shows Reply on someone else's normal message. The click opens their direct message (`createDirectMessage` when there is none) and quotes the message without `@username` (`reply.rs` `show_broadcast_reply`, `main.rs` `reply_broadcast`). A quote attachment is the `messageAttachment` block: author, time (`formatTime` today, `formatDateAndTime` otherwise), markdown text, and nested attachments. The time follows `message_link` (`quote.rs` `parse_message_link`). The open room scrolls or calls `loadSurroundingMessages`. Another subscribed room opens first.
 28. **Tokenpass on create** (done). When `API_Tokenpass_URL` is set, the create form shows Token Controlled Access. The switch is disabled on a public channel. Checked and private, the Tokenpass field asks for all or any token, a token name, and a minimum balance. Add is enabled when both fields have a length. It stores `{token, balance}` and replaces the same name. Create stays disabled until at least one token is added. Closing the fieldset (the switch off, or the channel made public) drops the list and resets Require all tokens, the same as Blaze destroying `Template.tokenpass`. The call is `createPrivateGroup` with `extraData.tokenpass` `{require, tokens}`. A public channel and an unchecked switch omit `tokenpass`. The name field is still not rewritten during an IME preedit. `directory.rs` `tokenpass_rule` / `create_room_params`, `pages.slint` `CreateChannelPage`, `main.rs` `create_submit`.
+29. **Attachment collapse and PDF page** (done). The chevron beside a titled attachment is `room.js` `click .collapse-switch`. `data-collapsed` is `messageAttachment.js` `collapsed` (the field when it is set, otherwise false). The click writes `attachments.<index>.collapsed` on the local message, and `urls.<index>.collapsed` when `urls` is present. `icon-right-dir` is the collapsed chevron and `icon-down-dir` is the open one. Images and audio still follow `mediaCollapsed` (`collapseMediaByDefault` when the field is unset). A PDF attachment (`type` `file`, `title_link` ending in `.pdf`, message `file.type` `application/pdf`) draws page 1 at pdf.js scale 0.5 (`pdftoppm -r 36`; this client has no pdf.js canvas) while that attachment is not collapsed. The loading icon shows until the page is ready. A file that will not render stays the title and download. Inline `<video controls class="inline-video">` stays missing: Slint has no video element, so a still frame is not drawn in its place. `upload.rs` `apply_collapse_switch` / `pdf_canvas_link` / `render_pdf_first_page`, `room.slint` `AttachmentView`.
 
 ## Login, session, and shell
 
@@ -280,7 +281,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Convert ASCII emoji | `emoji.rs` `convert_ascii` before layout; default on | `emoji.rs` | done |
 | Auto-load images | off shows `click to load` (`gallery.rs` `image_paint`); a click sets `forced_images` and fetches | `gallery.rs` | done |
 | Save mobile bandwidth | `oembedImageWidget.js` hides the image only when `Meteor.Device.isPhone()` and the preference are on, until `downloadImages` is set. This desktop client is not a phone, so images stay | `oembed.rs` | done |
-| Collapse embedded media | images and audio start collapsed (`gallery.rs` `image_paint`); the per-message collapse switch is still the missing row below | `gallery.rs` | done |
+| Collapse embedded media | images and audio start collapsed (`gallery.rs` `image_paint`). The per-message chevron is the attachment collapse row | `gallery.rs` | done |
 | Hide usernames | `room.slint` hides the name and `@username`; the time stays | `prefs.rs` | done |
 | Hide roles | `view.rs` hides badges | `view.rs` | done |
 | Hide flex tab | a click in the message column below the header closes the open flex tab (`dropzone.rs` `hides_flex_on_click`). Default off | `dropzone.rs` | done |
@@ -348,9 +349,9 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Inline image | `messageAttachment` | `gallery.rs` | `GET /file-upload/:id/:name` | `gallery.rs` | done |
 | File row and download | same | download control | same, with auth cookies | `upload.rs` | done |
 | Audio play | attachment `audio_url` | `room.slint` play | same | `audio.rs` | done |
-| Inline video | attachment video | title and download only | — | no | missing |
-| PDF canvas | attachment PDF | download only | — | no | missing |
-| Collapse attachment | `messageAttachment` collapse | not built | — | no | missing |
+| Inline video | attachment `video_url`, `<video controls class="inline-video">` | title and download only. Slint has no `<video>` element, so the player is not drawn | — | no | missing |
+| PDF canvas | `message.js` `renderPdfToCanvas`, `isPDF` | page 1 at scale 0.5 (`pdftoppm -r 36`) while the attachment is not collapsed. The loading icon shows until the page is ready. A file that will not render stays the title and download | `GET /file-upload` | `upload.rs` | done |
+| Collapse attachment | `messageAttachment` collapse, `room.js` `click .collapse-switch` | chevron on a titled top-level attachment. Writes `attachments.<index>.collapsed` locally, and `urls.<index>.collapsed` when `urls` is set. `icon-right-dir` when collapsed | local minimongo `$set`, not a DDP method | `upload.rs` | done |
 | Lightbox | `photoswipe.js` | `open_lightbox` | `GET /file-upload` | `gallery.rs` | done |
 | Upload progress and cancel | `fileUpload.js` | `upload.rs` | REST `rooms.upload` | `upload.rs` | done |
 | Bold, italic, strike, code, links | `rocketchat-markdown` original | `markdown.rs` `to_styled` | — | `markdown.rs` | done |
