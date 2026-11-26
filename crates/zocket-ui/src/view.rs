@@ -28,7 +28,7 @@ use crate::{
     AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow, FlexRow,
     HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow,
     PopItem, ProfileData, PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow,
-    ServerEntry, Shared, TokenRow, ToolButton, UserChip, UserInfoData,
+    ServerEntry, Shared, TokenChip, TokenRow, ToolButton, UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -4781,8 +4781,19 @@ pub fn directory(ui: &App, state: &Shared) {
 
 pub fn create_form(ui: &App, state: &Shared) {
     let st = state.borrow();
+    ui.set_create_show_tokenpass(!st.setting_str("API_Tokenpass_URL", "").is_empty());
     ui.set_create_members(model(user_chips(&st, &st.create.members)));
     ui.set_create_suggestions(model(user_chips(&st, &st.create.suggestions)));
+    ui.set_create_tokens(model(
+        st.create
+            .tokens
+            .iter()
+            .map(|need| TokenChip {
+                token: need.token.clone().into(),
+                balance: need.balance.clone().into(),
+            })
+            .collect::<Vec<_>>(),
+    ));
 }
 
 fn user_chips(state: &crate::State, users: &[Value]) -> Vec<UserChip> {

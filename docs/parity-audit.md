@@ -13,7 +13,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | | done | partial | missing | n/a | rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Login, session, shell | 14 | 3 | 6 | 0 | 23 |
-| Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
+| Sidebar and directory | 19 | 0 | 1 | 0 | 20 |
 | Room header and flex tabs | 30 | 1 | 3 | 0 | 34 |
 | Composer, popups, shortcuts | 43 | 1 | 1 | 0 | 45 |
 | Messages | 33 | 0 | 2 | 2 | 37 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 17 | 1 | 4 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 3 | 0 | 14 | 0 | 17 |
-| **Total** | **229** | **8** | **38** | **2** | **277** |
+| **Total** | **230** | **8** | **37** | **2** | **277** |
 
-229 of 275 in-scope rows are done (83%). 8 are partial. 38 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+230 of 275 in-scope rows are done (84%). 8 are partial. 37 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -58,6 +58,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 25. **Composer leftovers** (done). `+:shortcode` calls DDP `setReaction` on the newest loaded message when `emoji.list` has that exact `:shortcode:` (`chatMessages.send`). A reply permalink, an unknown name, and a room with no messages stay text or stay in the field. `compose.rs` `plus_reaction`, `emoji.rs` `in_emoji_list`, `ddp.rs` `set_reaction_params`. Each room keeps its composer under `messagebox_${rid}`. Opening the room puts that text back. An empty field removes the key. Logout drops every `messagebox_` key (`logout.rs` `store_messagebox`, `main.rs` `restore_composer_draft`). A letter, digit, Backspace, or Delete focuses the composer when no field is focused and does not insert that key (`main.js` keydown, `shortcut.rs` `type_to_focus`). Ctrl or Command does not. A focused field, the photo viewer, a read-only room, and an IME preedit keep the key.
 26. **Account notification sounds and the desktop permission button** (done). While `Notification.permission` is `default`, the row shows `Desktop_Notifications_Not_Enabled` and Enable desktop notifications. That click is `getDesktopPermission`: Allow stores `granted` and the Test button appears; Block stores `denied` and the button hides. Toasts wait for `granted`. New room sound is None, `Door (Default)`, then `CustomSounds.getList` (beep, chelle, ding, droplet, highbell, seasons, plus `listCustomSounds`). New message sound is None, `Chime (Default)`, then the same list. Changing either plays that `<audio>`. The room Sound menu is None, Default (`0`), then the assets. Save is `saveAudioNotificationValue`. A notification plays the room id, or `newMessageNotification` when the value is `0`, from `/sounds/{id}.mp3` or `/custom-sounds/{id}.{ext}`. `audio_assets.rs`, `prefs.rs`, `present.rs` `play_named`.
 27. **Who reacted, broadcast reply, quote block** (done). Hovering a reaction waits 300ms and shows the `.people` line: the first 15 names (`You` for the viewer, `@user` otherwise), `and` before the last name, or `And_more` past 15, then `Reacted with` and the `:emoji:` key (`reaction.rs` `reaction_tip`, `room.slint` `ReactionTip`). A broadcast room shows Reply on someone else's normal message. The click opens their direct message (`createDirectMessage` when there is none) and quotes the message without `@username` (`reply.rs` `show_broadcast_reply`, `main.rs` `reply_broadcast`). A quote attachment is the `messageAttachment` block: author, time (`formatTime` today, `formatDateAndTime` otherwise), markdown text, and nested attachments. The time follows `message_link` (`quote.rs` `parse_message_link`). The open room scrolls or calls `loadSurroundingMessages`. Another subscribed room opens first.
+28. **Tokenpass on create** (done). When `API_Tokenpass_URL` is set, the create form shows Token Controlled Access. The switch is disabled on a public channel. Checked and private, the Tokenpass field asks for all or any token, a token name, and a minimum balance. Add is enabled when both fields have a length. It stores `{token, balance}` and replaces the same name. Create stays disabled until at least one token is added. Closing the fieldset (the switch off, or the channel made public) drops the list and resets Require all tokens, the same as Blaze destroying `Template.tokenpass`. The call is `createPrivateGroup` with `extraData.tokenpass` `{require, tokens}`. A public channel and an unchecked switch omit `tokenpass`. The name field is still not rewritten during an IME preedit. `directory.rs` `tokenpass_rule` / `create_room_params`, `pages.slint` `CreateChannelPage`, `main.rs` `create_submit`.
 
 ## Login, session, and shell
 
@@ -101,7 +102,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 | Create channel / private group | `createChannel.js` | `open_create` | DDP `createChannel` / `createPrivateGroup`, `roomNameExists` | `directory.rs` params | done |
 | Create DM from directory | `createDirectMessage` | `open_person` | DDP `createDirectMessage` | no | done |
 | Join a public room from directory | `joinRoom` | `open_listed_channel` | DDP `getRoomByTypeAndName`, `joinRoom` | no | done |
-| Tokenpass on create | `createChannel.html` `tokenpass` | not on the form | — | no | missing |
+| Tokenpass on create | `createChannel.html` `tokenpass` | `CreateChannelPage` when `API_Tokenpass_URL` is set. The switch is disabled on a public channel. Add stores `{token, balance}`. Create stays disabled until one token is added. Closing the fieldset drops the list | DDP `createPrivateGroup` `extraData.tokenpass` `{require, tokens}` | `directory.rs` | done |
 | Sidebar room menu: hide | `sidebarItem.js` id `hide` | `sidebar.slint` menu, `main.rs` `start_hide` | DDP `hideRoom` | `group.rs` | done |
 | Sidebar room menu: mark read | `popover.js` id `read` | `main.rs` `run_room_menu` | DDP `readMessages` | `group.rs` | done |
 | Sidebar room menu: mark unread | `popover.js` id `unread` | `main.rs` `run_room_menu` | DDP `unreadMessages` | `group.rs` | done |

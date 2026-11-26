@@ -95,7 +95,8 @@ pub use ddp::{
 };
 pub use directory::{
     browse_channels_params, channel_name, create_room_params, directory_path, parse_browse_page,
-    BrowsePage, BrowseQuery, ChannelName,
+    token_add_ready, tokenpass_blocks_create, tokenpass_rule, upsert_token, BrowsePage,
+    BrowseQuery, ChannelName, RoomExtras, TokenNeed, TokenRule,
 };
 pub use dropzone::{
     drag_accepts, hides_flex_on_click, over_room, preview_order, show_overlay, user_can_drop,
