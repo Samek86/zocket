@@ -5,9 +5,9 @@ use std::cell::{Cell, RefCell};
 use slint::winit_030::WinitWindowAccessor;
 use slint::ComponentHandle;
 use zocket_protocol::{
-    close_action, desktop_plan, effective_duration, message_sound, play_audio,
-    should_play_new_room, strip_tags, tray_menu, tray_summary, tray_tooltip, CloseAction,
-    DesktopNotice, TrayMark,
+    close_action, desktop_plan, effective_duration, message_sound, play_audio, session_unread,
+    should_play_new_room, strip_tags, tray_menu, tray_summary, tray_tooltip, window_title,
+    CloseAction, DesktopNotice, SessionUnread, TrayMark,
 };
 
 use crate::{badge, desktop, i18n, sound, taskbar, App, Shared, ZocketTray};
@@ -15,6 +15,10 @@ use crate::{badge, desktop, i18n, sound, taskbar, App, Shared, ZocketTray};
 thread_local! {
     static TRAY: RefCell<Option<ZocketTray>> = const { RefCell::new(None) };
     static PREVIOUS: Cell<u8> = const { Cell::new(0) };
+    /// Last `Session.unread` painted onto the window icon. `Clear` matches the
+    /// unmarked logo the window starts with, so the first empty total does not
+    /// replace that image.
+    static FAVICO: Cell<SessionUnread> = const { Cell::new(SessionUnread::Clear) };
     /// True after the window was hidden to the tray. Electron's Show/Hide item
     /// follows `isMainWindowVisible`, which minimize does not change.
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
@@ -96,14 +100,24 @@ pub fn set_visible(shown: bool) {
     });
 }
 
-/// Repaints the tray, the window title and the taskbar overlay from the
-/// subscription counters. Safe before the tray exists.
+/// Repaints the tray, the window title, the favicon badge and the taskbar
+/// overlay from the subscription counters. Safe before the tray exists.
 pub fn refresh(ui: &App, state: &Shared) {
-    let (summary, japanese) = {
+    let (summary, japanese, unread, site) = {
         let st = state.borrow();
+        let alert = st.pref_bool("unreadAlert", true);
+        // Logged out, the shell title stays the app name. Signed in, unread.js
+        // uses `settings.get('Site_Name') || ''`.
+        let site = if st.session.is_some() {
+            st.setting_str("Site_Name", "")
+        } else {
+            "zocket".to_string()
+        };
         (
-            tray_summary(&st.rooms, st.pref_bool("unreadAlert", true)),
+            tray_summary(&st.rooms, alert),
             st.lang == "ja",
+            session_unread(&st.rooms, alert),
+            site,
         )
     };
     let tip = tray_tooltip("zocket", &summary, japanese);
@@ -119,17 +133,8 @@ pub fn refresh(ui: &App, state: &Shared) {
             tray.set_shown(ui.get_show_tray());
         }
     });
-    let count = if summary.unread > 0 {
-        summary.unread
-    } else {
-        summary.mentions
-    };
-    let title = match summary.mark {
-        TrayMark::None => "zocket".to_string(),
-        TrayMark::Dot => "(•) zocket".to_string(),
-        TrayMark::Count(_) => format!("({count}) zocket"),
-    };
-    ui.set_badge_title(title.into());
+    ui.set_badge_title(window_title(unread, &site).into());
+    paint_favico(ui, unread);
     let overlay = badge::overlay_icon(summary.mark);
     let focused = window_focused(ui);
     taskbar::apply(
@@ -147,6 +152,20 @@ pub fn refresh(ui: &App, state: &Shared) {
     if previous == 0 && code != 0 && ui.get_show_on_unread() && ui.window().is_minimized() {
         ui.window().set_minimized(false);
         let _ = ui.show();
+    }
+}
+
+fn paint_favico(ui: &App, unread: SessionUnread) {
+    let changed = FAVICO.with(|cell| {
+        if cell.get() == unread {
+            false
+        } else {
+            cell.set(unread);
+            true
+        }
+    });
+    if changed {
+        ui.set_window_icon(badge::window_icon(unread).image());
     }
 }
 
