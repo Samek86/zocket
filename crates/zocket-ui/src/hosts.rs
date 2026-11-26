@@ -23,6 +23,9 @@ pub struct HostRecord {
     pub token_kind: String,
     /// Ciphertext. Empty when there is no token. Never the token itself.
     pub token_blob: String,
+    /// `Notification.permission` for this server: `granted`, `denied`, or empty
+    /// (`default`). The browser stores this per origin.
+    pub notification_permission: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +85,7 @@ impl Book {
                 user_id: String::new(),
                 token_kind: String::new(),
                 token_blob: String::new(),
+                notification_permission: String::new(),
             });
         }
     }
@@ -115,7 +119,20 @@ impl Book {
                 user_id,
                 token_kind,
                 token_blob,
+                notification_permission: String::new(),
             });
+        }
+    }
+
+    /// Remember `Notification.permission` for this origin. `default` is omitted.
+    pub fn set_notification_permission(&mut self, url: &str, permission: &str) {
+        let stored = if permission == "granted" || permission == "denied" {
+            permission.to_string()
+        } else {
+            String::new()
+        };
+        if let Some(host) = self.hosts.iter_mut().find(|host| host.url == url) {
+            host.notification_permission = stored;
         }
     }
 
@@ -149,6 +166,11 @@ impl Book {
                         "kind": host.token_kind,
                         "blob": host.token_blob,
                     });
+                }
+                if host.notification_permission == "granted"
+                    || host.notification_permission == "denied"
+                {
+                    entry["notificationPermission"] = json!(host.notification_permission);
                 }
                 entry
             }).collect::<Vec<_>>(),
@@ -196,6 +218,12 @@ pub fn parse(text: &str) -> Book {
                     .to_string(),
                 token_kind,
                 token_blob,
+                notification_permission: entry
+                    .get("notificationPermission")
+                    .and_then(|v| v.as_str())
+                    .filter(|value| *value == "granted" || *value == "denied")
+                    .unwrap_or("")
+                    .to_string(),
             })
         })
         .collect();
@@ -354,12 +382,21 @@ mod tests {
     #[test]
     fn legacy_password_is_dropped_on_load() {
         let raw = r#"{"active":"https://chat.example.com","checkOnStart":true,"hosts":[{"url":"https://chat.example.com","title":"Example","username":"alice","userId":"user-1","password":"s3cret","token":"plain-token"}]}"#;
-        let book = parse(raw);
+        let mut book = parse(raw);
         assert_eq!(book.hosts.len(), 1);
         assert_eq!(book.hosts[0].username, "alice");
         assert_eq!(book.hosts[0].user_id, "user-1");
         assert!(book.hosts[0].token_kind.is_empty());
         assert!(book.hosts[0].token_blob.is_empty());
+        assert!(book.hosts[0].notification_permission.is_empty());
+        book.set_notification_permission("https://chat.example.com", "granted");
+        assert_eq!(book.hosts[0].notification_permission, "granted");
+        let saved = book.to_json();
+        assert!(saved.contains("\"notificationPermission\":\"granted\""));
+        let again = parse(&saved);
+        assert_eq!(again.hosts[0].notification_permission, "granted");
+        book.set_notification_permission("https://chat.example.com", "default");
+        assert!(book.hosts[0].notification_permission.is_empty());
         let saved = book.to_json();
         assert!(!saved.contains("s3cret"));
         assert!(!saved.contains("plain-token"));

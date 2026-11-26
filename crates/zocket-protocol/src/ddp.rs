@@ -31,6 +31,8 @@ pub enum LiveEvent {
     Presence(crate::presence::PresenceUpdate),
     /// `stream-notify-logged`: `updateEmojiCustom`, `deleteEmojiCustom`, `updateAvatar`.
     Logged(crate::emoji::LoggedNotice),
+    /// `stream-notify-all`: `updateCustomSound`, `deleteCustomSound`.
+    CustomSound(crate::audio_assets::SoundChange),
     Disconnected(String),
 }
 
@@ -79,6 +81,9 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
     }
     if collection == "stream-notify-logged" {
         return crate::emoji::logged_event(event, args?).map(LiveEvent::Logged);
+    }
+    if collection == "stream-notify-all" {
+        return crate::audio_assets::sound_change(event, args?).map(LiveEvent::CustomSound);
     }
     if collection == "stream-notify-room" {
         let (room, kind) = event.split_once('/')?;
@@ -958,6 +963,11 @@ mod tests {
                 assert_eq!(event.user_id, "PEER");
                 assert!(!event.refresh);
             }
+            other => panic!("unexpected {other:?}"),
+        }
+        let sound = r#"{"msg":"changed","collection":"stream-notify-all","fields":{"eventName":"updateCustomSound","args":[{"soundData":{"_id":"morning","name":"Morning","extension":"mp3"}}]}}"#;
+        match parse_frame(sound) {
+            Some(LiveEvent::CustomSound(change)) => assert_eq!(change.id(), "morning"),
             other => panic!("unexpected {other:?}"),
         }
     }

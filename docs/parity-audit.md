@@ -17,15 +17,15 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Room header and flex tabs | 30 | 1 | 3 | 0 | 34 |
 | Composer, popups, shortcuts | 42 | 2 | 1 | 0 | 45 |
 | Messages | 29 | 0 | 6 | 2 | 37 |
-| Account (preferences, profile, security, tokens) | 31 | 4 | 0 | 0 | 35 |
-| Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
+| Account (preferences, profile, security, tokens) | 34 | 1 | 0 | 0 | 35 |
+| Room notifications and toasts | 10 | 0 | 0 | 0 | 10 |
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 16 | 2 | 4 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 3 | 0 | 14 | 0 | 17 |
-| **Total** | **219** | **14** | **42** | **2** | **277** |
+| **Total** | **223** | **10** | **42** | **2** | **277** |
 
-219 of 275 in-scope rows are done (80%). 14 are partial. 42 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+223 of 275 in-scope rows are done (81%). 10 are partial. 42 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -56,6 +56,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 23. **Custom emoji and avatar live updates** (done). `stream-notify-logged` `updateEmojiCustom` and `deleteEmojiCustom` update the emoji list and drop the cached image so the next fetch loads the file. `updateAvatar` drops that username's picture and downloads `/avatar/:username` again. `emoji.rs` `apply_emoji_change`, `ddp.rs` `parse_frame`, `client.rs` subscribe, `main.rs` `poll`.
 24. **Composer formatting keys** (done). The toolbar follows `markdownButtons` for `Markdown_Parser` (`original` uses `*bold*`, `_italic_`, `~strike~`, `` `code` ``; `marked` uses `**` and `~~`). A click wraps the selection, and the same button again removes those markers. On macOS, Ctrl or Command+B / I does the same (`messageBox.js` only binds that shortcut when `navigator.platform` contains `Mac`). Alt+Up moves the caret to the start and Alt+Down to the end; at either end the edit step still runs, then the caret is placed there. The KaTeX item opens the function-support page when KaTeX is enabled. `compose.rs` `apply_markdown`, `editmsg.rs` `arrow`. KaTeX rendering in messages is still missing.
 25. **Composer leftovers** (done). `+:shortcode` calls DDP `setReaction` on the newest loaded message when `emoji.list` has that exact `:shortcode:` (`chatMessages.send`). A reply permalink, an unknown name, and a room with no messages stay text or stay in the field. `compose.rs` `plus_reaction`, `emoji.rs` `in_emoji_list`, `ddp.rs` `set_reaction_params`. Each room keeps its composer under `messagebox_${rid}`. Opening the room puts that text back. An empty field removes the key. Logout drops every `messagebox_` key (`logout.rs` `store_messagebox`, `main.rs` `restore_composer_draft`). A letter, digit, Backspace, or Delete focuses the composer when no field is focused and does not insert that key (`main.js` keydown, `shortcut.rs` `type_to_focus`). Ctrl or Command does not. A focused field, the photo viewer, a read-only room, and an IME preedit keep the key.
+26. **Account notification sounds and the desktop permission button** (done). While `Notification.permission` is `default`, the row shows `Desktop_Notifications_Not_Enabled` and Enable desktop notifications. That click is `getDesktopPermission`: Allow stores `granted` and the Test button appears; Block stores `denied` and the button hides. Toasts wait for `granted`. New room sound is None, `Door (Default)`, then `CustomSounds.getList` (beep, chelle, ding, droplet, highbell, seasons, plus `listCustomSounds`). New message sound is None, `Chime (Default)`, then the same list. Changing either plays that `<audio>`. The room Sound menu is None, Default (`0`), then the assets. Save is `saveAudioNotificationValue`. A notification plays the room id, or `newMessageNotification` when the value is `0`, from `/sounds/{id}.mp3` or `/custom-sounds/{id}.{ext}`. `audio_assets.rs`, `prefs.rs`, `present.rs` `play_named`.
 
 ## Login, session, and shell
 
@@ -266,7 +267,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Enable auto away | `away.rs` runs the 2.3.0 idle timer when the preference is on (default on) | `away.rs` | done |
 | Idle time limit | seconds until `UserPresence:away`; missing or `0` uses 300 | `prefs.rs` `auto_away_ms` | done |
 | Test desktop notifications | `present.rs` `show_test` | no | done |
-| Enable desktop notifications (permission button) | no permission prompt (`notification.js` `getDesktopPermission`) | no | partial |
+| Enable desktop notifications (permission button) | `default` shows Enable and `getDesktopPermission`. Allow stores `granted` and shows Test. Block stores `denied` and hides the button. Toasts wait for `granted` | `audio_assets.rs` | done |
 | Notification duration | `present.rs` `effective_duration` | `notify.rs` | done |
 | Desktop default (all / mentions / nothing) | saved; the server decides the `notification` event | `notify.rs` | done |
 | Mobile default | saved | `notify.rs` | done |
@@ -286,8 +287,8 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Enter behavior | `compose.rs` `enter_action` reads `sendOnEnter` | `compose.rs` | done |
 | Room counter on the sidebar | section badge when `roomCounterSidebar` is on (`group.rs` `count`) | `group.rs` | done |
 | Highlights | `highlight-words` wraps the word; a hit inside an http(s) URL is left plain (`flow.rs` `layout_with`) | `highlight.rs` | done |
-| New room sound | plays `none` / `door`; custom `audioAssets` are not listed | `notify.rs` `message_sound` | partial |
-| New message sound | plays `none` / `chime`; custom assets omitted | `notify.rs` | partial |
+| New room sound | None, `Door (Default)`, then `CustomSounds.getList`. A change plays that file | `audio_assets.rs` | done |
+| New message sound | None, `Chime (Default)`, then the same list. Playback uses the saved id | `audio_assets.rs` | done |
 | Mute focused conversations | `present.rs` `mute_focused` | `notify.rs` | done |
 | Sound volume | `sound::play` | no | done |
 | Download my data | `requestDataDownload` `{ fullExport: false }`, then the success modal | `prefs.rs` `download_dialog` | done |
@@ -311,7 +312,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Show unread counter | `hideUnreadStatus` | `notify.rs` | done |
 | Desktop alerts | `desktopNotifications` | `notify.rs` | done |
 | Audio alerts | `audioNotifications` | `notify.rs` | done |
-| Sound | `saveAudioNotificationValue` (`0`, none, chime, door) | `notify.rs` | partial |
+| Sound | None, Default (`0`), then audio assets. Save is `saveAudioNotificationValue`. `0` plays `newMessageNotification` | `audio_assets.rs`, `notify.rs` | done |
 | Desktop duration | `saveDesktopNotificationDuration` | `notify.rs` | done |
 | Mobile push | `mobilePushNotifications` | `notify.rs` | done |
 | Email | `emailNotifications` | `notify.rs` | done |

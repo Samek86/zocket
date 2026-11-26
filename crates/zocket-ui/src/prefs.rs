@@ -12,6 +12,10 @@ enum Kind {
     Section,
     Radio(&'static [(&'static str, &'static str)]),
     Select(&'static [(&'static str, &'static str)]),
+    /// `newRoomNotification`: None, Door (Default), then `CustomSounds.getList`.
+    RoomSound,
+    /// `newMessageNotification`: None, Chime (Default), then the same list.
+    MessageSound,
     Number,
     Textarea,
     DontAsk,
@@ -38,8 +42,6 @@ const ENTER: &[(&str, &str)] = &[
     ("alternative", "Enter_Alternative"),
     ("desktop", "Only_On_Desktop"),
 ];
-const ROOM_SOUND: &[(&str, &str)] = &[("none", "None"), ("door", "Door")];
-const MESSAGE_SOUND: &[(&str, &str)] = &[("none", "None"), ("chime", "Chime")];
 
 /// (preference key, i18n label, kind, description key)
 const FORM: &[(&str, &str, Kind, &str)] = &[
@@ -168,13 +170,13 @@ const FORM: &[(&str, &str, Kind, &str)] = &[
     (
         "newRoomNotification",
         "New_Room_Notification",
-        Kind::Select(ROOM_SOUND),
+        Kind::RoomSound,
         "",
     ),
     (
         "newMessageNotification",
         "New_Message_Notification",
-        Kind::Select(MESSAGE_SOUND),
+        Kind::MessageSound,
         "",
     ),
     (
@@ -221,12 +223,19 @@ fn label_for(lang: &str, options: &[(&str, &str)], current: &str) -> String {
         })
 }
 
-pub fn options(key: &str, lang: &str) -> Vec<(String, String)> {
+pub fn options(
+    key: &str,
+    lang: &str,
+    assets: &[zocket_protocol::AudioAsset],
+) -> Vec<(String, String)> {
     if key == "language" {
         return LANGUAGES
             .iter()
             .map(|(code, name)| (code.to_string(), name.to_string()))
             .collect();
+    }
+    if key == "newRoomNotification" || key == "newMessageNotification" {
+        return sound_pairs(key == "newRoomNotification", lang, assets);
     }
     FORM.iter()
         .find(|row| row.0 == key)
@@ -240,11 +249,34 @@ pub fn options(key: &str, lang: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+fn sound_pairs(
+    new_room: bool,
+    lang: &str,
+    assets: &[zocket_protocol::AudioAsset],
+) -> Vec<(String, String)> {
+    zocket_protocol::account_sounds(new_room, assets)
+        .into_iter()
+        .map(|slot| match slot {
+            zocket_protocol::ListedSound::None => ("none".into(), t(lang, "None")),
+            zocket_protocol::ListedSound::Door => {
+                ("door".into(), format!("Door ({})", t(lang, "Default")))
+            }
+            zocket_protocol::ListedSound::Chime => {
+                ("chime".into(), format!("Chime ({})", t(lang, "Default")))
+            }
+            zocket_protocol::ListedSound::AccountDefault => ("0".into(), t(lang, "Default")),
+            zocket_protocol::ListedSound::Asset { id, name } => (id, name),
+        })
+        .collect()
+}
+
 pub fn rows(
     prefs: &Map<String, Value>,
     lang: &str,
     download_enabled: bool,
     dont_ask_selected: &str,
+    desktop_permission: &str,
+    assets: &[zocket_protocol::AudioAsset],
 ) -> Vec<PrefRow> {
     let mut out = Vec::new();
     let mut first = true;
@@ -308,6 +340,11 @@ pub fn rows(
                     label_for(lang, list, &current).into()
                 };
             }
+            Kind::RoomSound | Kind::MessageSound => {
+                row.kind = "select".into();
+                let pairs = sound_pairs(matches!(kind, Kind::RoomSound), lang, assets);
+                row.placeholder = sound_placeholder(&pairs, &current).into();
+            }
             Kind::Number => row.kind = "number".into(),
             Kind::Textarea => row.kind = "textarea".into(),
             Kind::DontAsk => {
@@ -333,9 +370,36 @@ pub fn rows(
                 row.description = "".into();
             }
         }
+        if *key == "desktopNotificationsTest" {
+            let control = zocket_protocol::desktop_notification_control(
+                zocket_protocol::desktop_permission(desktop_permission),
+            );
+            row.description = t(lang, control.status_key).into();
+            if let Some(button) = control.button_key {
+                row.kind = "button".into();
+                row.placeholder = t(lang, button).into();
+            } else {
+                row.kind = "status".into();
+                row.placeholder = "".into();
+            }
+        }
         out.push(row);
     }
     out
+}
+
+fn sound_placeholder(pairs: &[(String, String)], current: &str) -> String {
+    if current.is_empty() {
+        return pairs
+            .first()
+            .map(|(_, label)| label.clone())
+            .unwrap_or_default();
+    }
+    pairs
+        .iter()
+        .find(|(value, _)| value == current)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| current.to_string())
 }
 
 /// Rendering flags for the saved preferences this client applies.
@@ -582,7 +646,8 @@ pub fn typed(key: &str, raw: &str) -> Value {
 mod tests {
     use super::{
         auto_away_ms, data_download_enabled, dont_ask_list, dont_ask_skipped, dont_ask_value,
-        highlight_words, message_inset, push_dont_ask, remove_dont_ask, render_flags, rows, typed,
+        highlight_words, message_inset, options, push_dont_ask, remove_dont_ask, render_flags,
+        rows, typed,
     };
     use serde_json::json;
     use slint::Model;
@@ -590,7 +655,7 @@ mod tests {
     #[test]
     fn form_follows_the_0743_template() {
         let prefs = json!({"language": "ja", "enableAutoAway": true, "idleTimeLimit": 300});
-        let rows = rows(prefs.as_object().unwrap(), "ja", true, "");
+        let rows = rows(prefs.as_object().unwrap(), "ja", true, "", "default", &[]);
         let sections: Vec<String> = rows
             .iter()
             .filter(|row| row.kind == "section")
@@ -718,12 +783,12 @@ mod tests {
     #[test]
     fn my_data_buttons_hide_when_the_setting_is_off() {
         let prefs = json!({});
-        let hidden = rows(prefs.as_object().unwrap(), "en", false, "");
+        let hidden = rows(prefs.as_object().unwrap(), "en", false, "", "default", &[]);
         assert!(hidden
             .iter()
             .all(|row| row.key != "downloadMyData" && row.key != "exportMyData"));
         assert!(hidden.iter().all(|row| row.label != "My Data"));
-        let shown = rows(prefs.as_object().unwrap(), "en", true, "");
+        let shown = rows(prefs.as_object().unwrap(), "en", true, "", "default", &[]);
         assert!(shown.iter().any(|row| row.key == "downloadMyData"));
         assert!(shown.iter().any(|row| row.key == "exportMyData"));
     }
@@ -731,10 +796,10 @@ mod tests {
     #[test]
     fn use_emojis_hides_the_ascii_row() {
         let on = json!({});
-        let shown = rows(on.as_object().unwrap(), "en", true, "");
+        let shown = rows(on.as_object().unwrap(), "en", true, "", "default", &[]);
         assert!(shown.iter().any(|row| row.key == "convertAsciiEmoji"));
         let off = json!({"useEmojis": false});
-        let hidden = rows(off.as_object().unwrap(), "en", true, "");
+        let hidden = rows(off.as_object().unwrap(), "en", true, "", "default", &[]);
         assert!(hidden.iter().all(|row| row.key != "convertAsciiEmoji"));
         assert!(hidden.iter().any(|row| row.key == "useEmojis"));
     }
@@ -764,7 +829,14 @@ mod tests {
         );
 
         let prefs = json!({"dontAskAgainList": stored});
-        let rows = rows(prefs.as_object().unwrap(), "en", true, "hideRoom");
+        let rows = rows(
+            prefs.as_object().unwrap(),
+            "en",
+            true,
+            "hideRoom",
+            "default",
+            &[],
+        );
         let row = rows
             .iter()
             .find(|row| row.key == "dontAskAgainList")
@@ -774,5 +846,77 @@ mod tests {
         assert_eq!(row.options.row_count(), 2);
         assert_eq!(row.options.row_data(0).unwrap().label, "Hide Room");
         assert_eq!(row.options.row_data(0).unwrap().value, "hideRoom");
+    }
+
+    #[test]
+    fn desktop_notification_row_follows_the_permission() {
+        let prefs = json!({});
+        let ask = rows(prefs.as_object().unwrap(), "en", true, "", "default", &[]);
+        let row = ask
+            .iter()
+            .find(|row| row.key == "desktopNotificationsTest")
+            .unwrap();
+        assert_eq!(row.kind, "button");
+        assert_eq!(row.placeholder, "Enable Desktop Notifications");
+        assert_eq!(row.description, "Desktop Notifications are Not Enabled");
+
+        let granted = rows(prefs.as_object().unwrap(), "en", true, "", "granted", &[]);
+        let row = granted
+            .iter()
+            .find(|row| row.key == "desktopNotificationsTest")
+            .unwrap();
+        assert_eq!(row.placeholder, "Test Desktop Notifications");
+        assert_eq!(row.description, "Desktop Notifications are Enabled");
+
+        let denied = rows(prefs.as_object().unwrap(), "ja", true, "", "denied", &[]);
+        let row = denied
+            .iter()
+            .find(|row| row.key == "desktopNotificationsTest")
+            .unwrap();
+        assert_eq!(row.kind, "status");
+        assert_eq!(row.placeholder, "");
+        assert!(row.description.starts_with("デスクトップ通知が無効"));
+    }
+
+    #[test]
+    fn sound_selects_list_door_chime_and_custom_assets() {
+        let assets = zocket_protocol::merge_audio_assets(&[json!({
+            "_id": "morning",
+            "name": "Morning",
+            "extension": "mp3"
+        })]);
+        let room = options("newRoomNotification", "en", &assets);
+        assert_eq!(room[0], ("none".into(), "None".into()));
+        assert_eq!(room[1], ("door".into(), "Door (Default)".into()));
+        assert!(room.iter().any(|(id, name)| id == "beep" && name == "Beep"));
+        assert!(room
+            .iter()
+            .any(|(id, name)| id == "morning" && name == "Morning"));
+        assert!(room.iter().all(|(id, _)| id != "chime"));
+
+        let message = options("newMessageNotification", "ja", &assets);
+        assert_eq!(message[1].0, "chime");
+        assert_eq!(message[1].1, "Chime (デフォルト)");
+        assert!(message.iter().any(|(id, _)| id == "morning"));
+
+        let prefs = json!({"newRoomNotification": "morning", "newMessageNotification": "none"});
+        let rows = rows(
+            prefs.as_object().unwrap(),
+            "en",
+            true,
+            "",
+            "default",
+            &assets,
+        );
+        let room_row = rows
+            .iter()
+            .find(|row| row.key == "newRoomNotification")
+            .unwrap();
+        assert_eq!(room_row.placeholder, "Morning");
+        let message_row = rows
+            .iter()
+            .find(|row| row.key == "newMessageNotification")
+            .unwrap();
+        assert_eq!(message_row.placeholder, "None");
     }
 }
