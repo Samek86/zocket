@@ -2297,10 +2297,35 @@ pub fn strings(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Loaded, String> {
-    let session = Rc0743Session::login_with(server, user, pass, code.as_deref())
-        .map_err(|err| err.to_string())?;
-    loaded_from(session)
+struct LoginMiss {
+    message: String,
+    ask_code: bool,
+}
+
+fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Loaded, LoginMiss> {
+    match Rc0743Session::login_for_form(server, user, pass, code.as_deref()) {
+        Ok(session) => loaded_from(session).map_err(|message| LoginMiss {
+            message,
+            ask_code: false,
+        }),
+        Err(err) => Err(LoginMiss {
+            message: err.message,
+            ask_code: err.ask_code,
+        }),
+    }
+}
+
+fn load_token(server: &str, token: &str) -> Result<Loaded, LoginMiss> {
+    match Rc0743Session::login_with_token(server, token) {
+        Ok(session) => loaded_from(session).map_err(|message| LoginMiss {
+            message,
+            ask_code: false,
+        }),
+        Err(err) => Err(LoginMiss {
+            message: err.to_string(),
+            ask_code: false,
+        }),
+    }
 }
 
 fn load_resume(server: &str, token: &str) -> Result<Loaded, String> {
@@ -2647,11 +2672,19 @@ fn begin_check(ui: &App, state: &Shared, input: String, submit: bool) {
         st.add_gen = st.add_gen.wrapping_add(1);
         st.add_gen
     };
+    // `/login-token/:token` is checked on the origin. The typed text stays in
+    // the field until Connect, so a Japanese IME preedit is not rewritten.
+    let link = zocket_protocol::parse_login_token_url(&input);
+    let probe = link
+        .as_ref()
+        .map(|link| link.server.clone())
+        .unwrap_or(input);
+    let token = link.map(|link| link.token);
     background(
         move || {
             let result =
-                zocket_protocol::validate_server(&input, std::time::Duration::from_millis(2000));
-            (result, submit, gen)
+                zocket_protocol::validate_server(&probe, std::time::Duration::from_millis(2000));
+            (result, submit, gen, token)
         },
         apply_server_check,
     );
@@ -2660,9 +2693,9 @@ fn begin_check(ui: &App, state: &Shared, input: String, submit: bool) {
 fn apply_server_check(
     ui: &App,
     state: &Shared,
-    payload: (Result<AddedHost, HostFailure>, bool, u64),
+    payload: (Result<AddedHost, HostFailure>, bool, u64, Option<String>),
 ) {
-    let (result, submit, gen) = payload;
+    let (result, submit, gen, token) = payload;
     if state.borrow().add_gen != gen {
         return;
     }
@@ -2670,7 +2703,13 @@ fn apply_server_check(
         Ok(host) => {
             ui.set_add_phase("idle".into());
             ui.set_add_failure("".into());
-            if submit {
+            if token.is_some() && !submit {
+                return;
+            }
+            if let Some(token) = token {
+                ui.set_add_url("".into());
+                accept_login_token(ui, state, host, token);
+            } else if submit {
                 ui.set_add_url("".into());
                 remember_host(ui, state, host);
             } else {
@@ -2698,29 +2737,65 @@ fn failure_code(failure: HostFailure) -> &'static str {
     }
 }
 
-fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
+fn store_host(state: &Shared, host: &AddedHost) -> String {
     let url = host.url.clone();
-    {
-        let mut st = state.borrow_mut();
-        let title = st
-            .hosts
-            .hosts
-            .iter()
-            .find(|item| item.url == host.url)
-            .map(|item| item.title.clone())
-            .unwrap_or(host.title);
-        st.hosts.remember(url.clone(), title, host.username);
-        st.hosts.active = url.clone();
-        if st.persist_hosts {
-            st.hosts.save();
-        }
+    let mut st = state.borrow_mut();
+    let title = st
+        .hosts
+        .hosts
+        .iter()
+        .find(|item| item.url == host.url)
+        .map(|item| item.title.clone())
+        .unwrap_or_else(|| host.title.clone());
+    st.hosts.remember(url.clone(), title, host.username.clone());
+    st.hosts.active = url.clone();
+    if st.persist_hosts {
+        st.hosts.save();
     }
+    url
+}
+
+fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
+    let url = store_host(state, &host);
     if state.borrow().loaded && state.borrow().server == url {
         ui.set_screen("main".into());
         view::servers(ui, state);
         return;
     }
     switch_server(ui, state, url);
+}
+
+/// Connect on `https://host/login-token/:token` runs `Meteor.loginWithLoginToken`.
+fn accept_login_token(ui: &App, state: &Shared, host: AddedHost, token: String) {
+    let url = store_host(state, &host);
+    let previous = state.borrow().server.clone();
+    if previous != url {
+        if let Some(session) = state.borrow_mut().session.take() {
+            session.shutdown();
+        }
+        let mut st = state.borrow_mut();
+        st.rooms.clear();
+        st.messages.clear();
+        st.selected.clear();
+        st.loaded = false;
+        st.settings.remove("Language");
+        st.login_lang_picked = false;
+        st.login_lang_gen = st.login_lang_gen.wrapping_add(1);
+    }
+    state.borrow_mut().server = url.clone();
+    ui.set_server_url(url.clone().into());
+    ui.set_password_field("".into());
+    ui.set_login_error("".into());
+    ui.set_login_notice("".into());
+    ui.set_ask_server(false);
+    ui.set_login_busy(true);
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    close_lightbox(ui, state);
+    ui.set_screen("login".into());
+    view::servers(ui, state);
+    prepare_login_language(ui, state);
+    background(move || load_token(&url, &token), finish_login);
 }
 
 fn remember_signed_in(state: &Shared) {
@@ -2906,27 +2981,40 @@ fn start_session(ui: &App, state: &Shared, code: Option<String>) {
     let server = ui.get_server_url().to_string();
     let user = ui.get_username_field().to_string();
     let pass = ui.get_password_field().to_string();
+    let token_link = if code.is_none() {
+        zocket_protocol::parse_login_token_url(&server)
+    } else {
+        None
+    };
+    if let Some(link) = token_link {
+        let token = link.token;
+        let origin = link.server;
+        state.borrow_mut().server = origin.clone();
+        ui.set_server_url(origin.clone().into());
+        background(move || load_token(&origin, &token), finish_login);
+        return;
+    }
     state.borrow_mut().server = server.trim_end_matches('/').to_string();
     background(move || load(&server, &user, &pass, code), finish_login);
 }
 
-fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, String>) {
+fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
     ui.set_login_busy(false);
     let loaded = match result {
         Ok(loaded) => loaded,
         Err(err) => {
             let lang = state.borrow().lang.clone();
-            if zocket_protocol::is_totp_required(&err) {
+            if err.ask_code {
                 ask_login_code(ui, state);
                 return;
             }
-            if zocket_protocol::is_totp_invalid(&err) {
+            if zocket_protocol::is_totp_invalid(&err.message) {
                 let text = i18n::t(&lang, "Invalid_two_factor_code");
                 ui.set_login_error(text.clone().into());
                 notice(ui, text);
                 return;
             }
-            ui.set_login_error(err.into());
+            ui.set_login_error(err.message.into());
             return;
         }
     };
