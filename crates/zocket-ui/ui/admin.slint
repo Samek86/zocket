@@ -58,6 +58,14 @@ export struct AdminRoomRow {
     selected: bool,
 }
 
+export struct AdminEmojiRow {
+    id: string,
+    name: string,
+    aliases: string,
+    selected: bool,
+    image: image,
+}
+
 export struct AdminSettingRow {
     heading: string,
     label: string,
@@ -401,71 +409,123 @@ component RoomRow inherits Rectangle {
     }
 }
 
+component EmojiRow inherits Rectangle {
+    in property <AdminEmojiRow> data;
+    callback picked(string);
+    height: 48px;
+    background: root.data.selected ? #e7f0fe : (touch.has-hover ? Theme.gray-lightest : transparent);
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 10px;
+        alignment: center;
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            Image {
+                width: 28px;
+                height: 28px;
+                source: root.data.image;
+                image-fit: contain;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.data.name;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.darkest;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.data.aliases;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.data.id); }
+    }
+}
+
 component ColumnHead inherits Rectangle {
-    in property <bool> users;
+    in property <string> page;
     height: 28px;
     HorizontalLayout {
-        padding-left: root.users ? 42px : 4px;
+        padding-left: root.page == "users" ? 42px : 4px;
         padding-right: 8px;
-        spacing: root.users ? 10px : 12px;
+        spacing: root.page == "rooms" ? 12px : 10px;
         alignment: center;
+        if root.page == "emoji": Rectangle { width: 28px; height: 1px; }
         Text {
-            horizontal-stretch: root.users ? 2 : 3;
+            horizontal-stretch: root.page == "users" ? 2 : (root.page == "emoji" ? 1 : 3);
             text: T.tr("Name");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if root.users: Text {
+        if root.page == "emoji": Text {
+            horizontal-stretch: 1;
+            text: T.tr("Aliases");
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        if root.page == "users": Text {
             horizontal-stretch: 2;
             text: T.tr("Username");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if root.users: Text {
+        if root.page == "users": Text {
             horizontal-stretch: 3;
             text: T.tr("Email");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if root.users: Text {
+        if root.page == "users": Text {
             horizontal-stretch: 2;
             text: T.tr("Role");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if root.users: Text {
+        if root.page == "users": Text {
             width: 72px;
             text: T.tr("Status");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if !root.users: Text {
+        if root.page == "rooms": Text {
             width: 150px;
             text: T.tr("Type");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if !root.users: Text {
+        if root.page == "rooms": Text {
             width: 64px;
             text: T.tr("Users");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if !root.users: Text {
+        if root.page == "rooms": Text {
             width: 64px;
             text: T.tr("Msgs");
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if !root.users: Text {
+        if root.page == "rooms": Text {
             width: 72px;
             text: T.tr("Default");
             font-size: 12px;
@@ -535,6 +595,7 @@ export component AdminPage inherits Rectangle {
     in property <[AdminLine]> lines;
     in property <[AdminUserRow]> users;
     in property <[AdminRoomRow]> rooms;
+    in property <[AdminEmojiRow]> emojis;
     in property <[AdminSettingRow]> settings;
     in property <string> count;
     in property <bool> has-more;
@@ -546,6 +607,7 @@ export component AdminPage inherits Rectangle {
     in property <bool> room-groups;
     in property <bool> can-add;
     in property <bool> can-invite;
+    in property <bool> can-emoji;
     callback query-edited(string);
     callback refresh();
     callback more();
@@ -553,6 +615,7 @@ export component AdminPage inherits Rectangle {
     callback docs();
     callback pick-user(string);
     callback pick-room(string);
+    callback pick-emoji(string);
     callback user-command(string);
     background: #ffffff;
 
@@ -584,6 +647,10 @@ export component AdminPage inherits Rectangle {
             }
             if !root.unauthorized && root.page == "users" && root.can-add: RcButton {
                 text: T.tr("Add_User");
+                clicked => { root.user-command("add"); }
+            }
+            if !root.unauthorized && root.page == "emoji" && root.can-emoji: RcButton {
+                text: T.tr("Custom_Emoji_Add");
                 clicked => { root.user-command("add"); }
             }
             if root.can-refresh: RcButton {
@@ -633,10 +700,10 @@ export component AdminPage inherits Rectangle {
                 clicked => { root.docs(); }
             }
         }
-        if !root.unauthorized && (root.page == "users" || root.page == "rooms"): Rectangle {
+        if !root.unauthorized && (root.page == "users" || root.page == "rooms" || root.page == "emoji"): Rectangle {
             height: 12px;
         }
-        if !root.unauthorized && (root.page == "users" || root.page == "rooms"): RcInput {
+        if !root.unauthorized && (root.page == "users" || root.page == "rooms" || root.page == "emoji"): RcInput {
             icon: "magnifier";
             placeholder: T.tr("Search");
             text <=> root.query;
@@ -672,8 +739,8 @@ export component AdminPage inherits Rectangle {
             color: Theme.gray;
             vertical-alignment: center;
         }
-        if !root.unauthorized && (root.page == "users" || root.page == "rooms"): ColumnHead {
-            users: root.page == "users";
+        if !root.unauthorized && (root.page == "users" || root.page == "rooms" || root.page == "emoji"): ColumnHead {
+            page: root.page;
         }
         if !root.unauthorized: Flickable {
             vertical-stretch: 1;
@@ -699,6 +766,10 @@ export component AdminPage inherits Rectangle {
                 for room in root.rooms: RoomRow {
                     data: room;
                     picked(id) => { root.pick-room(id); }
+                }
+                for emoji in root.emojis: EmojiRow {
+                    data: emoji;
+                    picked(id) => { root.pick-emoji(id); }
                 }
                 for setting in root.settings: SettingRow { data: setting; }
                 if root.has-more && !root.loading: TouchArea {
@@ -1476,6 +1547,197 @@ export component AdminRoomFlex inherits Rectangle {
                     kind: "danger";
                     text: T.tr("Delete");
                     clicked => { root.room-command("delete"); }
+                }
+            }
+        }
+    }
+}
+
+// Custom emoji info and the add/edit form (`emojiInfo` / `emojiEdit`).
+// Name and aliases stay on this component so a Japanese preedit is not rewritten.
+export component AdminEmojiFlex inherits Rectangle {
+    in property <string> mode;
+    in property <string> title;
+    in property <string> icon;
+    in property <bool> busy;
+    in property <bool> allowed;
+    in property <string> heading;
+    in property <string> shown-name;
+    in property <string> shown-aliases;
+    in property <image> preview;
+    in property <bool> has-preview;
+    in property <string> file-name;
+    in-out property <string> name;
+    in-out property <string> aliases;
+    callback command(string);
+    background: #ffffff;
+
+    Rectangle {
+        width: 1px;
+        height: 100%;
+        background: Theme.gray-light;
+    }
+    VerticalLayout {
+        x: 1px;
+        width: parent.width - 1px;
+        height: 100%;
+        spacing: 0;
+        Rectangle {
+            height: 64px;
+            Icon {
+                x: 16px;
+                y: 21px;
+                width: 22px;
+                height: 22px;
+                name: root.icon;
+                tint: Theme.dark;
+            }
+            Text {
+                x: 46px;
+                width: parent.width - 96px;
+                height: 64px;
+                text: root.title;
+                font-size: 16px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                x: parent.width - 44px;
+                y: 22px;
+                width: 20px;
+                height: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.command("close"); }
+                Text {
+                    width: 20px;
+                    height: 20px;
+                    text: "×";
+                    font-size: 22px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height + 8px;
+            body := VerticalLayout {
+                width: parent.width;
+                padding: 16px;
+                spacing: 12px;
+                alignment: start;
+                if root.mode == "info": VerticalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    if root.has-preview: Rectangle {
+                        height: 140px;
+                        background: Theme.gray-lightest;
+                        border-radius: 4px;
+                        Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.preview;
+                            image-fit: contain;
+                        }
+                    }
+                    Text {
+                        text: root.shown-name;
+                        font-size: 22px;
+                        color: Theme.darkest;
+                        overflow: elide;
+                    }
+                    if root.shown-aliases != "": Text {
+                        text: root.shown-aliases;
+                        font-size: 16px;
+                        color: Theme.gray;
+                        wrap: word-wrap;
+                    }
+                    if root.allowed: RcButton {
+                        kind: "danger";
+                        text: T.tr("Delete");
+                        clicked => { root.command("delete"); }
+                    }
+                    if root.allowed: RcButton {
+                        text: T.tr("Edit");
+                        clicked => { root.command("edit"); }
+                    }
+                }
+                if root.mode == "add" || root.mode == "edit": VerticalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    if !root.allowed: Text {
+                        text: T.tr("You_are_not_authorized_to_view_this_page");
+                        font-size: 14px;
+                        color: Theme.dark;
+                        wrap: word-wrap;
+                    }
+                    if root.allowed: Text {
+                        text: root.heading;
+                        font-size: 22px;
+                        color: Theme.darkest;
+                        overflow: elide;
+                    }
+                    if root.allowed: Labeled {
+                        label: T.tr("Name");
+                        text <=> root.name;
+                    }
+                    if root.allowed: Labeled {
+                        label: T.tr("Aliases");
+                        text <=> root.aliases;
+                    }
+                    if root.allowed: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            height: 16px;
+                            text: T.tr("Image");
+                            font-size: 12px;
+                            color: Theme.gray;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 40px;
+                            border-width: 2px;
+                            border-color: Theme.gray-light;
+                            border-radius: 2px;
+                            background: #ffffff;
+                            Text {
+                                x: 16px;
+                                width: parent.width - 32px;
+                                height: 100%;
+                                text: root.file-name;
+                                font-size: 14px;
+                                color: Theme.dark;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.command("file"); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (root.mode == "add" || root.mode == "edit") && root.allowed: Rectangle {
+            height: 64px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                alignment: center;
+                RcButton {
+                    kind: "secondary";
+                    text: T.tr("Cancel");
+                    clicked => { root.command("cancel"); }
+                }
+                RcButton {
+                    text: T.tr("Save");
+                    enabled: !root.busy;
+                    clicked => { root.command("save"); }
                 }
             }
         }

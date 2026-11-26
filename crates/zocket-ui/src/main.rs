@@ -258,7 +258,21 @@ pub struct ReceiptsOpen {
     pub rows: Vec<zocket_protocol::ReadReceipt>,
 }
 
-/// Administration (`adminFlex`, Info, Users, Rooms, settings groups).
+/// A file chosen in the custom-emoji form (`input[type=file]`).
+#[derive(Clone)]
+pub struct EmojiFile {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Image bytes waiting on `insertOrUpdateEmoji` before `uploadEmojiCustom`.
+pub struct EmojiUpload {
+    pub file: EmojiFile,
+    pub data: Value,
+}
+
+/// Administration (`adminFlex`, Info, Users, Rooms, settings groups, custom emoji).
 pub struct AdminView {
     pub page: String,
     pub group: String,
@@ -282,12 +296,23 @@ pub struct AdminView {
     pub room_limit: i64,
     pub rooms_ready: bool,
     pub rooms_gen: u64,
+    pub emojis: Vec<Value>,
+    /// Local search. `fullEmojiData` is always subscribed with an empty filter.
+    pub emoji_filter: String,
+    pub emoji_limit: i64,
+    pub emojis_ready: bool,
+    pub emojis_gen: u64,
+    pub emoji_file: Option<EmojiFile>,
+    pub emoji_upload: Option<EmojiUpload>,
+    /// Names whose `/emoji-custom/` preview was already requested this visit.
+    pub emoji_images_tried: HashSet<String>,
     pub settings: Vec<Value>,
     pub settings_filter: String,
     pub settings_ready: bool,
     pub info_gen: u64,
     pub settings_gen: u64,
-    /// "", "invite", "add", "info" or "edit". The text fields stay in Slint.
+    /// "", "invite", "add", "info", "edit", "room", "emoji-info", "emoji-add"
+    /// or "emoji-edit". The text fields stay in Slint.
     pub panel: String,
     pub selected_id: String,
     pub selected: Value,
@@ -356,6 +381,14 @@ impl AdminView {
             room_limit: 50,
             rooms_ready: false,
             rooms_gen: 0,
+            emojis: Vec::new(),
+            emoji_filter: String::new(),
+            emoji_limit: 50,
+            emojis_ready: false,
+            emojis_gen: 0,
+            emoji_file: None,
+            emoji_upload: None,
+            emoji_images_tried: HashSet::new(),
             settings: Vec::new(),
             settings_filter: String::new(),
             settings_ready: false,
@@ -1791,6 +1824,12 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "emoji-delete" {
+            if ok {
+                run_admin_emoji_delete(&ui, state, &id);
+            }
+            return;
+        }
         if kind == "admin-room-type" {
             if ok {
                 let rid = state.borrow().admin.selected_id.clone();
@@ -2255,6 +2294,9 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_admin_pick_room, |ui, state, id| {
         open_admin_room(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_admin_pick_emoji, |ui, state, id| {
+        open_admin_emoji(&ui, state, id.to_string());
     });
     on!(ui, state, on_admin_room_command, |ui, state, command| {
         admin_room_command(&ui, state, command.to_string());
@@ -9699,6 +9741,13 @@ fn open_admin(ui: &App, state: &Shared) {
         st.admin.room_owner.clear();
         st.admin.selected_id.clear();
         st.admin.selected = Value::Null;
+        st.admin.emojis.clear();
+        st.admin.emoji_filter.clear();
+        st.admin.emoji_limit = 50;
+        st.admin.emojis_ready = false;
+        st.admin.emoji_file = None;
+        st.admin.emoji_upload = None;
+        st.admin.emoji_images_tried.clear();
         st.admin.detail_gen += 1;
     }
     ui.set_admin_query(String::new().into());
@@ -9741,6 +9790,19 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.panel.clear();
                 Some("rooms")
             }
+            "page" if id == "emoji" => {
+                st.admin.page = "emoji".into();
+                st.admin.emoji_filter.clear();
+                st.admin.emoji_limit = 50;
+                st.admin.emojis_ready = false;
+                st.admin.emojis_gen += 1;
+                st.admin.panel.clear();
+                st.admin.selected_id.clear();
+                st.admin.selected = Value::Null;
+                st.admin.emoji_file = None;
+                st.admin.emoji_images_tried.clear();
+                Some("emoji")
+            }
             "page" => {
                 st.admin.page = id;
                 st.admin.panel.clear();
@@ -9765,12 +9827,20 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
             load_admin_roles(state);
         }
         Some("rooms") => load_admin_rooms(state),
+        Some("emoji") => load_admin_emoji(state),
         _ => {}
     }
 }
 
 fn admin_query(ui: &App, state: &Shared, text: String) {
     let page = state.borrow().admin.page.clone();
+    if page == "emoji" {
+        // The publication filter stays empty. Search filters the loaded window.
+        state.borrow_mut().admin.emoji_filter = text;
+        view::admin(ui, state);
+        queue_emoji_images(state);
+        return;
+    }
     let gen = {
         let mut st = state.borrow_mut();
         if page == "users" {
@@ -9849,6 +9919,13 @@ fn admin_more(ui: &App, state: &Shared) {
             st.admin.room_limit += 50;
             st.admin.rooms_ready = false;
             st.admin.rooms_gen += 1;
+        } else if page == "emoji" {
+            if !st.admin.emojis_ready {
+                return;
+            }
+            st.admin.emoji_limit += 50;
+            st.admin.emojis_ready = false;
+            st.admin.emojis_gen += 1;
         } else {
             return;
         }
@@ -9856,6 +9933,8 @@ fn admin_more(ui: &App, state: &Shared) {
     view::admin(ui, state);
     if page == "users" {
         load_admin_users(state);
+    } else if page == "emoji" {
+        load_admin_emoji(state);
     } else {
         load_admin_rooms(state);
     }
@@ -10016,7 +10095,243 @@ fn finish_admin_settings(ui: &App, state: &Shared, loaded: (u64, Result<Value, S
     }
 }
 
+fn admin_emoji_command(ui: &App, state: &Shared, command: String) {
+    if state.borrow().admin.busy && !matches!(command.as_str(), "close" | "cancel" | "file") {
+        return;
+    }
+    match command.as_str() {
+        "add" => open_admin_emoji_add(ui, state),
+        "edit" => open_admin_emoji_edit(ui, state),
+        "close" | "cancel" => close_admin_panel(ui, state),
+        "save" => save_admin_emoji(ui, state),
+        "delete" => confirm_admin_emoji_delete(ui, state),
+        "file" => pick_admin_emoji_file(ui, state),
+        _ => {}
+    }
+}
+
+fn open_admin_emoji(ui: &App, state: &Shared, id: String) {
+    if state.borrow().admin.busy || state.borrow().admin.page != "emoji" {
+        return;
+    }
+    let doc = state
+        .borrow()
+        .admin
+        .emojis
+        .iter()
+        .find(|doc| json_id(doc) == id)
+        .cloned();
+    let Some(doc) = doc else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.admin.selected_id = id;
+        st.admin.selected = doc;
+        st.admin.panel = "emoji-info".into();
+        st.admin.emoji_file = None;
+    }
+    view::admin(ui, state);
+}
+
+fn open_admin_emoji_add(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-emoji") {
+        return;
+    }
+    ui.set_admin_emoji_name(String::new().into());
+    ui.set_admin_emoji_aliases(String::new().into());
+    {
+        let mut st = state.borrow_mut();
+        st.admin.panel = "emoji-add".into();
+        st.admin.selected_id.clear();
+        st.admin.selected = Value::Null;
+        st.admin.emoji_file = None;
+    }
+    view::admin(ui, state);
+}
+
+fn open_admin_emoji_edit(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-emoji") || state.borrow().admin.panel != "emoji-info" {
+        return;
+    }
+    let doc = state.borrow().admin.selected.clone();
+    if json_id(&doc).is_empty() {
+        return;
+    }
+    let aliases = zocket_protocol::admin_emoji_list(std::slice::from_ref(&doc), "", 1)
+        .0
+        .into_iter()
+        .next()
+        .map(|row| row.aliases)
+        .unwrap_or_default();
+    ui.set_admin_emoji_name(json_str(&doc, "name").into());
+    ui.set_admin_emoji_aliases(aliases.into());
+    {
+        let mut st = state.borrow_mut();
+        st.admin.panel = "emoji-edit".into();
+        st.admin.emoji_file = None;
+    }
+    view::admin(ui, state);
+}
+
+fn pick_admin_emoji_file(_ui: &App, state: &Shared) {
+    let panel = state.borrow().admin.panel.clone();
+    if !matches!(panel.as_str(), "emoji-add" | "emoji-edit") {
+        return;
+    }
+    background(
+        || {
+            rfd::FileDialog::new()
+                .pick_file()
+                .map(|path| load_emoji_file(&path))
+        },
+        |ui, state, picked| match picked {
+            None => {}
+            Some(Ok(file)) => {
+                let panel = state.borrow().admin.panel.clone();
+                if matches!(panel.as_str(), "emoji-add" | "emoji-edit") {
+                    state.borrow_mut().admin.emoji_file = Some(file);
+                    view::admin(ui, state);
+                }
+            }
+            Some(Err(err)) => notice(ui, err),
+        },
+    );
+}
+
+fn load_emoji_file(path: &std::path::Path) -> Result<EmojiFile, String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| path.display().to_string())?;
+    let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+    let mime = zocket_protocol::mime_from_name(&name)
+        .unwrap_or("")
+        .to_string();
+    Ok(EmojiFile { name, mime, bytes })
+}
+
+fn save_admin_emoji(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-emoji") {
+        return;
+    }
+    let panel = state.borrow().admin.panel.clone();
+    if !matches!(panel.as_str(), "emoji-add" | "emoji-edit") {
+        return;
+    }
+    let creating = panel == "emoji-add";
+    let (id, previous_name, previous_extension, file) = {
+        let st = state.borrow();
+        let id = if creating {
+            String::new()
+        } else {
+            st.admin.selected_id.clone()
+        };
+        let previous_name = json_str(&st.admin.selected, "name");
+        let previous_extension = json_str(&st.admin.selected, "extension");
+        let file = st.admin.emoji_file.clone();
+        (id, previous_name, previous_extension, file)
+    };
+    let name = ui.get_admin_emoji_name().to_string();
+    let aliases = ui.get_admin_emoji_aliases().to_string();
+    let draft = zocket_protocol::EmojiDraft {
+        id: &id,
+        previous_name: &previous_name,
+        previous_extension: &previous_extension,
+        name: &name,
+        aliases: &aliases,
+        file_name: file.as_ref().map(|file| file.name.as_str()).unwrap_or(""),
+        file_type: file.as_ref().map(|file| file.mime.as_str()).unwrap_or(""),
+    };
+    match zocket_protocol::prepare_emoji(&draft) {
+        Err(err) => {
+            let lang = state.borrow().lang.clone();
+            notice(ui, emoji_form_message(&lang, &err));
+        }
+        Ok(prepared) => {
+            state.borrow_mut().admin.emoji_upload =
+                file.filter(|_| prepared.new_file).map(|file| EmojiUpload {
+                    file,
+                    data: prepared.data.clone(),
+                });
+            admin_method(
+                ui,
+                state,
+                "insertOrUpdateEmoji",
+                json!([prepared.data]),
+                "emoji-save",
+                if creating { "add" } else { "edit" },
+            );
+        }
+    }
+}
+
+fn emoji_form_message(lang: &str, err: &zocket_protocol::EmojiFormError) -> String {
+    let mut parts: Vec<String> = err
+        .missing
+        .iter()
+        .map(|field| {
+            i18n::plain(&i18n::tf(
+                lang,
+                "error-the-field-is-required",
+                &[("field", &i18n::t(lang, field))],
+            ))
+        })
+        .collect();
+    if err.bad_type {
+        parts.push(i18n::t(lang, "error-invalid-file-type"));
+    }
+    parts.join(" ")
+}
+
+fn confirm_admin_emoji_delete(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-emoji") || state.borrow().admin.panel != "emoji-info" {
+        return;
+    }
+    let id = state.borrow().admin.selected_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "emoji-delete",
+        &i18n::t(&lang, "Are_you_sure"),
+        &i18n::t(&lang, "Custom_Emoji_Delete_Warning"),
+        &i18n::t(&lang, "Yes_delete_it"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("emoji-delete".into(), id));
+}
+
+fn run_admin_emoji_delete(ui: &App, state: &Shared, id: &str) {
+    if id.is_empty() || !state.borrow().can("manage-emoji") {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "deleteEmojiCustom",
+        zocket_protocol::delete_emoji_custom_params(id),
+        "emoji-delete",
+        id,
+    );
+}
+
 fn admin_user_command(ui: &App, state: &Shared, command: String) {
+    let emoji = {
+        let st = state.borrow();
+        st.admin.page == "emoji" || st.admin.panel.starts_with("emoji-")
+    };
+    if emoji {
+        admin_emoji_command(ui, state, command);
+        return;
+    }
     if state.borrow().admin.busy && !matches!(command.as_str(), "close" | "cancel") {
         return;
     }
@@ -10139,6 +10454,11 @@ fn open_admin_edit(ui: &App, state: &Shared) {
 fn close_admin_panel(ui: &App, state: &Shared) {
     {
         let mut st = state.borrow_mut();
+        if st.admin.panel.starts_with("emoji-") {
+            st.admin.selected_id.clear();
+            st.admin.selected = Value::Null;
+            st.admin.emoji_file = None;
+        }
         st.admin.panel.clear();
         st.admin.room_field.clear();
         st.admin.room_choice.clear();
@@ -10667,10 +10987,24 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
     let lang = state.borrow().lang.clone();
     let mut reload_users = false;
     let mut reload_rooms = false;
+    let mut reload_emoji = false;
+    let mut refresh_emoji = false;
     let room_write = wrote.kind == "room" || wrote.kind == "room-delete";
+    // `uploadEmojiCustom` returns undefined. A null result is still success.
+    let null_ok = room_write || wrote.kind == "emoji-upload";
     match &wrote.result {
-        Err(err) => notice(ui, err.clone()),
-        Ok(value) if !room_write && !method_accepted(value) => {}
+        Err(err) => {
+            if wrote.kind == "emoji-save" || wrote.kind == "emoji-upload" {
+                state.borrow_mut().admin.emoji_upload = None;
+            }
+            if wrote.kind == "emoji-upload" {
+                refresh_emoji = true;
+            }
+            notice(ui, err.clone());
+        }
+        Ok(value) if !null_ok && !method_accepted(value) => {
+            state.borrow_mut().admin.emoji_upload = None;
+        }
         Ok(_) => match wrote.kind.as_str() {
             "save" => {
                 let added = wrote.detail == "add";
@@ -10733,6 +11067,64 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 notice(ui, i18n::t(&lang, &wrote.detail));
                 reload_rooms = true;
             }
+            "emoji-save" => {
+                let added = wrote.detail == "add";
+                let upload = state.borrow_mut().admin.emoji_upload.take();
+                {
+                    let mut st = state.borrow_mut();
+                    st.admin.panel.clear();
+                    st.admin.emoji_file = None;
+                    st.admin.selected_id.clear();
+                    st.admin.selected = Value::Null;
+                }
+                reload_emoji = true;
+                if let Some(upload) = upload {
+                    start_emoji_upload(ui, state, upload, added);
+                } else {
+                    notice(
+                        ui,
+                        i18n::t(
+                            &lang,
+                            if added {
+                                "Custom_Emoji_Added_Successfully"
+                            } else {
+                                "Custom_Emoji_Updated_Successfully"
+                            },
+                        ),
+                    );
+                    refresh_emoji = true;
+                }
+            }
+            "emoji-upload" => {
+                let mut parts = wrote.detail.splitn(2, '\n');
+                let added = parts.next() == Some("add");
+                if let Some(name) = parts.next().filter(|name| !name.is_empty()) {
+                    emoji::drop_custom_image(name);
+                    state.borrow_mut().admin.emoji_images_tried.remove(name);
+                }
+                notice(
+                    ui,
+                    i18n::t(
+                        &lang,
+                        if added {
+                            "Custom_Emoji_Added_Successfully"
+                        } else {
+                            "Custom_Emoji_Updated_Successfully"
+                        },
+                    ),
+                );
+                refresh_emoji = true;
+            }
+            "emoji-delete" => {
+                notice(ui, i18n::t(&lang, "Custom_Emoji_Has_Been_Deleted"));
+                let mut st = state.borrow_mut();
+                st.admin.panel.clear();
+                st.admin.emoji_file = None;
+                st.admin.selected_id.clear();
+                st.admin.selected = Value::Null;
+                reload_emoji = true;
+                refresh_emoji = true;
+            }
             "room-delete" => {
                 notice(ui, i18n::t(&lang, "Room_has_been_deleted"));
                 let mut st = state.borrow_mut();
@@ -10759,6 +11151,12 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
     if reload_rooms {
         reload_admin_rooms(state);
     }
+    if reload_emoji {
+        reload_admin_emoji(state);
+    }
+    if refresh_emoji {
+        view::fetch_custom_emoji(state);
+    }
 }
 
 fn reload_admin_users(state: &Shared) {
@@ -10767,6 +11165,28 @@ fn reload_admin_users(state: &Shared) {
         st.admin.users_gen = st.admin.users_gen.wrapping_add(1);
     }
     load_admin_users(state);
+}
+
+fn start_emoji_upload(ui: &App, state: &Shared, upload: EmojiUpload, added: bool) {
+    let name = upload
+        .data
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let detail = format!("{}\n{name}", if added { "add" } else { "edit" });
+    let params = zocket_protocol::upload_emoji_custom_params(
+        &upload.file.bytes,
+        &upload.file.mime,
+        &upload.data,
+    );
+    admin_method(
+        ui,
+        state,
+        "uploadEmojiCustom",
+        params,
+        "emoji-upload",
+        &detail,
+    );
 }
 
 fn reload_admin_rooms(state: &Shared) {
@@ -10961,6 +11381,131 @@ fn load_admin_rooms(state: &Shared) {
             )
         },
         finish_admin_rooms,
+    );
+}
+
+fn load_admin_emoji(state: &Shared) {
+    let (limit, gen) = {
+        let st = state.borrow();
+        (st.admin.emoji_limit, st.admin.emojis_gen)
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe(
+                        "fullEmojiData",
+                        zocket_protocol::full_emoji_data_params(limit),
+                    )
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_emoji,
+    );
+}
+
+fn finish_admin_emoji(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.emojis_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            if st.admin.panel == "emoji-info" || st.admin.panel == "emoji-edit" {
+                if let Some(doc) = docs.iter().find(|doc| json_id(doc) == st.admin.selected_id) {
+                    st.admin.selected = doc.clone();
+                }
+            }
+            st.admin.emojis = docs;
+            st.admin.emojis_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.emojis_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    queue_emoji_images(state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn reload_admin_emoji(state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.admin.emojis_gen = st.admin.emojis_gen.wrapping_add(1);
+    }
+    load_admin_emoji(state);
+}
+
+fn queue_emoji_images(state: &Shared) {
+    let needed = {
+        let st = state.borrow();
+        if st.admin.page != "emoji" {
+            return;
+        }
+        let (rows, _) = zocket_protocol::admin_emoji_list(
+            &st.admin.emojis,
+            &st.admin.emoji_filter,
+            st.admin.emoji_limit as usize,
+        );
+        rows.into_iter()
+            .filter(|row| {
+                !row.name.is_empty()
+                    && !row.extension.is_empty()
+                    && !emoji::custom_image_loaded(&row.name)
+                    && !st.admin.emoji_images_tried.contains(&row.name)
+            })
+            .map(|row| zocket_protocol::CustomEmoji {
+                name: row.name,
+                aliases: Vec::new(),
+                extension: row.extension,
+            })
+            .collect::<Vec<_>>()
+    };
+    if needed.is_empty() {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        for emoji in &needed {
+            st.admin.emoji_images_tried.insert(emoji.name.clone());
+        }
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let mut images = Vec::new();
+            for emoji in &needed {
+                let path = zocket_protocol::emoji_asset_path(emoji);
+                let Ok((content_type, bytes)) = session.get_bytes(&path) else {
+                    continue;
+                };
+                if let Some(pixels) = emoji::decode_custom(&content_type, &bytes) {
+                    images.push((emoji.name.clone(), pixels));
+                }
+            }
+            images
+        },
+        |ui, state, images| {
+            if images.is_empty() {
+                return;
+            }
+            for (name, pixels) in images {
+                emoji::set_custom_pixels(&name, pixels);
+            }
+            if state.borrow().admin.page == "emoji" {
+                view::admin(ui, state);
+            }
+        },
     );
 }
 
