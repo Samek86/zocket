@@ -21,11 +21,11 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 12 | 4 | 6 | 0 | 22 |
-| Admin | 1 | 3 | 16 | 0 | 20 |
+| Admin | 8 | 1 | 11 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **178** | **29** | **65** | **2** | **274** |
+| **Total** | **185** | **27** | **60** | **2** | **274** |
 
-178 of 272 in-scope rows are done (65%). 29 are partial. 65 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+185 of 272 in-scope rows are done (68%). 27 are partial. 60 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -49,7 +49,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (partial). Action links, snippets, and auto-translate are done. WebDAV (the `+` menu and Save to WebDAV) and KaTeX remain missing.
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
 18. **External login** (partial). Password, register, forgot password, and TOTP are in. LDAP (`LDAP_Enable` → `loginWithLDAP`), Crowd (`CROWD_Enable` → `loginWithCrowd`; Crowd wins when both are on), and token login (`/login-token/:token`) are in. SAML, OAuth, CAS, iframe, and Blockstack are not. OAuth buttons stay missing: `services.js` calls `Meteor.loginWith*`, which is a same-origin popup (`OAuth.launchLogin`) this client has no browser surface for.
-19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. Permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, import, room edit, and `saveSettings` are not.
+19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. A room row opens room info. Name, topic, type, archive, and read-only save one field at a time (`saveRoomSettings`, `archiveRoom`, `unarchiveRoom`). A default channel confirms before its type changes. Make default sends `saveRoomSettings` `default` as `"true"` or `"false"`. Delete confirms, then calls `eraseRoom`. Permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, import, and `saveSettings` are not.
 20. **Livechat agent console** (missing). Every agent screen.
 
 ## Login, session, and shell
@@ -373,9 +373,9 @@ Custom emoji renders after `listEmojiCustom`. The `stream-notify-logged` updates
 | Invite user | `adminUsers.js` `invite-user` | admin invite panel | DDP `sendInvitationEmail` | `admin.rs` | done |
 | Add / edit user | `adminUserEdit` `userEdit` | admin add and edit. Password and Random are the 0.74.3 reset | DDP `insertOrUpdateUser` | `admin.rs` | done |
 | Admin user info | `adminUserInfo` `userInfo` `userActions.js` | admin user info. Edit, delete, make or remove admin, activate or deactivate | publication `fullUserData`; DDP `deleteUser`, `setUserActiveStatus`, `setAdminStatus` | `admin.rs` | done |
-| Rooms list, type filter | `adminRooms.js` | admin rooms | publication `adminRooms` | `admin.rs` | partial |
-| Admin room info and edit | `adminRoomInfo` | — | `saveRoomSettings` | no | missing |
-| Make room default | `adminRooms.js` `make-default` | — | — | no | missing |
+| Rooms list, type filter | `adminRooms.js` | admin rooms. A row opens room info | publication `adminRooms` | `admin.rs` | done |
+| Admin room info and edit | `adminRoomInfo` | admin room info. Name, topic, type, archive, and read-only. A default channel confirms before the type changes. Delete confirms | DDP `saveRoomSettings`, `archiveRoom`, `unarchiveRoom`, `eraseRoom`, `getRoomRoles` | `admin.rs` | done |
+| Make room default | `channelSettingsDefault` | Default row on room info, channels only | DDP `saveRoomSettings` `default` | `admin.rs` | done |
 | Settings group list | `adminFlex.js` | read-only groups | `private-settings/get` | `admin.rs` | partial |
 | Edit a setting | `admin.js` `saveSettings` | read-only | DDP `saveSettings` | no | missing |
 | Import | `adminFlex.html` `run-import` | — | — | no | missing |
