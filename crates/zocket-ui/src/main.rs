@@ -181,6 +181,12 @@ pub struct State {
     pub messagebox: HashMap<String, String>,
     /// Composer reply or quote (`input.data('reply')`). None when the preview is closed.
     pub reply: Option<zocket_protocol::ReplyDraft>,
+    /// Broadcast Reply is opening a direct message, then this draft is shown there.
+    pending_reply: Option<PendingReply>,
+    /// `?msg=` from a quote time-link. `(room id, message id)`.
+    pending_jump: Option<(String, String)>,
+    /// Bumps when the reaction tooltip should stay hidden. A late hover timer checks it.
+    tip_gen: u64,
     /// Bumps when Message info opens or closes, so a late `getReadReceipts` is ignored.
     pub receipt_gen: u64,
     pub receipts: Option<ReceiptsOpen>,
@@ -274,6 +280,11 @@ pub struct SnippetOpen {
     pub username: String,
     pub when: String,
     pub body: String,
+}
+
+struct PendingReply {
+    username: String,
+    draft: zocket_protocol::ReplyDraft,
 }
 
 /// Message info dialog (`readReceipts.js`). `gen` matches `State::receipt_gen`.
@@ -588,6 +599,9 @@ impl State {
             edit_drafts: HashMap::new(),
             messagebox: HashMap::new(),
             reply: None,
+            pending_reply: None,
+            pending_jump: None,
+            tip_gen: 0,
             receipt_gen: 0,
             receipts: None,
             translate_languages: Vec::new(),
@@ -836,6 +850,9 @@ impl State {
         self.edit_drafts.clear();
         zocket_protocol::drop_messagebox_drafts(&mut self.messagebox);
         self.reply = None;
+        self.pending_reply = None;
+        self.pending_jump = None;
+        self.tip_gen = self.tip_gen.wrapping_add(1);
         self.receipt_gen = self.receipt_gen.wrapping_add(1);
         self.receipts = None;
         self.translate_languages.clear();
@@ -1961,7 +1978,7 @@ fn wire(ui: &App, state: &Shared) {
         save_attachment(&ui, state, id.to_string(), index as usize);
     });
     on!(ui, state, on_react, |ui, state, id, emoji| {
-        let _ = ui;
+        hide_reaction_tip(&ui, state);
         let shortname = if emoji.starts_with(':') {
             emoji.to_string()
         } else {
@@ -1976,6 +1993,17 @@ fn wire(ui: &App, state: &Shared) {
                 );
             });
         }
+    });
+    on!(
+        ui,
+        state,
+        on_reaction_tip,
+        |ui, state, id, emoji, x, y, w, h| {
+            show_reaction_tip(&ui, state, &id, &emoji, (x, y, w, h));
+        }
+    );
+    on!(ui, state, on_broadcast_reply, |ui, state, id| {
+        reply_broadcast(&ui, state, id.to_string());
     });
     on!(ui, state, on_message_action, |ui, state, kind, id, x, y| {
         state.borrow_mut().target = id.to_string();
@@ -3668,6 +3696,14 @@ fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>, gen
 }
 
 pub fn open_room(ui: &App, state: &Shared, id: String) {
+    let keep_jump = state
+        .borrow()
+        .pending_jump
+        .as_ref()
+        .is_some_and(|(room, _)| room == &id);
+    if !keep_jump {
+        state.borrow_mut().pending_jump = None;
+    }
     if ui.get_lightbox_open() {
         close_lightbox(ui, state);
     }
@@ -3801,6 +3837,27 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         move || fetch_room(&session, &room, &known, gen),
         |ui, state, opened| {
             if state.borrow().selected != opened.id || state.borrow().history_gen != opened.gen {
+                return;
+            }
+            let jump = state
+                .borrow()
+                .pending_jump
+                .clone()
+                .filter(|(room, _)| room == &opened.id);
+            if let Some((_, message_id)) = jump {
+                state.borrow_mut().pending_jump = None;
+                {
+                    let mut st = state.borrow_mut();
+                    st.room_roles = opened.room_roles;
+                    st.user_roles.extend(opened.user_roles);
+                    let id = st.selected.clone();
+                    if let Some(room) = st.rooms.iter_mut().find(|room| room.id == id) {
+                        room.unread = 0;
+                        room.alert = false;
+                    }
+                }
+                view::sidebar(ui, state);
+                jump_loaded(ui, state, &opened.id, &message_id);
                 return;
             }
             let error = opened.error.clone();
@@ -4211,6 +4268,7 @@ fn apply_latest(ui: &App, state: &Shared, latest: LatestLoad) {
 /// (`scroll .rocket-default-search-results`). The snippet tab draws the dots
 /// and does not subscribe again.
 fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f32, content: f32) {
+    hide_reaction_tip(ui, state);
     if !scroll::reached_bottom(previous, y, visible, content) {
         return;
     }
@@ -4257,6 +4315,7 @@ fn on_history_scrolled(
     visible: f32,
     content: f32,
 ) {
+    hide_reaction_tip(ui, state);
     if scroll::is_at_bottom(y, visible, content, 24.0) && state.borrow().history_unseen {
         state.borrow_mut().history_unseen = false;
         ui.set_history_unseen(false);
@@ -7045,6 +7104,10 @@ pub fn permalink(state: &State, id: &str) -> String {
     let Some(room) = state.room() else {
         return String::new();
     };
+    permalink_room(&state.server, room, id)
+}
+
+fn permalink_room(server: &str, room: &Room, id: &str) -> String {
     let kind = match room.kind.as_str() {
         "p" => "group",
         "d" => "direct",
@@ -7055,7 +7118,7 @@ pub fn permalink(state: &State, id: &str) -> String {
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or(&room.name);
-    format!("{}/{kind}/{}?msg={id}", state.server, url_encode(name))
+    format!("{server}/{kind}/{}?msg={id}", url_encode(name))
 }
 
 fn message_menu(ui: &App, state: &Shared, action: &str) {
@@ -7304,10 +7367,63 @@ fn run_action_link(ui: &App, state: &Shared, id: String, link_id: String) {
 }
 
 fn open_message_link(ui: &App, state: &Shared, url: String) {
-    let Some((id, name)) = zocket_protocol::parse_snippet_link(&url) else {
+    if let Some((id, name)) = zocket_protocol::parse_snippet_link(&url) {
+        open_snippet(ui, state, id, name);
+        return;
+    }
+    if let Some(link) = zocket_protocol::parse_message_link(&url) {
+        jump_permalink(ui, state, link);
+    }
+}
+
+/// Quote time-link. The open room scrolls or calls `loadSurroundingMessages`.
+/// Another subscribed room is opened first, then the same jump runs.
+fn jump_permalink(ui: &App, state: &Shared, link: zocket_protocol::MessageLink) {
+    let room_id = {
+        let st = state.borrow();
+        st.rooms
+            .iter()
+            .find(|room| {
+                room.kind == link.kind
+                    && (room.sub.get("name").and_then(|value| value.as_str())
+                        == Some(link.name.as_str())
+                        || room.name == link.name)
+            })
+            .map(|room| room.id.clone())
+    };
+    let Some(room_id) = room_id else {
         return;
     };
-    open_snippet(ui, state, id, name);
+    if state.borrow().selected == room_id {
+        jump_loaded(ui, state, &room_id, &link.message_id);
+        return;
+    }
+    state.borrow_mut().pending_jump = Some((room_id.clone(), link.message_id));
+    open_room(ui, state, room_id);
+}
+
+fn jump_loaded(ui: &App, state: &Shared, room_id: &str, message_id: &str) {
+    let loaded: Vec<String> = state
+        .borrow()
+        .messages
+        .iter()
+        .map(|message| message.id.clone())
+        .collect();
+    let stub = zocket_protocol::message_from_value(&json!({ "_id": message_id, "rid": room_id }));
+    let loaded_refs: Vec<&str> = loaded.iter().map(String::as_str).collect();
+    match zocket_protocol::jump_action(&stub, room_id, loaded_refs) {
+        zocket_protocol::Jump::Scroll => {
+            let gen = {
+                let mut st = state.borrow_mut();
+                arm_highlight(&mut st, message_id)
+            };
+            view::messages(ui, state);
+            schedule_reveal(ui, state);
+            schedule_clear_highlight(ui, state, gen);
+        }
+        zocket_protocol::Jump::Load => load_surrounding(ui, state, stub),
+        zocket_protocol::Jump::Skip => {}
+    }
 }
 
 fn open_snippet(ui: &App, state: &Shared, id: String, name: String) {
@@ -7580,6 +7696,149 @@ fn apply_translate_setting(state: &Shared, rid: &str, field: &str, value: &str) 
     }
 }
 
+fn hide_reaction_tip(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.tip_gen = st.tip_gen.wrapping_add(1);
+    }
+    ui.set_tip_open(false);
+}
+
+/// `mouseenter .reactions > li` waits 300ms, then `tooltip.showElement(.people)`.
+/// A leave, a scroll, or a click cancels it. A tooltip that is already open
+/// ignores the next enter until it hides.
+fn show_reaction_tip(ui: &App, state: &Shared, id: &str, emoji: &str, chip: (f32, f32, f32, f32)) {
+    let (x, y, w, h) = chip;
+    if id.is_empty() {
+        hide_reaction_tip(ui, state);
+        return;
+    }
+    if ui.get_tip_open() {
+        return;
+    }
+    let (people, tail) = {
+        let st = state.borrow();
+        let message = st
+            .messages
+            .iter()
+            .chain(st.flex_messages.iter())
+            .find(|message| message.id == id);
+        let Some(message) = message else {
+            return;
+        };
+        let users = strings(
+            message
+                .raw
+                .get("reactions")
+                .and_then(|value| value.as_object())
+                .and_then(|map| map.get(emoji))
+                .and_then(|value| value.get("usernames")),
+        );
+        let refs: Vec<&str> = users.iter().map(String::as_str).collect();
+        let lang = st.lang.as_str();
+        let tip = zocket_protocol::reaction_tip(
+            &refs,
+            &st.my_username(),
+            &i18n::t(lang, "You"),
+            &i18n::t(lang, "and"),
+            &i18n::t(lang, "And_more"),
+            &i18n::t(lang, "Reacted_with"),
+            emoji,
+        );
+        (tip.people, tip.tail)
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.tip_gen = st.tip_gen.wrapping_add(1);
+        st.tip_gen
+    };
+    let ui_weak = ui.as_weak();
+    let state = state.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+        let Some(ui) = ui_weak.upgrade() else {
+            return;
+        };
+        if state.borrow().tip_gen != gen {
+            return;
+        }
+        ui.set_tip_people(people.into());
+        ui.set_tip_tail(tail.into());
+        ui.set_tip_x(x);
+        ui.set_tip_y(y);
+        ui.set_tip_w(w);
+        ui.set_tip_h(h);
+        ui.set_tip_open(true);
+    });
+}
+
+/// `click .js-reply-broadcast`: open the author's direct message and quote
+/// the message there (`mention-user` stays unset).
+fn reply_broadcast(ui: &App, state: &Shared, id: String) {
+    let message = {
+        let st = state.borrow();
+        st.messages
+            .iter()
+            .chain(st.flex_messages.iter())
+            .find(|message| message.id == id)
+            .cloned()
+    };
+    let Some(message) = message else {
+        return;
+    };
+    if message.username.is_empty() {
+        return;
+    }
+    let (source_id, kind) = {
+        let st = state.borrow();
+        let source_id = if message.room_id.is_empty() {
+            st.selected.clone()
+        } else {
+            message.room_id.clone()
+        };
+        let kind = st
+            .rooms
+            .iter()
+            .find(|room| room.id == source_id)
+            .map(|room| room.kind.clone())
+            .unwrap_or_else(|| "c".into());
+        (source_id, kind)
+    };
+    state.borrow_mut().pending_reply = Some(PendingReply {
+        username: message.username.clone(),
+        draft: zocket_protocol::ReplyDraft {
+            message_id: message.id.clone(),
+            room_id: String::new(),
+            source_room_id: source_id,
+            room_kind: kind,
+            author: message.username.clone(),
+            text: message.text.clone(),
+            mention: false,
+        },
+    });
+    open_person(ui, state, message.username);
+}
+
+fn apply_pending_reply(ui: &App, state: &Shared) {
+    let pending = state.borrow_mut().pending_reply.take();
+    let Some(pending) = pending else {
+        return;
+    };
+    let selected = state.borrow().selected.clone();
+    let matches = state.borrow().room().is_some_and(|room| {
+        room.kind == "d"
+            && room.sub.get("name").and_then(|value| value.as_str())
+                == Some(pending.username.as_str())
+    });
+    if !matches {
+        return;
+    }
+    let mut draft = pending.draft;
+    draft.room_id = selected;
+    state.borrow_mut().reply = Some(draft);
+    view::paint_reply(ui, state);
+    ui.invoke_focus_composer();
+}
+
 /// `reply-message` / `quote-message`: store the message and show the preview.
 /// The permalink is added in `send`, not written into the field.
 fn begin_reply(ui: &App, state: &Shared, message: &ChatMessage, mention: bool) {
@@ -7598,7 +7857,8 @@ fn begin_reply(ui: &App, state: &Shared, message: &ChatMessage, mention: bool) {
     };
     state.borrow_mut().reply = Some(zocket_protocol::ReplyDraft {
         message_id: message.id.clone(),
-        room_id,
+        room_id: room_id.clone(),
+        source_room_id: room_id,
         room_kind: kind,
         author: message.username.clone(),
         text: message.text.clone(),
@@ -7622,9 +7882,23 @@ fn prefixed_reply(state: &Shared, input: &str) -> String {
     let Some(draft) = st.reply.as_ref() else {
         return input.to_string();
     };
-    let link = permalink(&st, &draft.message_id);
+    let link = reply_permalink(&st, draft);
     let me = st.my_username();
     zocket_protocol::reply_message(input, Some(draft), &link, &me)
+}
+
+/// Permalink of the message's room. Broadcast reply is composed in the direct
+/// message, and `getPermaLink` still uses the broadcast room.
+fn reply_permalink(state: &State, draft: &zocket_protocol::ReplyDraft) -> String {
+    let source = if draft.source_room_id.is_empty() {
+        draft.room_id.as_str()
+    } else {
+        draft.source_room_id.as_str()
+    };
+    if let Some(room) = state.rooms.iter().find(|room| room.id == source) {
+        return permalink_room(&state.server, room, &draft.message_id);
+    }
+    permalink(state, &draft.message_id)
 }
 
 fn open_receipts(ui: &App, state: &Shared, id: String) {
@@ -10480,6 +10754,7 @@ fn open_person(ui: &App, state: &Shared, username: String) {
     });
     if let Some(id) = existing {
         open_room(ui, state, id);
+        apply_pending_reply(ui, state);
         return;
     }
     let Some(session) = session(state) else {
@@ -10508,8 +10783,12 @@ fn finish_open_room(ui: &App, state: &Shared, result: Result<(String, Vec<Room>)
             } else {
                 notice(ui, i18n::t(&state.borrow().lang, "No_results_found"));
             }
+            apply_pending_reply(ui, state);
         }
-        Err(err) => notice(ui, err),
+        Err(err) => {
+            state.borrow_mut().pending_reply = None;
+            notice(ui, err);
+        }
     }
 }
 

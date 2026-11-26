@@ -293,6 +293,51 @@ fn hour24(ts: &str) -> String {
     format!("{}:{:02}", time.hour(), time.minute())
 }
 
+/// `messageAttachment.js` `time()`. Today is `formatTime`. An older day is
+/// `formatDateAndTime`: clock mode `1` is `MMMM D, Y h:mm A`, mode `2` is
+/// `MMMM D, Y H:mm`, and the default is `Message_TimeAndDateFormat` (`LLL`).
+pub fn attachment_time(lang: &str, ts: &str, mode: ClockMode) -> String {
+    let Some(when) = local(ts) else {
+        return String::new();
+    };
+    if when.date_naive() == Local::now().date_naive() {
+        return message_time(lang, ts, mode);
+    }
+    match mode {
+        ClockMode::Hour12 => month_day_clock(ts, true),
+        ClockMode::Hour24 => month_day_clock(ts, false),
+        ClockMode::Default => date_time(lang, ts),
+    }
+}
+
+/// moment `MMMM D, Y` plus `h:mm A` or `H:mm`. These two clock modes are not localized.
+fn month_day_clock(ts: &str, twelve: bool) -> String {
+    let Some(time) = local(ts) else {
+        return String::new();
+    };
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let clock = if twelve { hour12(ts) } else { hour24(ts) };
+    format!(
+        "{} {}, {} {clock}",
+        MONTHS[time.month0() as usize],
+        time.day(),
+        time.year()
+    )
+}
+
 /// `helpers.timeAgo`: today is moment `LT`, yesterday is `yesterday`, older is the
 /// same calendar date the message list uses (`LL`).
 pub fn time_ago(lang: &str, ts: &str) -> String {
@@ -539,11 +584,11 @@ pub fn notice(id: &str, lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clock_mode, date_time, filter_language, login_language_label, message_time, offset_clock,
-        receipt_stamp, shell, suggested_login_language, t, tf, time, time_ago, ui_language,
-        ClockMode,
+        attachment_time, clock_mode, date_time, filter_language, login_language_label,
+        message_time, offset_clock, receipt_stamp, shell, suggested_login_language, t, tf, time,
+        time_ago, ui_language, ClockMode,
     };
-    use chrono::{DateTime, Utc};
+    use chrono::{DateTime, Local, Utc};
     use serde_json::json;
 
     #[test]
@@ -708,6 +753,32 @@ mod tests {
         assert_eq!(
             receipt_stamp("ja", "2026-11-19T00:00:00.000Z"),
             "2026/11/19 00:00:00"
+        );
+    }
+
+    #[test]
+    fn attachment_time_is_the_clock_today_and_the_date_later() {
+        std::env::set_var("TZ", "UTC");
+        assert_eq!(
+            attachment_time("en", "2020-01-02T15:21:00.000Z", ClockMode::Default),
+            "January 2, 2020 3:21 PM"
+        );
+        assert_eq!(
+            attachment_time("ja", "2020-01-02T15:21:00.000Z", ClockMode::Default),
+            "2020年1月2日午後3時21分"
+        );
+        assert_eq!(
+            attachment_time("ja", "2020-01-02T15:21:00.000Z", ClockMode::Hour12),
+            "January 2, 2020 3:21 PM"
+        );
+        assert_eq!(
+            attachment_time("en", "2020-01-02T15:21:00.000Z", ClockMode::Hour24),
+            "January 2, 2020 15:21"
+        );
+        let now = Local::now().to_rfc3339();
+        assert_eq!(
+            attachment_time("en", &now, ClockMode::Default),
+            message_time("en", &now, ClockMode::Default)
         );
     }
 
