@@ -4,6 +4,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 
 export { Icon }
@@ -624,6 +625,9 @@ export component Modal inherits Rectangle {
     in property <bool> danger;
     // Code prompt used by disable, regenerate and the login TOTP retry.
     in property <bool> ask: false;
+    // `modal.html` `dontAskAgain` checkbox. Hide room is the only caller.
+    in property <bool> dont-ask: false;
+    in-out property <bool> dont-ask-checked: false;
     in-out property <string> input;
     in property <string> input-placeholder;
     // Backup codes, shown so they can be selected. Empty hides the box.
@@ -676,6 +680,41 @@ export component Modal inherits Rectangle {
                     submit-on-enter: true;
                     submitted(_) => { root.result(true); }
                     init => { self.focus-field(); }
+                }
+            }
+            if root.dont-ask: Rectangle {
+                height: 28px;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dont-ask-checked = !root.dont-ask-checked; }
+                    HorizontalLayout {
+                        x: 16px;
+                        spacing: 8px;
+                        alignment: start;
+                        Rectangle {
+                            y: 5px;
+                            width: 18px;
+                            height: 18px;
+                            border-width: 2px;
+                            border-radius: 2px;
+                            border-color: root.dont-ask-checked ? Theme.primary : Theme.gray;
+                            background: root.dont-ask-checked ? Theme.primary : #ffffff;
+                            if root.dont-ask-checked: Icon {
+                                x: 1px;
+                                y: 1px;
+                                width: 12px;
+                                height: 12px;
+                                name: "check";
+                                tint: #ffffff;
+                            }
+                        }
+                        Text {
+                            text: T.tr("Dont_ask_me_again");
+                            font-size: 12px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
             if root.codes != "": HorizontalLayout {

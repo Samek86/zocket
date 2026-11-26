@@ -750,6 +750,7 @@ fn apply_render_flags(ui: &App, st: &crate::State) -> prefs::RenderFlags {
     ui.set_hide_usernames(flags.hide_usernames);
     ui.set_hide_message_avatars(flags.hide_avatars);
     ui.set_message_view_mode(flags.message_view_mode as i32);
+    ui.set_emoji_enabled(flags.use_emojis);
     flags
 }
 
@@ -758,7 +759,9 @@ fn clock_mode(flags: prefs::RenderFlags) -> i18n::ClockMode {
 }
 
 fn with_ascii(flags: prefs::RenderFlags, text: &str) -> String {
-    if flags.convert_ascii {
+    // `emojiParser` returns before any package runs when `useEmojis` is off,
+    // so ASCII conversion does not happen either.
+    if flags.use_emojis && flags.convert_ascii {
         emoji::convert_ascii(text)
     } else {
         text.to_string()
@@ -985,7 +988,7 @@ pub fn messages(ui: &App, state: &Shared) {
         if chrome.body.is_some() && otr_mark.is_empty() {
             shown = chrome.body.clone().unwrap_or_default();
         }
-        if !system && flags.convert_ascii {
+        if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
         let sequential = match previous {
@@ -1036,6 +1039,7 @@ pub fn messages(ui: &App, state: &Shared) {
             channels: &channels,
             use_real_name: real,
             pattern,
+            emojis: flags.use_emojis,
         };
         let column = text_column(ui);
         let flowed = rendered
@@ -1326,12 +1330,15 @@ fn attachments(
         .collect()
 }
 
-fn embed_policy(st: &crate::State, flags: prefs::RenderFlags) -> EmbedPolicy {
+pub(crate) fn embed_policy(st: &crate::State, flags: prefs::RenderFlags) -> EmbedPolicy {
     EmbedPolicy {
         api_embed: embed_enabled(st.settings.get("API_Embed")),
         disabled_for: st.setting_str("API_EmbedDisabledFor", ""),
         collapse_media: flags.collapse_media,
         auto_image_load: flags.auto_image_load,
+        // `Meteor.Device.isPhone()` is false in this desktop client.
+        phone: false,
+        save_mobile: flags.save_mobile,
     }
 }
 
@@ -1365,14 +1372,11 @@ fn link_previews(
     message_previews(&message.raw, &policy)
         .into_iter()
         .map(|preview| {
-            let kind = if preview.collapsed {
-                "collapsed"
-            } else if preview.click_to_load {
-                "click"
-            } else if preview.kind == PreviewKind::Image {
-                "image"
+            let kind = zocket_protocol::row_kind(&preview);
+            let play = if kind == "audio" {
+                format!("u:{}:{}", message.id, preview.index)
             } else {
-                "card"
+                String::new()
             };
             let cached = st
                 .images
@@ -1405,6 +1409,7 @@ fn link_previews(
                 image_height: height,
                 kind: kind.into(),
                 can_hide,
+                play: play.into(),
             }
         })
         .collect()
@@ -3204,6 +3209,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             channels: &[],
             use_real_name: real,
             pattern,
+            emojis: flags.use_emojis,
         };
         let rendered = system_render(lang, message);
         let system = rendered.is_some();
@@ -3212,7 +3218,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
         if chrome.body.is_some() && otr_mark.is_empty() {
             shown = chrome.body.clone().unwrap_or_default();
         }
-        if !system && flags.convert_ascii {
+        if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
         let flowed = rendered
@@ -4297,7 +4303,12 @@ fn merged_prefs(st: &crate::State) -> Map<String, Value> {
 pub fn preferences(ui: &App, state: &Shared) {
     let st = state.borrow();
     let download = prefs::data_download_enabled(st.settings.get("UserData_EnableDownload"));
-    ui.set_pref_rows(model(prefs::rows(&merged_prefs(&st), &st.lang, download)));
+    ui.set_pref_rows(model(prefs::rows(
+        &merged_prefs(&st),
+        &st.lang,
+        download,
+        &st.dont_ask_selected,
+    )));
 }
 
 pub fn profile(ui: &App, state: &Shared) {
@@ -5501,6 +5512,10 @@ fn apply_custom_emoji(ui: &App, state: &Shared, fetched: CustomFetch) {
 }
 
 pub fn open_emoji(ui: &App, state: &Shared, x: f32, y: f32, target: Option<String>) {
+    // `messageBox.js` `click .emoji-picker-icon` returns when `useEmojis` is off.
+    if !state.borrow().pref_bool("useEmojis", true) {
+        return;
+    }
     ui.set_popover_open(false);
     {
         let mut st = state.borrow_mut();

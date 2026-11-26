@@ -111,7 +111,7 @@ pub use notify::{
 pub use oembed::{
     apply_collapse, apply_download_images, can_hide_preview, collapse_update,
     download_images_update, embed_enabled, image_box, keep_local_url_state, message_previews,
-    EmbedPolicy, Preview, PreviewKind, PREVIEW_IMAGE_CAP,
+    row_kind, EmbedPolicy, Preview, PreviewKind, PREVIEW_IMAGE_CAP,
 };
 pub use otr::{
     both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,

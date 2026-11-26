@@ -148,14 +148,6 @@ pub fn tick(ui: &App, state: &Shared) {
 
 pub fn toggle(ui: &App, state: &Shared, id: String, index: i32) {
     let key = format!("{id}:{index}");
-    if ui.get_playing_id() == key {
-        stop_playback(ui, state);
-        return;
-    }
-    stop_playback(ui, state);
-    let Some(session) = session(state) else {
-        return;
-    };
     let link = state
         .borrow()
         .messages
@@ -169,6 +161,38 @@ pub fn toggle(ui: &App, state: &Shared, id: String, index: i32) {
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
         });
+    play_link(ui, state, key, link);
+}
+
+/// `oembedAudioWidget` `<audio controls src="{{url}}">`.
+pub fn toggle_preview(ui: &App, state: &Shared, id: String, index: i32) {
+    let key = format!("u:{id}:{index}");
+    let link = {
+        let st = state.borrow();
+        st.messages
+            .iter()
+            .chain(st.flex_messages.iter())
+            .find(|message| message.id == id)
+            .and_then(|message| {
+                message
+                    .raw
+                    .pointer(&format!("/urls/{index}/url"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_string)
+            })
+    };
+    play_link(ui, state, key, link);
+}
+
+fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>) {
+    if ui.get_playing_id() == key {
+        stop_playback(ui, state);
+        return;
+    }
+    stop_playback(ui, state);
+    let Some(session) = session(state) else {
+        return;
+    };
     let Some(link) = link else {
         return;
     };

@@ -39,6 +39,7 @@ fn body(text: &str) -> (slint::StyledText, slint::SharedString) {
         channels: &[],
         use_real_name: false,
         pattern: "[0-9a-zA-Z-_.]+",
+        emojis: true,
     };
     let styled = markdown::to_styled(text, &mentions);
     let parsed = slint::StyledText::from_markdown(&styled)
