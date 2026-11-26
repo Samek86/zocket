@@ -1679,6 +1679,8 @@ component MessageFlex inherits Rectangle {
     callback preview(string, int, string);
     callback action-link(string, string);
     callback open-link(string);
+    // previous content-y, content-y, visible height, content height
+    callback scrolled(length, length, length, length);
     width: 100%;
     height: 100%;
     if root.empty != "": Text {
@@ -1702,6 +1704,7 @@ component MessageFlex inherits Rectangle {
         preview(id, index, action) => { root.preview(id, index, action); }
         action-link(id, link) => { root.action-link(id, link); }
         open-link(url) => { root.open-link(url); }
+        scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
     }
 }
 
@@ -2144,6 +2147,8 @@ component FlexPanel inherits Rectangle {
     callback direct-message();
     callback user-action(string);
     callback view-all();
+    // Mentions, starred, and pinned: `.js-list` scroll.
+    callback messages-scrolled(length, length, length, length);
     width: Theme.flex-width;
     background: #ffffff;
     // A soft edge, the same shadow the 0.74.3 bar draws on the message column.
@@ -2289,6 +2294,7 @@ component FlexPanel inherits Rectangle {
             preview(id, index, action) => { root.preview(id, index, action); }
             action-link(id, link) => { root.action-link(id, link); }
             open-link(url) => { root.open-link(url); }
+            scrolled(previous, y, visible, content) => { root.messages-scrolled(previous, y, visible, content); }
         }
         if root.kind == "translate": TranslatePanel {
             x: 24px;
@@ -2631,6 +2637,7 @@ export component App inherits Window {
     callback translate-cancel();
     callback history-load-more();
     callback history-scrolled(length, length, length, length);
+    callback flex-scrolled(length, length, length, length);
     callback mark-read();
     callback account-go(string);
     callback account-close();
@@ -3317,6 +3324,7 @@ export component App inherits Window {
             preview(id, index, action) => { root.preview(id, index, action); }
             action-link(id, link) => { root.action-link(id, link); }
             open-link(url) => { root.open-link(url); }
+            messages-scrolled(previous, y, visible, content) => { root.flex-scrolled(previous, y, visible, content); }
             translate-toggle => { root.translate-toggle(); }
             translate-edit => { root.translate-edit(); }
             translate-pick(code) => { root.translate-pick(code); }

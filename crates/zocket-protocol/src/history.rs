@@ -24,6 +24,35 @@ use crate::ChatMessage;
 /// `RoomHistoryManager.defaultLimit`.
 pub const HISTORY_LIMIT: i64 = 50;
 
+/// First `limit` passed to `mentionedMessages`, `starredMessages`, and
+/// `pinnedMessages`. Each template starts a `ReactiveVar` at 50.
+pub const FLEX_LIST_LIMIT: i64 = 50;
+
+/// Mentions, starred, and pinned raise that limit when `.js-list` is scrolled
+/// to the bottom. The snippet tab subscribes with the same default and draws
+/// `hasMore`, but `snippetedMessages.js` has no scroll handler.
+pub fn flex_list_pages(id: &str) -> bool {
+    matches!(id, "mentions" | "starred-messages" | "pinned-messages")
+}
+
+/// `hasMore` after the publication is ready. It starts true. The ready
+/// callback sets it false only when the collection is shorter than `limit`.
+pub fn publication_has_more(count: usize, limit: i64) -> bool {
+    limit > 0 && count as i64 >= limit
+}
+
+/// The next publication `limit`. Mentions and pinned add 50 only while
+/// `hasMore` is true (`scroll .js-list`). Starred's handler omits that check.
+/// A short page has already cleared `hasMore`, and subscribing again returns
+/// the same rows, so this stops there for all three.
+pub fn next_flex_list_limit(limit: i64, has_more: bool) -> Option<i64> {
+    if !has_more || limit <= 0 {
+        None
+    } else {
+        Some(limit.saturating_add(FLEX_LIST_LIMIT))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryPage {
     /// Oldest first, the order the message list draws.
@@ -439,5 +468,26 @@ mod tests {
                 { "searchAll": false, "limit": 10 }
             ])
         );
+    }
+
+    #[test]
+    fn flex_lists_page_by_fifty_until_a_short_page() {
+        assert!(super::flex_list_pages("mentions"));
+        assert!(super::flex_list_pages("starred-messages"));
+        assert!(super::flex_list_pages("pinned-messages"));
+        assert!(!super::flex_list_pages("snippeted-messages"));
+        assert!(!super::flex_list_pages("rocket-search"));
+        assert!(!super::flex_list_pages("members-list"));
+
+        assert!(super::publication_has_more(50, 50));
+        assert!(super::publication_has_more(100, 100));
+        assert!(!super::publication_has_more(49, 50));
+        assert!(!super::publication_has_more(0, 50));
+        assert!(!super::publication_has_more(10, 0));
+
+        assert_eq!(super::next_flex_list_limit(50, true), Some(100));
+        assert_eq!(super::next_flex_list_limit(100, true), Some(150));
+        assert_eq!(super::next_flex_list_limit(50, false), None);
+        assert_eq!(super::next_flex_list_limit(0, true), None);
     }
 }
