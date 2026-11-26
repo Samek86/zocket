@@ -74,6 +74,29 @@ pub fn drop_messagebox_drafts(store: &mut HashMap<String, String>) {
     store.retain(|key, _| !is_messagebox_draft(key));
 }
 
+/// `saveTextMessageBox`: keep `messagebox_${rid}` when the field is non-empty,
+/// and remove it when `value.length` is 0. A blank room id is not a key.
+/// Whitespace is stored; only `""` removes the entry.
+pub fn store_messagebox(store: &mut HashMap<String, String>, room_id: &str, value: &str) {
+    if room_id.is_empty() {
+        return;
+    }
+    let key = messagebox_key(room_id);
+    if value.is_empty() {
+        store.remove(&key);
+    } else {
+        store.insert(key, value.to_string());
+    }
+}
+
+/// `restoreText`. An absent key is an empty field, not an error.
+pub fn load_messagebox(store: &HashMap<String, String>, room_id: &str) -> String {
+    store
+        .get(&messagebox_key(room_id))
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// `GET /api/v1/settings.public` for one id. `Language` is public, so the
 /// login footer can read it before anyone has logged in.
 pub fn public_setting_path(id: &str) -> String {
@@ -111,8 +134,8 @@ fn percent_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        drop_messagebox_drafts, is_messagebox_draft, logout_calls, messagebox_key, meteor_user,
-        public_setting_path, public_setting_string,
+        drop_messagebox_drafts, is_messagebox_draft, load_messagebox, logout_calls, messagebox_key,
+        meteor_user, public_setting_path, public_setting_string, store_messagebox,
     };
     use serde_json::json;
     use std::collections::HashMap;
@@ -161,6 +184,27 @@ mod tests {
         assert_eq!(
             store.get("Meteor.loginToken").map(String::as_str),
             Some("sealed")
+        );
+    }
+
+    #[test]
+    fn each_room_keeps_its_own_composer_text() {
+        let mut store = HashMap::new();
+        store_messagebox(&mut store, "room-a", "hello");
+        store_messagebox(&mut store, "room-b", "こんにちは");
+        store_messagebox(&mut store, "", "ignored");
+        assert_eq!(load_messagebox(&store, "room-a"), "hello");
+        assert_eq!(load_messagebox(&store, "room-b"), "こんにちは");
+        assert_eq!(load_messagebox(&store, "room-c"), "");
+        assert!(!store.keys().any(|key| key == "messagebox_"));
+        store_messagebox(&mut store, "room-a", " ");
+        assert_eq!(load_messagebox(&store, "room-a"), " ");
+        assert_eq!(load_messagebox(&store, "room-b"), "こんにちは");
+        store_messagebox(&mut store, "room-a", "");
+        assert_eq!(load_messagebox(&store, "room-a"), "");
+        assert_eq!(
+            store.get("messagebox_room-b").map(String::as_str),
+            Some("こんにちは")
         );
     }
 

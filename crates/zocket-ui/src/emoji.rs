@@ -932,6 +932,28 @@ pub fn custom_slots() -> Vec<CustomSlot> {
     })
 }
 
+/// `emoji.list[reaction]` from `chatMessages.send`.
+///
+/// Keys are `:shortname:` for emojione (aliases included) and for custom
+/// emoji and their aliases. The string must match a key exactly: case,
+/// colons, and spaces are not folded.
+pub fn in_emoji_list(reaction: &str) -> bool {
+    let Some(name) = reaction
+        .strip_prefix(':')
+        .and_then(|rest| rest.strip_suffix(':'))
+    else {
+        return false;
+    };
+    if name.is_empty() || name.contains(':') || name.chars().any(char::is_whitespace) {
+        return false;
+    }
+    catalog().by_name.contains_key(name) || custom_has_exact(name)
+}
+
+fn custom_has_exact(name: &str) -> bool {
+    CUSTOM.with(|slot| slot.borrow().by_name.contains_key(name))
+}
+
 pub fn custom_canonical(name: &str) -> Option<String> {
     let name = normalize(name);
     if name.is_empty() {
@@ -1114,8 +1136,8 @@ pub fn decode_custom(
 #[cfg(test)]
 mod tests {
     use super::{
-        cells_for_category, cells_for_search, convert_ascii, decode_custom, glyph, match_unicode,
-        popup_emoji, resolve, set_custom, shortcode, tabs, Shortcode, ASCII_COLON,
+        cells_for_category, cells_for_search, convert_ascii, decode_custom, glyph, in_emoji_list,
+        match_unicode, popup_emoji, resolve, set_custom, shortcode, tabs, Shortcode, ASCII_COLON,
     };
     use zocket_protocol::CustomEmoji;
 
@@ -1214,6 +1236,22 @@ mod tests {
         assert_eq!(recent[0].name, "party_parrot");
         assert_eq!(recent[1].name, "grinning");
         assert!(!recent[1].custom);
+    }
+
+    #[test]
+    fn emoji_list_keys_are_exact_shortcodes() {
+        let _reset = Reset;
+        set_custom(sample());
+        assert!(in_emoji_list(":grinning:"));
+        assert!(in_emoji_list(":party_parrot:"));
+        assert!(in_emoji_list(":parrot:"));
+        assert!(!in_emoji_list(":GRINNING:"));
+        assert!(!in_emoji_list(":grinning::"));
+        assert!(!in_emoji_list("::grinning:"));
+        assert!(!in_emoji_list(": grinning:"));
+        assert!(!in_emoji_list("grinning"));
+        assert!(!in_emoji_list(":)"));
+        assert!(!in_emoji_list(":not-a-real-emoji:"));
     }
 
     #[test]
