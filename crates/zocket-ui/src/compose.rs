@@ -46,6 +46,46 @@ pub enum EnterAction {
     Send,
 }
 
+/// `ChatMessage.findOne({ rid }, { sort: { ts: -1 } })` over the loaded room.
+///
+/// Rows are oldest-first. A later row with the same timestamp is the one at
+/// the bottom. An empty id is skipped. No row means the `+:` path has nothing
+/// to react to.
+pub fn newest_message_id<'a, I>(messages: I) -> Option<&'a str>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut best_id: Option<&str> = None;
+    let mut best_ts = "";
+    for (id, ts) in messages {
+        if id.is_empty() {
+            continue;
+        }
+        if best_id.is_none() || ts >= best_ts {
+            best_ts = ts;
+            best_id = Some(id);
+        }
+    }
+    best_id
+}
+
+/// `chatMessages.send` when `msg.slice(0, 2) === '+:'`.
+///
+/// The shortcode is `msg.slice(1).trim()`, and it reacts only when that exact
+/// string is a key of `emoji.list`. A reply permalink is already on the front
+/// of `msg`, so a reply is sent as text.
+pub fn plus_reaction(msg: &str) -> Option<&str> {
+    if !msg.starts_with("+:") {
+        return None;
+    }
+    let reaction = msg[1..].trim();
+    if crate::emoji::in_emoji_list(reaction) {
+        Some(reaction)
+    } else {
+        None
+    }
+}
+
 /// What the composer does with one key.
 ///
 /// Ordinary characters and IME input must reach the text field. Returning
@@ -674,6 +714,45 @@ mod tests {
         assert_eq!(super::format_shortcut("b", true, false, false), None);
         assert_eq!(super::format_shortcut("i", false, true, false), None);
         assert_eq!(super::format_shortcut("k", true, true, true), None);
+    }
+
+    #[test]
+    fn plus_shortcode_reacts_only_when_the_emoji_list_has_it() {
+        assert_eq!(super::plus_reaction("+:grinning:"), Some(":grinning:"));
+        assert_eq!(super::plus_reaction("+:grinning:  "), Some(":grinning:"));
+        assert_eq!(super::plus_reaction("+:grinning:\n"), Some(":grinning:"));
+        assert_eq!(super::plus_reaction("+:GRINNING:"), None);
+        assert_eq!(super::plus_reaction("+:not-a-real-emoji:"), None);
+        assert_eq!(super::plus_reaction("+:grinning: more"), None);
+        assert_eq!(super::plus_reaction("+:)"), None);
+        assert_eq!(super::plus_reaction("+ :grinning:"), None);
+        assert_eq!(super::plus_reaction("hello"), None);
+        assert_eq!(
+            super::plus_reaction("[ ](https://chat.example/channel/general?msg=m1) +:grinning:"),
+            None
+        );
+        assert_eq!(
+            super::newest_message_id([
+                ("old", "2020-01-01T00:00:00.000Z"),
+                ("new", "2020-01-02T00:00:00.000Z"),
+            ]),
+            Some("new")
+        );
+        assert_eq!(
+            super::newest_message_id([
+                ("a", "2020-01-01T00:00:00.000Z"),
+                ("b", "2020-01-01T00:00:00.000Z"),
+            ]),
+            Some("b")
+        );
+        assert_eq!(
+            super::newest_message_id([
+                ("", "2020-01-02T00:00:00.000Z"),
+                ("keep", "2020-01-01T00:00:00.000Z")
+            ]),
+            Some("keep")
+        );
+        assert_eq!(super::newest_message_id(Vec::<(&str, &str)>::new()), None);
     }
 
     #[test]

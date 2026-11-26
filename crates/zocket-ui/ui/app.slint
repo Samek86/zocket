@@ -2903,6 +2903,9 @@ export component App inherits Window {
     public function clear-composer() {
         composer.clear();
     }
+    public function load-composer-draft(text: string, caret: int) {
+        composer.load-draft(text, caret);
+    }
     public function insert-composer(text: string) {
         composer.insert(text);
     }
