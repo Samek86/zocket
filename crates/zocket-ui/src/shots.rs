@@ -233,6 +233,7 @@ fn mention_chips_stay_inside_their_line_and_the_popup_renders() {
         use_real_name: true,
         pattern: "[0-9a-zA-Z-_.]+",
         emojis: true,
+        at_mentions: true,
     };
     let layout = |text: &str| crate::flow::layout(text, &ctx, 500.0).expect("flow");
     let all = "@all さん\nthe line under the chip stays clear";
@@ -579,6 +580,7 @@ fn jumbo_emoji_message_is_drawn_smooth_at_44px() {
         use_real_name: true,
         pattern: "[0-9a-zA-Z-_.]+",
         emojis: true,
+        at_mentions: true,
     };
     let jumbo = ":thumbsup: :thumbsup: :thumbsup:";
     let inline = "hello :thumbsup: today";

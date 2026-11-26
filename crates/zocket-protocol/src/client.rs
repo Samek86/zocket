@@ -351,25 +351,24 @@ impl Rc0743Session {
         Ok((total, records))
     }
 
-    /// `rocketchatSearch.getProvider`, then `rocketchatSearch.search`.
+    /// `rocketchatSearch.search`. `search_all` is the `#global-search` checkbox.
     /// The default provider calls `messageSearch(text, rid, limit)`.
-    pub fn search_messages(&self, room_id: &str, text: &str) -> Result<Vec<ChatMessage>, Error> {
-        let provider = self.call("rocketchatSearch.getProvider", json!([]))?;
-        let page = provider
-            .pointer("/settings/PageSize")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(10);
-        let global = provider
-            .pointer("/settings/GlobalSearchEnabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+    pub fn search_messages(
+        &self,
+        room_id: &str,
+        text: &str,
+        search_all: bool,
+        limit: i64,
+    ) -> Result<Vec<ChatMessage>, Error> {
         let result = self.call(
             "rocketchatSearch.search",
-            json!([
+            crate::history::search_method_params(
                 text,
-                { "rid": room_id, "uid": self.auth.user_id },
-                { "searchAll": global, "limit": page }
-            ]),
+                room_id,
+                &self.auth.user_id,
+                search_all,
+                limit,
+            ),
         )?;
         let mut messages: Vec<ChatMessage> = result
             .pointer("/message/docs")
@@ -1063,6 +1062,18 @@ async fn ddp_loop(
         send(
             &mut socket,
             json!({"msg":"sub","id":id,"name":"stream-notify-user","params":[event, false]}),
+        )
+        .await?;
+    }
+    // `Notifications.onLogged`: Meteor.Streamer('notify-logged').
+    for (id, event) in [
+        ("emoji-update", "updateEmojiCustom"),
+        ("emoji-delete", "deleteEmojiCustom"),
+        ("avatar-update", "updateAvatar"),
+    ] {
+        send(
+            &mut socket,
+            json!({"msg":"sub","id":id,"name":"stream-notify-logged","params":[event, false]}),
         )
         .await?;
     }

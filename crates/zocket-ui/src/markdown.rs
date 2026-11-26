@@ -60,6 +60,9 @@ pub struct Mentions<'a> {
     pub pattern: &'a str,
     /// `useEmojis`. Off leaves `:shortcode:` as text (`emojiParser` returns early).
     pub emojis: bool,
+    /// Message bodies highlight `@user`. Room info uses `RocketChatMarkdown`,
+    /// which does not run the mentions pass, so this stays false there.
+    pub at_mentions: bool,
 }
 
 /// Converts one message body. Newlines stay line breaks.
@@ -181,7 +184,7 @@ fn inline(line: &str, mentions: &Mentions) -> String {
             i += url.chars().count();
             continue;
         }
-        if c == '@' && boundary {
+        if c == '@' && boundary && mentions.at_mentions {
             let name: String = chars[i + 1..]
                 .iter()
                 .take_while(|x| x.is_alphanumeric() || matches!(x, '.' | '_' | '-'))
@@ -258,6 +261,7 @@ mod tests {
             use_real_name: false,
             pattern: "[0-9a-zA-Z-_.]+",
             emojis: true,
+            at_mentions: true,
         }
     }
 
@@ -295,6 +299,7 @@ mod tests {
             use_real_name: true,
             pattern: "[0-9a-zA-Z-_.]+",
             emojis: true,
+            at_mentions: true,
         };
         assert_eq!(
             to_styled("@admin レビュー", &mentions),
@@ -309,6 +314,17 @@ mod tests {
         let mut off = plain();
         off.emojis = false;
         assert_eq!(to_styled(":tada: done", &off), ":tada: done");
+    }
+
+    #[test]
+    fn room_info_markdown_leaves_mentions_and_emoji_as_text() {
+        let mut info = plain();
+        info.at_mentions = false;
+        info.emojis = false;
+        assert_eq!(
+            to_styled("*topic* @all :tada:", &info),
+            "**topic** @all :tada:"
+        );
     }
 
     #[test]
