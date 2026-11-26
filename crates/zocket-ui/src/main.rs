@@ -272,6 +272,20 @@ pub struct EmojiUpload {
     pub data: Value,
 }
 
+/// A file chosen in the custom-sound form (`input[type=file]`).
+#[derive(Clone)]
+pub struct SoundFile {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Mp3 bytes waiting on `insertOrUpdateSound` before `uploadCustomSound`.
+pub struct SoundUpload {
+    pub file: SoundFile,
+    pub data: Value,
+}
+
 /// Administration (`adminFlex`, Info, Users, Rooms, settings groups, custom emoji).
 pub struct AdminView {
     pub page: String,
@@ -306,13 +320,22 @@ pub struct AdminView {
     pub emoji_upload: Option<EmojiUpload>,
     /// Names whose `/emoji-custom/` preview was already requested this visit.
     pub emoji_images_tried: HashSet<String>,
+    pub sounds: Vec<Value>,
+    /// Local search. `customSounds` is always subscribed with an empty filter.
+    pub sound_filter: String,
+    pub sound_limit: i64,
+    pub sounds_ready: bool,
+    pub sounds_gen: u64,
+    pub sound_file: Option<SoundFile>,
+    pub sound_upload: Option<SoundUpload>,
     pub settings: Vec<Value>,
     pub settings_filter: String,
     pub settings_ready: bool,
     pub info_gen: u64,
     pub settings_gen: u64,
-    /// "", "invite", "add", "info", "edit", "room", "emoji-info", "emoji-add"
-    /// or "emoji-edit". The text fields stay in Slint.
+    /// "", "invite", "add", "info", "edit", "room", "emoji-info", "emoji-add",
+    /// "emoji-edit", "sound-info", "sound-add", or "sound-edit". The text
+    /// fields stay in Slint.
     pub panel: String,
     pub selected_id: String,
     pub selected: Value,
@@ -389,6 +412,13 @@ impl AdminView {
             emoji_file: None,
             emoji_upload: None,
             emoji_images_tried: HashSet::new(),
+            sounds: Vec::new(),
+            sound_filter: String::new(),
+            sound_limit: 50,
+            sounds_ready: false,
+            sounds_gen: 0,
+            sound_file: None,
+            sound_upload: None,
             settings: Vec::new(),
             settings_filter: String::new(),
             settings_ready: false,
@@ -1830,6 +1860,12 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "sound-delete" {
+            if ok {
+                run_admin_sound_delete(&ui, state, &id);
+            }
+            return;
+        }
         if kind == "admin-room-type" {
             if ok {
                 let rid = state.borrow().admin.selected_id.clone();
@@ -2297,6 +2333,13 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_admin_pick_emoji, |ui, state, id| {
         open_admin_emoji(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_admin_pick_sound, |ui, state, id| {
+        open_admin_sound(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_admin_play_sound, |ui, state, id| {
+        let _ = ui;
+        play_admin_sound(state, id.to_string());
     });
     on!(ui, state, on_admin_room_command, |ui, state, command| {
         admin_room_command(&ui, state, command.to_string());
@@ -9749,6 +9792,12 @@ fn open_admin(ui: &App, state: &Shared) {
         st.admin.emoji_file = None;
         st.admin.emoji_upload = None;
         st.admin.emoji_images_tried.clear();
+        st.admin.sounds.clear();
+        st.admin.sound_filter.clear();
+        st.admin.sound_limit = 50;
+        st.admin.sounds_ready = false;
+        st.admin.sound_file = None;
+        st.admin.sound_upload = None;
         st.admin.detail_gen += 1;
     }
     ui.set_admin_query(String::new().into());
@@ -9804,6 +9853,18 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.emoji_images_tried.clear();
                 Some("emoji")
             }
+            "page" if id == "sounds" => {
+                st.admin.page = "sounds".into();
+                st.admin.sound_filter.clear();
+                st.admin.sound_limit = 50;
+                st.admin.sounds_ready = false;
+                st.admin.sounds_gen += 1;
+                st.admin.panel.clear();
+                st.admin.selected_id.clear();
+                st.admin.selected = Value::Null;
+                st.admin.sound_file = None;
+                Some("sounds")
+            }
             "page" => {
                 st.admin.page = id;
                 st.admin.panel.clear();
@@ -9829,6 +9890,7 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
         }
         Some("rooms") => load_admin_rooms(state),
         Some("emoji") => load_admin_emoji(state),
+        Some("sounds") => load_admin_sounds(state),
         _ => {}
     }
 }
@@ -9840,6 +9902,12 @@ fn admin_query(ui: &App, state: &Shared, text: String) {
         state.borrow_mut().admin.emoji_filter = text;
         view::admin(ui, state);
         queue_emoji_images(state);
+        return;
+    }
+    if page == "sounds" {
+        // The publication filter stays empty. Search filters the loaded window.
+        state.borrow_mut().admin.sound_filter = text;
+        view::admin(ui, state);
         return;
     }
     let gen = {
@@ -9927,6 +9995,13 @@ fn admin_more(ui: &App, state: &Shared) {
             st.admin.emoji_limit += 50;
             st.admin.emojis_ready = false;
             st.admin.emojis_gen += 1;
+        } else if page == "sounds" {
+            if !st.admin.sounds_ready {
+                return;
+            }
+            st.admin.sound_limit += 50;
+            st.admin.sounds_ready = false;
+            st.admin.sounds_gen += 1;
         } else {
             return;
         }
@@ -9936,6 +10011,8 @@ fn admin_more(ui: &App, state: &Shared) {
         load_admin_users(state);
     } else if page == "emoji" {
         load_admin_emoji(state);
+    } else if page == "sounds" {
+        load_admin_sounds(state);
     } else {
         load_admin_rooms(state);
     }
@@ -10324,13 +10401,273 @@ fn run_admin_emoji_delete(ui: &App, state: &Shared, id: &str) {
     );
 }
 
-fn admin_user_command(ui: &App, state: &Shared, command: String) {
-    let emoji = {
+fn admin_sound_command(ui: &App, state: &Shared, command: String) {
+    if state.borrow().admin.busy && !matches!(command.as_str(), "close" | "cancel" | "file") {
+        return;
+    }
+    match command.as_str() {
+        "add" => open_admin_sound_add(ui, state),
+        "edit" => open_admin_sound_edit(ui, state),
+        "close" | "cancel" => close_admin_panel(ui, state),
+        "save" => save_admin_sound(ui, state),
+        "delete" => confirm_admin_sound_delete(ui, state),
+        "file" => pick_admin_sound_file(ui, state),
+        _ => {}
+    }
+}
+
+fn open_admin_sound(ui: &App, state: &Shared, id: String) {
+    if state.borrow().admin.busy || state.borrow().admin.page != "sounds" {
+        return;
+    }
+    let doc = state
+        .borrow()
+        .admin
+        .sounds
+        .iter()
+        .find(|doc| json_id(doc) == id)
+        .cloned();
+    let Some(doc) = doc else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.admin.selected_id = id;
+        st.admin.selected = doc;
+        st.admin.panel = "sound-info".into();
+        st.admin.sound_file = None;
+    }
+    view::admin(ui, state);
+}
+
+fn open_admin_sound_add(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-sounds") {
+        return;
+    }
+    ui.set_admin_sound_name(String::new().into());
+    {
+        let mut st = state.borrow_mut();
+        st.admin.panel = "sound-add".into();
+        st.admin.selected_id.clear();
+        st.admin.selected = Value::Null;
+        st.admin.sound_file = None;
+    }
+    view::admin(ui, state);
+}
+
+fn open_admin_sound_edit(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-sounds") || state.borrow().admin.panel != "sound-info" {
+        return;
+    }
+    let doc = state.borrow().admin.selected.clone();
+    if json_id(&doc).is_empty() {
+        return;
+    }
+    ui.set_admin_sound_name(json_str(&doc, "name").into());
+    {
+        let mut st = state.borrow_mut();
+        st.admin.panel = "sound-edit".into();
+        st.admin.sound_file = None;
+    }
+    view::admin(ui, state);
+}
+
+fn pick_admin_sound_file(_ui: &App, state: &Shared) {
+    let panel = state.borrow().admin.panel.clone();
+    if !matches!(panel.as_str(), "sound-add" | "sound-edit") {
+        return;
+    }
+    background(
+        || {
+            rfd::FileDialog::new()
+                .add_filter("MP3", &["mp3"])
+                .pick_file()
+                .map(|path| load_sound_file(&path))
+        },
+        |ui, state, picked| match picked {
+            None => {}
+            Some(Ok(file)) => {
+                let panel = state.borrow().admin.panel.clone();
+                if matches!(panel.as_str(), "sound-add" | "sound-edit") {
+                    state.borrow_mut().admin.sound_file = Some(file);
+                    view::admin(ui, state);
+                }
+            }
+            Some(Err(err)) => notice(ui, err),
+        },
+    );
+}
+
+fn load_sound_file(path: &std::path::Path) -> Result<SoundFile, String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| path.display().to_string())?;
+    let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+    let mime = zocket_protocol::mime_from_name(&name)
+        .unwrap_or("")
+        .to_string();
+    Ok(SoundFile { name, mime, bytes })
+}
+
+fn save_admin_sound(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-sounds") {
+        return;
+    }
+    let panel = state.borrow().admin.panel.clone();
+    if !matches!(panel.as_str(), "sound-add" | "sound-edit") {
+        return;
+    }
+    let creating = panel == "sound-add";
+    let (id, previous_name, previous_extension, file) = {
         let st = state.borrow();
-        st.admin.page == "emoji" || st.admin.panel.starts_with("emoji-")
+        let id = if creating {
+            String::new()
+        } else {
+            st.admin.selected_id.clone()
+        };
+        let previous_name = json_str(&st.admin.selected, "name");
+        let previous_extension = json_str(&st.admin.selected, "extension");
+        let file = st.admin.sound_file.clone();
+        (id, previous_name, previous_extension, file)
+    };
+    let name = ui.get_admin_sound_name().to_string();
+    let draft = zocket_protocol::SoundDraft {
+        id: &id,
+        previous_name: &previous_name,
+        previous_extension: &previous_extension,
+        name: &name,
+        file_name: file.as_ref().map(|file| file.name.as_str()).unwrap_or(""),
+        file_type: file.as_ref().map(|file| file.mime.as_str()).unwrap_or(""),
+    };
+    match zocket_protocol::prepare_sound(&draft) {
+        Err(err) => {
+            let lang = state.borrow().lang.clone();
+            notice(ui, sound_form_message(&lang, &err));
+        }
+        Ok(prepared) => {
+            state.borrow_mut().admin.sound_upload =
+                file.filter(|_| prepared.new_file).map(|file| SoundUpload {
+                    file,
+                    data: prepared.data.clone(),
+                });
+            admin_method(
+                ui,
+                state,
+                "insertOrUpdateSound",
+                json!([prepared.data]),
+                "sound-save",
+                if creating { "add" } else { "edit" },
+            );
+        }
+    }
+}
+
+fn sound_form_message(lang: &str, err: &zocket_protocol::SoundFormError) -> String {
+    let mut parts: Vec<String> = err
+        .missing
+        .iter()
+        .map(|field| {
+            i18n::plain(&i18n::tf(
+                lang,
+                "error-the-field-is-required",
+                &[("field", &i18n::t(lang, field))],
+            ))
+        })
+        .collect();
+    if err.bad_type {
+        parts.push(i18n::t(lang, "error-invalid-file-type"));
+    }
+    parts.join(" ")
+}
+
+fn confirm_admin_sound_delete(ui: &App, state: &Shared) {
+    if !state.borrow().can("manage-sounds") || state.borrow().admin.panel != "sound-info" {
+        return;
+    }
+    let id = state.borrow().admin.selected_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "sound-delete",
+        &i18n::t(&lang, "Are_you_sure"),
+        &i18n::t(&lang, "Custom_Sound_Delete_Warning"),
+        &i18n::t(&lang, "Yes_delete_it"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("sound-delete".into(), id));
+}
+
+fn run_admin_sound_delete(ui: &App, state: &Shared, id: &str) {
+    if id.is_empty() || !state.borrow().can("manage-sounds") {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "deleteCustomSound",
+        zocket_protocol::delete_custom_sound_params(id),
+        "sound-delete",
+        id,
+    );
+}
+
+fn play_admin_sound(state: &Shared, id: String) {
+    if state.borrow().admin.page != "sounds" {
+        return;
+    }
+    let doc = state
+        .borrow()
+        .admin
+        .sounds
+        .iter()
+        .find(|doc| json_id(doc) == id)
+        .cloned();
+    let Some(doc) = doc else {
+        return;
+    };
+    let extension = json_str(&doc, "extension");
+    let path = zocket_protocol::custom_sound_asset_path(&id, &extension);
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .get_bytes(&path)
+                .ok()
+                .map(|(_kind, bytes)| (extension, bytes))
+        },
+        |_ui, _state, loaded| {
+            if let Some((extension, bytes)) = loaded {
+                sound::play_file(&bytes, &extension);
+            }
+        },
+    );
+}
+
+fn admin_user_command(ui: &App, state: &Shared, command: String) {
+    let (emoji, sound) = {
+        let st = state.borrow();
+        (
+            st.admin.page == "emoji" || st.admin.panel.starts_with("emoji-"),
+            st.admin.page == "sounds" || st.admin.panel.starts_with("sound-"),
+        )
     };
     if emoji {
         admin_emoji_command(ui, state, command);
+        return;
+    }
+    if sound {
+        admin_sound_command(ui, state, command);
         return;
     }
     if state.borrow().admin.busy && !matches!(command.as_str(), "close" | "cancel") {
@@ -10459,6 +10796,11 @@ fn close_admin_panel(ui: &App, state: &Shared) {
             st.admin.selected_id.clear();
             st.admin.selected = Value::Null;
             st.admin.emoji_file = None;
+        }
+        if st.admin.panel.starts_with("sound-") {
+            st.admin.selected_id.clear();
+            st.admin.selected = Value::Null;
+            st.admin.sound_file = None;
         }
         st.admin.panel.clear();
         st.admin.room_field.clear();
@@ -10990,13 +11332,17 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
     let mut reload_rooms = false;
     let mut reload_emoji = false;
     let mut refresh_emoji = false;
+    let mut reload_sounds = false;
     let room_write = wrote.kind == "room" || wrote.kind == "room-delete";
     // `uploadEmojiCustom` returns undefined. A null result is still success.
-    let null_ok = room_write || wrote.kind == "emoji-upload";
+    let null_ok = room_write || wrote.kind == "emoji-upload" || wrote.kind == "sound-upload";
     match &wrote.result {
         Err(err) => {
             if wrote.kind == "emoji-save" || wrote.kind == "emoji-upload" {
                 state.borrow_mut().admin.emoji_upload = None;
+            }
+            if wrote.kind == "sound-save" || wrote.kind == "sound-upload" {
+                state.borrow_mut().admin.sound_upload = None;
             }
             if wrote.kind == "emoji-upload" {
                 refresh_emoji = true;
@@ -11005,8 +11351,10 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
         }
         Ok(value) if !null_ok && !method_accepted(value) => {
             state.borrow_mut().admin.emoji_upload = None;
+            state.borrow_mut().admin.sound_upload = None;
+            let _ = value;
         }
-        Ok(_) => match wrote.kind.as_str() {
+        Ok(value) => match wrote.kind.as_str() {
             "save" => {
                 let added = wrote.detail == "add";
                 notice(
@@ -11126,6 +11474,51 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 reload_emoji = true;
                 refresh_emoji = true;
             }
+            "sound-save" => {
+                // `if (result)` in soundEdit.js. An empty string is not saved.
+                let saved = match value {
+                    Value::String(text) => !text.is_empty(),
+                    other => method_accepted(other),
+                };
+                if !saved {
+                    state.borrow_mut().admin.sound_upload = None;
+                } else {
+                    let returned = value.as_str().unwrap_or("").to_string();
+                    let upload = state.borrow_mut().admin.sound_upload.take();
+                    {
+                        let mut st = state.borrow_mut();
+                        st.admin.panel.clear();
+                        st.admin.sound_file = None;
+                        st.admin.selected_id.clear();
+                        st.admin.selected = Value::Null;
+                    }
+                    reload_sounds = true;
+                    notice(ui, i18n::t(&lang, "Custom_Sound_Saved_Successfully"));
+                    if let Some(upload) = upload {
+                        let id = if !returned.is_empty() {
+                            returned
+                        } else {
+                            upload
+                                .data
+                                .get("_id")
+                                .and_then(|item| item.as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        };
+                        notice(ui, i18n::t(&lang, "Uploading_file"));
+                        start_sound_upload(ui, state, upload, &id);
+                    }
+                }
+            }
+            "sound-delete" => {
+                notice(ui, i18n::t(&lang, "Custom_Sound_Has_Been_Deleted"));
+                let mut st = state.borrow_mut();
+                st.admin.panel.clear();
+                st.admin.sound_file = None;
+                st.admin.selected_id.clear();
+                st.admin.selected = Value::Null;
+                reload_sounds = true;
+            }
             "room-delete" => {
                 notice(ui, i18n::t(&lang, "Room_has_been_deleted"));
                 let mut st = state.borrow_mut();
@@ -11155,6 +11548,9 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
     if reload_emoji {
         reload_admin_emoji(state);
     }
+    if reload_sounds {
+        reload_admin_sounds(state);
+    }
     if refresh_emoji {
         view::fetch_custom_emoji(state);
     }
@@ -11166,6 +11562,17 @@ fn reload_admin_users(state: &Shared) {
         st.admin.users_gen = st.admin.users_gen.wrapping_add(1);
     }
     load_admin_users(state);
+}
+
+fn start_sound_upload(ui: &App, state: &Shared, upload: SoundUpload, id: &str) {
+    // `reader.onloadend` toasts File_uploaded as it calls `uploadCustomSound`,
+    // without waiting for that method.
+    notice(ui, i18n::t(&state.borrow().lang, "File_uploaded"));
+    let random = zocket_protocol::sound_random();
+    let sound = zocket_protocol::sound_for_upload(&upload.data, id, random);
+    let params =
+        zocket_protocol::upload_custom_sound_params(&upload.file.bytes, &upload.file.mime, &sound);
+    admin_method(ui, state, "uploadCustomSound", params, "sound-upload", id);
 }
 
 fn start_emoji_upload(ui: &App, state: &Shared, upload: EmojiUpload, added: bool) {
@@ -11443,6 +11850,62 @@ fn reload_admin_emoji(state: &Shared) {
         st.admin.emojis_gen = st.admin.emojis_gen.wrapping_add(1);
     }
     load_admin_emoji(state);
+}
+
+fn load_admin_sounds(state: &Shared) {
+    let (limit, gen) = {
+        let st = state.borrow();
+        (st.admin.sound_limit, st.admin.sounds_gen)
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("customSounds", zocket_protocol::custom_sounds_params(limit))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_sounds,
+    );
+}
+
+fn finish_admin_sounds(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.sounds_gen != loaded.0 {
+        return;
+    }
+    let error = match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            if st.admin.panel == "sound-info" || st.admin.panel == "sound-edit" {
+                if let Some(doc) = docs.iter().find(|doc| json_id(doc) == st.admin.selected_id) {
+                    st.admin.selected = doc.clone();
+                }
+            }
+            st.admin.sounds = docs;
+            st.admin.sounds_ready = true;
+            None
+        }
+        Err(err) => {
+            state.borrow_mut().admin.sounds_ready = true;
+            Some(err)
+        }
+    };
+    view::admin(ui, state);
+    if let Some(err) = error {
+        notice(ui, err);
+    }
+}
+
+fn reload_admin_sounds(state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.admin.sounds_gen = st.admin.sounds_gen.wrapping_add(1);
+    }
+    load_admin_sounds(state);
 }
 
 fn queue_emoji_images(state: &Shared) {

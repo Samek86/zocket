@@ -54,6 +54,61 @@ pub fn play(kind: &str, volume_percent: u8) {
     });
 }
 
+/// Plays bytes fetched for a custom sound (`audio#id`.play in `adminSounds.js`).
+/// Notification chimes stay on [`play`]. An empty buffer does nothing, the same
+/// as a missing `<audio>` element.
+pub fn play_file(bytes: &[u8], extension: &str) {
+    if bytes.is_empty() {
+        return;
+    }
+    let extension: String = extension
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    let extension = if extension.is_empty() {
+        "mp3".to_string()
+    } else {
+        extension
+    };
+    let bytes = bytes.to_vec();
+    std::thread::spawn(move || {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|dur| dur.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "zocket-custom-sound-{}-{stamp}.{extension}",
+            std::process::id()
+        ));
+        if std::fs::write(&path, &bytes).is_err() {
+            return;
+        }
+        let attempts: &[(&str, &[&str])] = &[
+            ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+            ("mpv", &["--no-video", "--really-quiet"]),
+            ("gst-play-1.0", &[]),
+            ("paplay", &[]),
+            ("pw-play", &[]),
+        ];
+        for (program, args) in attempts {
+            let played = std::process::Command::new(program)
+                .args(*args)
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if played {
+                break;
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    });
+}
+
 fn chime() -> Vec<f32> {
     let mut samples = tone(1318.5, 0.12, 0.45);
     samples.extend(tone(1568.0, 0.20, 0.35));
