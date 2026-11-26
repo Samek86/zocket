@@ -34,6 +34,9 @@ pub enum LiveEvent {
     /// `stream-notify-all`: `updateCustomSound`, `deleteCustomSound`.
     CustomSound(crate::audio_assets::SoundChange),
     Disconnected(String),
+    /// The socket was online, dropped, and connected again.
+    /// `RoomManager` then calls `loadMissedMessages` for each open room.
+    Reconnected,
 }
 
 /// A DDP method call, the object `Meteor.call` writes on the websocket.
