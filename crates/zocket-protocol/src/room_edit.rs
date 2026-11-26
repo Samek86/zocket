@@ -70,6 +70,9 @@ pub struct RoomFacts {
     pub broadcast: bool,
     pub default_room: bool,
     pub join_code_required: bool,
+    /// The room document has a `retention` object. Absent and `null` are the
+    /// same to `roomFilesOnly` (`!room.retention`).
+    pub has_retention: bool,
     pub retention_enabled: Option<bool>,
     pub retention_override: bool,
     pub retention_max_age: Option<i64>,
@@ -256,7 +259,7 @@ pub fn room_facts(kind: &str, fallback_name: &str, room: &Value) -> RoomFacts {
     } else {
         name
     };
-    let retention = room.get("retention");
+    let retention = room.get("retention").filter(|doc| !doc.is_null());
     RoomFacts {
         id: text_field(room, "_id"),
         kind,
@@ -273,6 +276,7 @@ pub fn room_facts(kind: &str, fallback_name: &str, room: &Value) -> RoomFacts {
         broadcast: flag(room, "broadcast"),
         default_room: flag(room, "default"),
         join_code_required: flag(room, "joinCodeRequired"),
+        has_retention: retention.is_some(),
         retention_enabled: retention.and_then(|doc| match doc.get("enabled") {
             Some(Value::Bool(value)) => Some(*value),
             _ => None,
@@ -338,6 +342,194 @@ pub fn retention_age_days(facts: &RoomFacts, policy: &RoomPolicy) -> i64 {
         fallback
     };
     age.min(fallback)
+}
+
+/// The room-info banner (`channelSettingsInfo` `hasPurge`).
+///
+/// `key` is one of the four `RetentionPolicy_RoomWarning*` strings. `days` is
+/// `roomMaxAge`. `None` is a missing override age, which moment turns into `NaN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurgeNotice {
+    pub key: &'static str,
+    pub days: Option<i64>,
+}
+
+/// `hasPurge`, `roomFilesOnly`, `roomExcludePinned`, and `roomMaxAge`.
+///
+/// `global_files_only` and `global_exclude_pinned` are
+/// `RetentionPolicy_FilesOnly` and `RetentionPolicy_ExcludePinned`. They apply
+/// only when the room has a retention object that does not override them.
+/// `None` hides the banner.
+pub fn purge_notice(
+    facts: &RoomFacts,
+    policy: &RoomPolicy,
+    global_files_only: bool,
+    global_exclude_pinned: bool,
+) -> Option<PurgeNotice> {
+    if !policy.retention_enabled {
+        return None;
+    }
+    let enabled = match facts.retention_enabled {
+        Some(value) => value,
+        None => policy.retention_applies(&facts.kind),
+    };
+    if !enabled {
+        return None;
+    }
+    let (files_only, exclude_pinned) = if !facts.has_retention {
+        (false, false)
+    } else if facts.retention_override {
+        (facts.retention_files_only, facts.retention_exclude_pinned)
+    } else {
+        (global_files_only, global_exclude_pinned)
+    };
+    let days = if facts.retention_override {
+        facts.retention_max_age
+    } else {
+        Some(policy.max_age(&facts.kind))
+    };
+    Some(PurgeNotice {
+        key: purge_warning_key(files_only, exclude_pinned),
+        days,
+    })
+}
+
+fn purge_warning_key(files_only: bool, exclude_pinned: bool) -> &'static str {
+    match (files_only, exclude_pinned) {
+        (false, false) => "RetentionPolicy_RoomWarning",
+        (false, true) => "RetentionPolicy_RoomWarning_Unpinned",
+        (true, false) => "RetentionPolicy_RoomWarning_FilesOnly",
+        (true, true) => "RetentionPolicy_RoomWarning_UnpinnedFilesOnly",
+    }
+}
+
+/// `purgeTimeout`: `moment.duration(days * 86400000).humanize()` after
+/// `channelSettings.js` sets the relative thresholds (`d` 31, `M` 12, `ss` 0).
+///
+/// `ja` uses the 0.74.3 `moment/locale/ja` strings. Anything else uses English.
+/// A missing age is moment's `NaN` years.
+pub fn purge_timeout(days: Option<i64>, ja: bool) -> String {
+    let Some(days) = days else {
+        return if ja {
+            "NaN年".into()
+        } else {
+            "NaN years".into()
+        };
+    };
+    let days = days.saturating_abs();
+    let seconds = days.saturating_mul(86_400);
+    let minutes = days.saturating_mul(1_440);
+    let hours = days.saturating_mul(24);
+    let months = round_div(days, 30);
+    let years = round_div(days, 365);
+    // Thresholds from the helper: ss 0, s 60, m 60, h 24, d 31, M 12.
+    if seconds <= 0 {
+        return unit_s(ja);
+    }
+    if seconds < 60 {
+        return unit_ss(seconds, ja);
+    }
+    if minutes <= 1 {
+        return unit_m(ja);
+    }
+    if minutes < 60 {
+        return unit_mm(minutes, ja);
+    }
+    if hours <= 1 {
+        return unit_h(ja);
+    }
+    if hours < 24 {
+        return unit_hh(hours, ja);
+    }
+    if days <= 1 {
+        return unit_d(ja);
+    }
+    if days < 31 {
+        return unit_dd(days, ja);
+    }
+    if months <= 1 {
+        return unit_month(ja);
+    }
+    if months < 12 {
+        return unit_months(months, ja);
+    }
+    if years <= 1 {
+        return unit_y(ja);
+    }
+    unit_yy(years, ja)
+}
+
+/// `Math.round` for a positive ratio.
+fn round_div(numer: i64, denom: i64) -> i64 {
+    if denom <= 0 {
+        return 0;
+    }
+    ((numer as f64) / (denom as f64)).round() as i64
+}
+
+fn moment_phrase(ja: bool, ja_text: &str, en_text: &str) -> String {
+    (if ja { ja_text } else { en_text }).to_string()
+}
+
+fn unit_s(ja: bool) -> String {
+    moment_phrase(ja, "数秒", "a few seconds")
+}
+fn unit_ss(n: i64, ja: bool) -> String {
+    if ja {
+        format!("{n}秒")
+    } else {
+        format!("{n} seconds")
+    }
+}
+fn unit_m(ja: bool) -> String {
+    moment_phrase(ja, "1分", "a minute")
+}
+fn unit_mm(n: i64, ja: bool) -> String {
+    if ja {
+        format!("{n}分")
+    } else {
+        format!("{n} minutes")
+    }
+}
+fn unit_h(ja: bool) -> String {
+    moment_phrase(ja, "1時間", "an hour")
+}
+fn unit_hh(n: i64, ja: bool) -> String {
+    if ja {
+        format!("{n}時間")
+    } else {
+        format!("{n} hours")
+    }
+}
+fn unit_d(ja: bool) -> String {
+    moment_phrase(ja, "1日", "a day")
+}
+fn unit_dd(n: i64, ja: bool) -> String {
+    if ja {
+        format!("{n}日")
+    } else {
+        format!("{n} days")
+    }
+}
+fn unit_month(ja: bool) -> String {
+    moment_phrase(ja, "1ヶ月", "a month")
+}
+fn unit_months(n: i64, ja: bool) -> String {
+    if ja {
+        format!("{n}ヶ月")
+    } else {
+        format!("{n} months")
+    }
+}
+fn unit_y(ja: bool) -> String {
+    moment_phrase(ja, "1年", "a year")
+}
+fn unit_yy(n: i64, ja: bool) -> String {
+    if ja {
+        format!("{n}年")
+    } else {
+        format!("{n} years")
+    }
 }
 
 pub fn edit_fields(facts: &RoomFacts, perms: &RoomPerms, policy: &RoomPolicy) -> EditFields {
@@ -1094,5 +1286,74 @@ mod tests {
         assert!(!can_add_users("p", false, &any_c));
         assert!(can_add_users("p", false, &any_p));
         assert!(!can_add_users("c", true, &RoomPerms::default()));
+    }
+
+    fn policy_on(kind_applies: bool) -> RoomPolicy {
+        RoomPolicy {
+            retention_enabled: true,
+            applies_channels: kind_applies,
+            max_age_channels: 30,
+            ..RoomPolicy::default()
+        }
+    }
+
+    #[test]
+    fn purge_warning_follows_has_purge_and_the_four_copy_keys() {
+        let plain = channel();
+        assert!(purge_notice(&plain, &RoomPolicy::default(), true, true).is_none());
+        assert!(purge_notice(&plain, &policy_on(false), true, true).is_none());
+
+        let global = purge_notice(&plain, &policy_on(true), true, true).unwrap();
+        assert_eq!(global.key, "RetentionPolicy_RoomWarning");
+        assert_eq!(global.days, Some(30));
+
+        let mut room = json!({
+            "t": "c",
+            "retention": { "overrideGlobal": false }
+        });
+        let facts = room_facts("c", "general", &room);
+        let files = purge_notice(&facts, &policy_on(true), true, false).unwrap();
+        assert_eq!(files.key, "RetentionPolicy_RoomWarning_FilesOnly");
+        let both = purge_notice(&facts, &policy_on(true), true, true).unwrap();
+        assert_eq!(both.key, "RetentionPolicy_RoomWarning_UnpinnedFilesOnly");
+        let pins = purge_notice(&facts, &policy_on(true), false, true).unwrap();
+        assert_eq!(pins.key, "RetentionPolicy_RoomWarning_Unpinned");
+
+        room["retention"]["overrideGlobal"] = json!(true);
+        room["retention"]["filesOnly"] = json!(true);
+        room["retention"]["excludePinned"] = json!(false);
+        room["retention"]["maxAge"] = json!(7);
+        room["retention"]["enabled"] = json!(true);
+        let facts = room_facts("c", "general", &room);
+        let over = purge_notice(&facts, &policy_on(false), false, true).unwrap();
+        assert_eq!(over.key, "RetentionPolicy_RoomWarning_FilesOnly");
+        assert_eq!(over.days, Some(7));
+
+        room["retention"]["enabled"] = json!(false);
+        let facts = room_facts("c", "general", &room);
+        assert!(purge_notice(&facts, &policy_on(true), true, true).is_none());
+
+        room["retention"] = json!({ "overrideGlobal": true, "enabled": true });
+        let facts = room_facts("c", "general", &room);
+        let missing_age = purge_notice(&facts, &policy_on(false), true, true).unwrap();
+        assert_eq!(missing_age.days, None);
+        assert_eq!(missing_age.key, "RetentionPolicy_RoomWarning");
+    }
+
+    #[test]
+    fn purge_timeout_matches_moment_humanize_with_the_room_thresholds() {
+        assert_eq!(purge_timeout(Some(0), false), "a few seconds");
+        assert_eq!(purge_timeout(Some(1), false), "a day");
+        assert_eq!(purge_timeout(Some(30), false), "30 days");
+        assert_eq!(purge_timeout(Some(31), false), "a month");
+        assert_eq!(purge_timeout(Some(60), false), "2 months");
+        assert_eq!(purge_timeout(Some(365), false), "a year");
+        assert_eq!(purge_timeout(Some(730), false), "2 years");
+        assert_eq!(purge_timeout(None, false), "NaN years");
+        assert_eq!(purge_timeout(Some(30), true), "30日");
+        assert_eq!(purge_timeout(Some(31), true), "1ヶ月");
+        assert_eq!(purge_timeout(Some(365), true), "1年");
+        assert_eq!(purge_timeout(None, true), "NaN年");
+        assert_eq!(purge_timeout(Some(-2), false), "2 days");
     }
 }

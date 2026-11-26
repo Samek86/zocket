@@ -30,9 +30,16 @@ pub const FLEX_LIST_LIMIT: i64 = 50;
 
 /// Mentions, starred, and pinned raise that limit when `.js-list` is scrolled
 /// to the bottom. The snippet tab subscribes with the same default and draws
-/// `hasMore`, but `snippetedMessages.js` has no scroll handler.
+/// `hasMore`, but `snippetedMessages.js` has no scroll handler. Search adds
+/// the provider page size instead (`next_search_limit`).
 pub fn flex_list_pages(id: &str) -> bool {
     matches!(id, "mentions" | "starred-messages" | "pinned-messages")
+}
+
+/// The snippet tab starts `hasMore` true and keeps the loading dots while the
+/// page is full. It does not subscribe again on scroll.
+pub fn snippet_shows_more(id: &str) -> bool {
+    id == "snippeted-messages"
 }
 
 /// `hasMore` after the publication is ready. It starts true. The ready
@@ -236,6 +243,20 @@ pub fn search_setup(provider: &Value) -> SearchSetup {
 /// `None` means the person has not toggled it yet.
 pub fn effective_search_all(setup: SearchSetup, chosen: Option<bool>) -> bool {
     chosen.unwrap_or(setup.global)
+}
+
+/// `scroll .rocket-default-search-results` while `hasMore`:
+/// `payload.limit = (payload.limit || pageSize) + pageSize`.
+///
+/// A short page has already cleared `hasMore`
+/// (`docs.length < (payload.limit || pageSize)`), so this stops there.
+/// `limit` of 0 is the unset payload, which uses `pageSize` as the base.
+pub fn next_search_limit(limit: i64, page_size: i64, has_more: bool) -> Option<i64> {
+    if !has_more || page_size <= 0 {
+        return None;
+    }
+    let base = if limit > 0 { limit } else { page_size };
+    Some(base.saturating_add(page_size))
 }
 
 /// `Meteor.call('rocketchatSearch.search', text, {rid, uid}, {searchAll, limit})`.
@@ -489,5 +510,19 @@ mod tests {
         assert_eq!(super::next_flex_list_limit(100, true), Some(150));
         assert_eq!(super::next_flex_list_limit(50, false), None);
         assert_eq!(super::next_flex_list_limit(0, true), None);
+        assert!(super::snippet_shows_more("snippeted-messages"));
+        assert!(!super::snippet_shows_more("rocket-search"));
+    }
+
+    #[test]
+    fn search_raises_limit_by_the_provider_page_size() {
+        assert_eq!(super::next_search_limit(10, 10, true), Some(20));
+        assert_eq!(super::next_search_limit(20, 10, true), Some(30));
+        assert_eq!(super::next_search_limit(0, 10, true), Some(20));
+        assert_eq!(super::next_search_limit(10, 20, true), Some(30));
+        assert_eq!(super::next_search_limit(10, 10, false), None);
+        assert_eq!(super::next_search_limit(10, 0, true), None);
+        assert!(super::publication_has_more(10, 10));
+        assert!(!super::publication_has_more(9, 10));
     }
 }
