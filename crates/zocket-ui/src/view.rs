@@ -9,24 +9,24 @@ use serde_json::{Map, Value};
 use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
-    admin_rooms, admin_user_actions, admin_users, attachment_media, can_hide_preview,
-    composer_actions, edit_fields, embed_enabled, group_settings, header_actions, image_box,
-    info_model, initial_draft, local_spotlight, merge_spotlight, message_point, message_previews,
-    resolve_prune, room_facts, setting_groups, share_available, shared_place, sidebar as group,
-    user_role_options, video_message_visible, AdminActionPerms, Clock, EditFields, EmbedPolicy,
-    InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan, Rc0743Session, Room,
-    RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub,
-    UserProfile, DEFAULT_WHITELIST,
+    admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_media,
+    can_hide_preview, composer_actions, edit_fields, embed_enabled, group_settings, header_actions,
+    image_box, info_model, initial_draft, local_spotlight, merge_spotlight, message_point,
+    message_previews, resolve_prune, room_facts, setting_groups, share_available, shared_place,
+    sidebar as group, user_role_options, video_message_visible, AdminActionPerms, Clock,
+    EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan,
+    Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
+    SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
 use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminEmojiRow, AdminLine,
-    AdminNavItem, AdminRoleOpt, AdminRoomRow, AdminSettingRow, AdminUserRow, App, Attachment,
-    DirectoryRow, EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm,
-    MailPick, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm,
-    Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenRow,
-    ToolButton, UserChip, UserInfoData,
+    AdminNavItem, AdminRoleOpt, AdminRoomRow, AdminSettingRow, AdminSoundRow, AdminUserRow, App,
+    Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview,
+    MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData,
+    PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared,
+    TokenRow, ToolButton, UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -4495,6 +4495,14 @@ pub fn admin(ui: &App, state: &Shared) {
     if st.can("view-user-administration") {
         pages.push(nav_page("users", "team", t(lang, "Users"), page == "users"));
     }
+    if st.can("manage-sounds") {
+        pages.push(nav_page(
+            "sounds",
+            "volume",
+            t(lang, "Custom_Sounds"),
+            page == "sounds",
+        ));
+    }
     if st.can("manage-emoji") {
         pages.push(nav_page(
             "emoji",
@@ -4531,6 +4539,7 @@ pub fn admin(ui: &App, state: &Shared) {
         "rooms" => !st.can("view-room-administration"),
         "users" => !st.can("view-user-administration"),
         "emoji" => !st.can("manage-emoji"),
+        "sounds" => !st.can("manage-sounds"),
         "group" => !show_settings,
         _ => false,
     };
@@ -4541,6 +4550,7 @@ pub fn admin(ui: &App, state: &Shared) {
         "rooms" => (t(lang, "Rooms"), String::new()),
         "users" => (t(lang, "Users"), String::new()),
         "emoji" => (t(lang, "Custom_Emoji"), String::new()),
+        "sounds" => (t(lang, "Custom_Sounds"), String::new()),
         "group" => group_heading(lang, &st),
         _ => (t(lang, "Info"), String::new()),
     };
@@ -4616,6 +4626,20 @@ pub fn admin(ui: &App, state: &Shared) {
     } else {
         Vec::new()
     }));
+    let (sounds, sounds_more) = admin_sound_list(
+        &st.admin.sounds,
+        &st.admin.sound_filter,
+        st.admin.sound_limit as usize,
+    );
+    let sound_selected = st.admin.selected_id.clone();
+    ui.set_admin_sounds(model(if page == "sounds" {
+        sounds
+            .iter()
+            .map(|sound| sound_row(sound, &sound_selected))
+            .collect()
+    } else {
+        Vec::new()
+    }));
 
     let (count, more, loading) = match page {
         "users" => (
@@ -4632,6 +4656,11 @@ pub fn admin(ui: &App, state: &Shared) {
             shown(lang, emojis.len()),
             emojis_more && st.admin.emojis_ready,
             !st.admin.emojis_ready,
+        ),
+        "sounds" => (
+            shown(lang, sounds.len()),
+            sounds_more && st.admin.sounds_ready,
+            !st.admin.sounds_ready,
         ),
         "info" => (
             String::new(),
@@ -4651,12 +4680,23 @@ pub fn admin(ui: &App, state: &Shared) {
     ui.set_admin_can_add(st.can("create-user"));
     ui.set_admin_can_invite(st.can("bulk-register-user"));
     ui.set_admin_can_emoji(st.can("manage-emoji"));
+    ui.set_admin_can_sound(st.can("manage-sounds"));
     if st.admin.panel.starts_with("emoji-") {
         paint_admin_emoji(ui, &st);
+    } else if st.admin.panel.starts_with("sound-") {
+        paint_admin_sound(ui, &st);
     } else {
         paint_admin_user(ui, &st);
     }
     paint_admin_room(ui, &st);
+}
+
+fn sound_row(sound: &zocket_protocol::AdminSound, selected: &str) -> AdminSoundRow {
+    AdminSoundRow {
+        id: sound.id.clone().into(),
+        name: sound.name.clone().into(),
+        selected: sound.id == selected,
+    }
 }
 
 fn emoji_row(ui: &App, emoji: &zocket_protocol::AdminEmoji, selected: &str) -> AdminEmojiRow {
@@ -4713,6 +4753,38 @@ fn paint_admin_emoji(ui: &App, st: &crate::State) {
         .map(|file| file.name.clone())
         .unwrap_or_default();
     ui.set_admin_emoji_file(file.into());
+}
+
+/// Paints the custom-sound flex tab. The name input is not written here:
+/// that field keeps an open Japanese preedit.
+fn paint_admin_sound(ui: &App, st: &crate::State) {
+    let lang = st.lang.as_str();
+    let panel = st.admin.panel.as_str();
+    ui.set_admin_panel(panel.into());
+    ui.set_admin_busy(st.admin.busy);
+    let (title_key, icon) = if panel == "sound-add" {
+        ("Custom_Sound_Add", "plus")
+    } else {
+        ("Custom_Sound_Info", "customize")
+    };
+    ui.set_admin_panel_title(t(lang, title_key).into());
+    ui.set_admin_panel_icon(icon.into());
+    ui.set_admin_sound_allowed(st.can("manage-sounds"));
+    let name = text(&st.admin.selected, "/name");
+    ui.set_admin_sound_shown_name(name.clone().into());
+    let heading = if panel == "sound-add" {
+        t(lang, "Custom_Sound_Add")
+    } else {
+        name
+    };
+    ui.set_admin_sound_heading(heading.into());
+    let file = st
+        .admin
+        .sound_file
+        .as_ref()
+        .map(|file| file.name.clone())
+        .unwrap_or_default();
+    ui.set_admin_sound_file(file.into());
 }
 
 fn nav_page(id: &str, icon: &str, label: String, selected: bool) -> AdminNavItem {
