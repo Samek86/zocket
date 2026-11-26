@@ -15,7 +15,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Login, session, shell | 14 | 3 | 6 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 30 | 1 | 3 | 0 | 34 |
-| Composer, popups, shortcuts | 39 | 2 | 4 | 0 | 45 |
+| Composer, popups, shortcuts | 42 | 2 | 1 | 0 | 45 |
 | Messages | 29 | 0 | 6 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 31 | 4 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 16 | 2 | 4 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 3 | 0 | 14 | 0 | 17 |
-| **Total** | **216** | **14** | **45** | **2** | **277** |
+| **Total** | **219** | **14** | **42** | **2** | **277** |
 
-216 of 275 in-scope rows are done (79%). 14 are partial. 45 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+219 of 275 in-scope rows are done (80%). 14 are partial. 42 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -55,6 +55,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 22. **Room info markdown, broadcast label, global search** (done). Announcement and topic in room info are `RocketChatMarkdown` (`Markdown.parse`: `*bold*`, links). Description stays plain text. A broadcast room shows `Broadcast_channel` in bold and `Broadcast_channel_Description`. When `hasPurge` is true the panel shows the red retention warning (`RetentionPolicy_RoomWarning` and the files-only / unpinned variants). The time is moment `humanize` after the 0.74.3 thresholds (`d` 31, `M` 12). `room_edit.rs` `purge_notice` / `purge_timeout`, `app.slint` `RoomInfoPanel`. Search shows Global search when the provider's `GlobalSearchEnabled` is on. The box starts checked (`searchAll` true) and a click searches again with the new flag, resetting `limit` to `PageSize`. Scrolling the result list to the bottom adds that page size while the page is full. The loading dots show while the call is in flight. `view.rs` `room_info` / `is_broadcast`, `markdown.rs`, `history.rs` `search_setup` / `next_search_limit`, `app.slint` `SearchPanel`.
 23. **Custom emoji and avatar live updates** (done). `stream-notify-logged` `updateEmojiCustom` and `deleteEmojiCustom` update the emoji list and drop the cached image so the next fetch loads the file. `updateAvatar` drops that username's picture and downloads `/avatar/:username` again. `emoji.rs` `apply_emoji_change`, `ddp.rs` `parse_frame`, `client.rs` subscribe, `main.rs` `poll`.
 24. **Composer formatting keys** (done). The toolbar follows `markdownButtons` for `Markdown_Parser` (`original` uses `*bold*`, `_italic_`, `~strike~`, `` `code` ``; `marked` uses `**` and `~~`). A click wraps the selection, and the same button again removes those markers. On macOS, Ctrl or Command+B / I does the same (`messageBox.js` only binds that shortcut when `navigator.platform` contains `Mac`). Alt+Up moves the caret to the start and Alt+Down to the end; at either end the edit step still runs, then the caret is placed there. The KaTeX item opens the function-support page when KaTeX is enabled. `compose.rs` `apply_markdown`, `editmsg.rs` `arrow`. KaTeX rendering in messages is still missing.
+25. **Composer leftovers** (done). `+:shortcode` calls DDP `setReaction` on the newest loaded message when `emoji.list` has that exact `:shortcode:` (`chatMessages.send`). A reply permalink, an unknown name, and a room with no messages stay text or stay in the field. `compose.rs` `plus_reaction`, `emoji.rs` `in_emoji_list`, `ddp.rs` `set_reaction_params`. Each room keeps its composer under `messagebox_${rid}`. Opening the room puts that text back. An empty field removes the key. Logout drops every `messagebox_` key (`logout.rs` `store_messagebox`, `main.rs` `restore_composer_draft`). A letter, digit, Backspace, or Delete focuses the composer when no field is focused and does not insert that key (`main.js` keydown, `shortcut.rs` `type_to_focus`). Ctrl or Command does not. A focused field, the photo viewer, a read-only room, and an IME preedit keep the key.
 
 ## Login, session, and shell
 
@@ -164,9 +165,9 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | Alt+Up / Alt+Down jump to field ends | `keydown` `altKey` | `editmsg.rs` `arrow`. Alt+Up goes to offset 0 and Alt+Down to the end. At 0 or the end the edit step still runs, then the caret is placed there. Shift, a preedit, and an open popup keep the key | — | `editmsg.rs` | done |
 | Ctrl+B bold, Ctrl+I italic | `messageBox.js` `command` `b` / `i` | `compose.rs` `format_shortcut`. macOS Ctrl or Command+B / I runs the toolbar pattern. Linux and Windows pass the key through (`isMacOS`) | — | `compose.rs` | done |
 | Formatting toolbar | `messageBox.js` `markdownButtons` | `compose.rs` `apply_markdown`. `original` uses one marker; `marked` uses two for bold and strike. A selection is wrapped or unwrapped. Hidden when `Message_ShowFormattingTips` is off. The KaTeX item opens the docs link | local | `compose.rs` | done |
-| `+:shortcode` reacts to the last message | `chatMessages.send` | sent as text | DDP `setReaction` | no | missing |
-| Per-room composer draft | `saveTextMessageBox` `localStorage` `messagebox_` | not stored | — | no | missing |
-| Type-to-focus when no field is focused | `rocketchat-ui-master/client/main.js` | — | — | no | missing |
+| `+:shortcode` reacts to the last message | `chatMessages.send` | `compose.rs` `plus_reaction`. `emoji.list` match calls `setReaction` on the newest loaded message and clears the field. A reply prefix, an unknown shortcode, or no loaded message does not | DDP `setReaction` | `compose.rs`, `emoji.rs`, `ddp.rs` | done |
+| Per-room composer draft | `saveTextMessageBox` `localStorage` `messagebox_` | `logout.rs` `store_messagebox`. `messagebox_${rid}` is restored when the room opens. Empty removes the key. Logout drops them | — | `logout.rs` | done |
+| Type-to-focus when no field is focused | `rocketchat-ui-master/client/main.js` | `shortcut.rs` `type_to_focus`. Backspace, Delete, `0`-`9`, and `A`-`Z` focus the composer and do not insert the key. Ctrl, Command, a focused field, the photo viewer, a read-only room, and an IME preedit do not | — | `shortcut.rs` | done |
 | Ctrl+P / Ctrl+K spotlight | `main.js` `toolbarSearch.show` | `shortcut.rs` `app_shortcut`, opens the sidebar field | DDP `spotlight` | `shortcut.rs` | done |
 | Shift+Esc mark all read | `main.js` `readMessages` for every open sub | Shift+Esc and Ctrl+Esc confirm, then `readMessages` | DDP `readMessages` | `notify.rs`, `shortcut.rs` | done |
 | Emoji button and picker | `EmojiPicker.js` | `emoji.rs`, `emoji-picker.slint` | local emojione | `emoji.rs` | done |

@@ -282,6 +282,14 @@ pub fn read_messages_params(room_id: &str) -> Value {
     serde_json::json!([room_id])
 }
 
+/// `Meteor.call('setReaction', reaction, messageId)` from `chatMessages.send`.
+///
+/// `reaction` is the `:shortcode:` key, colons included. `shouldReact` is
+/// omitted, so the server toggles.
+pub fn set_reaction_params(reaction: &str, message_id: &str) -> Value {
+    serde_json::json!([reaction, message_id])
+}
+
 /// `Meteor.call('openRoom', rid)` when a spotlight hit is a hidden subscription
 /// (`openRoom.js` sets `open: true` before the room is shown again).
 pub fn open_room_params(room_id: &str) -> Value {
@@ -792,6 +800,15 @@ mod tests {
         assert_eq!(
             super::update_message_params("m1", "R1", "hello"),
             serde_json::json!([{"_id": "m1", "rid": "R1", "msg": "hello"}])
+        );
+        let react = super::method_call(
+            "3",
+            "setReaction",
+            super::set_reaction_params(":grinning:", "m1"),
+        );
+        assert_eq!(
+            react.to_string(),
+            r#"{"id":"3","method":"setReaction","msg":"method","params":[":grinning:","m1"]}"#
         );
     }
 
