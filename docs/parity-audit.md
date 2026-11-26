@@ -21,11 +21,11 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
 | Files, markdown, emoji, previews | 12 | 4 | 6 | 0 | 22 |
-| Admin | 8 | 1 | 11 | 0 | 20 |
+| Admin | 9 | 1 | 10 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **188** | **24** | **60** | **2** | **274** |
+| **Total** | **189** | **24** | **59** | **2** | **274** |
 
-188 of 272 in-scope rows are done (69%). 24 are partial. 60 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+189 of 272 in-scope rows are done (69%). 24 are partial. 59 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -49,7 +49,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 16. **Snippets, auto-translate, WebDAV, KaTeX, action links** (partial). Action links, snippets, and auto-translate are done. WebDAV (the `+` menu and Save to WebDAV) and KaTeX remain missing.
 17. **E2E and WebRTC** (missing). OTR for DMs is implemented.
 18. **External login** (partial). Password, register, forgot password, and TOTP are in. LDAP (`LDAP_Enable` → `loginWithLDAP`), Crowd (`CROWD_Enable` → `loginWithCrowd`; Crowd wins when both are on), and token login (`/login-token/:token`) are in. SAML, OAuth, CAS, iframe, and Blockstack are not. OAuth buttons stay missing: `services.js` calls `Meteor.loginWith*`, which is a same-origin popup (`OAuth.launchLogin`) this client has no browser surface for.
-19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. A room row opens room info. Name, topic, type, archive, and read-only save one field at a time (`saveRoomSettings`, `archiveRoom`, `unarchiveRoom`). A default channel confirms before its type changes. Make default sends `saveRoomSettings` `default` as `"true"` or `"false"`. Delete confirms, then calls `eraseRoom`. Permissions, emoji, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, import, and `saveSettings` are not.
+19. **Admin writes** (partial). Info, user list, room list, and read-only settings are in. User invite (`sendInvitationEmail`), add and edit (`insertOrUpdateUser`, including a new password and `requirePasswordChange`), delete (`deleteUser`), activate and deactivate (`setUserActiveStatus`), and set or remove admin (`setAdminStatus`) are in. A room row opens room info. Name, topic, type, archive, and read-only save one field at a time (`saveRoomSettings`, `archiveRoom`, `unarchiveRoom`). A default channel confirms before its type changes. Make default sends `saveRoomSettings` `default` as `"true"` or `"false"`. Delete confirms, then calls `eraseRoom`. Custom emoji is in. The nav item is `Custom_Emoji` when `manage-emoji` is granted. The list subscribes to `fullEmojiData` with an empty filter and a 50-row window (`Load more` adds 50). Search filters that window on name or alias. A row opens info. Add and edit save with `insertOrUpdateEmoji`. A new image is required on create, the type must be `image/*`, and the bytes go to `uploadEmojiCustom` as a binary string. Delete confirms, then calls `deleteEmojiCustom`. Permissions, sounds, integrations, OAuth apps, mailer, logs, apps, cloud, import, and `saveSettings` are not.
 20. **Livechat agent console** (missing). Every agent screen.
 
 ## Login, session, and shell
@@ -360,7 +360,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | Avatars | `server/startup/avatar.js` `GET /avatar/:username` | `avatar.rs`, `fetch_avatars` | `GET /avatar/:name` | `avatar.rs` color | partial |
 | Avatar changed by someone else | `client/notifications/updateAvatar.js` | not subscribed | — | no | missing |
 
-Custom emoji renders after `listEmojiCustom`. The `stream-notify-logged` updates are the gap, so the row stays partial. Avatars download real images and paint the generated initial when the server would; `updateAvatar` is the gap.
+Custom emoji renders after `listEmojiCustom`. An admin add, edit, or delete in this client reloads that list after the method returns. Another client's `updateEmojiCustom` / `deleteEmojiCustom` is still not subscribed, so the row stays partial. Avatars download real images and paint the generated initial when the server would; `updateAvatar` is the gap.
 
 ## Admin (what a permitted user sees)
 
@@ -380,7 +380,7 @@ Custom emoji renders after `listEmojiCustom`. The `stream-notify-logged` updates
 | Edit a setting | `admin.js` `saveSettings` | read-only | DDP `saveSettings` | no | missing |
 | Import | `adminFlex.html` `run-import` | — | — | no | missing |
 | Permissions | `rocketchat-authorization/client/startup.js` | — | — | no | missing |
-| Custom emoji admin | `rocketchat-emoji-custom/client/admin` | — | — | no | missing |
+| Custom emoji admin | `rocketchat-emoji-custom/client/admin` | admin emoji page. Search filters the loaded window. Add, edit, and delete | DDP `fullEmojiData`, `insertOrUpdateEmoji`, `uploadEmojiCustom`, `deleteEmojiCustom` | `emoji.rs` | done |
 | Custom sounds admin | `rocketchat-custom-sounds/client/admin` | — | — | no | missing |
 | Integrations | `rocketchat-integrations/client/startup.js` | — | — | no | missing |
 | OAuth apps | `rocketchat-oauth2-server-config/client/admin` | — | — | no | missing |
