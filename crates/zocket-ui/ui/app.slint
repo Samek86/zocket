@@ -14,9 +14,9 @@ import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe,
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
-import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
+import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2613,6 +2613,7 @@ export component App inherits Window {
     in property <[AdminUserRow]> admin-users;
     in property <[AdminRoomRow]> admin-rooms;
     in property <[AdminEmojiRow]> admin-emojis;
+    in property <[AdminSoundRow]> admin-sounds;
     in property <[AdminSettingRow]> admin-settings;
     in property <string> admin-count;
     in property <bool> admin-more;
@@ -2634,6 +2635,8 @@ export component App inherits Window {
     callback admin-pick-user(string);
     callback admin-pick-room(string);
     callback admin-pick-emoji(string);
+    callback admin-pick-sound(string);
+    callback admin-play-sound(string);
     callback admin-user-command(string);
     callback admin-room-command(string);
     in property <bool> admin-room-show-name;
@@ -2662,6 +2665,13 @@ export component App inherits Window {
     in property <bool> admin-can-add;
     in property <bool> admin-can-invite;
     in property <bool> admin-can-emoji;
+    in property <bool> admin-can-sound;
+    in property <string> admin-sound-heading;
+    in property <string> admin-sound-shown-name;
+    in property <string> admin-sound-file;
+    in property <bool> admin-sound-allowed;
+    // Name of the sound form. Not painted from Rust, so IME preedit stays.
+    in-out property <string> admin-sound-name;
     in property <string> admin-emoji-heading;
     in property <string> admin-emoji-shown-name;
     in property <string> admin-emoji-shown-aliases;
@@ -3316,6 +3326,7 @@ export component App inherits Window {
             users: root.admin-users;
             rooms: root.admin-rooms;
             emojis: root.admin-emojis;
+            sounds: root.admin-sounds;
             settings: root.admin-settings;
             count: root.admin-count;
             has-more: root.admin-more;
@@ -3328,6 +3339,7 @@ export component App inherits Window {
             can-add: root.admin-can-add;
             can-invite: root.admin-can-invite;
             can-emoji: root.admin-can-emoji;
+            can-sound: root.admin-can-sound;
             query-edited(text) => { root.admin-query-edited(text); }
             refresh => { root.admin-refresh(); }
             more => { root.admin-load-more(); }
@@ -3336,9 +3348,11 @@ export component App inherits Window {
             pick-user(id) => { root.admin-pick-user(id); }
             pick-room(id) => { root.admin-pick-room(id); }
             pick-emoji(id) => { root.admin-pick-emoji(id); }
+            pick-sound(id) => { root.admin-pick-sound(id); }
+            play-sound(id) => { root.admin-play-sound(id); }
             user-command(command) => { root.admin-user-command(command); }
         }
-        if root.screen == "admin" && root.admin-panel != "" && root.admin-panel != "room" && root.admin-panel != "emoji-info" && root.admin-panel != "emoji-add" && root.admin-panel != "emoji-edit": AdminUserFlex {
+        if root.screen == "admin" && root.admin-panel != "" && root.admin-panel != "room" && root.admin-panel != "emoji-info" && root.admin-panel != "emoji-add" && root.admin-panel != "emoji-edit" && root.admin-panel != "sound-info" && root.admin-panel != "sound-add" && root.admin-panel != "sound-edit": AdminUserFlex {
             x: parent.width - Theme.flex-width;
             width: Theme.flex-width;
             height: parent.height;
@@ -3426,6 +3440,21 @@ export component App inherits Window {
             file-name: root.admin-emoji-file;
             name <=> root.admin-emoji-name;
             aliases <=> root.admin-emoji-aliases;
+            command(command) => { root.admin-user-command(command); }
+        }
+        if root.screen == "admin" && (root.admin-panel == "sound-info" || root.admin-panel == "sound-add" || root.admin-panel == "sound-edit"): AdminSoundFlex {
+            x: parent.width - Theme.flex-width;
+            width: Theme.flex-width;
+            height: parent.height;
+            mode: root.admin-panel == "sound-info" ? "info" : (root.admin-panel == "sound-add" ? "add" : "edit");
+            title: root.admin-panel-title;
+            icon: root.admin-panel-icon;
+            busy: root.admin-busy;
+            allowed: root.admin-sound-allowed;
+            heading: root.admin-sound-heading;
+            shown-name: root.admin-sound-shown-name;
+            file-name: root.admin-sound-file;
+            name <=> root.admin-sound-name;
             command(command) => { root.admin-user-command(command); }
         }
 
