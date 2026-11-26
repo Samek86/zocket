@@ -11,6 +11,12 @@
 //! status and the admin role are `deleteUser`, `setUserActiveStatus` and
 //! `setAdminStatus` (`userActions.js`). Invite is `sendInvitationEmail`
 //! (`adminInviteUser.js`).
+//!
+//! Room info (`adminRoomInfo.js`) edits one field at a time. Name, topic, type
+//! and read-only call `saveRoomSettings`. Archive calls `archiveRoom` or
+//! `unarchiveRoom`. A default channel asks before its type changes. Make
+//! default (`channelSettingsDefault.js`) sends `default` as the string
+//! `"true"` or `"false"`. Delete confirms, then calls `eraseRoom`.
 
 use std::sync::OnceLock;
 
@@ -1307,7 +1313,13 @@ pub fn insert_or_update_user_params(
     if !creating {
         data.insert("_id".into(), json!(draft.id));
     }
-    put_unless_same(&mut data, current, creating, "name", json!(draft.name.trim()));
+    put_unless_same(
+        &mut data,
+        current,
+        creating,
+        "name",
+        json!(draft.name.trim()),
+    );
     put_unless_same(
         &mut data,
         current,
@@ -1543,6 +1555,332 @@ pub fn user_role_options(docs: &[Value], chosen: &[String]) -> Vec<UserRoleOptio
     rows.into_iter()
         .map(|(_, id, label)| UserRoleOption { id, label })
         .collect()
+}
+
+/// Room document fields `adminRoomInfo` reads from the `adminRooms` publication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminRoomFacts {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub topic: String,
+    pub archived: bool,
+    pub read_only: bool,
+    pub default: bool,
+}
+
+/// One row of the admin room info list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminRoomLine {
+    pub id: &'static str,
+    pub label_key: &'static str,
+    pub value: String,
+    /// `value` is an i18n key.
+    pub value_key: bool,
+    pub editable: bool,
+    /// `"text"`, `"choice"` or `"plain"`.
+    pub kind: &'static str,
+}
+
+/// What saving the open field does. `channelSettingsDefault` sends `default`
+/// as the radio string, and `saveDefaultById` compares it to `'true'`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AdminRoomWrite {
+    Call {
+        method: &'static str,
+        params: Value,
+        toast: &'static str,
+    },
+    /// `room.default` is set, so the type change waits for the warning.
+    ConfirmType {
+        next: String,
+    },
+    InvalidName {
+        name: String,
+    },
+    NotAllowed,
+    InvalidType {
+        type_name: String,
+    },
+    Unchanged,
+}
+
+pub fn admin_room_facts(doc: &Value) -> Option<AdminRoomFacts> {
+    let id = text(doc, "_id");
+    if id.is_empty() {
+        return None;
+    }
+    Some(AdminRoomFacts {
+        id,
+        kind: text(doc, "t"),
+        name: text(doc, "name"),
+        topic: text(doc, "topic"),
+        archived: doc
+            .get("archived")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+        read_only: doc
+            .get("ro")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+        default: doc
+            .get("default")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
+    })
+}
+
+/// Last subscription in `getRoomRoles` whose roles include `owner`.
+/// The label is `name`, or `username` when the name is empty.
+pub fn admin_room_owner(result: &Value) -> String {
+    let Some(list) = result
+        .as_array()
+        .or_else(|| result.get("result").and_then(|value| value.as_array()))
+    else {
+        return String::new();
+    };
+    let mut label = String::new();
+    for doc in list {
+        let owner = doc
+            .get("roles")
+            .and_then(|value| value.as_array())
+            .is_some_and(|roles| roles.iter().any(|role| role.as_str() == Some("owner")));
+        if !owner {
+            continue;
+        }
+        let name = text_at(doc, "/u/name");
+        let username = text_at(doc, "/u/username");
+        label = if name.is_empty() { username } else { name };
+    }
+    label
+}
+
+/// `adminRoomInfo` rows, then the make-default row when the room is a channel
+/// and the user may view room administration. Direct messages keep topic only.
+/// The default pencil is not gated by `edit-room`; the others are.
+pub fn admin_room_lines(
+    facts: &AdminRoomFacts,
+    owner: &str,
+    can_edit: bool,
+    can_view_rooms: bool,
+) -> Vec<AdminRoomLine> {
+    let mut lines = Vec::new();
+    let direct = facts.kind == "d";
+    if !direct {
+        lines.push(AdminRoomLine {
+            id: "roomName",
+            label_key: "Name",
+            value: facts.name.clone(),
+            value_key: false,
+            editable: can_edit,
+            kind: "text",
+        });
+    }
+    if !owner.is_empty() {
+        lines.push(AdminRoomLine {
+            id: "owner",
+            label_key: "Owner",
+            value: owner.to_string(),
+            value_key: false,
+            editable: false,
+            kind: "plain",
+        });
+    }
+    lines.push(AdminRoomLine {
+        id: "roomTopic",
+        label_key: "Topic",
+        value: facts.topic.clone(),
+        value_key: false,
+        editable: can_edit,
+        kind: "text",
+    });
+    if !direct {
+        let (value, value_key) = match facts.kind.as_str() {
+            "c" => ("Channel".to_string(), true),
+            "p" => ("Private_Group".to_string(), true),
+            other => (other.to_string(), false),
+        };
+        lines.push(AdminRoomLine {
+            id: "roomType",
+            label_key: "Type",
+            value,
+            value_key,
+            editable: can_edit,
+            kind: "choice",
+        });
+        lines.push(AdminRoomLine {
+            id: "archivationState",
+            label_key: "Room_archivation_state",
+            value: if facts.archived {
+                "Room_archivation_state_true".into()
+            } else {
+                "Room_archivation_state_false".into()
+            },
+            value_key: true,
+            editable: can_edit,
+            kind: "choice",
+        });
+        lines.push(AdminRoomLine {
+            id: "readOnly",
+            label_key: "Read_only_channel",
+            value: if facts.read_only { "True" } else { "False" }.into(),
+            value_key: true,
+            editable: can_edit,
+            kind: "choice",
+        });
+    }
+    if facts.kind == "c" && can_view_rooms {
+        lines.push(AdminRoomLine {
+            id: "default",
+            label_key: "Default",
+            value: if facts.default { "True" } else { "False" }.into(),
+            value_key: true,
+            editable: true,
+            kind: "choice",
+        });
+    }
+    lines
+}
+
+/// Radio value `adminRoomInfo` would check for `field`.
+pub fn admin_room_choice(facts: &AdminRoomFacts, field: &str) -> String {
+    match field {
+        "roomType" => facts.kind.clone(),
+        "archivationState" => bool_choice(facts.archived),
+        "readOnly" => bool_choice(facts.read_only),
+        "default" => bool_choice(facts.default),
+        _ => String::new(),
+    }
+}
+
+fn bool_choice(on: bool) -> String {
+    if on { "true" } else { "false" }.into()
+}
+
+/// `validateRoomName`: `^UTF8_Names_Validation$`, or `^[0-9a-zA-Z-_.]+$`
+/// when that pattern does not compile.
+pub fn admin_room_name_ok(name: &str, validation: &str) -> bool {
+    let fallback = "^[0-9a-zA-Z-_.]+$";
+    let pattern = if validation.is_empty() {
+        fallback.to_string()
+    } else {
+        format!("^{validation}$")
+    };
+    let re = Regex::new(&pattern).unwrap_or_else(|_| Regex::new(fallback).expect("fallback name"));
+    re.is_match(name)
+}
+
+/// `delete-${room.t}` from `canDeleteRoom`. An empty type has no button.
+pub fn admin_room_delete_permission(kind: &str) -> Option<String> {
+    if kind.is_empty() {
+        None
+    } else {
+        Some(format!("delete-{kind}"))
+    }
+}
+
+/// Save the field that is open. `raw` is the text input or the radio value.
+pub fn admin_room_write(
+    facts: &AdminRoomFacts,
+    field: &str,
+    raw: &str,
+    can_edit: bool,
+    validation: &str,
+) -> AdminRoomWrite {
+    match field {
+        "roomName" => {
+            if !can_edit || (facts.kind != "c" && facts.kind != "p") {
+                return AdminRoomWrite::NotAllowed;
+            }
+            if !admin_room_name_ok(raw, validation) {
+                return AdminRoomWrite::InvalidName {
+                    name: raw.to_string(),
+                };
+            }
+            room_setting(
+                facts,
+                "roomName",
+                json!(raw),
+                "Room_name_changed_successfully",
+            )
+        }
+        "roomTopic" => room_setting(
+            facts,
+            "roomTopic",
+            json!(raw),
+            "Room_topic_changed_successfully",
+        ),
+        "roomType" => {
+            if raw != "c" && raw != "p" {
+                return AdminRoomWrite::InvalidType {
+                    type_name: raw.to_string(),
+                };
+            }
+            if facts.default {
+                return AdminRoomWrite::ConfirmType {
+                    next: raw.to_string(),
+                };
+            }
+            room_setting(
+                facts,
+                "roomType",
+                json!(raw),
+                "Room_type_changed_successfully",
+            )
+        }
+        "archivationState" => {
+            if raw == "true" {
+                if facts.archived {
+                    AdminRoomWrite::Unchanged
+                } else {
+                    room_call(facts, "archiveRoom", "Room_archived")
+                }
+            } else if facts.archived {
+                room_call(facts, "unarchiveRoom", "Room_unarchived")
+            } else {
+                AdminRoomWrite::Unchanged
+            }
+        }
+        "readOnly" => room_setting(
+            facts,
+            "readOnly",
+            json!(raw == "true"),
+            "Read_only_changed_successfully",
+        ),
+        "default" => {
+            if facts.kind != "c" {
+                return AdminRoomWrite::NotAllowed;
+            }
+            room_setting(
+                facts,
+                "default",
+                json!(raw),
+                "Room_type_changed_successfully",
+            )
+        }
+        _ => AdminRoomWrite::Unchanged,
+    }
+}
+
+fn room_setting(
+    facts: &AdminRoomFacts,
+    key: &str,
+    value: Value,
+    toast: &'static str,
+) -> AdminRoomWrite {
+    AdminRoomWrite::Call {
+        method: "saveRoomSettings",
+        params: crate::room_edit::save_room_settings_params(&facts.id, key, value),
+        toast,
+    }
+}
+
+fn room_call(facts: &AdminRoomFacts, method: &'static str, toast: &'static str) -> AdminRoomWrite {
+    AdminRoomWrite::Call {
+        method,
+        params: crate::room_edit::room_id_params(&facts.id),
+        toast,
+    }
 }
 
 /// Howard Hinnant `civil_from_days`. `days` is the Unix day number.
@@ -2007,5 +2345,182 @@ mod tests {
         assert!(password
             .chars()
             .all(|ch| UNMISTAKABLE.contains(&(ch as u8))));
+    }
+
+    fn channel() -> AdminRoomFacts {
+        AdminRoomFacts {
+            id: "RID".into(),
+            kind: "c".into(),
+            name: "general".into(),
+            topic: "hello".into(),
+            archived: false,
+            read_only: false,
+            default: false,
+        }
+    }
+
+    #[test]
+    fn room_info_rows_follow_admin_room_info() {
+        let channel = channel();
+        let ids: Vec<_> = admin_room_lines(&channel, "Ada", true, true)
+            .into_iter()
+            .map(|line| line.id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                "roomName",
+                "owner",
+                "roomTopic",
+                "roomType",
+                "archivationState",
+                "readOnly",
+                "default"
+            ]
+        );
+        let private = AdminRoomFacts {
+            kind: "p".into(),
+            ..channel.clone()
+        };
+        assert!(admin_room_lines(&private, "", true, true)
+            .iter()
+            .all(|line| line.id != "default"));
+        let dm = AdminRoomFacts {
+            kind: "d".into(),
+            ..channel.clone()
+        };
+        let dm_ids: Vec<_> = admin_room_lines(&dm, "", true, true)
+            .into_iter()
+            .map(|line| line.id)
+            .collect();
+        assert_eq!(dm_ids, vec!["roomTopic"]);
+        let locked = admin_room_lines(&channel, "", false, true);
+        assert!(
+            !locked
+                .iter()
+                .find(|line| line.id == "roomName")
+                .unwrap()
+                .editable
+        );
+        assert!(
+            locked
+                .iter()
+                .find(|line| line.id == "default")
+                .unwrap()
+                .editable
+        );
+        assert_eq!(
+            admin_room_owner(&json!([
+                {"roles": ["owner"], "u": {"username": "ada", "name": "Ada"}},
+                {"roles": ["moderator"], "u": {"username": "bea", "name": "Bea"}},
+                {"roles": ["owner"], "u": {"username": "cy", "name": ""}}
+            ])),
+            "cy"
+        );
+        assert_eq!(
+            admin_room_delete_permission("d").as_deref(),
+            Some("delete-d")
+        );
+        assert!(admin_room_delete_permission("").is_none());
+    }
+
+    #[test]
+    fn room_writes_match_admin_room_info() {
+        let pattern = "[0-9a-zA-Z-_.]+";
+        let mut room = channel();
+        assert!(admin_room_name_ok("General", pattern));
+        assert!(!admin_room_name_ok("bad name", pattern));
+        assert!(!admin_room_name_ok("一般", pattern));
+        assert!(admin_room_name_ok("一般", ".+"));
+        match admin_room_write(&room, "roomName", "bad name", true, pattern) {
+            AdminRoomWrite::InvalidName { name } => assert_eq!(name, "bad name"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            admin_room_write(&room, "roomName", "general", false, pattern),
+            AdminRoomWrite::NotAllowed
+        ));
+        match admin_room_write(&room, "roomName", "Town-hall", true, pattern) {
+            AdminRoomWrite::Call {
+                method,
+                params,
+                toast,
+            } => {
+                assert_eq!(method, "saveRoomSettings");
+                assert_eq!(params, json!(["RID", "roomName", "Town-hall"]));
+                assert_eq!(toast, "Room_name_changed_successfully");
+            }
+            other => panic!("{other:?}"),
+        }
+        match admin_room_write(&room, "roomTopic", "朝会", true, pattern) {
+            AdminRoomWrite::Call { params, toast, .. } => {
+                assert_eq!(params, json!(["RID", "roomTopic", "朝会"]));
+                assert_eq!(toast, "Room_topic_changed_successfully");
+            }
+            other => panic!("{other:?}"),
+        }
+        match admin_room_write(&room, "roomType", "p", true, pattern) {
+            AdminRoomWrite::Call { params, .. } => {
+                assert_eq!(params, json!(["RID", "roomType", "p"]));
+            }
+            other => panic!("{other:?}"),
+        }
+        room.default = true;
+        match admin_room_write(&room, "roomType", "p", true, pattern) {
+            AdminRoomWrite::ConfirmType { next } => assert_eq!(next, "p"),
+            other => panic!("{other:?}"),
+        }
+        room.default = false;
+        assert!(matches!(
+            admin_room_write(&room, "roomType", "x", true, pattern),
+            AdminRoomWrite::InvalidType { .. }
+        ));
+        match admin_room_write(&room, "archivationState", "true", true, pattern) {
+            AdminRoomWrite::Call {
+                method,
+                params,
+                toast,
+            } => {
+                assert_eq!(method, "archiveRoom");
+                assert_eq!(params, json!(["RID"]));
+                assert_eq!(toast, "Room_archived");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            admin_room_write(&room, "archivationState", "false", true, pattern),
+            AdminRoomWrite::Unchanged
+        ));
+        room.archived = true;
+        match admin_room_write(&room, "archivationState", "false", true, pattern) {
+            AdminRoomWrite::Call { method, toast, .. } => {
+                assert_eq!(method, "unarchiveRoom");
+                assert_eq!(toast, "Room_unarchived");
+            }
+            other => panic!("{other:?}"),
+        }
+        match admin_room_write(&room, "readOnly", "true", true, pattern) {
+            AdminRoomWrite::Call { params, toast, .. } => {
+                assert_eq!(params, json!(["RID", "readOnly", true]));
+                assert_eq!(toast, "Read_only_changed_successfully");
+            }
+            other => panic!("{other:?}"),
+        }
+        match admin_room_write(&room, "default", "false", true, pattern) {
+            AdminRoomWrite::Call { params, toast, .. } => {
+                assert_eq!(params, json!(["RID", "default", "false"]));
+                assert_eq!(params[2], json!("false"));
+                assert_eq!(toast, "Room_type_changed_successfully");
+            }
+            other => panic!("{other:?}"),
+        }
+        let private = AdminRoomFacts {
+            kind: "p".into(),
+            ..channel()
+        };
+        assert!(matches!(
+            admin_room_write(&private, "default", "true", true, pattern),
+            AdminRoomWrite::NotAllowed
+        ));
     }
 }

@@ -14,7 +14,7 @@ import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe,
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
-import { AdminNav, AdminPage, AdminUserFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
+import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
 
 export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
@@ -2626,7 +2626,32 @@ export component App inherits Window {
     callback admin-room-type(string);
     callback admin-docs();
     callback admin-pick-user(string);
+    callback admin-pick-room(string);
     callback admin-user-command(string);
+    callback admin-room-command(string);
+    in property <bool> admin-room-show-name;
+    in property <string> admin-room-name;
+    in property <bool> admin-room-name-edit;
+    in property <bool> admin-room-show-owner;
+    in property <string> admin-room-owner;
+    in property <string> admin-room-topic;
+    in property <bool> admin-room-topic-edit;
+    in property <bool> admin-room-show-type;
+    in property <string> admin-room-type-label;
+    in property <bool> admin-room-type-edit;
+    in property <bool> admin-room-show-archive;
+    in property <string> admin-room-archive;
+    in property <bool> admin-room-archive-edit;
+    in property <bool> admin-room-show-readonly;
+    in property <string> admin-room-readonly;
+    in property <bool> admin-room-readonly-edit;
+    in property <bool> admin-room-show-default;
+    in property <string> admin-room-default-label;
+    in property <bool> admin-room-default-edit;
+    in property <string> admin-room-editing;
+    in property <string> admin-room-choice;
+    in property <bool> admin-room-can-delete;
+    in-out property <string> admin-room-draft;
     in property <bool> admin-can-add;
     in property <bool> admin-can-invite;
     in property <string> admin-panel;
@@ -3288,9 +3313,10 @@ export component App inherits Window {
             room-type(kind) => { root.admin-room-type(kind); }
             docs => { root.admin-docs(); }
             pick-user(id) => { root.admin-pick-user(id); }
+            pick-room(id) => { root.admin-pick-room(id); }
             user-command(command) => { root.admin-user-command(command); }
         }
-        if root.screen == "admin" && root.admin-panel != "": AdminUserFlex {
+        if root.screen == "admin" && root.admin-panel != "" && root.admin-panel != "room": AdminUserFlex {
             x: parent.width - Theme.flex-width;
             width: Theme.flex-width;
             height: parent.height;
@@ -3329,6 +3355,37 @@ export component App inherits Window {
             welcome <=> root.admin-welcome;
             invite <=> root.admin-invite;
             user-command(command) => { root.admin-user-command(command); }
+        }
+        if root.screen == "admin" && root.admin-panel == "room": AdminRoomFlex {
+            x: parent.width - Theme.flex-width;
+            width: Theme.flex-width;
+            height: parent.height;
+            title: root.admin-panel-title;
+            busy: root.admin-busy;
+            show-name: root.admin-room-show-name;
+            name-value: root.admin-room-name;
+            name-edit: root.admin-room-name-edit;
+            show-owner: root.admin-room-show-owner;
+            owner: root.admin-room-owner;
+            topic-value: root.admin-room-topic;
+            topic-edit: root.admin-room-topic-edit;
+            show-type: root.admin-room-show-type;
+            type-value: root.admin-room-type-label;
+            type-edit: root.admin-room-type-edit;
+            show-archive: root.admin-room-show-archive;
+            archive-value: root.admin-room-archive;
+            archive-edit: root.admin-room-archive-edit;
+            show-readonly: root.admin-room-show-readonly;
+            readonly-value: root.admin-room-readonly;
+            readonly-edit: root.admin-room-readonly-edit;
+            show-default: root.admin-room-show-default;
+            default-value: root.admin-room-default-label;
+            default-edit: root.admin-room-default-edit;
+            editing: root.admin-room-editing;
+            choice: root.admin-room-choice;
+            can-delete: root.admin-room-can-delete;
+            draft <=> root.admin-room-draft;
+            room-command(command) => { root.admin-room-command(command); }
         }
 
         if root.screen == "directory": DirectoryPage {

@@ -298,6 +298,13 @@ pub struct AdminView {
     pub busy: bool,
     pub write_gen: u64,
     pub detail_gen: u64,
+    /// Open field on the room info tab. Empty shows the pencils.
+    /// Text drafts stay in the Slint field so a Japanese preedit is kept.
+    pub room_field: String,
+    /// Radio value while `room_field` is a choice.
+    pub room_choice: String,
+    pub room_owner: String,
+    pub room_owner_gen: u64,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -364,6 +371,10 @@ impl AdminView {
             busy: false,
             write_gen: 0,
             detail_gen: 0,
+            room_field: String::new(),
+            room_choice: String::new(),
+            room_owner: String::new(),
+            room_owner_gen: 0,
         }
     }
 }
@@ -1764,6 +1775,28 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "admin-room-delete" {
+            if ok {
+                run_admin_room_delete(&ui, state, &id);
+            }
+            return;
+        }
+        if kind == "admin-room-type" {
+            if ok {
+                let rid = state.borrow().admin.selected_id.clone();
+                if !rid.is_empty() {
+                    admin_method(
+                        &ui,
+                        state,
+                        "saveRoomSettings",
+                        zocket_protocol::save_room_settings_params(&rid, "roomType", json!(id)),
+                        "room",
+                        "Room_type_changed_successfully",
+                    );
+                }
+            }
+            return;
+        }
         if !ok {
             return;
         }
@@ -2199,6 +2232,12 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_admin_pick_user, |ui, state, id| {
         open_admin_user(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_admin_pick_room, |ui, state, id| {
+        open_admin_room(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_admin_room_command, |ui, state, command| {
+        admin_room_command(&ui, state, command.to_string());
     });
     on!(ui, state, on_admin_user_command, |ui, state, command| {
         admin_user_command(&ui, state, command.to_string());
@@ -9500,6 +9539,9 @@ fn open_admin(ui: &App, state: &Shared) {
         st.admin.info_gen += 1;
         st.admin.settings_gen += 1;
         st.admin.panel.clear();
+        st.admin.room_field.clear();
+        st.admin.room_choice.clear();
+        st.admin.room_owner.clear();
         st.admin.selected_id.clear();
         st.admin.selected = Value::Null;
         st.admin.detail_gen += 1;
@@ -9515,7 +9557,7 @@ fn open_admin(ui: &App, state: &Shared) {
 fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
     let reload = {
         let mut st = state.borrow_mut();
-        match kind.as_str() {
+        let reload = match kind.as_str() {
             "group" => {
                 st.admin.page = "group".into();
                 st.admin.group = id;
@@ -9550,7 +9592,13 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 None
             }
             _ => None,
+        };
+        if st.admin.panel.is_empty() {
+            st.admin.room_field.clear();
+            st.admin.room_choice.clear();
+            st.admin.room_owner.clear();
         }
+        reload
     };
     if reload.is_some() {
         ui.set_admin_query(String::new().into());
@@ -9937,6 +9985,9 @@ fn close_admin_panel(ui: &App, state: &Shared) {
     {
         let mut st = state.borrow_mut();
         st.admin.panel.clear();
+        st.admin.room_field.clear();
+        st.admin.room_choice.clear();
+        st.admin.room_owner.clear();
         st.admin.detail_gen = st.admin.detail_gen.wrapping_add(1);
     }
     view::admin(ui, state);
@@ -9948,6 +9999,276 @@ fn cancel_admin_panel(ui: &App, state: &Shared) {
         view::admin(ui, state);
     } else {
         close_admin_panel(ui, state);
+    }
+}
+
+fn open_admin_room(ui: &App, state: &Shared, id: String) {
+    if state.borrow().admin.busy || state.borrow().admin.page != "rooms" {
+        return;
+    }
+    let doc = state
+        .borrow()
+        .admin
+        .rooms
+        .iter()
+        .find(|doc| json_id(doc) == id)
+        .cloned();
+    let Some(doc) = doc else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.admin.selected_id = id.clone();
+        st.admin.selected = doc;
+        st.admin.panel = "room".into();
+        st.admin.room_field.clear();
+        st.admin.room_choice.clear();
+        st.admin.room_owner.clear();
+        st.admin.room_owner_gen = st.admin.room_owner_gen.wrapping_add(1);
+    }
+    view::admin(ui, state);
+    load_admin_room_owner(state, &id);
+}
+
+fn admin_room_command(ui: &App, state: &Shared, command: String) {
+    if state.borrow().admin.panel != "room" {
+        return;
+    }
+    if state.borrow().admin.busy && !matches!(command.as_str(), "close" | "cancel") {
+        return;
+    }
+    if let Some(field) = command.strip_prefix("edit:") {
+        begin_admin_room_edit(ui, state, field);
+    } else if let Some(value) = command.strip_prefix("choice:") {
+        state.borrow_mut().admin.room_choice = value.to_string();
+        view::admin(ui, state);
+    } else {
+        match command.as_str() {
+            "close" => close_admin_panel(ui, state),
+            "cancel" => {
+                state.borrow_mut().admin.room_field.clear();
+                view::admin(ui, state);
+            }
+            "save" => save_admin_room(ui, state),
+            "delete" => confirm_admin_room_delete(ui, state),
+            _ => {}
+        }
+    }
+}
+
+fn begin_admin_room_edit(ui: &App, state: &Shared, field: &str) {
+    if state.borrow().admin.room_field == field {
+        return;
+    }
+    let (facts, owner, can_edit, can_view) = {
+        let st = state.borrow();
+        (
+            zocket_protocol::admin_room_facts(&st.admin.selected),
+            st.admin.room_owner.clone(),
+            st.can("edit-room"),
+            st.can("view-room-administration"),
+        )
+    };
+    let Some(facts) = facts else {
+        return;
+    };
+    let lines = zocket_protocol::admin_room_lines(&facts, &owner, can_edit, can_view);
+    let Some(line) = lines.iter().find(|line| line.id == field && line.editable) else {
+        return;
+    };
+    if line.kind == "text" {
+        let draft = if field == "roomName" {
+            facts.name.clone()
+        } else {
+            facts.topic.clone()
+        };
+        ui.set_admin_room_draft(draft.into());
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.admin.room_field = field.to_string();
+        st.admin.room_choice = zocket_protocol::admin_room_choice(&facts, field);
+    }
+    view::admin(ui, state);
+}
+
+fn save_admin_room(ui: &App, state: &Shared) {
+    let (field, facts, choice, can_edit, validation) = {
+        let st = state.borrow();
+        (
+            st.admin.room_field.clone(),
+            zocket_protocol::admin_room_facts(&st.admin.selected),
+            st.admin.room_choice.clone(),
+            st.can("edit-room"),
+            st.setting_str("UTF8_Names_Validation", "[0-9a-zA-Z-_.]+"),
+        )
+    };
+    let Some(facts) = facts else {
+        return;
+    };
+    if field.is_empty() {
+        return;
+    }
+    let raw = if field == "roomName" || field == "roomTopic" {
+        ui.get_admin_room_draft().to_string()
+    } else {
+        choice
+    };
+    let write = zocket_protocol::admin_room_write(&facts, &field, &raw, can_edit, &validation);
+    apply_admin_room_write(ui, state, write);
+}
+
+fn apply_admin_room_write(ui: &App, state: &Shared, write: zocket_protocol::AdminRoomWrite) {
+    let lang = state.borrow().lang.clone();
+    match write {
+        zocket_protocol::AdminRoomWrite::Call {
+            method,
+            params,
+            toast,
+        } => {
+            state.borrow_mut().admin.room_field.clear();
+            admin_method(ui, state, method, params, "room", toast);
+        }
+        zocket_protocol::AdminRoomWrite::ConfirmType { next } => {
+            state.borrow_mut().admin.room_field.clear();
+            show_modal(
+                ui,
+                state,
+                "admin-room-type",
+                &i18n::t(&lang, "Are_you_sure"),
+                &i18n::t(
+                    &lang,
+                    "Room_default_change_to_private_will_be_default_no_more",
+                ),
+                &i18n::t(&lang, "Yes"),
+                &i18n::t(&lang, "Cancel"),
+                true,
+                false,
+                "",
+            );
+            state.borrow_mut().confirm = Some(("admin-room-type".into(), next));
+            view::admin(ui, state);
+        }
+        zocket_protocol::AdminRoomWrite::InvalidName { name } => {
+            state.borrow_mut().admin.room_field.clear();
+            view::admin(ui, state);
+            notice(
+                ui,
+                i18n::plain(&i18n::tf(
+                    &lang,
+                    "error-invalid-room-name",
+                    &[("room_name", &name)],
+                )),
+            );
+        }
+        zocket_protocol::AdminRoomWrite::NotAllowed => {
+            state.borrow_mut().admin.room_field.clear();
+            view::admin(ui, state);
+            notice(ui, i18n::t(&lang, "error-not-allowed"));
+        }
+        zocket_protocol::AdminRoomWrite::InvalidType { type_name } => {
+            state.borrow_mut().admin.room_field.clear();
+            view::admin(ui, state);
+            notice(
+                ui,
+                i18n::plain(&i18n::tf(
+                    &lang,
+                    "error-invalid-room-type",
+                    &[("type", &type_name)],
+                )),
+            );
+        }
+        zocket_protocol::AdminRoomWrite::Unchanged => {
+            state.borrow_mut().admin.room_field.clear();
+            view::admin(ui, state);
+        }
+    }
+}
+
+fn confirm_admin_room_delete(ui: &App, state: &Shared) {
+    let (id, kind) = {
+        let st = state.borrow();
+        (
+            st.admin.selected_id.clone(),
+            json_str(&st.admin.selected, "t"),
+        )
+    };
+    let Some(permission) = zocket_protocol::admin_room_delete_permission(&kind) else {
+        return;
+    };
+    if id.is_empty() || !state.borrow().can(&permission) {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "admin-room-delete",
+        &i18n::t(&lang, "Are_you_sure"),
+        &i18n::t(&lang, "Delete_Room_Warning"),
+        &i18n::t(&lang, "Yes_delete_it"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("admin-room-delete".into(), id));
+}
+
+fn run_admin_room_delete(ui: &App, state: &Shared, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let kind = json_str(&state.borrow().admin.selected, "t");
+    let Some(permission) = zocket_protocol::admin_room_delete_permission(&kind) else {
+        return;
+    };
+    if !state.borrow().can(&permission) || state.borrow().admin.selected_id != id {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "eraseRoom",
+        zocket_protocol::room_id_params(id),
+        "room-delete",
+        id,
+    );
+}
+
+fn load_admin_room_owner(state: &Shared, rid: &str) {
+    let gen = state.borrow().admin.room_owner_gen;
+    let Some(session) = session(state) else {
+        return;
+    };
+    let rid = rid.to_string();
+    background(
+        move || {
+            (
+                gen,
+                rid.clone(),
+                session
+                    .call("getRoomRoles", json!([rid]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_room_owner,
+    );
+}
+
+fn finish_admin_room_owner(ui: &App, state: &Shared, loaded: (u64, String, Result<Value, String>)) {
+    if state.borrow().session.is_none() || state.borrow().admin.room_owner_gen != loaded.0 {
+        return;
+    }
+    if state.borrow().admin.panel != "room" || state.borrow().admin.selected_id != loaded.1 {
+        return;
+    }
+    match loaded.2 {
+        Ok(value) => {
+            state.borrow_mut().admin.room_owner = zocket_protocol::admin_room_owner(&value);
+            view::admin(ui, state);
+        }
+        Err(err) => notice(ui, err),
     }
 }
 
@@ -10074,9 +10395,7 @@ fn confirm_admin_delete(ui: &App, state: &Shared) {
         return;
     }
     let lang = state.borrow().lang.clone();
-    let erasure = state
-        .borrow()
-        .setting_str("Message_ErasureType", "Delete");
+    let erasure = state.borrow().setting_str("Message_ErasureType", "Delete");
     let key = format!("Delete_User_Warning_{erasure}");
     let warning = i18n::t(&lang, &key);
     let warning = if warning == key {
@@ -10191,10 +10510,12 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
     }
     state.borrow_mut().admin.busy = false;
     let lang = state.borrow().lang.clone();
-    let mut reload = false;
+    let mut reload_users = false;
+    let mut reload_rooms = false;
+    let room_write = wrote.kind == "room" || wrote.kind == "room-delete";
     match &wrote.result {
         Err(err) => notice(ui, err.clone()),
-        Ok(value) if !method_accepted(value) => {}
+        Ok(value) if !room_write && !method_accepted(value) => {}
         Ok(_) => match wrote.kind.as_str() {
             "save" => {
                 let added = wrote.detail == "add";
@@ -10214,7 +10535,7 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 } else {
                     state.borrow_mut().admin.panel = "info".into();
                 }
-                reload = true;
+                reload_users = true;
             }
             "delete" => {
                 notice(ui, i18n::t(&lang, "User_has_been_deleted"));
@@ -10222,7 +10543,7 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 st.admin.panel.clear();
                 st.admin.selected_id.clear();
                 st.admin.selected = Value::Null;
-                reload = true;
+                reload_users = true;
             }
             "active" => {
                 notice(
@@ -10236,7 +10557,7 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                         },
                     ),
                 );
-                reload = true;
+                reload_users = true;
             }
             "admin" => {
                 notice(
@@ -10250,7 +10571,23 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                         },
                     ),
                 );
-                reload = true;
+                reload_users = true;
+            }
+            "room" => {
+                // `archiveRoom` returns undefined. A null result is still success.
+                notice(ui, i18n::t(&lang, &wrote.detail));
+                reload_rooms = true;
+            }
+            "room-delete" => {
+                notice(ui, i18n::t(&lang, "Room_has_been_deleted"));
+                let mut st = state.borrow_mut();
+                st.admin.panel.clear();
+                st.admin.room_field.clear();
+                st.admin.room_choice.clear();
+                st.admin.room_owner.clear();
+                st.admin.selected_id.clear();
+                st.admin.selected = Value::Null;
+                reload_rooms = true;
             }
             "invite" => {
                 let pending = state.borrow().admin.pending_invites.clone();
@@ -10261,8 +10598,11 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
         },
     }
     view::admin(ui, state);
-    if reload {
+    if reload_users {
         reload_admin_users(state);
+    }
+    if reload_rooms {
+        reload_admin_rooms(state);
     }
 }
 
@@ -10272,6 +10612,14 @@ fn reload_admin_users(state: &Shared) {
         st.admin.users_gen = st.admin.users_gen.wrapping_add(1);
     }
     load_admin_users(state);
+}
+
+fn reload_admin_rooms(state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.admin.rooms_gen = st.admin.rooms_gen.wrapping_add(1);
+    }
+    load_admin_rooms(state);
 }
 
 fn refresh_admin_user(state: &Shared, username: &str) {
@@ -10416,10 +10764,7 @@ fn finish_admin_users(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>,
         Ok(docs) => {
             let mut st = state.borrow_mut();
             if !st.admin.selected_id.is_empty() {
-                if let Some(doc) = docs
-                    .iter()
-                    .find(|doc| json_id(doc) == st.admin.selected_id)
-                {
+                if let Some(doc) = docs.iter().find(|doc| json_id(doc) == st.admin.selected_id) {
                     st.admin.selected = doc.clone();
                 }
             }
@@ -10471,6 +10816,11 @@ fn finish_admin_rooms(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>,
     let error = match loaded.1 {
         Ok(docs) => {
             let mut st = state.borrow_mut();
+            if st.admin.panel == "room" {
+                if let Some(doc) = docs.iter().find(|doc| json_id(doc) == st.admin.selected_id) {
+                    st.admin.selected = doc.clone();
+                }
+            }
             st.admin.rooms = docs;
             st.admin.rooms_ready = true;
             None
