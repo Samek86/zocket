@@ -15,7 +15,7 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Login, session, shell | 14 | 3 | 6 | 0 | 23 |
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 26 | 3 | 5 | 0 | 34 |
-| Composer, popups, shortcuts | 36 | 3 | 6 | 0 | 45 |
+| Composer, popups, shortcuts | 39 | 2 | 4 | 0 | 45 |
 | Messages | 29 | 0 | 6 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 31 | 4 | 0 | 0 | 35 |
 | Room notifications and toasts | 9 | 1 | 0 | 0 | 10 |
@@ -23,9 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 16 | 2 | 4 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 0 | 0 | 14 | 0 | 14 |
-| **Total** | **206** | **17** | **49** | **2** | **274** |
+| **Total** | **209** | **16** | **47** | **2** | **274** |
 
-206 of 272 in-scope rows are done (76%). 17 are partial. 49 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+209 of 272 in-scope rows are done (77%). 16 are partial. 47 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -54,6 +54,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 21. **Window title / favico unread** (done). `client/startup/unread.js` sets `Session.unread` from open subscriptions that do not hide unread: the summed `unread`, `999+` above 999, `•` when an alert remains and the sum is 0, or `''`. The window title is `Site_Name`, or `(${ unread }) ${ Site_Name }`. Favico (position `up`, animation `none`) paints that text on the top of the window icon: `#ac1b1b` when the value is a number, `#3d8a3a` for `•` and `999+`. Mentions do not add to this total. `notify.rs` `session_unread`, `badge.rs` `window_icon`, `present.rs`, and `Site_Name` on the public settings query.
 22. **Room info markdown, broadcast label, global search** (done). Announcement and topic in room info are `RocketChatMarkdown` (`Markdown.parse`: `*bold*`, links). Description stays plain text. A broadcast room shows `Broadcast_channel` in bold and `Broadcast_channel_Description`. Search shows Global search when the provider's `GlobalSearchEnabled` is on. The box starts checked (`searchAll` true) and a click searches again with the new flag. The result list still does not raise `limit` on scroll. `view.rs` `room_info` / `is_broadcast`, `markdown.rs`, `history.rs` `search_setup`, `app.slint` `SearchPanel`. The room-info retention warning (`hasPurge`) is still absent.
 23. **Custom emoji and avatar live updates** (done). `stream-notify-logged` `updateEmojiCustom` and `deleteEmojiCustom` update the emoji list and drop the cached image so the next fetch loads the file. `updateAvatar` drops that username's picture and downloads `/avatar/:username` again. `emoji.rs` `apply_emoji_change`, `ddp.rs` `parse_frame`, `client.rs` subscribe, `main.rs` `poll`.
+24. **Composer formatting keys** (done). The toolbar follows `markdownButtons` for `Markdown_Parser` (`original` uses `*bold*`, `_italic_`, `~strike~`, `` `code` ``; `marked` uses `**` and `~~`). A click wraps the selection, and the same button again removes those markers. On macOS, Ctrl or Command+B / I does the same (`messageBox.js` only binds that shortcut when `navigator.platform` contains `Mac`). Alt+Up moves the caret to the start and Alt+Down to the end; at either end the edit step still runs, then the caret is placed there. The KaTeX item opens the function-support page when KaTeX is enabled. `compose.rs` `apply_markdown`, `editmsg.rs` `arrow`. KaTeX rendering in messages is still missing.
 
 ## Login, session, and shell
 
@@ -160,9 +161,9 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 | Escape leaves edit | `chatMessages.js` `keydown` 27 | `escape_edit` | — | `editmsg.rs` | done |
 | Up at caret start edits last own message | `toPrevMessage` | `begin_edit` | — | `editmsg.rs` | done |
 | Down walks to a newer own message | `toNextMessage` | edit stepping | — | `editmsg.rs` | done |
-| Alt+Up / Alt+Down jump to field ends | `keydown` `altKey` | — | — | no | missing |
-| Ctrl+B bold, Ctrl+I italic | `messageBox.js` `command` `b` / `i` | click toolbar only | — | no | missing |
-| Formatting toolbar | `messageBox.js` `markdownButtons` | `on_format` | local insert | no | partial |
+| Alt+Up / Alt+Down jump to field ends | `keydown` `altKey` | `editmsg.rs` `arrow`. Alt+Up goes to offset 0 and Alt+Down to the end. At 0 or the end the edit step still runs, then the caret is placed there. Shift, a preedit, and an open popup keep the key | — | `editmsg.rs` | done |
+| Ctrl+B bold, Ctrl+I italic | `messageBox.js` `command` `b` / `i` | `compose.rs` `format_shortcut`. macOS Ctrl or Command+B / I runs the toolbar pattern. Linux and Windows pass the key through (`isMacOS`) | — | `compose.rs` | done |
+| Formatting toolbar | `messageBox.js` `markdownButtons` | `compose.rs` `apply_markdown`. `original` uses one marker; `marked` uses two for bold and strike. A selection is wrapped or unwrapped. Hidden when `Message_ShowFormattingTips` is off. The KaTeX item opens the docs link | local | `compose.rs` | done |
 | `+:shortcode` reacts to the last message | `chatMessages.send` | sent as text | DDP `setReaction` | no | missing |
 | Per-room composer draft | `saveTextMessageBox` `localStorage` `messagebox_` | not stored | — | no | missing |
 | Type-to-focus when no field is focused | `rocketchat-ui-master/client/main.js` | — | — | no | missing |
@@ -201,7 +202,7 @@ Header buttons follow `RocketChat.TabBar` order. The first four stay on the bar 
 
 Typing `/` at the start of the composer opens the command popup (`messagePopupSlashCommand`: bold `/name`, the params hint, italic description on the right). Up and Down move, Tab or Enter or a click inserts `/name `, Escape closes. Keys are ignored during an IME preedit. A known command calls DDP `slashCommand` with `{ cmd, params, msg: { _id, rid, msg } }`. `Message_AllowUnrecognizedSlashCommand` defaults to false, so an unknown name (or a command the user may not run) is a local message from `InternalHubot_Username` (`rocket.cat`) using the `No_such_command` string. When that setting is true, the text is sent as a normal message. A lone `/` or `/ cmd` does not match the command pattern and is always sent as text. `/open` is the only `clientOnly` command in 0.74.3. `/me` and the ascii-art commands are server commands (`clientOnly` is false); the server callback rewrites the text and calls `sendMessage`.
 
-The formatting toolbar inserts `**`, `__`, `~~`, and double backticks. The default 0.74.3 parser is `original` (`*bold*`, `_italic_`, `~strike~`, `` `code` ``) in `messageBox.js` `markdownButtons`. KaTeX's link button is absent.
+The formatting toolbar follows `markdownButtons`. The default parser is `original` (`*bold*`, `_italic_`, `~strike~`, `` `code` ``, and a fence with a trailing space). `marked` uses `**bold**` and `~~strike~~`. `disabled` hides those buttons. A click wraps the selection, or the caret when nothing is selected, and a second click on the same markers removes them. `Message_ShowFormattingTips` off hides the row. The KaTeX item is the link `https://khan.github.io/KaTeX/function-support.html` when `Katex_Enabled` is on: `$$KaTeX$$` if dollar syntax is on, otherwise `\[KaTeX\]` if parenthesis syntax is on. macOS Ctrl or Command+B / I calls the same wrap. Keys during an IME preedit stay with the input method.
 
 ## Messages
 
