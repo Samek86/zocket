@@ -155,6 +155,182 @@ fn clamp_boundary(text: &str, offset: i32) -> usize {
     at
 }
 
+/// One `markdownButtons` entry from `messageBox.js` `applyMd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MdButton {
+    pub id: &'static str,
+    pub pattern: &'static str,
+    pub command: Option<char>,
+}
+
+/// The KaTeX toolbar item is a link, not an insert. `messageBox.html` `data-link`.
+pub const KATEX_DOCS: &str = "https://khan.github.io/KaTeX/function-support.html";
+
+/// Buttons whose `condition()` passes for `Markdown_Parser`.
+///
+/// `RocketChat.Markdown` is always loaded in 0.74.3. `original` (the default)
+/// uses `*bold*`, `_italic_`, and `~strike~`. `marked` uses `**bold**` and
+/// `~~strike~~`. Italic, code, and the fence stay for every parser except
+/// `disabled`. An unknown parser shows those three and neither bold nor strike.
+pub fn markdown_buttons(parser: &str) -> Vec<MdButton> {
+    let mut buttons = Vec::new();
+    if parser == "original" {
+        buttons.push(MdButton {
+            id: "bold",
+            pattern: "*{{text}}*",
+            command: Some('b'),
+        });
+    }
+    if parser == "marked" {
+        buttons.push(MdButton {
+            id: "bold",
+            pattern: "**{{text}}**",
+            command: Some('b'),
+        });
+    }
+    if parser != "disabled" {
+        buttons.push(MdButton {
+            id: "italic",
+            pattern: "_{{text}}_",
+            command: Some('i'),
+        });
+        if parser == "original" {
+            buttons.push(MdButton {
+                id: "strike",
+                pattern: "~{{text}}~",
+                command: None,
+            });
+        }
+        if parser == "marked" {
+            buttons.push(MdButton {
+                id: "strike",
+                pattern: "~~{{text}}~~",
+                command: None,
+            });
+        }
+        buttons.push(MdButton {
+            id: "code",
+            pattern: "`{{text}}`",
+            command: None,
+        });
+        buttons.push(MdButton {
+            id: "multi-line",
+            pattern: "```\n{{text}}\n``` ",
+            command: None,
+        });
+    }
+    buttons
+}
+
+pub fn pattern_for_id(parser: &str, id: &str) -> Option<&'static str> {
+    markdown_buttons(parser)
+        .into_iter()
+        .find(|button| button.id == id)
+        .map(|button| button.pattern)
+}
+
+pub fn pattern_for_command(parser: &str, command: char) -> Option<&'static str> {
+    markdown_buttons(parser)
+        .into_iter()
+        .find(|button| button.command == Some(command))
+        .map(|button| button.pattern)
+}
+
+/// Mac `keydown` in `messageBox.js`: Ctrl or Command plus `b` / `i`.
+///
+/// `navigator.platform` must contain `Mac`. Linux and Windows do not bind the
+/// shortcut. `event.key` is the letter; a Control+I that arrives as Tab is
+/// included because that is ASCII 9 for the I key, not Command+Tab.
+pub fn format_shortcut(key: &str, control: bool, meta: bool, is_mac: bool) -> Option<char> {
+    if !is_mac || !(control || meta) {
+        return None;
+    }
+    match key {
+        "b" | "B" | "\u{2}" => Some('b'),
+        "i" | "I" => Some('i'),
+        "\t" if meta && !control => Some('i'),
+        _ => None,
+    }
+}
+
+/// Label of the KaTeX toolbar link. Empty hides it.
+///
+/// `katexSyntax()` prefers `$$KaTeX$$` when dollar syntax is on, otherwise
+/// `\[KaTeX\]` when parenthesis syntax is on. Both off, or KaTeX disabled,
+/// returns a false label, so the item is not drawn.
+pub fn katex_toolbar_label(enabled: bool, dollar: bool, parenthesis: bool) -> &'static str {
+    if !enabled {
+        return "";
+    }
+    if dollar {
+        "$$KaTeX$$"
+    } else if parenthesis {
+        "\\[KaTeX\\]"
+    } else {
+        ""
+    }
+}
+
+/// Field after `applyMd`: the wrapped or unwrapped text and the selection.
+///
+/// `anchor` and `focus` are UTF-8 byte offsets. The caret is `focus`. A
+/// click wraps the selection (or the caret) and selects the inner text. The
+/// same button again removes those markers when they sit against the
+/// selection. An offset inside a character moves back to the boundary so a
+/// Japanese caret is not split. Not called while an IME preedit is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownEdit {
+    pub text: String,
+    pub anchor: i32,
+    pub focus: i32,
+}
+
+pub fn apply_markdown(text: &str, anchor: i32, focus: i32, pattern: &str) -> MarkdownEdit {
+    let start = clamp_boundary(text, anchor.min(focus));
+    let end = clamp_boundary(text, anchor.max(focus)).max(start);
+    let placeholder = "{{text}}";
+    let Some(at) = pattern.find(placeholder) else {
+        return MarkdownEdit {
+            text: text.to_string(),
+            anchor: byte_i32(start),
+            focus: byte_i32(end),
+        };
+    };
+    let start_pattern = &pattern[..at];
+    let end_pattern = &pattern[at + placeholder.len()..];
+    let selected = &text[start..end];
+    if text[..start].ends_with(start_pattern) && text[end..].starts_with(end_pattern) {
+        let cut_from = start - start_pattern.len();
+        let cut_to = end + end_pattern.len();
+        let mut out = String::with_capacity(text.len() - start_pattern.len() - end_pattern.len());
+        out.push_str(&text[..cut_from]);
+        out.push_str(selected);
+        out.push_str(&text[cut_to..]);
+        let anchor = byte_i32(cut_from);
+        let focus = byte_i32(cut_from + selected.len());
+        return MarkdownEdit {
+            text: out,
+            anchor,
+            focus,
+        };
+    }
+    let mut out = String::with_capacity(text.len() + start_pattern.len() + end_pattern.len());
+    out.push_str(&text[..start]);
+    out.push_str(start_pattern);
+    out.push_str(selected);
+    out.push_str(end_pattern);
+    out.push_str(&text[end..]);
+    MarkdownEdit {
+        text: out,
+        anchor: byte_i32(start + start_pattern.len()),
+        focus: byte_i32(start + start_pattern.len() + selected.len()),
+    }
+}
+
+fn byte_i32(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -390,5 +566,126 @@ mod tests {
         let (text, caret) = super::insert_at_caret("hello", 2, "あ");
         assert_eq!(text, "heあllo");
         assert_eq!(caret, 2 + "あ".len() as i32);
+    }
+
+    #[test]
+    fn toolbar_patterns_follow_the_parser() {
+        let original = super::markdown_buttons("original");
+        assert_eq!(
+            original
+                .iter()
+                .map(|button| (button.id, button.pattern, button.command))
+                .collect::<Vec<_>>(),
+            vec![
+                ("bold", "*{{text}}*", Some('b')),
+                ("italic", "_{{text}}_", Some('i')),
+                ("strike", "~{{text}}~", None),
+                ("code", "`{{text}}`", None),
+                ("multi-line", "```\n{{text}}\n``` ", None),
+            ]
+        );
+        let marked = super::markdown_buttons("marked");
+        assert_eq!(
+            super::pattern_for_id("marked", "bold"),
+            Some("**{{text}}**")
+        );
+        assert_eq!(
+            super::pattern_for_id("marked", "strike"),
+            Some("~~{{text}}~~")
+        );
+        assert_eq!(
+            super::pattern_for_command("marked", 'i'),
+            Some("_{{text}}_")
+        );
+        assert!(marked.iter().any(|button| button.id == "italic"));
+        assert!(super::markdown_buttons("disabled").is_empty());
+        assert_eq!(super::pattern_for_id("other", "bold"), None);
+        assert_eq!(super::pattern_for_id("other", "italic"), Some("_{{text}}_"));
+        assert_eq!(
+            super::pattern_for_id("original", "strike"),
+            Some("~{{text}}~")
+        );
+    }
+
+    #[test]
+    fn bold_wraps_the_selection_and_a_second_click_removes_it() {
+        let pattern = super::pattern_for_id("original", "bold").unwrap();
+        let wrapped = super::apply_markdown("say hi now", 4, 6, pattern);
+        assert_eq!(wrapped.text, "say *hi* now");
+        assert_eq!((wrapped.anchor, wrapped.focus), (5, 7));
+        let bare = super::apply_markdown(&wrapped.text, wrapped.anchor, wrapped.focus, pattern);
+        assert_eq!(bare.text, "say hi now");
+        assert_eq!((bare.anchor, bare.focus), (4, 6));
+    }
+
+    #[test]
+    fn an_empty_selection_puts_the_caret_between_the_markers() {
+        let pattern = super::pattern_for_command("original", 'b').unwrap();
+        let edit = super::apply_markdown("hello", 5, 5, pattern);
+        assert_eq!(edit.text, "hello**");
+        assert_eq!((edit.anchor, edit.focus), (6, 6));
+        assert_eq!(&edit.text[..edit.focus as usize], "hello*");
+        let marked = super::pattern_for_command("marked", 'b').unwrap();
+        let edit = super::apply_markdown("", 0, 0, marked);
+        assert_eq!(edit.text, "****");
+        assert_eq!((edit.anchor, edit.focus), (2, 2));
+    }
+
+    #[test]
+    fn fence_keeps_the_trailing_space_and_a_backwards_selection_is_ordered() {
+        let pattern = super::pattern_for_id("original", "multi-line").unwrap();
+        let edit = super::apply_markdown("line", 4, 0, pattern);
+        assert_eq!(edit.text, "```\nline\n``` ");
+        assert_eq!((edit.anchor, edit.focus), (4, 8));
+        let code = super::pattern_for_id("original", "code").unwrap();
+        let edit = super::apply_markdown("ab", 0, 2, code);
+        assert_eq!(edit.text, "`ab`");
+        assert_eq!((edit.anchor, edit.focus), (1, 3));
+    }
+
+    #[test]
+    fn japanese_selection_is_wrapped_on_character_boundaries() {
+        let pattern = super::pattern_for_id("original", "italic").unwrap();
+        // あいう is 9 bytes. い is bytes 3..6. Offset 4 sits inside い and clamps back.
+        let edit = super::apply_markdown("あいう", 4, 6, pattern);
+        assert_eq!(edit.text, "あ_い_う");
+        let again = super::apply_markdown("あいう", 3, 6, pattern);
+        assert_eq!(again.text, "あ_い_う");
+        assert_eq!((again.anchor, again.focus), (4, 7));
+        let bare = super::apply_markdown(&again.text, again.focus, again.anchor, pattern);
+        assert_eq!(bare.text, "あいう");
+        let tail = super::apply_markdown("あいう", 3, 9, pattern);
+        assert_eq!(tail.text, "あ_いう_");
+    }
+
+    #[test]
+    fn mac_shortcuts_are_b_and_i_and_other_platforms_pass_the_key() {
+        assert_eq!(super::format_shortcut("b", true, false, true), Some('b'));
+        assert_eq!(super::format_shortcut("B", false, true, true), Some('b'));
+        assert_eq!(
+            super::format_shortcut("\u{2}", true, false, true),
+            Some('b')
+        );
+        assert_eq!(super::format_shortcut("i", true, false, true), Some('i'));
+        assert_eq!(super::format_shortcut("I", false, true, true), Some('i'));
+        assert_eq!(super::format_shortcut("\t", false, true, true), Some('i'));
+        assert_eq!(super::format_shortcut("\t", true, false, true), None);
+        assert_eq!(super::format_shortcut("b", false, false, true), None);
+        assert_eq!(super::format_shortcut("b", true, false, false), None);
+        assert_eq!(super::format_shortcut("i", false, true, false), None);
+        assert_eq!(super::format_shortcut("k", true, true, true), None);
+    }
+
+    #[test]
+    fn katex_label_follows_dollar_then_parenthesis() {
+        assert_eq!(super::katex_toolbar_label(true, false, true), "\\[KaTeX\\]");
+        assert_eq!(super::katex_toolbar_label(true, true, true), "$$KaTeX$$");
+        assert_eq!(super::katex_toolbar_label(true, true, false), "$$KaTeX$$");
+        assert_eq!(super::katex_toolbar_label(true, false, false), "");
+        assert_eq!(super::katex_toolbar_label(false, true, true), "");
+        assert_eq!(
+            super::KATEX_DOCS,
+            "https://khan.github.io/KaTeX/function-support.html"
+        );
     }
 }

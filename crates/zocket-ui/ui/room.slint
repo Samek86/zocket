@@ -1460,10 +1460,11 @@ export component Composer inherits Rectangle {
     in property <[PopupRow]> popup-rows;
     out property <string> text: field.text;
     callback cancel-edit();
-    // Key text, Shift, Ctrl, Alt, Meta, whether a preedit is open, and the caret
-    // in UTF-8 bytes. 0 passes the key to the field, 1 sends, 2 consumes the
-    // key, 3 inserts a newline at the caret.
-    callback composer-key(string, bool, bool, bool, bool, bool, int) -> int;
+    // Key text, Shift, Ctrl, Alt, Meta, whether a preedit is open, the caret,
+    // and the selection anchor. Both offsets are UTF-8 bytes. 0.74.3 reads
+    // `selectionEnd` (the higher one) for Up and Down. 0 passes the key to
+    // the field, 1 sends, 2 consumes the key, 3 inserts a newline at the caret.
+    callback composer-key(string, bool, bool, bool, bool, bool, int, int) -> int;
     callback composer-edited(string, int, bool);
     callback popup-pick(int);
     callback popup-hover(int);
@@ -1478,13 +1479,20 @@ export component Composer inherits Rectangle {
     in property <bool> audio-enabled: true;
     // `useEmojis`. Off is `emoji-picker-icon--disabled`: dimmed, and the click does nothing.
     in property <bool> emoji-enabled: true;
+    // `Message_ShowFormattingTips`. The markdown row is absent when this is off.
+    in property <bool> format-tips: true;
+    // `Markdown_Parser`: `original` (default), `marked`, or `disabled`.
+    in property <string> format-parser: "original";
+    // KaTeX toolbar label. Empty hides the link (`katexSyntax()` returned false).
+    in property <string> katex-label: "\\[KaTeX\\]";
     in property <bool> otr;
     property <bool> show-mic: root.audio-enabled && field.text == "" && root.audio-phase == "";
     property <bool> show-send: field.text != "" && root.audio-phase == "";
     property <length> tools: root.audio-phase == "recording" ? 200px : ((root.show-mic || root.show-send || root.audio-phase == "uploading") ? 102px : 52px);
     property <length> otr-pad: root.otr && root.audio-phase != "recording" ? 22px : 0px;
     callback actions(length, length);
-    callback format(string);
+    // id, field text, selection anchor, caret. Both offsets are UTF-8 bytes.
+    callback format(string, string, int, int);
     // `text` is the committed field, `cursor` its caret in UTF-8 bytes.
     // Returns the field with `chunk` inserted there. Not called while a
     // preedit is open.
@@ -1522,6 +1530,29 @@ export component Composer inherits Rectangle {
         }
         field.text = value;
         field.set-selection-offsets(caret, caret);
+    }
+    // `applyMd` writes the field and selects the inner text. A live preedit
+    // owns the caret, so this does not run while one is open.
+    public function format-text(value: string, anchor: int, focus: int) {
+        if field.preedit-text != "" {
+            return;
+        }
+        field.text = value;
+        field.set-selection-offsets(anchor, focus);
+        field.clear-focus();
+        field.focus();
+    }
+    public function select-range(anchor: int, focus: int) {
+        if field.preedit-text != "" {
+            return;
+        }
+        field.set-selection-offsets(anchor, focus);
+    }
+    function apply-md(id: string) {
+        if field.preedit-text != "" {
+            return;
+        }
+        root.format(id, field.text, field.anchor-position-byte-offset, field.cursor-position-byte-offset);
     }
     public function show-draft(value: string) {
         field.text = value;
@@ -1681,7 +1712,7 @@ export component Composer inherits Rectangle {
                         return accept;
                     }
                 }
-                let action = root.composer-key(event.text, event.modifiers.shift, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, false, self.cursor-position-byte-offset);
+                let action = root.composer-key(event.text, event.modifiers.shift, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, false, self.cursor-position-byte-offset, self.anchor-position-byte-offset);
                 if action == 2 {
                     return accept;
                 }
@@ -1940,35 +1971,63 @@ export component Composer inherits Rectangle {
         }
     }
     // `.rc-message-box__toolbar-markdown`: 20x24 items, 8px apart, centered.
-    property <length> md-x: (root.width - 189px) / 2;
-    for item[index] in [
-        { id: "bold", icon: "bold" },
-        { id: "italic", icon: "italic" },
-        { id: "strike", icon: "strike" },
-        { id: "code", icon: "code" },
-        { id: "multi-line", icon: "multi-line" },
-    ]: TouchArea {
-        visible: !root.read-only;
-        x: root.md-x + 28px * index;
+    // Hidden when formatting tips are off or the room is read-only. Buttons
+    // follow `Markdown_Parser`. The KaTeX item is the docs link, not an insert.
+    property <bool> show-bold: root.format-parser == "original" || root.format-parser == "marked";
+    property <bool> show-mark: root.format-parser != "disabled";
+    if root.format-tips && !root.read-only: HorizontalLayout {
         y: 74px + root.reply-extra;
-        width: 20px;
+        width: 100%;
         height: 24px;
-        mouse-cursor: pointer;
-        clicked => { root.format(item.id); }
-        Icon {
+        alignment: center;
+        spacing: 8px;
+        if root.show-bold: TouchArea {
             width: 20px;
-            height: 16px;
-            name: item.icon;
-            tint: Theme.gray;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.apply-md("bold"); }
+            Icon { width: 20px; height: 16px; name: "bold"; tint: Theme.gray; }
         }
-    }
-    Text {
-        visible: !root.read-only;
-        x: root.md-x + 140px;
-        y: 76px + root.reply-extra;
-        text: "\\[KaTeX\\]";
-        font-size: 12px;
-        color: Theme.gray;
+        if root.show-mark: TouchArea {
+            width: 20px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.apply-md("italic"); }
+            Icon { width: 20px; height: 16px; name: "italic"; tint: Theme.gray; }
+        }
+        if root.show-bold: TouchArea {
+            width: 20px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.apply-md("strike"); }
+            Icon { width: 20px; height: 16px; name: "strike"; tint: Theme.gray; }
+        }
+        if root.show-mark: TouchArea {
+            width: 20px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.apply-md("code"); }
+            Icon { width: 20px; height: 16px; name: "code"; tint: Theme.gray; }
+        }
+        if root.show-mark: TouchArea {
+            width: 20px;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.apply-md("multi-line"); }
+            Icon { width: 20px; height: 16px; name: "multi-line"; tint: Theme.gray; }
+        }
+        if root.katex-label != "": TouchArea {
+            width: katex-label-text.preferred-width;
+            height: 24px;
+            mouse-cursor: pointer;
+            clicked => { root.format("katex", "", 0, 0); }
+            katex-label-text := Text {
+                y: 2px;
+                text: root.katex-label;
+                font-size: 12px;
+                color: Theme.gray;
+            }
+        }
     }
 }
 
