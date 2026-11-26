@@ -894,6 +894,9 @@ thread_local! {
     static ANCHOR: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
     /// Control, Command, Shift. `KeyEvent` in this winit build has no modifiers.
     static KEY_MODS: std::cell::Cell<(bool, bool, bool)> = const { std::cell::Cell::new((false, false, false)) };
+    /// Room-switch draft restore. `restoreText` sets the value without a keyup,
+    /// so the `@` / `:` / `/` popup must not open from that write.
+    static RESTORING_DRAFT: Cell<bool> = const { Cell::new(false) };
 }
 
 fn key_mods() -> (bool, bool, bool) {
@@ -985,14 +988,12 @@ fn note_composer(state: &Shared, text: &str, composing: bool) {
     };
     // `saveTextMessageBox` writes `messagebox_${rid}`. The committed text is
     // stored; a live IME preedit is not part of `text` and is not rewritten.
-    if !room.is_empty() {
+    // 0.74.3 debounces the localStorage write and keeps one textarea per open
+    // room. This client has one field, so the map is the text that field last
+    // held for the room.
+    {
         let mut st = state.borrow_mut();
-        let key = zocket_protocol::messagebox_key(&room);
-        if text.is_empty() {
-            st.messagebox.remove(&key);
-        } else {
-            st.messagebox.insert(key, text.to_string());
-        }
+        zocket_protocol::store_messagebox(&mut st.messagebox, &room, text);
     }
     let notices = state.borrow_mut().typing_out.edited(
         std::time::Instant::now(),
@@ -1389,6 +1390,19 @@ fn install_window_keys(ui: &App, state: &Shared) {
                             shortcut::AppShortcut::Pass => {}
                         }
                     }
+                    if let Some(action) = composer_focus_action(&ui, event) {
+                        match action {
+                            shortcut::TypeToFocus::FocusComposer => {
+                                ui.set_popover_open(false);
+                                ui.invoke_focus_composer();
+                                return EventResult::PreventDefault;
+                            }
+                            shortcut::TypeToFocus::ClosePopover => {
+                                ui.set_popover_open(false);
+                            }
+                            shortcut::TypeToFocus::Pass => {}
+                        }
+                    }
                 }
                 let ctrl = ui.get_ctrl_held();
                 let is_v = matches!(&event.logical_key, Key::Character(text) if text.eq_ignore_ascii_case("v"));
@@ -1566,7 +1580,10 @@ fn wire(ui: &App, state: &Shared) {
         state,
         on_composer_edited,
         |ui, state, text, caret, composing| {
-            popup::edited(&ui, state, text.to_string(), caret, composing);
+            let restoring = RESTORING_DRAFT.with(|flag| flag.get());
+            if !restoring {
+                popup::edited(&ui, state, text.to_string(), caret, composing);
+            }
             note_composer(state, text.as_str(), composing);
         }
     );
@@ -3631,6 +3648,12 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     if state.borrow().editing.is_some() {
         leave_edit(ui, state);
     }
+    if switched {
+        let previous = state.borrow().selected.clone();
+        let live = ui.get_composer_text().to_string();
+        let mut st = state.borrow_mut();
+        zocket_protocol::store_messagebox(&mut st.messagebox, &previous, &live);
+    }
     {
         let mut st = state.borrow_mut();
         if switched {
@@ -3687,6 +3710,9 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     }
     ui.set_screen("main".into());
     ui.set_room_open(true);
+    if switched {
+        restore_composer_draft(ui, state);
+    }
     view::sidebar(ui, state);
     view::header(ui, state);
     view::messages(ui, state);
@@ -4271,6 +4297,53 @@ fn show_composer(ui: &App, text: &str, caret_at_end: bool) {
     ui.invoke_focus_composer();
 }
 
+/// Clears `RESTORING_DRAFT` when the room-switch write finishes.
+struct DraftRestore;
+
+impl Drop for DraftRestore {
+    fn drop(&mut self) {
+        RESTORING_DRAFT.with(|flag| flag.set(false));
+    }
+}
+
+/// Put `messagebox_${rid}` back into the one composer field.
+fn restore_composer_draft(ui: &App, state: &Shared) {
+    let draft = {
+        let st = state.borrow();
+        zocket_protocol::load_messagebox(&st.messagebox, &st.selected)
+    };
+    RESTORING_DRAFT.with(|flag| flag.set(true));
+    let _restore = DraftRestore;
+    let _hold = hold_composer(state);
+    let caret = i32::try_from(draft.len()).unwrap_or(i32::MAX);
+    ui.invoke_load_composer_draft(draft.into(), caret);
+}
+
+/// `main.js` keydown: focus the message box when no field is focused.
+fn composer_focus_action(
+    ui: &App,
+    event: &slint::winit_030::winit::event::KeyEvent,
+) -> Option<shortcut::TypeToFocus> {
+    use slint::winit_030::winit::keyboard::PhysicalKey;
+    let PhysicalKey::Code(code) = event.physical_key else {
+        return None;
+    };
+    let (ctrl, meta, _) = key_mods();
+    let focus = current_focus(ui);
+    let field_focused = !matches!(focus, paste::FocusOwner::None);
+    let composer_present =
+        ui.get_screen().as_str() == "main" && ui.get_room_open() && !ui.get_read_only();
+    Some(shortcut::type_to_focus(
+        shortcut::dom_key_code(code),
+        ctrl || ui.get_ctrl_held(),
+        meta,
+        field_focused,
+        ui.get_lightbox_open(),
+        composer_present,
+        ui.global::<InputFocus>().get_composing(),
+    ))
+}
+
 /// Leave edit mode and put back the composer text from before it started.
 fn leave_edit(ui: &App, state: &Shared) {
     let current = ui.get_composer_text().to_string();
@@ -4547,6 +4620,27 @@ fn send_message(ui: &App, state: &Shared, text: String) {
     } else {
         text
     };
+    if let Some(reaction) = compose::plus_reaction(&text) {
+        let message_id = {
+            let st = state.borrow();
+            compose::newest_message_id(
+                st.messages
+                    .iter()
+                    .map(|message| (message.id.as_str(), message.ts.as_str())),
+            )
+            .map(str::to_string)
+        };
+        // No loaded message: `lastMessage._id` throws and the field stays.
+        let Some(message_id) = message_id else {
+            return;
+        };
+        {
+            let _hold = hold_composer(state);
+            ui.invoke_clear_composer();
+        }
+        react_last(state, reaction.to_string(), message_id);
+        return;
+    }
     if state.borrow().editing.is_some() {
         submit_edit(ui, state, text);
         return;
@@ -6760,6 +6854,19 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
     }
     view::tools(ui, state);
     view::sidebar(ui, state);
+}
+
+/// `chatMessages.send` `Meteor.call('setReaction', reaction, lastMessage._id)`.
+fn react_last(state: &Shared, reaction: String, message_id: String) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let _ = session.call(
+            "setReaction",
+            zocket_protocol::set_reaction_params(&reaction, &message_id),
+        );
+    });
 }
 
 pub(crate) fn react(state: &Shared, id: String, shortname: String) {

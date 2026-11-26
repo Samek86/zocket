@@ -1557,6 +1557,14 @@ export component Composer inherits Rectangle {
     public function show-draft(value: string) {
         field.text = value;
     }
+    // Room open replaces the field with that room's draft. A preedit belongs
+    // to the room being left, so focus is cleared before the text is written.
+    public function load-draft(value: string, caret: int) {
+        field.clear-focus();
+        field.text = value;
+        field.set-selection-offsets(caret, caret);
+        field.focus();
+    }
     // footer.footer: 98px; `.rc-message-box` padding 24px; the box is 50px with a 2px border.
     // The reply preview sits in the flow above the box (`.reply-preview` is
     // `position: relative` inside `.rc-message-box`), so the footer grows.

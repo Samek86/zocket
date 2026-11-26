@@ -16,6 +16,107 @@ pub enum AppShortcut {
     MarkAllRead,
 }
 
+/// The second `keydown` listener in `rocketchat-ui-master/client/main.js`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeToFocus {
+    /// Not one of the keys that listener cares about.
+    Pass,
+    /// `popover.close()`. The key stays with whatever is already focused.
+    ClosePopover,
+    /// Focus `.rc-message-box__textarea`. The key itself is not inserted.
+    FocusComposer,
+}
+
+/// DOM `keyCode` for the keys `type-to-focus` can match.
+///
+/// `(keyCode > 45 && keyCode < 91) || keyCode === 8` is Backspace, Delete,
+/// `0`-`9`, and `A`-`Z`. Other physical keys (space, slash, arrows, the
+/// Japanese yen and hankaku keys) stay 0 so they do not steal focus.
+pub fn dom_key_code(code: slint::winit_030::winit::keyboard::KeyCode) -> u32 {
+    use slint::winit_030::winit::keyboard::KeyCode;
+    const LETTERS: [KeyCode; 26] = [
+        KeyCode::KeyA,
+        KeyCode::KeyB,
+        KeyCode::KeyC,
+        KeyCode::KeyD,
+        KeyCode::KeyE,
+        KeyCode::KeyF,
+        KeyCode::KeyG,
+        KeyCode::KeyH,
+        KeyCode::KeyI,
+        KeyCode::KeyJ,
+        KeyCode::KeyK,
+        KeyCode::KeyL,
+        KeyCode::KeyM,
+        KeyCode::KeyN,
+        KeyCode::KeyO,
+        KeyCode::KeyP,
+        KeyCode::KeyQ,
+        KeyCode::KeyR,
+        KeyCode::KeyS,
+        KeyCode::KeyT,
+        KeyCode::KeyU,
+        KeyCode::KeyV,
+        KeyCode::KeyW,
+        KeyCode::KeyX,
+        KeyCode::KeyY,
+        KeyCode::KeyZ,
+    ];
+    const DIGITS: [KeyCode; 10] = [
+        KeyCode::Digit0,
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+    if let Some(index) = LETTERS.iter().position(|item| *item == code) {
+        return 65 + index as u32;
+    }
+    if let Some(index) = DIGITS.iter().position(|item| *item == code) {
+        return 48 + index as u32;
+    }
+    match code {
+        KeyCode::Backspace => 8,
+        KeyCode::Delete => 46,
+        _ => 0,
+    }
+}
+
+/// `true` when the listener would focus the message box.
+///
+/// Ctrl or Command closes the popover and does not move focus. A focused
+/// field, the photo viewer (`#pswp`), or a missing textarea also leave the
+/// key where it is. `composing` is an IME preedit: the key belongs to the
+/// input method and must not move focus.
+pub fn type_to_focus(
+    key_code: u32,
+    ctrl: bool,
+    meta: bool,
+    field_focused: bool,
+    lightbox: bool,
+    composer_present: bool,
+    composing: bool,
+) -> TypeToFocus {
+    if composing {
+        return TypeToFocus::Pass;
+    }
+    if ctrl || meta {
+        return TypeToFocus::ClosePopover;
+    }
+    if !((key_code > 45 && key_code < 91) || key_code == 8) {
+        return TypeToFocus::Pass;
+    }
+    if field_focused || lightbox || !composer_present {
+        return TypeToFocus::ClosePopover;
+    }
+    TypeToFocus::FocusComposer
+}
+
 /// `key` is `"p"`, `"k"`, or `"Escape"`. `ctrl` is Control, `meta` is Command.
 pub fn app_shortcut(
     key: &str,
@@ -47,7 +148,10 @@ pub fn search_placeholder(search: &str, mac: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{app_shortcut, search_placeholder, AppShortcut};
+    use super::{
+        app_shortcut, dom_key_code, search_placeholder, type_to_focus, AppShortcut, TypeToFocus,
+    };
+    use slint::winit_030::winit::keyboard::KeyCode;
 
     #[test]
     fn ctrl_p_and_ctrl_k_open_spotlight() {
@@ -106,6 +210,87 @@ mod tests {
         assert_eq!(
             app_shortcut("p", true, false, false, false, true),
             AppShortcut::Spotlight
+        );
+    }
+
+    #[test]
+    fn typing_focuses_the_composer_only_when_nothing_else_has_the_key() {
+        assert_eq!(dom_key_code(KeyCode::KeyA), 65);
+        assert_eq!(dom_key_code(KeyCode::KeyZ), 90);
+        assert_eq!(dom_key_code(KeyCode::Digit0), 48);
+        assert_eq!(dom_key_code(KeyCode::Digit9), 57);
+        assert_eq!(dom_key_code(KeyCode::Backspace), 8);
+        assert_eq!(dom_key_code(KeyCode::Delete), 46);
+        assert_eq!(dom_key_code(KeyCode::Space), 0);
+        assert_eq!(dom_key_code(KeyCode::Slash), 0);
+        assert_eq!(dom_key_code(KeyCode::IntlYen), 0);
+        assert_eq!(dom_key_code(KeyCode::Backquote), 0);
+        let focus = |code, ctrl, meta, field, light, present, composing| {
+            type_to_focus(code, ctrl, meta, field, light, present, composing)
+        };
+        assert_eq!(
+            focus(65, false, false, false, false, true, false),
+            TypeToFocus::FocusComposer
+        );
+        assert_eq!(
+            focus(8, false, false, false, false, true, false),
+            TypeToFocus::FocusComposer
+        );
+        assert_eq!(
+            focus(46, false, false, false, false, true, false),
+            TypeToFocus::FocusComposer
+        );
+        assert_eq!(
+            focus(48, false, false, false, false, true, false),
+            TypeToFocus::FocusComposer
+        );
+        assert_eq!(
+            focus(32, false, false, false, false, true, false),
+            TypeToFocus::Pass
+        );
+        assert_eq!(
+            focus(13, false, false, false, false, true, false),
+            TypeToFocus::Pass
+        );
+        assert_eq!(
+            focus(191, false, false, false, false, true, false),
+            TypeToFocus::Pass
+        );
+        assert_eq!(
+            focus(45, false, false, false, false, true, false),
+            TypeToFocus::Pass
+        );
+        assert_eq!(
+            focus(91, false, false, false, false, true, false),
+            TypeToFocus::Pass
+        );
+        assert_eq!(
+            focus(65, true, false, false, false, true, false),
+            TypeToFocus::ClosePopover
+        );
+        assert_eq!(
+            focus(65, false, true, false, false, true, false),
+            TypeToFocus::ClosePopover
+        );
+        assert_eq!(
+            focus(65, false, false, true, false, true, false),
+            TypeToFocus::ClosePopover
+        );
+        assert_eq!(
+            focus(65, false, false, false, true, true, false),
+            TypeToFocus::ClosePopover
+        );
+        assert_eq!(
+            focus(65, false, false, false, false, false, false),
+            TypeToFocus::ClosePopover
+        );
+        assert_eq!(
+            focus(65, false, false, false, false, true, true),
+            TypeToFocus::Pass
+        );
+        assert_eq!(
+            focus(65, false, false, true, false, true, true),
+            TypeToFocus::Pass
         );
     }
 
