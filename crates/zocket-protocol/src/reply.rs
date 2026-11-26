@@ -11,12 +11,36 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyDraft {
     pub message_id: String,
+    /// Room whose composer shows the preview. `paint_reply` keeps it while this
+    /// matches the open room.
     pub room_id: String,
+    /// Room the message belongs to. Empty means `room_id`. Broadcast reply
+    /// shows the preview in the direct message and still permalinks this room.
+    pub source_room_id: String,
     pub room_kind: String,
     pub author: String,
     pub text: String,
-    /// True for Reply. Quote leaves the `@username` off.
+    /// True for Reply. Quote, and the broadcast Reply button, leave the
+    /// `@username` off (`mention-user` is not set).
     pub mention: bool,
+}
+
+/// `message.html` `broadcast()`: another person's normal message in a broadcast room.
+///
+/// `message_type` is `message.t` (empty for a normal message). `private` is
+/// `message.private`. The button is hidden on the viewer's own messages.
+pub fn show_broadcast_reply(
+    room_broadcast: bool,
+    private: bool,
+    message_type: &str,
+    author_id: &str,
+    me_id: &str,
+) -> bool {
+    room_broadcast
+        && !private
+        && message_type.is_empty()
+        && !author_id.is_empty()
+        && author_id != me_id
 }
 
 /// `s.trim(input.value) !== ''` in `chatMessages.send`. A reply with an empty
@@ -51,6 +75,7 @@ mod tests {
         ReplyDraft {
             message_id: "m1".into(),
             room_id: "ROOM".into(),
+            source_room_id: String::new(),
             room_kind: kind.into(),
             author: author.into(),
             text: "the original".into(),
@@ -99,5 +124,31 @@ mod tests {
         assert!(!composer_has_text(""));
         assert!(!composer_has_text("  \n"));
         assert!(composer_has_text(" a "));
+    }
+
+    #[test]
+    fn broadcast_reply_is_someone_elses_normal_message() {
+        assert!(show_broadcast_reply(true, false, "", "alice", "me"));
+        assert!(!show_broadcast_reply(false, false, "", "alice", "me"));
+        assert!(!show_broadcast_reply(true, true, "", "alice", "me"));
+        assert!(!show_broadcast_reply(true, false, "uj", "alice", "me"));
+        assert!(!show_broadcast_reply(true, false, "", "me", "me"));
+        assert!(!show_broadcast_reply(true, false, "", "", "me"));
+    }
+
+    #[test]
+    fn broadcast_reply_quotes_without_a_mention() {
+        let mut draft = draft("c", "alice", false);
+        draft.source_room_id = "CHAN".into();
+        draft.room_id = "DM".into();
+        assert_eq!(
+            reply_message(
+                "thanks",
+                Some(&draft),
+                "https://chat.example/channel/news?msg=m1",
+                "me"
+            ),
+            "[ ](https://chat.example/channel/news?msg=m1) thanks"
+        );
     }
 }

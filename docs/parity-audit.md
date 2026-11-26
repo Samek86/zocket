@@ -16,16 +16,16 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Sidebar and directory | 18 | 0 | 2 | 0 | 20 |
 | Room header and flex tabs | 30 | 1 | 3 | 0 | 34 |
 | Composer, popups, shortcuts | 42 | 2 | 1 | 0 | 45 |
-| Messages | 29 | 0 | 6 | 2 | 37 |
+| Messages | 31 | 0 | 4 | 2 | 37 |
 | Account (preferences, profile, security, tokens) | 34 | 1 | 0 | 0 | 35 |
 | Room notifications and toasts | 10 | 0 | 0 | 0 | 10 |
 | Members, user card, presence | 12 | 0 | 2 | 0 | 14 |
-| Files, markdown, emoji, previews | 16 | 2 | 4 | 0 | 22 |
+| Files, markdown, emoji, previews | 17 | 1 | 4 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 3 | 0 | 14 | 0 | 17 |
-| **Total** | **223** | **10** | **42** | **2** | **277** |
+| **Total** | **225** | **10** | **40** | **2** | **277** |
 
-223 of 275 in-scope rows are done (81%). 10 are partial. 42 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
+225 of 275 in-scope rows are done (82%). 10 are partial. 40 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
@@ -57,6 +57,7 @@ Missing and partial rows, usability first. This is the order later PRs should ta
 24. **Composer formatting keys** (done). The toolbar follows `markdownButtons` for `Markdown_Parser` (`original` uses `*bold*`, `_italic_`, `~strike~`, `` `code` ``; `marked` uses `**` and `~~`). A click wraps the selection, and the same button again removes those markers. On macOS, Ctrl or Command+B / I does the same (`messageBox.js` only binds that shortcut when `navigator.platform` contains `Mac`). Alt+Up moves the caret to the start and Alt+Down to the end; at either end the edit step still runs, then the caret is placed there. The KaTeX item opens the function-support page when KaTeX is enabled. `compose.rs` `apply_markdown`, `editmsg.rs` `arrow`. KaTeX rendering in messages is still missing.
 25. **Composer leftovers** (done). `+:shortcode` calls DDP `setReaction` on the newest loaded message when `emoji.list` has that exact `:shortcode:` (`chatMessages.send`). A reply permalink, an unknown name, and a room with no messages stay text or stay in the field. `compose.rs` `plus_reaction`, `emoji.rs` `in_emoji_list`, `ddp.rs` `set_reaction_params`. Each room keeps its composer under `messagebox_${rid}`. Opening the room puts that text back. An empty field removes the key. Logout drops every `messagebox_` key (`logout.rs` `store_messagebox`, `main.rs` `restore_composer_draft`). A letter, digit, Backspace, or Delete focuses the composer when no field is focused and does not insert that key (`main.js` keydown, `shortcut.rs` `type_to_focus`). Ctrl or Command does not. A focused field, the photo viewer, a read-only room, and an IME preedit keep the key.
 26. **Account notification sounds and the desktop permission button** (done). While `Notification.permission` is `default`, the row shows `Desktop_Notifications_Not_Enabled` and Enable desktop notifications. That click is `getDesktopPermission`: Allow stores `granted` and the Test button appears; Block stores `denied` and the button hides. Toasts wait for `granted`. New room sound is None, `Door (Default)`, then `CustomSounds.getList` (beep, chelle, ding, droplet, highbell, seasons, plus `listCustomSounds`). New message sound is None, `Chime (Default)`, then the same list. Changing either plays that `<audio>`. The room Sound menu is None, Default (`0`), then the assets. Save is `saveAudioNotificationValue`. A notification plays the room id, or `newMessageNotification` when the value is `0`, from `/sounds/{id}.mp3` or `/custom-sounds/{id}.{ext}`. `audio_assets.rs`, `prefs.rs`, `present.rs` `play_named`.
+27. **Who reacted, broadcast reply, quote block** (done). Hovering a reaction waits 300ms and shows the `.people` line: the first 15 names (`You` for the viewer, `@user` otherwise), `and` before the last name, or `And_more` past 15, then `Reacted with` and the `:emoji:` key (`reaction.rs` `reaction_tip`, `room.slint` `ReactionTip`). A broadcast room shows Reply on someone else's normal message. The click opens their direct message (`createDirectMessage` when there is none) and quotes the message without `@username` (`reply.rs` `show_broadcast_reply`, `main.rs` `reply_broadcast`). A quote attachment is the `messageAttachment` block: author, time (`formatTime` today, `formatDateAndTime` otherwise), markdown text, and nested attachments. The time follows `message_link` (`quote.rs` `parse_message_link`). The open room scrolls or calls `loadSurroundingMessages`. Another subscribed room opens first.
 
 ## Login, session, and shell
 
@@ -237,14 +238,14 @@ The formatting toolbar follows `markdownButtons`. The default parser is `origina
 | Mark unread | `message-mark-as-unread` `unreadMessages` | `message_call` `"unread"`, then home | DDP `unreadMessages` | `ddp.rs`, `view.rs` | done |
 | Add reaction | `reactions/client/init.js` group `message` | hover button, emoji picker | REST `chat.react` | no | done |
 | Toggle an existing reaction | `init.js` click `li` | `room.slint` reaction click | REST `chat.react` | no | done |
-| Who reacted (tooltip) | `init.js` `.people` | count only | — | no | missing |
+| Who reacted (tooltip) | `init.js` `.people` | hover waits 300ms, then the names and `Reacted with :emoji:` | — | `reaction.rs` | done |
 | Message info / read receipts | `imports/message-read-receipt/client/room.js` | `message_items` `msg:info`, `ReceiptDialog` | DDP `getReadReceipts` | `receipt.rs`, `view.rs` | done |
 | Read receipt check | `message.html` `.read-receipt` | `room.slint` check, `receipt_mark` | message `unread` | `receipt.rs` | done |
 | Snippet | `message-snippet/client/actionButton.js` | menu, name dialog, snippet flex tab, `/snippet/:id/:name` page | DDP `snippetMessage`, publication `snippetedMessages` / `snippetedMessage`, `GET /snippet/download` | `snippet.rs`, `view.rs` | done |
 | Toggle translation | `autotranslate/client/lib/actionButton.js` | menu row and the language icon; the flex tab saves the room switch and language | DDP `autoTranslate.translateMessage`, `autoTranslate.saveSettings`, `autoTranslate.getSupportedLanguages` | `translate.rs`, `view.rs` | done |
 | Save file to WebDAV | `rocketchat-webdav/client/actionButton.js` | — | — | no | missing |
 | Action links under a message | `message.html` `.actionLinks` | centered buttons under the body; a click calls the handler. `joinJitsiCall` after `jitsiTimeout` shows `Call Already Ended`. Opening the video tab is the WebRTC row | DDP `actionLinkHandler` | `action_link.rs` | done |
-| Broadcast reply button | `message.html` `js-reply-broadcast` | — | — | no | missing |
+| Broadcast reply button | `message.html` `js-reply-broadcast` | Reply on another person's message opens their DM and quotes without `@` | DDP `createDirectMessage` when the DM is new | `reply.rs` | done |
 | Threads | not in 0.74.3 | — | — | no | n/a |
 | Discussions | not in 0.74.3 | — | — | no | n/a |
 
@@ -362,7 +363,7 @@ The form order matches `packages/rocketchat-ui-account/client/accountPreferences
 | oEmbed / link preview | `packages/rocketchat-oembed/client` `oembedUrlWidget`, `message.js` `hasOembed`, `room.js` `click .collapse-switch` | `oembed.rs` `message_previews`, `room.slint` `LinkPreviewView`. The X writes `urls.N.collapsed` locally (`collapse_update`); `API_Embed` and `collapseMediaByDefault` are honored. A direct image opens PhotoSwipe. Audio is the player. No iframe, video player, or Sandstorm grain | local minimongo `$set`, not a DDP method | `oembed.rs`, `gallery.rs` | partial |
 | KaTeX | `rocketchat-katex` | — | — | no | missing |
 | Highlight words | `rocketchat-highlight-words` `highlightWords` | `highlight.rs` `highlight_html`, drawn in `room.slint` | — | `highlight.rs` | done |
-| Quote attachment block | `message-attachments` | permalink markdown only | — | no | partial |
+| Quote attachment block | `message-attachments` | author, attachment time, markdown text, nested attachments. The time follows `message_link` | `loadSurroundingMessages` when the id is not loaded | `quote.rs` | done |
 | Avatars | `server/startup/avatar.js` `GET /avatar/:username` | `avatar.rs`, `fetch_avatars` | `GET /avatar/:name` | `avatar.rs` color | done |
 | Avatar changed by someone else | `client/notifications/updateAvatar.js` | `stream-notify-logged` `updateAvatar` drops the cached picture and downloads it again | same event | `ddp.rs` | done |
 

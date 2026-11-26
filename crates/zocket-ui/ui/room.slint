@@ -4,6 +4,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
 import { Icon, Avatar, AvatarData, InputFocus } from "widgets.slint";
 
 // Result of inserting into the composer at the caret. `caret` is a UTF-8 byte offset.
@@ -18,6 +19,9 @@ export struct Reaction {
     image: image,
     count: int,
     mine: bool,
+    // `.people`: bold names, then the gray "reacted with :emoji:" phrase.
+    people: string,
+    tail: string,
 }
 
 // One inline run of a message that has a mention chip or an emojione image.
@@ -146,6 +150,15 @@ export struct Attachment {
     flow: bool,
     lines: [MsgLine],
     flow-height: length,
+    // Markdown of the quote text when `flow` is false (`renderMessageBody`).
+    rich: bool,
+    body: styled-text,
+    // `message_link`. The time is that link. Empty when the block has none.
+    link: string,
+    // Nested quote depth. Each level is another 15px, matching the attachment padding.
+    nest: int,
+    // Top-level `attachments` index. `-1` for a nested block.
+    file-index: int,
 }
 
 // One `.actionLinks` button. `id` is the key `actionLinkHandler` receives.
@@ -194,6 +207,8 @@ export struct Msg {
     location-height: length,
     // `.actionLinks`, centered under the body.
     links: [MsgAction],
+    // `message.js` `broadcast()`: the Reply button under the body.
+    broadcast-reply: bool,
     // `showTranslated`: the language icon beside the time.
     translated: bool,
     // `autoTranslateFetching`.
@@ -381,6 +396,7 @@ component AttachmentView inherits Rectangle {
     callback open-file();
     callback save-file();
     callback play();
+    callback open-link(string);
     in property <bool> playing;
     in property <float> progress;
     min-height: column.preferred-height;
@@ -397,32 +413,49 @@ component AttachmentView inherits Rectangle {
         spacing: 4px;
         alignment: start;
         if root.data.kind == "quote": HorizontalLayout {
-            spacing: 6px;
+            spacing: 4px;
             alignment: start;
             height: 20px;
             Avatar {
-                y: 3px;
-                size: 14px;
+                y: 2px;
+                size: 16px;
                 data: root.data.author-avatar;
             }
             Text {
                 text: root.data.author;
                 font-size: 15px;
                 font-weight: 600;
-                color: Theme.text-light;
+                color: Theme.text;
                 vertical-alignment: center;
             }
-            Text {
-                text: root.data.time;
-                font-size: 12px;
-                color: Theme.text-light;
-                vertical-alignment: center;
+            // `.time-link` is an anchor when `message_link` is set. 0.8em of 0.95rem.
+            Rectangle {
+                width: when.preferred-width;
+                height: 20px;
+                when := Text {
+                    text: root.data.time;
+                    font-size: 12px;
+                    color: root.data.link != "" ? Theme.link : Theme.text;
+                    vertical-alignment: center;
+                }
+                TouchArea {
+                    enabled: root.data.link != "";
+                    mouse-cursor: root.data.link != "" ? pointer : default;
+                    clicked => { root.open-link(root.data.link); }
+                }
             }
         }
-        if root.data.kind == "quote" && !root.data.flow: Text {
+        if root.data.kind == "quote" && !root.data.flow && root.data.rich: StyledText {
+            width: parent.width;
+            text: root.data.body;
+            default-color: Theme.text;
+            default-font-size: 14px;
+            link-color: Theme.link;
+        }
+        if root.data.kind == "quote" && !root.data.flow && !root.data.rich: Text {
             text: root.data.text;
             font-size: 14px;
-            color: Theme.text-light;
+            color: Theme.text;
             wrap: word-wrap;
         }
         if root.data.kind == "quote" && root.data.flow: Rectangle {
@@ -439,7 +472,7 @@ component AttachmentView inherits Rectangle {
                     spacing: 0;
                     for piece in line.pieces: MsgPieceView {
                         piece: piece;
-                        system: true;
+                        system: false;
                     }
                 }
             }
@@ -796,6 +829,10 @@ component MessageView inherits Rectangle {
     // Message id, `urls` index, "open" | "hide" | "expand" | "load".
     callback preview(string, int, string);
     callback react(string, string);
+    // Message id, `:emoji:`, and the chip's window rectangle. Empty id hides the tooltip.
+    callback reaction-tip(string, string, length, length, length, length);
+    // `js-reply-broadcast`. The id is the message.
+    callback broadcast-reply(string);
     // Message id and the action-link key (`data-actionlink`).
     callback action-link(string, string);
     // A markdown link in the body. Snippet system messages use `snippet:`.
@@ -1139,15 +1176,32 @@ component MessageView inherits Rectangle {
                 progress: item.play != "" && root.playing-id == item.play ? root.play-progress : 0;
                 act(action) => { root.preview(root.msg.id, item.index, action); }
             }
-            for attachment[index] in root.msg.attachments: VerticalLayout {
+            for attachment in root.msg.attachments: VerticalLayout {
                 padding-top: 4px;
+                padding-left: 15px * attachment.nest;
                 AttachmentView {
+                    width: parent.width - 15px * attachment.nest;
                     data: attachment;
-                    playing: root.playing-id == root.msg.id + ":" + index;
-                    progress: root.playing-id == root.msg.id + ":" + index ? root.play-progress : 0;
-                    open-file => { root.open-attachment(root.msg.id, index); }
-                    save-file => { root.save-attachment(root.msg.id, index); }
-                    play => { root.play-audio(root.msg.id, index); }
+                    playing: attachment.file-index >= 0 && root.playing-id == root.msg.id + ":" + attachment.file-index;
+                    progress: attachment.file-index >= 0 && root.playing-id == root.msg.id + ":" + attachment.file-index ? root.play-progress : 0;
+                    open-file => {
+                        if attachment.file-index >= 0 {
+                            root.open-attachment(root.msg.id, attachment.file-index);
+                        } else if attachment.link != "" {
+                            root.open-link(attachment.link);
+                        }
+                    }
+                    save-file => {
+                        if attachment.file-index >= 0 {
+                            root.save-attachment(root.msg.id, attachment.file-index);
+                        }
+                    }
+                    play => {
+                        if attachment.file-index >= 0 {
+                            root.play-audio(root.msg.id, attachment.file-index);
+                        }
+                    }
+                    open-link(url) => { root.open-link(url); }
                 }
             }
             if root.msg.links.length > 0: HorizontalLayout {
@@ -1183,6 +1237,43 @@ component MessageView inherits Rectangle {
                     }
                 }
             }
+            // `.rc-button-broadcast`: outline primary, 40px, margin 10px 0, padding 0 1rem.
+            if root.msg.broadcast-reply: Rectangle {
+                height: 60px;
+                reply-button := Rectangle {
+                    y: 10px;
+                    width: reply-row.preferred-width + 32px;
+                    height: 40px;
+                    border-width: 2px;
+                    border-color: Theme.primary;
+                    border-radius: 2px;
+                    background: transparent;
+                    opacity: reply-touch.has-hover ? 0.6 : 1;
+                    reply-row := HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 10px;
+                        alignment: center;
+                        Icon {
+                            y: 12px;
+                            width: 16px;
+                            height: 16px;
+                            name: "reply";
+                            tint: Theme.primary;
+                        }
+                        Text {
+                            text: T.tr("Reply");
+                            font-size: 14px;
+                            color: Theme.primary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    reply-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.broadcast-reply(root.msg.id); }
+                    }
+                }
+            }
             if root.msg.reactions.length > 0: HorizontalLayout {
                 padding-top: 4px;
                 height: 26px;
@@ -1192,9 +1283,10 @@ component MessageView inherits Rectangle {
                     width: reaction-row.preferred-width + 6px;
                     height: 22px;
                     border-width: 1px;
-                    border-color: #e7e7e7;
+                    // `.selected` is the blue chip. Hover uses `#4fb0fc` on the border.
+                    border-color: reaction-touch.has-hover ? #4fb0fc : (reaction.mine ? #bde1fe : #e7e7e7);
                     border-radius: 5px;
-                    background: #fcfcfc;
+                    background: reaction.mine ? #f3f9ff : #fcfcfc;
                     reaction-row := HorizontalLayout {
                         x: 2px;
                         spacing: 2px;
@@ -1213,9 +1305,16 @@ component MessageView inherits Rectangle {
                             vertical-alignment: center;
                         }
                     }
-                    TouchArea {
+                    reaction-touch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.react(root.msg.id, reaction.name); }
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.reaction-tip(root.msg.id, reaction.name, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                            } else {
+                                root.reaction-tip("", "", 0px, 0px, 0px, 0px);
+                            }
+                        }
                     }
                 }
             }
@@ -1290,6 +1389,8 @@ export component MessageList inherits Rectangle {
     callback play-audio(string, int);
     callback preview(string, int, string);
     callback react(string, string);
+    callback reaction-tip(string, string, length, length, length, length);
+    callback broadcast-reply(string);
     callback action-link(string, string);
     callback open-link(string);
     in property <string> playing-id;
@@ -1397,6 +1498,8 @@ export component MessageList inherits Rectangle {
             play-progress: root.play-progress;
             play-audio(id, index) => { root.play-audio(id, index); }
             react(id, emoji) => { root.react(id, emoji); }
+            reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
+            broadcast-reply(id) => { root.broadcast-reply(id); }
             action-link(id, link) => { root.action-link(id, link); }
             open-link(url) => { root.open-link(url); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
@@ -2354,5 +2457,66 @@ export component LightboxShot inherits Window {
         image-h: 360px;
         show-nav: true;
         title: "photo.png";
+    }
+}
+
+// `tooltip.css`: black bubble, 8px 10px padding, 13px (0.8rem) bold text,
+// shown above the chip unless that would leave the window.
+export component ReactionTip inherits Rectangle {
+    in property <string> people;
+    in property <string> tail;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <length> anchor-w;
+    in property <length> anchor-h;
+    property <length> bubble-w: min(400px, max(48px, name-measure.preferred-width + tail-measure.preferred-width + 20px));
+    property <bool> below: root.anchor-y - (bubble.height + 5px) < 0px;
+    x: max(0px, root.anchor-x + root.anchor-w / 2 - root.bubble-w / 2);
+    y: root.below ? root.anchor-y + root.anchor-h + 5px : root.anchor-y - bubble.height - 5px;
+    width: root.bubble-w;
+    height: bubble.height;
+    // Off-screen measures. The visible line wraps the names once the bubble hits 400px.
+    name-measure := Text {
+        x: -1000px;
+        text: root.people;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    tail-measure := Text {
+        x: -1000px;
+        text: root.tail;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    bubble := Rectangle {
+        width: 100%;
+        height: row.preferred-height + 16px;
+        background: #000000e6;
+        border-radius: 5px;
+        clip: true;
+        row := HorizontalLayout {
+            x: 10px;
+            y: 8px;
+            width: parent.width - 20px;
+            spacing: 0;
+            alignment: center;
+            Text {
+                width: min(name-measure.preferred-width, parent.width - tail-measure.preferred-width);
+                text: root.people;
+                font-size: 13px;
+                font-weight: 700;
+                color: #ffffff;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.tail;
+                font-size: 13px;
+                font-weight: 700;
+                color: #aaaaaa;
+                vertical-alignment: center;
+            }
+        }
     }
 }
