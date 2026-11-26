@@ -10,28 +10,30 @@ use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
     admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_media,
-    can_hide_preview, composer_actions, edit_fields, embed_enabled, group_settings, header_actions,
-    image_box, info_model, initial_draft, local_spotlight, merge_spotlight, message_point,
-    message_previews, resolve_prune, room_facts, setting_groups, share_available, shared_place,
-    sidebar as group, user_role_options, video_message_visible, AdminActionPerms, Clock,
-    EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan,
-    Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
-    SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    can_hide_preview, composer_actions, edit_fields, embed_enabled, header_actions, image_box,
+    info_model, initial_draft, local_spotlight, merge_spotlight, message_point, message_previews,
+    resolve_prune, room_facts, setting_groups, share_available, shared_place, sidebar as group,
+    user_role_options, video_message_visible, AdminActionPerms, Clock, EditFields, EmbedPolicy,
+    InfoLine, MediaKind, PreviewKind, PruneError, PruneFields, PruneSpan, Rc0743Session, Room,
+    RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub,
+    UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
 use crate::{
-    avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminEmojiRow, AdminLine,
-    AdminNavItem, AdminRoleOpt, AdminRoomRow, AdminSettingRow, AdminSoundRow, AdminUserRow, App,
-    Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview,
-    MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData,
-    PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared,
-    TokenRow, ToolButton, UserChip, UserInfoData,
+    avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminChoice, AdminEmojiRow,
+    AdminIntegrationRow, AdminLine, AdminLogLine, AdminNavItem, AdminPermCell, AdminPermRole,
+    AdminPermRow, AdminRoleOpt, AdminRoleUser, AdminRoomRow, AdminSettingRow, AdminSoundRow,
+    AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow, FlexRow,
+    HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow,
+    PopItem, ProfileData, PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow,
+    ServerEntry, Shared, TokenRow, ToolButton, UserChip, UserInfoData,
 };
 
 thread_local! {
     static FAVICONS: RefCell<HashMap<String, Option<slint::Image>>> = RefCell::new(HashMap::new());
     static FAVICON_PENDING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn text(value: &Value, pointer: &str) -> String {
@@ -4622,6 +4624,14 @@ pub fn admin(ui: &App, state: &Shared) {
     if st.can("view-user-administration") {
         pages.push(nav_page("users", "team", t(lang, "Users"), page == "users"));
     }
+    if st.can("access-permissions") {
+        pages.push(nav_page(
+            "permissions",
+            "lock",
+            t(lang, "Permissions"),
+            page == "permissions" || page == "role",
+        ));
+    }
     if st.can("manage-sounds") {
         pages.push(nav_page(
             "sounds",
@@ -4636,6 +4646,30 @@ pub fn admin(ui: &App, state: &Shared) {
             "emoji",
             t(lang, "Custom_Emoji"),
             page == "emoji",
+        ));
+    }
+    if st.can("manage-integrations") || st.can("manage-own-integrations") {
+        pages.push(nav_page(
+            "integrations",
+            "code",
+            t(lang, "Integrations"),
+            page == "integrations" || page.starts_with("integration"),
+        ));
+    }
+    if st.can("view-logs") {
+        pages.push(nav_page(
+            "logs",
+            "post",
+            t(lang, "View_Logs"),
+            page == "logs",
+        ));
+    }
+    if st.can("access-mailer") {
+        pages.push(nav_page(
+            "mailer",
+            "mail",
+            t(lang, "Mailer"),
+            page == "mailer",
         ));
     }
     let groups = if show_settings && st.admin.settings_ready {
@@ -4668,6 +4702,12 @@ pub fn admin(ui: &App, state: &Shared) {
         "emoji" => !st.can("manage-emoji"),
         "sounds" => !st.can("manage-sounds"),
         "group" => !show_settings,
+        "permissions" | "role" => !st.can("access-permissions"),
+        "integrations" | "integration" | "integration-new" => {
+            !st.can("manage-integrations") && !st.can("manage-own-integrations")
+        }
+        "mailer" => !st.can("access-mailer"),
+        "logs" => !st.can("view-logs"),
         _ => false,
     };
     ui.set_admin_unauthorized(unauthorized);
@@ -4679,6 +4719,23 @@ pub fn admin(ui: &App, state: &Shared) {
         "emoji" => (t(lang, "Custom_Emoji"), String::new()),
         "sounds" => (t(lang, "Custom_Sounds"), String::new()),
         "group" => group_heading(lang, &st),
+        "permissions" => (t(lang, "Permissions"), String::new()),
+        "role" => (t(lang, "Role_Editing"), String::new()),
+        "integrations" => (t(lang, "Integrations"), String::new()),
+        "integration-new" => (t(lang, "Integration_New"), String::new()),
+        "integration" => (
+            t(
+                lang,
+                if st.admin.integration_incoming {
+                    "Integration_Incoming_WebHook"
+                } else {
+                    "Integration_Outgoing_WebHook"
+                },
+            ),
+            String::new(),
+        ),
+        "mailer" => (t(lang, "Mailer"), String::new()),
+        "logs" => (t(lang, "View_Logs"), String::new()),
         _ => (t(lang, "Info"), String::new()),
     };
     ui.set_admin_title(title.into());
@@ -4734,11 +4791,27 @@ pub fn admin(ui: &App, state: &Shared) {
     } else {
         Vec::new()
     }));
-    ui.set_admin_settings(model(if page == "group" {
+    let setting_models = if page == "group" {
         setting_rows(lang, &st)
     } else {
         Vec::new()
-    }));
+    };
+    let settings_stamp = settings_stamp(&setting_models);
+    let composing = ui.global::<crate::InputFocus>().get_composing();
+    if !composing && SETTINGS_STAMP.with(|slot| *slot.borrow() != settings_stamp) {
+        ui.set_admin_settings(model(setting_models));
+        SETTINGS_STAMP.with(|slot| *slot.borrow_mut() = settings_stamp);
+    }
+    ui.set_admin_settings_dirty(zocket_protocol::settings_dirty(
+        &st.admin.settings,
+        &st.admin.group,
+        &st.admin.setting_drafts,
+    ));
+    ui.set_admin_group_id(st.admin.group.clone().into());
+    paint_admin_permissions(ui, &st, lang);
+    paint_admin_integrations(ui, &st, lang);
+    paint_admin_logs(ui, &st);
+    paint_admin_role(ui, &st, lang);
     let (emojis, emojis_more) = admin_emoji_list(
         &st.admin.emojis,
         &st.admin.emoji_filter,
@@ -4799,6 +4872,27 @@ pub fn admin(ui: &App, state: &Shared) {
             false,
             show_settings && !st.admin.settings_ready,
         ),
+        "permissions" => (
+            String::new(),
+            false,
+            !st.admin.permissions_ready || !st.admin.roles_ready,
+        ),
+        "integrations" | "integration" | "integration-new" => (
+            String::new(),
+            false,
+            !st.admin.integrations_ready && page == "integrations",
+        ),
+        "logs" => (String::new(), false, !st.admin.logs_ready),
+        "role" => {
+            let room_scope = st.admin.role_docs.iter().any(|doc| {
+                text(doc, "/_id") == st.admin.selected_id && text(doc, "/scope") == "Subscriptions"
+            });
+            (
+                String::new(),
+                false,
+                st.admin.role_editing && !room_scope && !st.admin.role_users_ready,
+            )
+        }
         _ => (String::new(), false, false),
     };
     ui.set_admin_count(if loading { String::new() } else { count }.into());
@@ -5347,44 +5441,374 @@ fn group_heading(lang: &str, state: &crate::State) -> (String, String) {
     (t(lang, &label_key), description)
 }
 
+fn settings_stamp(rows: &[AdminSettingRow]) -> String {
+    let mut stamp = String::new();
+    for row in rows {
+        stamp.push_str(&row.id);
+        stamp.push('\u{1}');
+        stamp.push_str(&row.value);
+        stamp.push('\u{1}');
+        stamp.push_str(&row.kind);
+        stamp.push(if row.disabled { '1' } else { '0' });
+        stamp.push(if row.section_open { '1' } else { '0' });
+        stamp.push(if row.changed { '1' } else { '0' });
+        stamp.push(if row.hold { '1' } else { '0' });
+    }
+    stamp
+}
+
 fn setting_rows(lang: &str, state: &crate::State) -> Vec<AdminSettingRow> {
-    let lines = group_settings(&state.admin.settings, &state.admin.group, &state.server);
+    let editors = zocket_protocol::setting_editors(
+        &state.admin.settings,
+        &state.admin.group,
+        &state.server,
+        &state.admin.setting_drafts,
+    );
+    let changed: HashSet<String> = zocket_protocol::changed_settings(
+        &state.admin.settings,
+        &state.admin.group,
+        &state.admin.setting_drafts,
+    )
+    .into_iter()
+    .map(|change| change.id)
+    .collect();
+    let sections: Vec<String> = editors
+        .iter()
+        .map(|editor| editor.section.clone())
+        .collect();
     let mut seen = String::new();
-    lines
+    let assets = state.admin.group == "Assets";
+    editors
         .into_iter()
-        .map(|line| {
-            let mut heading = String::new();
-            if line.section != seen {
-                seen.clone_from(&line.section);
-                if !line.section.is_empty() {
-                    heading = if line.section_literal {
-                        line.section.clone()
-                    } else {
-                        t(lang, &line.section)
-                    };
-                }
+        .enumerate()
+        .map(|(index, editor)| {
+            let section_start = editor.section != seen;
+            if section_start {
+                seen.clone_from(&editor.section);
             }
-            let value = if line.secret {
-                if line.value.is_empty() {
-                    String::new()
+            let section_end = !assets
+                && sections
+                    .get(index + 1)
+                    .map(|next| next != &editor.section)
+                    .unwrap_or(true);
+            let heading = if section_start && !editor.section.is_empty() {
+                if editor.section_literal {
+                    editor.section.clone()
                 } else {
-                    "••••••••".into()
+                    t(lang, &editor.section)
                 }
-            } else if line.value_key {
-                t(lang, &line.value)
             } else {
-                line.value.clone()
+                String::new()
             };
-            let (swatch, has_swatch) = hex_color(&line.swatch);
+            let open =
+                editor.section.is_empty() || state.admin.open_sections.contains(&editor.section);
+            let value = if !editor.default_key.is_empty() {
+                let translated = t(lang, &editor.default_key);
+                if translated == editor.default_key {
+                    editor.field.clone()
+                } else {
+                    translated
+                }
+            } else if editor.kind == "readonly" && editor.field == "File_uploaded" {
+                t(lang, "File_uploaded")
+            } else {
+                editor.field.clone()
+            };
+            let (swatch, has_swatch) = hex_color(&editor.swatch);
+            let current = editor
+                .options
+                .iter()
+                .find(|(key, _)| key == &editor.field)
+                .map(|(_, label)| t(lang, label))
+                .unwrap_or_else(|| editor.field.clone());
+            let hold = editor.kind == "action"
+                && zocket_protocol::section_has_changes(
+                    &state.admin.settings,
+                    &state.admin.group,
+                    &editor.section,
+                    &state.admin.setting_drafts,
+                );
             AdminSettingRow {
+                id: editor.id.clone().into(),
+                kind: editor.kind.into(),
                 heading: heading.into(),
-                label: t(lang, &line.label_key).into(),
+                label: t(lang, &editor.label_key).into(),
                 value: value.into(),
+                placeholder: editor.placeholder.into(),
+                description: setting_copy(lang, &editor.description_key),
+                alert: setting_copy(lang, &editor.alert_key),
                 swatch,
                 has_swatch,
+                disabled: editor.disabled,
+                read_only: editor.read_only,
+                multiline: editor.multiline,
+                secret: editor.secret,
+                choices: model(
+                    editor
+                        .options
+                        .iter()
+                        .map(|(key, label)| AdminChoice {
+                            key: key.clone().into(),
+                            label: t(lang, label).into(),
+                        })
+                        .collect(),
+                ),
+                editor: editor.editor.clone().into(),
+                editors: model(
+                    editor
+                        .editors
+                        .iter()
+                        .map(|name| AdminChoice {
+                            key: name.clone().into(),
+                            label: name.clone().into(),
+                        })
+                        .collect(),
+                ),
+                show_reset: editor.show_reset,
+                section: editor.section.clone().into(),
+                section_start: section_start && !editor.section.is_empty(),
+                section_open: open,
+                section_end,
+                changed: changed.contains(&editor.id),
+                action_label: if editor.action_key.is_empty() {
+                    SharedString::default()
+                } else {
+                    t(lang, &editor.action_key).into()
+                },
+                hold,
+                current: current.into(),
             }
         })
         .collect()
+}
+
+fn setting_copy(lang: &str, key: &str) -> SharedString {
+    if key.is_empty() {
+        return SharedString::default();
+    }
+    let value = t(lang, key);
+    if value == key {
+        SharedString::default()
+    } else {
+        i18n::plain(&value).into()
+    }
+}
+
+fn paint_admin_permissions(ui: &App, st: &crate::State, lang: &str) {
+    if st.admin.page != "permissions" && st.admin.page != "role" {
+        ui.set_admin_perm_roles(model(Vec::new()));
+        ui.set_admin_perm_rows(model(Vec::new()));
+        return;
+    }
+    let (roles, rows) =
+        zocket_protocol::permission_matrix(&st.admin.permissions, &st.admin.role_docs);
+    ui.set_admin_perm_roles(model(
+        roles
+            .into_iter()
+            .map(|role| AdminPermRole {
+                id: role.id.into(),
+                description: role.description.into(),
+            })
+            .collect(),
+    ));
+    ui.set_admin_perm_rows(model(
+        rows.into_iter()
+            .map(|row| AdminPermRow {
+                name: t(lang, &row.id).into(),
+                detail: format!("[{}]", row.id).into(),
+                cells: model(
+                    row.cells
+                        .into_iter()
+                        .map(|cell| AdminPermCell {
+                            role: cell.role.into(),
+                            granted: cell.granted,
+                        })
+                        .collect(),
+                ),
+                id: row.id.into(),
+            })
+            .collect(),
+    ));
+}
+
+fn paint_admin_integrations(ui: &App, st: &crate::State, lang: &str) {
+    let page = st.admin.page.as_str();
+    if page != "integrations" && !page.starts_with("integration") {
+        ui.set_admin_integrations(model(Vec::new()));
+        ui.set_admin_int_events(model(Vec::new()));
+        return;
+    }
+    let rows = zocket_protocol::integration_summaries(&st.admin.integrations);
+    ui.set_admin_integrations(model(
+        rows.into_iter()
+            .map(|row| {
+                let title = if row.incoming {
+                    if row.name.is_empty() {
+                        t(lang, "Incoming_WebHook")
+                    } else {
+                        format!("{} - {}", t(lang, "Incoming_WebHook"), row.name)
+                    }
+                } else if row.name.is_empty() {
+                    t(lang, "Outgoing_WebHook")
+                } else {
+                    format!("{} - {}", t(lang, "Outgoing_WebHook"), row.name)
+                };
+                let detail = if row.incoming {
+                    i18n::plain(&tf(
+                        lang,
+                        "Post_to_s_as_s",
+                        &[("0", &row.channel), ("1", &row.username)],
+                    ))
+                } else {
+                    let event = if row.event_label_key.is_empty() {
+                        row.event.clone()
+                    } else {
+                        t(lang, &row.event_label_key)
+                    };
+                    i18n::plain(&tf(
+                        lang,
+                        "Created_at_s_by_s_triggered_by_s",
+                        &[
+                            ("0", &i18n::date_time(lang, &row.created_at)),
+                            ("1", &row.created_by),
+                            ("2", &event),
+                        ],
+                    ))
+                };
+                let meta = if row.incoming {
+                    i18n::plain(&tf(
+                        lang,
+                        "Created_at_s_by_s",
+                        &[
+                            ("0", &i18n::date_time(lang, &row.created_at)),
+                            ("1", &row.created_by),
+                        ],
+                    ))
+                } else {
+                    String::new()
+                };
+                AdminIntegrationRow {
+                    id: row.id.into(),
+                    title: title.into(),
+                    detail: detail.into(),
+                    meta: meta.into(),
+                }
+            })
+            .collect(),
+    ));
+    ui.set_admin_int_events(model(
+        zocket_protocol::OUTGOING_EVENTS
+            .iter()
+            .map(|event| AdminChoice {
+                key: event.value.into(),
+                label: t(lang, event.label_key).into(),
+            })
+            .collect(),
+    ));
+    let event = ui.global::<crate::AdminForm>().get_int_event().to_string();
+    let spec = zocket_protocol::outgoing_event(&event);
+    ui.set_admin_int_incoming(st.admin.integration_incoming);
+    ui.set_admin_int_show_channel(spec.map(|item| item.channel).unwrap_or(false));
+    ui.set_admin_int_show_words(spec.map(|item| item.trigger_words).unwrap_or(false));
+    ui.set_admin_int_show_target(spec.map(|item| item.target_room).unwrap_or(false));
+    ui.set_admin_int_can_save(st.admin.integration_incoming || !event.is_empty());
+    ui.set_admin_int_can_delete(!st.admin.integration_id.is_empty());
+    let doc = st
+        .admin
+        .integrations
+        .iter()
+        .find(|doc| text(doc, "/_id") == st.admin.integration_id);
+    let token = doc.map(|doc| text(doc, "/token")).unwrap_or_default();
+    let url = if st.admin.integration_incoming {
+        zocket_protocol::incoming_webhook_url(&st.server, &st.admin.integration_id, &token)
+    } else {
+        String::new()
+    };
+    ui.set_admin_int_webhook(url.clone().into());
+    ui.set_admin_int_token(
+        if st.admin.integration_incoming && !st.admin.integration_id.is_empty() && !token.is_empty() {
+            format!("{}/{}", st.admin.integration_id, token)
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    let alias = ui.global::<crate::AdminForm>().get_int_alias().to_string();
+    let emoji = ui.global::<crate::AdminForm>().get_int_emoji().to_string();
+    let avatar = ui.global::<crate::AdminForm>().get_int_avatar().to_string();
+    ui.set_admin_int_curl(zocket_protocol::incoming_curl(&url, &alias, &emoji, &avatar).into());
+}
+
+fn paint_admin_logs(ui: &App, st: &crate::State) {
+    if st.admin.page != "logs" {
+        ui.set_admin_logs(model(Vec::new()));
+        return;
+    }
+    ui.set_admin_logs(model(
+        zocket_protocol::log_lines(&st.admin.logs)
+            .into_iter()
+            .map(|line| AdminLogLine {
+                text: line.text.into(),
+            })
+            .collect(),
+    ));
+}
+
+fn paint_admin_role(ui: &App, st: &crate::State, _lang: &str) {
+    let editing = st.admin.page == "role" && st.admin.role_editing;
+    ui.set_admin_role_editing(editing);
+    let doc = st
+        .admin
+        .role_docs
+        .iter()
+        .find(|doc| text(doc, "/_id") == st.admin.selected_id);
+    let protected = doc
+        .and_then(|doc| doc.get("protected"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let room_scope = doc
+        .map(|doc| text(doc, "/scope") == "Subscriptions")
+        .unwrap_or(false);
+    ui.set_admin_role_protected(protected);
+    ui.set_admin_role_room_scope(room_scope);
+    ui.set_admin_role_more(
+        editing && st.admin.role_users.len() as i64 >= st.admin.role_users_limit,
+    );
+    if st.admin.page != "role" {
+        ui.set_admin_role_users(model(Vec::new()));
+        return;
+    }
+    ui.set_admin_role_users(model(
+        st.admin
+            .role_users
+            .iter()
+            .map(|doc| AdminRoleUser {
+                id: text(doc, "/_id").into(),
+                name: text(doc, "/name").into(),
+                username: text(doc, "/username").into(),
+                email: doc
+                    .pointer("/emails/0/address")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .into(),
+            })
+            .collect(),
+    ));
+    let from = st
+        .admin
+        .settings
+        .iter()
+        .find(|doc| text(doc, "/_id") == "From_Email")
+        .map(|doc| text(doc, "/value"))
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            st.settings
+                .get("From_Email")
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    ui.set_admin_mail_placeholder(from.into());
 }
 
 fn hex_color(text: &str) -> (slint::Color, bool) {

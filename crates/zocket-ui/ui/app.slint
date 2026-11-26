@@ -14,9 +14,9 @@ import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe,
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, DirectoryShot } from "pages.slint";
-import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt } from "admin.slint";
+import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminForm } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2695,6 +2695,28 @@ export component App inherits Window {
     in property <[AdminEmojiRow]> admin-emojis;
     in property <[AdminSoundRow]> admin-sounds;
     in property <[AdminSettingRow]> admin-settings;
+    in property <bool> admin-settings-dirty;
+    in property <string> admin-group-id;
+    in property <[AdminPermRole]> admin-perm-roles;
+    in property <[AdminPermRow]> admin-perm-rows;
+    in property <[AdminIntegrationRow]> admin-integrations;
+    in property <[AdminRoleUser]> admin-role-users;
+    in property <bool> admin-role-editing;
+    in property <bool> admin-role-protected;
+    in property <bool> admin-role-room-scope;
+    in property <bool> admin-role-more;
+    in property <bool> admin-int-incoming;
+    in property <bool> admin-int-show-channel;
+    in property <bool> admin-int-show-words;
+    in property <bool> admin-int-show-target;
+    in property <bool> admin-int-can-save;
+    in property <bool> admin-int-can-delete;
+    in property <string> admin-int-webhook;
+    in property <string> admin-int-token;
+    in property <string> admin-int-curl;
+    in property <string> admin-mail-placeholder;
+    in property <[AdminLogLine]> admin-logs;
+    in property <[AdminChoice]> admin-int-events;
     in property <string> admin-count;
     in property <bool> admin-more;
     in property <bool> admin-unauthorized;
@@ -2719,6 +2741,15 @@ export component App inherits Window {
     callback admin-play-sound(string);
     callback admin-user-command(string);
     callback admin-room-command(string);
+    callback admin-setting-edited(string, string);
+    callback admin-setting-command(string);
+    callback admin-permission-toggle(string, string);
+    callback admin-pick-role(string);
+    callback admin-role-command(string);
+    callback admin-pick-integration(string);
+    callback admin-integration-command(string);
+    callback admin-mailer-send();
+    callback admin-copy-text(string);
     in property <bool> admin-room-show-name;
     in property <string> admin-room-name;
     in property <bool> admin-room-name-edit;
@@ -3424,6 +3455,28 @@ export component App inherits Window {
             can-invite: root.admin-can-invite;
             can-emoji: root.admin-can-emoji;
             can-sound: root.admin-can-sound;
+            settings-dirty: root.admin-settings-dirty;
+            group-id: root.admin-group-id;
+            perm-roles: root.admin-perm-roles;
+            perm-rows: root.admin-perm-rows;
+            integrations: root.admin-integrations;
+            role-users: root.admin-role-users;
+            role-editing: root.admin-role-editing;
+            role-protected: root.admin-role-protected;
+            role-room-scope: root.admin-role-room-scope;
+            role-more: root.admin-role-more;
+            int-incoming: root.admin-int-incoming;
+            int-show-channel: root.admin-int-show-channel;
+            int-show-words: root.admin-int-show-words;
+            int-show-target: root.admin-int-show-target;
+            int-can-save: root.admin-int-can-save;
+            int-can-delete: root.admin-int-can-delete;
+            int-webhook: root.admin-int-webhook;
+            int-complete-token: root.admin-int-token;
+            int-curl: root.admin-int-curl;
+            mail-placeholder: root.admin-mail-placeholder;
+            logs: root.admin-logs;
+            int-events: root.admin-int-events;
             query-edited(text) => { root.admin-query-edited(text); }
             refresh => { root.admin-refresh(); }
             more => { root.admin-load-more(); }
@@ -3435,6 +3488,15 @@ export component App inherits Window {
             pick-sound(id) => { root.admin-pick-sound(id); }
             play-sound(id) => { root.admin-play-sound(id); }
             user-command(command) => { root.admin-user-command(command); }
+            setting-edited(id, value) => { root.admin-setting-edited(id, value); }
+            setting-command(command) => { root.admin-setting-command(command); }
+            permission-toggle(permission, role) => { root.admin-permission-toggle(permission, role); }
+            pick-role(id) => { root.admin-pick-role(id); }
+            role-command(command) => { root.admin-role-command(command); }
+            pick-integration(id) => { root.admin-pick-integration(id); }
+            integration-command(command) => { root.admin-integration-command(command); }
+            mailer-send => { root.admin-mailer-send(); }
+            copy-text(text) => { root.admin-copy-text(text); }
         }
         if root.screen == "admin" && root.admin-panel != "" && root.admin-panel != "room" && root.admin-panel != "emoji-info" && root.admin-panel != "emoji-add" && root.admin-panel != "emoji-edit" && root.admin-panel != "sound-info" && root.admin-panel != "sound-add" && root.admin-panel != "sound-edit": AdminUserFlex {
             x: parent.width - Theme.flex-width;
