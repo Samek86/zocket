@@ -58,6 +58,8 @@ pub struct Mentions<'a> {
     pub use_real_name: bool,
     /// `UTF8_Names_Validation`, the character class the 0.74.3 mention regex uses.
     pub pattern: &'a str,
+    /// `useEmojis`. Off leaves `:shortcode:` as text (`emojiParser` returns early).
+    pub emojis: bool,
 }
 
 /// Converts one message body. Newlines stay line breaks.
@@ -204,7 +206,7 @@ fn inline(line: &str, mentions: &Mentions) -> String {
                 continue;
             }
         }
-        if c == ':' {
+        if c == ':' && mentions.emojis {
             if let Some(end) = chars[i + 1..].iter().position(|x| *x == ':') {
                 let name: String = chars[i + 1..i + 1 + end].iter().collect();
                 if !name.is_empty()
@@ -255,6 +257,7 @@ mod tests {
             channels: &[],
             use_real_name: false,
             pattern: "[0-9a-zA-Z-_.]+",
+            emojis: true,
         }
     }
 
@@ -291,6 +294,7 @@ mod tests {
             channels: &[],
             use_real_name: true,
             pattern: "[0-9a-zA-Z-_.]+",
+            emojis: true,
         };
         assert_eq!(
             to_styled("@admin レビュー", &mentions),
@@ -302,6 +306,9 @@ mod tests {
     fn emoji_shortnames() {
         assert_eq!(emoji(":thumbsup:"), Some("👍"));
         assert_eq!(to_styled(":tada: done", &plain()), "🎉 done");
+        let mut off = plain();
+        off.emojis = false;
+        assert_eq!(to_styled(":tada: done", &off), ":tada: done");
     }
 
     #[test]

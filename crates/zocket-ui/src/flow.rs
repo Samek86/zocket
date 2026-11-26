@@ -289,7 +289,9 @@ fn parse_message(text: &str, mentions: &Mentions) -> Vec<Span> {
             }
             continue;
         }
-        out.extend(parse_line(line, mentions, &Mode::normal()));
+        let mut mode = Mode::normal();
+        mode.emoji = mentions.emojis;
+        out.extend(parse_line(line, mentions, &mode));
     }
     out
 }
@@ -842,6 +844,7 @@ mod tests {
             channels: &[],
             use_real_name: real,
             pattern: "[0-9a-zA-Z-_.]+",
+            emojis: true,
         }
     }
 

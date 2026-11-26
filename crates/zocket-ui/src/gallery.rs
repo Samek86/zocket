@@ -10,15 +10,26 @@
 
 use image::RgbaImage;
 use serde_json::Value;
-use zocket_protocol::ChatMessage;
+use zocket_protocol::{message_previews, ChatMessage, EmbedPolicy, PreviewKind};
 
 /// Logical margin around the fitted image (PhotoSwipe's frame, plus the controls).
 pub const MARGIN: f32 = 48.0;
+
+/// Which `.gallery-item` the click came from. Url images and attachments
+/// share index numbers, so the lightbox matches on this as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageSource {
+    /// `oembedImageWidget` `<img class="gallery-item">`.
+    Url,
+    /// `messageAttachment` `lazyloadImage` with `class="gallery-item"`.
+    Attachment,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub message_id: String,
     pub index: usize,
+    pub source: ImageSource,
     pub image_url: String,
     pub title_link: String,
     pub title: String,
@@ -125,11 +136,25 @@ pub fn image_paint(
     ImagePaint::Show
 }
 
-/// Image attachments in list order (oldest first, the order `loadHistory` is
-/// stored), then attachment order inside one message.
-pub fn room_images(messages: &[ChatMessage]) -> Vec<Item> {
+/// `.gallery-item` nodes in document order: each message's visible direct
+/// image URLs (`oembedImageWidget`, skipped while collapsed or click-to-load),
+/// then that message's image attachments.
+pub fn room_images(messages: &[ChatMessage], policy: &EmbedPolicy) -> Vec<Item> {
     let mut out = Vec::new();
     for message in messages {
+        for preview in message_previews(&message.raw, policy) {
+            if preview.kind != PreviewKind::Image || preview.collapsed || preview.click_to_load {
+                continue;
+            }
+            out.push(Item {
+                message_id: message.id.clone(),
+                index: preview.index,
+                source: ImageSource::Url,
+                image_url: preview.image.clone(),
+                title_link: preview.url.clone(),
+                title: String::new(),
+            });
+        }
         let Some(list) = message.raw.get("attachments").and_then(|v| v.as_array()) else {
             continue;
         };
@@ -142,6 +167,7 @@ pub fn room_images(messages: &[ChatMessage]) -> Vec<Item> {
             out.push(Item {
                 message_id: message.id.clone(),
                 index,
+                source: ImageSource::Attachment,
                 image_url: image_url.clone(),
                 title_link: if title_link.is_empty() {
                     image_url
@@ -399,7 +425,7 @@ fn finite(value: f32) -> f32 {
 mod tests {
     use super::{
         activate, drag_by, file_name, fit_scale, image_paint, paint, room_images, show_nav, step,
-        toggled_zoom, wheel_zoom, Activate, Frame, ImagePaint, ViewGeom, MARGIN,
+        toggled_zoom, wheel_zoom, Activate, Frame, ImagePaint, ImageSource, ViewGeom, MARGIN,
     };
     use image::{Rgba, RgbaImage};
     use serde_json::json;
@@ -466,7 +492,7 @@ mod tests {
                 ]),
             ),
         ];
-        let items = room_images(&messages);
+        let items = room_images(&messages, &gallery_policy());
         let ids: Vec<_> = items
             .iter()
             .map(|item| (item.message_id.as_str(), item.index, item.title.as_str()))
@@ -486,6 +512,64 @@ mod tests {
         assert_eq!(step(items.len(), 1, 1), Some(2));
         assert_eq!(step(1, 0, 1), None);
         assert_eq!(file_name("/file-upload/a/My%20photo.png"), "My photo.png");
+        assert!(items
+            .iter()
+            .all(|item| item.source == ImageSource::Attachment));
+    }
+
+    fn gallery_policy() -> zocket_protocol::EmbedPolicy {
+        zocket_protocol::EmbedPolicy {
+            api_embed: true,
+            disabled_for: String::new(),
+            collapse_media: false,
+            auto_image_load: true,
+            phone: false,
+            save_mobile: true,
+        }
+    }
+
+    #[test]
+    fn a_direct_image_url_joins_the_gallery_before_attachments() {
+        let message = ChatMessage {
+            id: "m1".into(),
+            room_id: "room".into(),
+            text: String::new(),
+            username: "alice".into(),
+            name: "Alice".into(),
+            ts: String::new(),
+            kind: String::new(),
+            raw: json!({
+                "u": { "username": "alice" },
+                "urls": [
+                    {
+                        "url": "https://cdn.example/pic.png",
+                        "parsedUrl": { "host": "cdn.example", "protocol": "https:" },
+                        "headers": { "contentType": "image/png" }
+                    },
+                    {
+                        "url": "https://cdn.example/hidden.png",
+                        "parsedUrl": { "host": "cdn.example", "protocol": "https:" },
+                        "headers": { "contentType": "image/png" },
+                        "collapsed": true
+                    }
+                ],
+                "attachments": [
+                    { "title": "one.png", "title_link": "/file-upload/a/one.png", "image_url": "/file-upload/a/one.png" }
+                ]
+            }),
+        };
+        let items = room_images(&[message], &gallery_policy());
+        let shown: Vec<_> = items
+            .iter()
+            .map(|item| (item.source, item.index, item.image_url.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                (ImageSource::Url, 0, "https://cdn.example/pic.png"),
+                (ImageSource::Attachment, 0, "/file-upload/a/one.png"),
+            ]
+        );
     }
 
     #[test]

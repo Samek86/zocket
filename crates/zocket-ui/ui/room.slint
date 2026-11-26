@@ -121,10 +121,12 @@ export struct LinkPreview {
     image: image,
     image-width: length,
     image-height: length,
-    // "card" | "image" | "collapsed" | "click"
+    // "card" | "image" | "audio" | "collapsed" | "click"
     kind: string,
     // The hide X. The author (when editing is allowed) or `edit-message`.
     can-hide: bool,
+    // `u:<message>:<index>` while this row is an audio player. Empty otherwise.
+    play: string,
 }
 
 export struct Attachment {
@@ -573,11 +575,14 @@ component AttachmentView inherits Rectangle {
 // one ellipsized description line, and a 60px (or 200px) image.
 component LinkPreviewView inherits Rectangle {
     in property <LinkPreview> data;
-    // "open" | "hide" | "expand" | "load"
+    in property <bool> playing: false;
+    in property <float> progress: 0;
+    // "open" | "hide" | "expand" | "load" | "play"
     callback act(string);
     property <bool> collapsed: root.data.kind == "collapsed";
     property <bool> click: root.data.kind == "click";
     property <bool> picture: root.data.kind == "image";
+    property <bool> audio: root.data.kind == "audio";
     vertical-stretch: 0;
     height: 4px + card.preferred-height;
 
@@ -637,7 +642,39 @@ component LinkPreviewView inherits Rectangle {
                             clicked => { root.act("load"); }
                         }
                     }
-                    if !root.click && root.data.image-height > 0px: Rectangle {
+                    if root.audio: Rectangle {
+                        height: 36px;
+                        border-radius: 4px;
+                        background: #f4f5f7;
+                        TouchArea {
+                            width: 36px;
+                            mouse-cursor: pointer;
+                            clicked => { root.act("play"); }
+                            Icon {
+                                x: 10px;
+                                y: 10px;
+                                width: 16px;
+                                height: 16px;
+                                name: root.playing ? "pause" : "play";
+                                tint: Theme.dark;
+                            }
+                        }
+                        Rectangle {
+                            x: 40px;
+                            y: 16px;
+                            width: parent.width - 96px;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: #d8dde3;
+                            Rectangle {
+                                width: parent.width * root.progress;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: Theme.primary;
+                            }
+                        }
+                    }
+                    if !root.click && !root.audio && root.data.image-height > 0px: Rectangle {
                         width: root.data.image-width;
                         height: root.data.image-height;
                         clip: true;
@@ -653,13 +690,13 @@ component LinkPreviewView inherits Rectangle {
                             clicked => { root.act("open"); }
                         }
                     }
-                    if !root.picture && root.data.site != "": Text {
+                    if !root.picture && !root.audio && root.data.site != "": Text {
                         text: root.data.site;
                         font-size: 14px;
                         color: #aaaaaa;
                         overflow: elide;
                     }
-                    if !root.picture && root.data.title != "": Text {
+                    if !root.picture && !root.audio && root.data.title != "": Text {
                         text: root.data.title;
                         font-size: 14px;
                         font-weight: 700;
@@ -670,7 +707,7 @@ component LinkPreviewView inherits Rectangle {
                             clicked => { root.act("open"); }
                         }
                     }
-                    if !root.picture && root.data.description != "": Text {
+                    if !root.picture && !root.audio && root.data.description != "": Text {
                         text: root.data.description;
                         font-size: 14px;
                         color: Theme.text;
@@ -1044,6 +1081,8 @@ component MessageView inherits Rectangle {
             }
             for item in root.msg.previews: LinkPreviewView {
                 data: item;
+                playing: item.play != "" && root.playing-id == item.play;
+                progress: item.play != "" && root.playing-id == item.play ? root.play-progress : 0;
                 act(action) => { root.preview(root.msg.id, item.index, action); }
             }
             for attachment[index] in root.msg.attachments: VerticalLayout {
@@ -1383,6 +1422,8 @@ export component Composer inherits Rectangle {
     in property <string> audio-phase;
     in property <string> audio-time: "00:00";
     in property <bool> audio-enabled: true;
+    // `useEmojis`. Off is `emoji-picker-icon--disabled`: dimmed, and the click does nothing.
+    in property <bool> emoji-enabled: true;
     in property <bool> otr;
     property <bool> show-mic: root.audio-enabled && field.text == "" && root.audio-phase == "";
     property <bool> show-send: field.text != "" && root.audio-phase == "";
@@ -1535,8 +1576,12 @@ export component Composer inherits Rectangle {
             y: 14px;
             width: 50px;
             height: 21px;
-            mouse-cursor: pointer;
-            clicked => { root.emoji(emoji-icon.absolute-position.x, emoji-icon.absolute-position.y); }
+            mouse-cursor: root.emoji-enabled ? pointer : default;
+            clicked => {
+                if root.emoji-enabled {
+                    root.emoji(emoji-icon.absolute-position.x, emoji-icon.absolute-position.y);
+                }
+            }
             emoji-icon := Icon {
                 x: 11px;
                 y: -1px;
@@ -1544,6 +1589,7 @@ export component Composer inherits Rectangle {
                 height: 22px;
                 name: "emoji";
                 tint: Theme.text;
+                opacity: root.emoji-enabled ? 1 : 0.5;
             }
         }
         field := TextInput {
