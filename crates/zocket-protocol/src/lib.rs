@@ -7,6 +7,7 @@
 
 mod action_link;
 mod admin;
+mod admin_pages;
 mod audio;
 mod client;
 mod custom_sound;
@@ -50,6 +51,17 @@ pub use admin::{
     set_user_active_status_params, setting_groups, user_role_options, AdminActionPerms, AdminRoom,
     AdminRoomFacts, AdminRoomLine, AdminRoomWrite, AdminUser, AdminUserAction, InfoLine, InfoModel,
     SettingGroup, SettingLine, UserDraft, UserRoleOption, GROUP_LABELS,
+};
+pub use admin_pages::{
+    add_user_to_role_params, apply_permission_toggle, changed_settings, delete_role_params,
+    incoming_curl, incoming_integration, incoming_webhook_url, integration_summaries, js_parse_int,
+    log_lines, mailer_params, outgoing_event, outgoing_integration, package_field,
+    permission_matrix, permission_toggle_method, permission_toggle_params, permissions_for_roles,
+    remove_user_from_role_params, role_delete_error, save_role_params, save_server_settings_params,
+    section_has_changes, section_setting_ids, setting_action_method, setting_editors,
+    settings_dirty, strip_ansi, users_in_role_params, IncomingDraft, IntegrationSummary, LogLine,
+    OutgoingDraft, OutgoingEvent, PermissionCell, PermissionRole, PermissionRow, SettingChange,
+    SettingDraft, SettingEditor, OUTGOING_EVENTS,
 };
 
 pub use audio::{
