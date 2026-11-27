@@ -37,6 +37,8 @@ pub struct Book {
     pub check_on_start: bool,
     /// `localStorage.userLanguage` from `client/startup/i18n.js` `setLanguage`.
     pub user_language: String,
+    /// `localStorage` key `rc-maxRoomsOpen`. Empty uses the default of 5.
+    pub max_rooms_open: String,
 }
 
 impl Default for Book {
@@ -46,6 +48,7 @@ impl Default for Book {
             active: String::new(),
             check_on_start: true,
             user_language: String::new(),
+            max_rooms_open: String::new(),
         }
     }
 }
@@ -187,6 +190,9 @@ impl Book {
         if !self.user_language.is_empty() {
             body["userLanguage"] = json!(self.user_language);
         }
+        if !self.max_rooms_open.is_empty() {
+            body["rc-maxRoomsOpen"] = json!(self.max_rooms_open);
+        }
         body.to_string()
     }
 }
@@ -252,6 +258,11 @@ pub fn parse(text: &str) -> Book {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        max_rooms_open: match value.get("rc-maxRoomsOpen") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) => number.to_string(),
+            _ => String::new(),
+        },
     }
 }
 
@@ -434,5 +445,20 @@ mod tests {
         assert!(!saved.contains("s3cret"));
         assert!(!saved.contains("plain-token"));
         assert!(!saved.contains("password"));
+    }
+
+    #[test]
+    fn rc_max_rooms_open_round_trips_as_the_local_storage_key() {
+        let book = parse(r#"{"rc-maxRoomsOpen":3,"hosts":[]}"#);
+        assert_eq!(book.max_rooms_open, "3");
+        let text = parse(r#"{"rc-maxRoomsOpen":"8","hosts":[]}"#);
+        assert_eq!(text.max_rooms_open, "8");
+        let stored = Book {
+            max_rooms_open: "4".into(),
+            ..Book::default()
+        };
+        let again = parse(&stored.to_json());
+        assert_eq!(again.max_rooms_open, "4");
+        assert!(!Book::default().to_json().contains("rc-maxRoomsOpen"));
     }
 }

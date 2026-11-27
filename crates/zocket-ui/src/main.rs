@@ -18,6 +18,7 @@ mod i18n;
 mod i18n_catalog;
 mod icons;
 mod katex;
+mod kept;
 mod livechat_ui;
 mod location;
 mod markdown;
@@ -54,13 +55,13 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use zocket_protocol::{
-    accept_stream_message, is_last_owner_error, is_own_typing, jump_action, mark_room_favorite,
-    mark_room_hidden, mark_room_read, mark_room_unread, merge_messages, missed_cursor, next_cursor,
-    prepend_unique, returns_home, room_warning_key, shown_name, sole_room_owner, AddedHost,
-    BrowsePage, BrowseQuery, ChatMessage, ComposerTyping, HeaderContext, HistoryPage,
-    HistoryWindow, HostFailure, Jump, LiveEvent, Rc0743Session, Room, RoomExtras, Session,
-    SidebarOptions, SlashCommand, SlashMessage, SpotlightAction, SpotlightHit, SpotlightSelf,
-    SurroundingPage, TokenNeed, UnreadRoom, HISTORY_LIMIT,
+    accept_stream_message, is_last_owner_error, is_own_typing, jump_action, keep_live_message,
+    mark_room_favorite, mark_room_hidden, mark_room_read, mark_room_unread, max_rooms_open,
+    merge_messages, missed_cursor, next_cursor, prepend_unique, returns_home, room_warning_key,
+    shown_name, sole_room_owner, AddedHost, BrowsePage, BrowseQuery, ChatMessage, ComposerTyping,
+    HeaderContext, HistoryPage, HistoryWindow, HostFailure, Jump, LiveEvent, Rc0743Session, Room,
+    RoomExtras, Session, SidebarOptions, SlashCommand, SlashMessage, SpotlightAction, SpotlightHit,
+    SpotlightSelf, SurroundingPage, TokenNeed, UnreadRoom, HISTORY_LIMIT,
 };
 
 slint::include_modules!();
@@ -101,6 +102,8 @@ pub struct State {
     pub dont_ask_selected: String,
     pub selected: String,
     pub messages: Vec<ChatMessage>,
+    /// Rooms `RoomManager` has not closed. History and scroll live here.
+    pub kept: kept::KeptRooms,
     /// No older page (`RoomHistoryManager.hasMore` is false): show the start line.
     pub history_start: bool,
     /// An older page may exist. The load-more row stays at the top.
@@ -617,6 +620,7 @@ impl State {
             dont_ask_selected: String::new(),
             selected: String::new(),
             messages: Vec::new(),
+            kept: kept::KeptRooms::default(),
             history_start: true,
             history_more: false,
             history_loading: false,
@@ -898,6 +902,7 @@ impl State {
         self.trail.clear();
         self.nav_silent = false;
         self.messages.clear();
+        self.kept.close_all();
         self.history_start = true;
         self.history_more = false;
         self.history_loading = false;
@@ -3486,6 +3491,7 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
         st.trail.clear();
         st.rooms.clear();
         st.messages.clear();
+        st.kept.close_all();
         st.selected.clear();
         st.loaded = false;
         st.server = url.clone();
@@ -3677,6 +3683,7 @@ fn accept_login_link(ui: &App, state: &Shared, host: AddedHost, link: zocket_pro
         st.trail.clear();
         st.rooms.clear();
         st.messages.clear();
+        st.kept.close_all();
         st.selected.clear();
         st.loaded = false;
         st.settings.remove("Language");
@@ -3772,6 +3779,7 @@ fn remove_menu_server(ui: &App, state: &Shared) {
         st.trail.clear();
         st.rooms.clear();
         st.messages.clear();
+        st.kept.close_all();
         st.selected.clear();
         st.loaded = false;
         st.server.clear();
@@ -4161,6 +4169,95 @@ fn fetch_room(session: &Rc0743Session, room: &Room, known: &HashSet<String>, gen
     }
 }
 
+fn live_history(state: &Shared, room_id: &str, gen: u64) -> bool {
+    let st = state.borrow();
+    st.selected == room_id && st.history_gen == gen
+}
+
+fn parked_window<'a>(
+    st: &'a mut State,
+    room_id: &str,
+    gen: u64,
+) -> Option<&'a mut kept::RoomWindow> {
+    if st.selected == room_id || st.kept.parked_gen(room_id) != Some(gen) {
+        return None;
+    }
+    st.kept.window_mut(room_id)
+}
+
+fn store_opened_parked(state: &Shared, opened: &Opened) {
+    let mut st = state.borrow_mut();
+    let Some(window) = parked_window(&mut st, &opened.id, opened.gen) else {
+        return;
+    };
+    window.history_loading = false;
+    window.history_more = opened.has_more;
+    window.history_start = !opened.has_more;
+    window.history_next = false;
+    window.history_unseen = false;
+    window.messages = opened.messages.clone();
+    window.room_roles = opened.room_roles.clone();
+    window.scroll = kept::RoomScroll::Bottom;
+    let roles = opened.user_roles.clone();
+    let _ = window;
+    st.user_roles.extend(roles);
+}
+
+/// Save the room `roomExit` detaches. `10e10` is the bottom.
+fn park_room(ui: &App, state: &Shared, room_id: &str) {
+    if room_id.is_empty() {
+        return;
+    }
+    let at_bottom = ui.invoke_is_at_bottom();
+    let y = ui.get_message_content_y();
+    let mut st = state.borrow_mut();
+    if !st.kept.is_open(room_id) {
+        return;
+    }
+    let scroll = if at_bottom {
+        kept::RoomScroll::Bottom
+    } else {
+        kept::RoomScroll::Offset(y)
+    };
+    let window = kept::RoomWindow {
+        messages: st.messages.clone(),
+        history_more: st.history_more,
+        history_start: st.history_start,
+        history_next: st.history_next,
+        history_loading: st.history_loading,
+        history_unseen: st.history_unseen,
+        unread_bar: st.unread_bar.clone(),
+        load_gen: st.history_gen,
+        scroll,
+        room_roles: st.room_roles.clone(),
+    };
+    st.kept.park(room_id, window);
+}
+
+fn publish_open_rooms(state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (visible, open) = {
+        let st = state.borrow();
+        (st.selected.clone(), st.kept.ids())
+    };
+    session.watch(&visible, &open);
+}
+
+fn schedule_restore_scroll(ui: &App, scroll: kept::RoomScroll) {
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        match scroll {
+            kept::RoomScroll::Bottom => ui.invoke_scroll_to_end(),
+            kept::RoomScroll::Offset(y) => ui.invoke_set_history_y(y),
+        }
+    });
+}
+
 pub fn open_room(ui: &App, state: &Shared, id: String) {
     remember_room(state, &id);
     let keep_jump = state
@@ -4191,6 +4288,31 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         let mut st = state.borrow_mut();
         zocket_protocol::store_messagebox(&mut st.messagebox, &previous, &live);
     }
+    let previous = state.borrow().selected.clone();
+    let force = state.borrow_mut().kept.take_force();
+    let outcome = {
+        let mut st = state.borrow_mut();
+        let raw = st.hosts.max_rooms_open.clone();
+        let stored = (!raw.is_empty()).then_some(raw);
+        st.kept.set_max(max_rooms_open(stored.as_deref()));
+        st.kept.open(&id)
+    };
+    {
+        let mut st = state.borrow_mut();
+        for rid in &outcome.closed {
+            st.kept.drop_window(rid);
+        }
+    }
+    if switched && previous != id {
+        park_room(ui, state, &previous);
+    }
+    // The room on screen is already open. `RoomManager.open` reuses its DOM.
+    if !switched && !force {
+        publish_open_rooms(state);
+        return;
+    }
+    let warm = !force && outcome.reuse && state.borrow().kept.has_window(&id);
+    let mut restored: Option<(kept::RoomScroll, bool)> = None;
     {
         let mut st = state.borrow_mut();
         if switched {
@@ -4201,33 +4323,52 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
             st.snippet = None;
         }
         st.selected = id.clone();
-        st.messages.clear();
-        st.typing.clear();
-        st.history_loading = false;
-        st.history_more = false;
-        st.history_start = false;
-        st.history_unseen = false;
-        st.history_next = false;
-        clear_highlight(&mut st);
-        let lang = st.lang.clone();
-        let bar = st.rooms.iter().find(|room| room.id == id).and_then(|room| {
-            let since = room
-                .sub
-                .get("ls")
-                .map(|v| zocket_protocol::ts_string(Some(v)))
-                .unwrap_or_default();
-            (room.unread > 0 && !since.is_empty()).then(|| {
-                i18n::tf(
-                    &lang,
-                    "S_new_messages_since_s",
-                    &[
-                        ("count", &room.unread.to_string()),
-                        ("since", &i18n::time(&lang, &since)),
-                    ],
-                )
-            })
-        });
-        st.unread_bar = bar.unwrap_or_default();
+        if warm {
+            if let Some(window) = st.kept.take(&id) {
+                let loading = window.history_loading;
+                restored = Some((window.scroll.clone(), loading));
+                st.messages = window.messages;
+                st.history_more = window.history_more;
+                st.history_start = window.history_start;
+                st.history_next = window.history_next;
+                st.history_loading = window.history_loading;
+                st.history_unseen = window.history_unseen;
+                st.unread_bar = window.unread_bar;
+                st.history_gen = window.load_gen;
+                st.room_roles = window.room_roles;
+                st.typing.clear();
+                clear_highlight(&mut st);
+            }
+        }
+        if restored.is_none() {
+            st.messages.clear();
+            st.typing.clear();
+            st.history_loading = false;
+            st.history_more = false;
+            st.history_start = false;
+            st.history_unseen = false;
+            st.history_next = false;
+            clear_highlight(&mut st);
+            let lang = st.lang.clone();
+            let bar = st.rooms.iter().find(|room| room.id == id).and_then(|room| {
+                let since = room
+                    .sub
+                    .get("ls")
+                    .map(|v| zocket_protocol::ts_string(Some(v)))
+                    .unwrap_or_default();
+                (room.unread > 0 && !since.is_empty()).then(|| {
+                    i18n::tf(
+                        &lang,
+                        "S_new_messages_since_s",
+                        &[
+                            ("count", &room.unread.to_string()),
+                            ("since", &i18n::time(&lang, &since)),
+                        ],
+                    )
+                })
+            });
+            st.unread_bar = bar.unwrap_or_default();
+        }
     }
     if switched && state.borrow().flex == "video" {
         let mut st = state.borrow_mut();
@@ -4306,14 +4447,41 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     if reset_search || reset_list || reset_visitor || reset_members {
         reload_flex(ui, state);
     }
+    present::clear_room_sound(state, &id);
+    publish_open_rooms(state);
+    if let Some((scroll, loading)) = restored {
+        if let Some(session) = session(state) {
+            session.mark_read(&id);
+        }
+        {
+            let mut st = state.borrow_mut();
+            if let Some(room) = st.rooms.iter_mut().find(|room| room.id == id) {
+                room.unread = 0;
+                room.alert = false;
+            }
+        }
+        view::sidebar(ui, state);
+        let jump = state
+            .borrow()
+            .pending_jump
+            .clone()
+            .filter(|(room, _)| room == &id);
+        if let Some((_, message_id)) = jump {
+            state.borrow_mut().pending_jump = None;
+            jump_loaded(ui, state, &id, &message_id);
+            return;
+        }
+        if !loading {
+            schedule_restore_scroll(ui, scroll);
+        }
+        return;
+    }
     let Some(session) = session(state) else {
         return;
     };
     let Some(room) = state.borrow().room().cloned() else {
         return;
     };
-    session.watch(&id);
-    present::clear_room_sound(state, &id);
     let (known, gen) = {
         let mut st = state.borrow_mut();
         st.history_gen += 1;
@@ -4330,7 +4498,8 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     background(
         move || fetch_room(&session, &room, &known, gen),
         |ui, state, opened| {
-            if state.borrow().selected != opened.id || state.borrow().history_gen != opened.gen {
+            if !live_history(state, &opened.id, opened.gen) {
+                store_opened_parked(state, &opened);
                 return;
             }
             let jump = state
@@ -4444,7 +4613,24 @@ fn load_older(ui: &App, state: &Shared) {
 }
 
 fn apply_older(ui: &App, state: &Shared, older: OlderLoad) {
-    if state.borrow().selected != older.id || state.borrow().history_gen != older.gen {
+    if !live_history(state, &older.id, older.gen) {
+        let mut st = state.borrow_mut();
+        let Some(window) = parked_window(&mut st, &older.id, older.gen) else {
+            return;
+        };
+        match older.page {
+            Ok(page) => {
+                window.history_loading = false;
+                window.history_more = page.has_more;
+                window.history_start = !page.has_more;
+                let existing = std::mem::take(&mut window.messages);
+                window.messages = prepend_unique(page.messages, existing);
+                let roles = older.user_roles;
+                let _ = window;
+                st.user_roles.extend(roles);
+            }
+            Err(_) => window.history_loading = false,
+        }
         return;
     }
     match older.page {
@@ -4625,7 +4811,27 @@ fn load_surrounding(ui: &App, state: &Shared, message: ChatMessage) {
 }
 
 fn apply_surrounding(ui: &App, state: &Shared, loaded: SurroundLoad) {
-    if state.borrow().selected != loaded.id || state.borrow().history_gen != loaded.gen {
+    if !live_history(state, &loaded.id, loaded.gen) {
+        let mut st = state.borrow_mut();
+        let Some(window) = parked_window(&mut st, &loaded.id, loaded.gen) else {
+            return;
+        };
+        match loaded.page {
+            Ok(page) => {
+                let history = HistoryWindow::from_surrounding(&page);
+                window.history_loading = false;
+                window.history_more = history.has_more;
+                window.history_start = !history.has_more;
+                window.history_next = history.has_more_next;
+                window.history_unseen = false;
+                window.messages = page.messages;
+                window.scroll = kept::RoomScroll::Bottom;
+                let roles = loaded.user_roles;
+                let _ = window;
+                st.user_roles.extend(roles);
+            }
+            Err(_) => window.history_loading = false,
+        }
         return;
     }
     match loaded.page {
@@ -4769,7 +4975,22 @@ fn load_next(ui: &App, state: &Shared) {
 }
 
 fn apply_next(ui: &App, state: &Shared, loaded: NextLoad) {
-    if state.borrow().selected != loaded.id || state.borrow().history_gen != loaded.gen {
+    if !live_history(state, &loaded.id, loaded.gen) {
+        let mut st = state.borrow_mut();
+        let Some(window) = parked_window(&mut st, &loaded.id, loaded.gen) else {
+            return;
+        };
+        match loaded.page {
+            Ok(page) => {
+                window.history_loading = false;
+                window.history_next = page.has_more_next;
+                merge_messages(&mut window.messages, page.messages);
+                let roles = loaded.user_roles;
+                let _ = window;
+                st.user_roles.extend(roles);
+            }
+            Err(_) => window.history_loading = false,
+        }
         return;
     }
     match loaded.page {
@@ -4799,52 +5020,79 @@ struct MissedLoad {
     user_roles: HashMap<String, Vec<String>>,
 }
 
-/// `RoomManager.loadMissedMessages` for the open room. zocket keeps one room
-/// subscription (`rc-maxRoomsOpen` is still one), so this is that room.
+/// `RoomManager.loadMissedMessages` for every room still open, not only the
+/// one on screen.
 fn load_missed(_ui: &App, state: &Shared) {
-    let job = {
+    let jobs = {
         let st = state.borrow();
-        if st.selected.is_empty() {
-            return;
-        }
         let Some(session) = st.session.clone() else {
             return;
         };
-        let Some(start) = missed_cursor(&st.messages) else {
-            return;
-        };
-        let room_id = st.selected.clone();
         let known = st.user_roles.keys().cloned().collect::<HashSet<_>>();
-        (session, room_id, start, known)
-    };
-    let (session, room_id, start, known) = job;
-    background(
-        move || {
-            let messages = session
-                .load_missed(&room_id, &start)
-                .map_err(|err| err.to_string());
-            let user_roles = messages
-                .as_ref()
-                .map(|messages| sender_roles(&session, messages, &known))
-                .unwrap_or_default();
-            MissedLoad {
-                id: room_id,
-                messages,
-                user_roles,
+        let mut jobs = Vec::new();
+        let mut seen = HashSet::new();
+        if !st.selected.is_empty() {
+            if let Some(start) = missed_cursor(&st.messages) {
+                seen.insert(st.selected.clone());
+                jobs.push((st.selected.clone(), start));
             }
-        },
-        apply_missed,
-    );
+        }
+        for id in st.kept.ids() {
+            if seen.contains(&id) {
+                continue;
+            }
+            let Some(window) = st.kept.window(&id) else {
+                continue;
+            };
+            if let Some(start) = missed_cursor(&window.messages) {
+                jobs.push((id, start));
+            }
+        }
+        (session, known, jobs)
+    };
+    let (session, known, jobs) = jobs;
+    for (room_id, start) in jobs {
+        let session = session.clone();
+        let known = known.clone();
+        background(
+            move || {
+                let messages = session
+                    .load_missed(&room_id, &start)
+                    .map_err(|err| err.to_string());
+                let user_roles = messages
+                    .as_ref()
+                    .map(|messages| sender_roles(&session, messages, &known))
+                    .unwrap_or_default();
+                MissedLoad {
+                    id: room_id,
+                    messages,
+                    user_roles,
+                }
+            },
+            apply_missed,
+        );
+    }
 }
 
 fn apply_missed(ui: &App, state: &Shared, loaded: MissedLoad) {
-    if state.borrow().selected != loaded.id {
-        return;
-    }
     let Ok(messages) = loaded.messages else {
         return;
     };
     if messages.is_empty() {
+        return;
+    }
+    if state.borrow().selected != loaded.id {
+        let mut st = state.borrow_mut();
+        let Some(window) = st.kept.window_mut(&loaded.id) else {
+            return;
+        };
+        let before = window.messages.len();
+        merge_messages(&mut window.messages, messages);
+        if window.messages.len() > before && !matches!(window.scroll, kept::RoomScroll::Bottom) {
+            window.history_unseen = true;
+        }
+        let _ = window;
+        st.user_roles.extend(loaded.user_roles);
         return;
     }
     let follow = ui.invoke_is_at_bottom();
@@ -4865,7 +5113,32 @@ fn apply_missed(ui: &App, state: &Shared, loaded: MissedLoad) {
 }
 
 fn apply_latest(ui: &App, state: &Shared, latest: LatestLoad) {
-    if state.borrow().selected != latest.id || state.borrow().history_gen != latest.gen {
+    if !live_history(state, &latest.id, latest.gen) {
+        let mut st = state.borrow_mut();
+        let Some(window) = parked_window(&mut st, &latest.id, latest.gen) else {
+            return;
+        };
+        match latest.page {
+            Ok(page) => {
+                let history = HistoryWindow::from_latest(&page);
+                window.history_loading = false;
+                window.history_more = history.has_more;
+                window.history_start = !history.has_more;
+                window.history_next = history.has_more_next;
+                window.history_unseen = false;
+                window.messages = page.messages;
+                window.scroll = kept::RoomScroll::Bottom;
+                let roles = latest.user_roles;
+                let _ = window;
+                st.user_roles.extend(roles);
+            }
+            Err(_) => {
+                window.history_loading = false;
+                window.history_next = false;
+                window.history_more = false;
+                window.history_start = true;
+            }
+        }
         return;
     }
     match latest.page {
@@ -6417,6 +6690,7 @@ fn go_home(ui: &App, state: &Shared) {
     let current = state.borrow().selected.clone();
     if !current.is_empty() {
         leave_typing(state, &current);
+        park_room(ui, state, &current);
     }
     {
         let mut st = state.borrow_mut();
@@ -6459,6 +6733,7 @@ fn on_room_action(ui: &App, state: &Shared, result: Result<(), String>) {
     }
     let room_id = state.borrow().selected.clone();
     leave_typing(state, &room_id);
+    park_room(ui, state, &room_id);
     state.borrow_mut().flex.clear();
     ui.set_flex_open(false);
     state.borrow_mut().selected.clear();
@@ -11102,6 +11377,7 @@ fn reload(ui: &App, state: &Shared) {
             view::sidebar(ui, state);
             let id = state.borrow().selected.clone();
             if !id.is_empty() {
+                state.borrow_mut().kept.force_reload();
                 open_room(ui, state, id);
             }
         },
@@ -11175,12 +11451,17 @@ fn poll(ui: &App, state: &Shared) {
             }
             LiveEvent::Message(mut message) => {
                 note_translation(&mut st, &message);
-                if let Some(room) = st.rooms.iter_mut().find(|room| room.id == message.room_id) {
-                    zocket_protocol::note_message(room, &message.ts, &message.text);
-                    sidebar_dirty = true;
+                let command = message.kind == "command";
+                if !command {
+                    if let Some(room) = st.rooms.iter_mut().find(|room| room.id == message.room_id)
+                    {
+                        zocket_protocol::note_message(room, &message.ts, &message.text);
+                        sidebar_dirty = true;
+                    }
                 }
                 let id = message.id.clone();
-                let in_room = message.room_id == st.selected;
+                let room_id = message.room_id.clone();
+                let in_room = room_id == st.selected;
                 let previous = st
                     .messages
                     .iter()
@@ -11191,12 +11472,21 @@ fn poll(ui: &App, state: &Shared) {
                             .iter()
                             .find(|item| item.id == message.id)
                             .map(|item| item.raw.clone())
+                    })
+                    .or_else(|| {
+                        st.kept.window(&room_id).and_then(|window| {
+                            window
+                                .messages
+                                .iter()
+                                .find(|item| item.id == message.id)
+                                .map(|item| item.raw.clone())
+                        })
                     });
                 if let Some(previous) = previous.as_ref() {
                     zocket_protocol::keep_local_url_state(previous, &mut message.raw);
                     zocket_protocol::keep_local_attachment_state(previous, &mut message.raw);
                 }
-                if in_room && accept_stream_message(st.history_next) {
+                if in_room && keep_live_message(st.history_next, &message.kind) {
                     let inserted =
                         zocket_protocol::upsert_message(&mut st.messages, message.clone());
                     changed = true;
@@ -11204,6 +11494,17 @@ fn poll(ui: &App, state: &Shared) {
                         arrived = true;
                     }
                 } else if !in_room {
+                    if let Some(window) = st.kept.window_mut(&room_id) {
+                        if keep_live_message(window.history_next, &message.kind) {
+                            let inserted = zocket_protocol::upsert_message(
+                                &mut window.messages,
+                                message.clone(),
+                            );
+                            if inserted && !matches!(window.scroll, kept::RoomScroll::Bottom) {
+                                window.history_unseen = true;
+                            }
+                        }
+                    }
                     refresh = true;
                 }
                 if let Some(existing) = st.flex_messages.iter_mut().find(|item| item.id == id) {
@@ -11212,11 +11513,15 @@ fn poll(ui: &App, state: &Shared) {
                 }
             }
             LiveEvent::Deleted(room, id) => {
-                if room == st.selected && zocket_protocol::remove_message(&mut st.messages, &id) {
-                    changed = true;
-                    if st.editing.as_deref() == Some(id.as_str()) {
-                        drop_edit = true;
+                if room == st.selected {
+                    if zocket_protocol::remove_message(&mut st.messages, &id) {
+                        changed = true;
+                        if st.editing.as_deref() == Some(id.as_str()) {
+                            drop_edit = true;
+                        }
                     }
+                } else if let Some(window) = st.kept.window_mut(&room) {
+                    zocket_protocol::remove_message(&mut window.messages, &id);
                 }
                 if zocket_protocol::remove_message(&mut st.flex_messages, &id) {
                     flex_dirty = true;
@@ -11239,6 +11544,8 @@ fn poll(ui: &App, state: &Shared) {
                     if !flex_removed.is_empty() {
                         flex_dirty = true;
                     }
+                } else if let Some(window) = st.kept.window_mut(&bulk.room_id) {
+                    zocket_protocol::remove_bulk(&mut window.messages, &bulk);
                 }
             }
             LiveEvent::Logged(notice) => match notice {
