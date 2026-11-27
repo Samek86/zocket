@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, ReceiptDialog, ReceiptRow } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
@@ -2603,6 +2603,19 @@ export component App inherits Window {
     in property <bool> location-has-image: false;
     in property <image> location-image;
     callback location-result(bool);
+    in-out property <bool> vrec-open: false;
+    in property <length> vrec-x;
+    in property <length> vrec-y;
+    in property <length> vrec-width: 330px;
+    in property <length> vrec-video-width: 320px;
+    in property <bool> vrec-record-enabled: false;
+    in property <bool> vrec-ok-enabled: false;
+    in property <bool> vrec-recording: false;
+    in property <bool> vrec-has-frame: false;
+    in property <image> vrec-image;
+    callback vrec-record();
+    callback vrec-ok();
+    callback vrec-cancel();
     in property <bool> editing;
     in property <bool> reply-open: false;
     in property <string> reply-author;
@@ -2978,6 +2991,10 @@ export component App inherits Window {
 
     out property <string> composer-text: composer.text;
     out property <string> last-body: root.messages.length > 0 ? root.messages[root.messages.length - 1].plain : "";
+    out property <length> message-box-x: composer.absolute-position.x;
+    out property <length> message-box-y: composer.absolute-position.y;
+    out property <length> message-box-w: composer.width;
+    out property <length> message-box-h: composer.height;
     out property <length> message-content-height: list.content-height;
     out property <length> message-content-y: list.content-y;
     out property <length> message-visible-height: list.visible-height;
@@ -3912,6 +3929,21 @@ export component App inherits Window {
                 horizontal-alignment: center;
             }
         }
+    }
+
+    if root.vrec-open: VRecDialog {
+        anchor-x: root.vrec-x;
+        anchor-y: root.vrec-y;
+        dialog-width: root.vrec-width;
+        video-width: root.vrec-video-width;
+        record-enabled: root.vrec-record-enabled;
+        ok-enabled: root.vrec-ok-enabled;
+        recording: root.vrec-recording;
+        has-frame: root.vrec-has-frame;
+        frame: root.vrec-image;
+        record => { root.vrec-record(); }
+        accept => { root.vrec-ok(); }
+        cancel => { root.vrec-cancel(); }
     }
 
     if root.location-open: LocationDialog {
