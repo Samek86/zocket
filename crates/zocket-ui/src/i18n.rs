@@ -428,6 +428,38 @@ pub fn receipt_stamp(lang: &str, ts: &str) -> String {
     }
 }
 
+/// moment `L HH:mm:ss:SSSS` from `integrationsOutgoingHistory.js` `formatDateDetail`.
+/// `SSSS` is the millisecond times 10, four digits. English `L` is `MM/DD/YYYY`.
+/// Japanese `L` is `YYYY/MM/DD`. The clock is local.
+pub fn history_detail(lang: &str, ts: &str) -> String {
+    let Some(time) = local(ts) else {
+        return String::new();
+    };
+    let frac = time.timestamp_subsec_millis() * 10;
+    let clock = format!(
+        "{:02}:{:02}:{:02}:{:04}",
+        time.hour(),
+        time.minute(),
+        time.second(),
+        frac
+    );
+    if lang == "ja" {
+        format!(
+            "{:04}/{:02}/{:02} {clock}",
+            time.year(),
+            time.month(),
+            time.day()
+        )
+    } else {
+        format!(
+            "{:02}/{:02}/{} {clock}",
+            time.month(),
+            time.day(),
+            time.year()
+        )
+    }
+}
+
 /// moment `LLL`: `YYYY年M月D日Ah時m分` in ja, `MMMM D, YYYY h:mm A` in en.
 pub fn date_time(lang: &str, ts: &str) -> String {
     if local(ts).is_none() {
@@ -634,9 +666,9 @@ pub fn notice(id: &str, lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        attachment_time, clock_mode, date_time, filter_language, login_language_label,
-        message_time, offset_clock, receipt_stamp, shell, suggested_login_language, t, tf, time,
-        time_ago, ui_language, ClockMode,
+        attachment_time, clock_mode, date_time, filter_language, history_detail,
+        login_language_label, message_time, offset_clock, receipt_stamp, shell,
+        suggested_login_language, t, tf, time, time_ago, ui_language, ClockMode,
     };
     use chrono::{DateTime, Local, Utc};
     use serde_json::json;
@@ -689,10 +721,7 @@ mod tests {
             shell("en", "shell.reset-title").as_deref(),
             Some("Reset app data")
         );
-        assert_eq!(
-            shell("ja", "shell.reset-yes").as_deref(),
-            Some("はい")
-        );
+        assert_eq!(shell("ja", "shell.reset-yes").as_deref(), Some("はい"));
 
         // Server English, UI Japanese: the button offers English.
         assert_eq!(
@@ -819,6 +848,19 @@ mod tests {
         assert_eq!(
             receipt_stamp("ja", "2026-11-19T00:00:00.000Z"),
             "2026/11/19 00:00:00"
+        );
+    }
+
+    #[test]
+    fn outgoing_history_detail_is_moment_l_with_fractional_seconds() {
+        std::env::set_var("TZ", "UTC");
+        assert_eq!(
+            history_detail("en", "2026-11-19T14:05:09.123Z"),
+            "11/19/2026 14:05:09:1230"
+        );
+        assert_eq!(
+            history_detail("ja", "2026-11-19T00:00:00.005Z"),
+            "2026/11/19 00:00:00:0050"
         );
     }
 
