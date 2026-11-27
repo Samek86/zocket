@@ -109,8 +109,10 @@ pub use emoji::{
     CustomEmoji, EmojiChange, EmojiDraft, EmojiFormError, EmojiPrepared, LoggedNotice,
 };
 pub use external_login::{
-    login_failure, login_flags_from_public, login_flags_path, login_kind, login_request,
-    login_token_body, parse_login_token_url, LoginError, LoginFlags, LoginKind, LoginTokenLink,
+    confirmation_email_params, email_is_valid, login_failure, login_field_error,
+    login_flags_from_public, login_flags_path, login_kind, login_outcome, login_request,
+    login_token_body, parse_login_link, parse_login_token_url, resume_login_body, saml_login_body,
+    LoginError, LoginFlags, LoginKind, LoginLink, LoginOutcome, LoginTokenLink,
 };
 pub use group::{
     activity_stamp, header_actions, hide_room_params, is_last_owner_error, leave_room_params,
@@ -372,6 +374,11 @@ pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> 
 
 pub fn public_json(server: &str, path: &str) -> Result<Value, Error> {
     client::public_json(server, path)
+}
+
+/// DDP method without a session. The login form's `sendConfirmationEmail`.
+pub fn call_public_method(server: &str, method: &str, params: Value) -> Result<Value, Error> {
+    client::call_public_method(server, method, params)
 }
 
 pub fn display_time(ts: &str) -> String {

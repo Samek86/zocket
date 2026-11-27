@@ -268,6 +268,9 @@ pub struct State {
     pub gallery: gallery::Open,
     /// Bumps when a resume attempt starts so a late failure cannot log in again.
     pub resume_gen: u64,
+    /// Bumps when a login or a confirmation-email call starts. A late
+    /// `sendConfirmationEmail` callback must not cover a newer attempt.
+    pub confirm_gen: u64,
     /// Files waiting for the upload preview, oldest first.
     pub upload_queue: VecDeque<upload::Picked>,
     /// The file the preview dialog is showing.
@@ -687,6 +690,7 @@ impl State {
             popup: popup::Popup::default(),
             gallery: gallery::Open::default(),
             resume_gen: 0,
+            confirm_gen: 0,
             upload_queue: VecDeque::new(),
             upload_draft: None,
             uploads: Vec::new(),
@@ -1684,8 +1688,14 @@ fn wire(ui: &App, state: &Shared) {
         match ui.get_login_mode().as_str() {
             "register" => register(&ui, state),
             "forgot" => forgot(&ui, state),
+            "verify" => send_confirmation(&ui, state),
             _ => start_login(&ui, state),
         }
+    });
+    on!(ui, state, on_login_back, |ui, _state| {
+        ui.set_login_mode("login".into());
+        ui.set_login_error("".into());
+        ui.set_login_notice("".into());
     });
     on!(ui, state, on_switch_language, |ui, state| {
         if ui.get_screen().as_str() == "login" {
@@ -2883,18 +2893,20 @@ pub fn strings(value: Option<&Value>) -> Vec<String> {
 
 struct LoginMiss {
     message: String,
-    ask_code: bool,
+    /// Set for the password form (`loginWithPassword`, LDAP, Crowd). URL
+    /// logins leave this empty so a failure is not rewritten as the form toast.
+    kind: Option<zocket_protocol::LoginKind>,
 }
 
 fn load(server: &str, user: &str, pass: &str, code: Option<String>) -> Result<Loaded, LoginMiss> {
     match Rc0743Session::login_for_form(server, user, pass, code.as_deref()) {
         Ok(session) => loaded_from(session).map_err(|message| LoginMiss {
             message,
-            ask_code: false,
+            kind: None,
         }),
         Err(err) => Err(LoginMiss {
+            kind: Some(err.kind),
             message: err.message,
-            ask_code: err.ask_code,
         }),
     }
 }
@@ -2903,12 +2915,38 @@ fn load_token(server: &str, token: &str) -> Result<Loaded, LoginMiss> {
     match Rc0743Session::login_with_token(server, token) {
         Ok(session) => loaded_from(session).map_err(|message| LoginMiss {
             message,
-            ask_code: false,
+            kind: None,
         }),
         Err(err) => Err(LoginMiss {
             message: err.to_string(),
-            ask_code: false,
+            kind: None,
         }),
+    }
+}
+
+fn load_saml(server: &str, token: &str) -> Result<Loaded, LoginMiss> {
+    match Rc0743Session::login_with_saml(server, token) {
+        Ok(session) => loaded_from(session).map_err(|message| LoginMiss {
+            message,
+            kind: None,
+        }),
+        Err(err) => Err(LoginMiss {
+            message: err.to_string(),
+            kind: None,
+        }),
+    }
+}
+
+fn load_link(link: zocket_protocol::LoginLink) -> Result<Loaded, LoginMiss> {
+    let server = link.server().to_string();
+    match link {
+        zocket_protocol::LoginLink::ServiceToken { token, .. } => load_token(&server, &token),
+        zocket_protocol::LoginLink::ResumeToken { token, .. } => load_resume(&server, &token)
+            .map_err(|message| LoginMiss {
+                message,
+                kind: None,
+            }),
+        zocket_protocol::LoginLink::SamlCredential { token, .. } => load_saml(&server, &token),
     }
 }
 
@@ -3260,19 +3298,18 @@ fn begin_check(ui: &App, state: &Shared, input: String, submit: bool) {
         st.add_gen = st.add_gen.wrapping_add(1);
         st.add_gen
     };
-    // `/login-token/:token` is checked on the origin. The typed text stays in
-    // the field until Connect, so a Japanese IME preedit is not rewritten.
-    let link = zocket_protocol::parse_login_token_url(&input);
+    // A login URL is checked on its origin. The typed text stays in the field
+    // until Connect, so a Japanese IME preedit is not rewritten.
+    let link = zocket_protocol::parse_login_link(&input);
     let probe = link
         .as_ref()
-        .map(|link| link.server.clone())
+        .map(|link| link.server().to_string())
         .unwrap_or(input);
-    let token = link.map(|link| link.token);
     background(
         move || {
             let result =
                 zocket_protocol::validate_server(&probe, std::time::Duration::from_millis(2000));
-            (result, submit, gen, token)
+            (result, submit, gen, link)
         },
         apply_server_check,
     );
@@ -3281,9 +3318,14 @@ fn begin_check(ui: &App, state: &Shared, input: String, submit: bool) {
 fn apply_server_check(
     ui: &App,
     state: &Shared,
-    payload: (Result<AddedHost, HostFailure>, bool, u64, Option<String>),
+    payload: (
+        Result<AddedHost, HostFailure>,
+        bool,
+        u64,
+        Option<zocket_protocol::LoginLink>,
+    ),
 ) {
-    let (result, submit, gen, token) = payload;
+    let (result, submit, gen, link) = payload;
     if state.borrow().add_gen != gen {
         return;
     }
@@ -3291,12 +3333,12 @@ fn apply_server_check(
         Ok(host) => {
             ui.set_add_phase("idle".into());
             ui.set_add_failure("".into());
-            if token.is_some() && !submit {
+            if link.is_some() && !submit {
                 return;
             }
-            if let Some(token) = token {
+            if let Some(link) = link {
                 ui.set_add_url("".into());
-                accept_login_token(ui, state, host, token);
+                accept_login_link(ui, state, host, link);
             } else if submit {
                 ui.set_add_url("".into());
                 remember_host(ui, state, host);
@@ -3353,8 +3395,9 @@ fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
     switch_server(ui, state, url);
 }
 
-/// Connect on `https://host/login-token/:token` runs `Meteor.loginWithLoginToken`.
-fn accept_login_token(ui: &App, state: &Shared, host: AddedHost, token: String) {
+/// Connect on a login URL: `/login-token/:token`, `?resumeToken=`, or
+/// `/home?saml_idp_credentialToken=`.
+fn accept_login_link(ui: &App, state: &Shared, host: AddedHost, link: zocket_protocol::LoginLink) {
     let url = store_host(state, &host);
     let previous = state.borrow().server.clone();
     if previous != url {
@@ -3384,7 +3427,8 @@ fn accept_login_token(ui: &App, state: &Shared, host: AddedHost, token: String) 
     ui.set_screen("login".into());
     view::servers(ui, state);
     prepare_login_language(ui, state);
-    background(move || load_token(&url, &token), finish_login);
+    let _ = bump_confirm(state);
+    background(move || load_link(link), finish_login);
 }
 
 fn remember_signed_in(state: &Shared) {
@@ -3564,28 +3608,76 @@ fn begin_resume(ui: &App, state: &Shared, server: String, username: String, toke
     );
 }
 
+fn bump_confirm(state: &Shared) -> u64 {
+    let mut st = state.borrow_mut();
+    st.confirm_gen = st.confirm_gen.wrapping_add(1);
+    st.confirm_gen
+}
+
 fn start_session(ui: &App, state: &Shared, code: Option<String>) {
     ui.set_login_error("".into());
     ui.set_login_notice("".into());
-    ui.set_login_busy(true);
+    let _ = bump_confirm(state);
     let server = ui.get_server_url().to_string();
     let user = ui.get_username_field().to_string();
     let pass = ui.get_password_field().to_string();
-    let token_link = if code.is_none() {
-        zocket_protocol::parse_login_token_url(&server)
-    } else {
-        None
-    };
-    if let Some(link) = token_link {
-        let token = link.token;
-        let origin = link.server;
-        state.borrow_mut().server = origin.clone();
-        ui.set_server_url(origin.clone().into());
-        background(move || load_token(&origin, &token), finish_login);
-        return;
+    if code.is_none() {
+        if let Some(link) = zocket_protocol::parse_login_link(&server) {
+            ui.set_login_busy(true);
+            let origin = link.server().to_string();
+            state.borrow_mut().server = origin.clone();
+            ui.set_server_url(origin.into());
+            background(move || load_link(link), finish_login);
+            return;
+        }
+        if let Some(key) = zocket_protocol::login_field_error(&user, &pass) {
+            ui.set_login_busy(false);
+            let lang = state.borrow().lang.clone();
+            ui.set_login_error(i18n::t(&lang, key).into());
+            return;
+        }
     }
+    ui.set_login_busy(true);
     state.borrow_mut().server = server.trim_end_matches('/').to_string();
     background(move || load(&server, &user, &pass, code), finish_login);
+}
+
+/// `no-valid-email` opens the email field. The callback ignores the method
+/// result and always returns to login with `We_have_sent_registration_email`.
+fn send_confirmation(ui: &App, state: &Shared) {
+    let email = ui.get_email_field().to_string();
+    let lang = state.borrow().lang.clone();
+    if !zocket_protocol::email_is_valid(&email) {
+        ui.set_login_notice("".into());
+        ui.set_login_error(i18n::t(&lang, "Invalid_email").into());
+        return;
+    }
+    let server = ui.get_server_url().to_string();
+    ui.set_login_error("".into());
+    ui.set_login_notice("".into());
+    ui.set_login_busy(true);
+    let gen = bump_confirm(state);
+    background(
+        move || {
+            let params = zocket_protocol::confirmation_email_params(&email);
+            let _ = zocket_protocol::call_public_method(&server, "sendConfirmationEmail", params);
+            gen
+        },
+        finish_confirmation,
+    );
+}
+
+fn finish_confirmation(ui: &App, state: &Shared, gen: u64) {
+    if state.borrow().confirm_gen != gen {
+        return;
+    }
+    ui.set_login_busy(false);
+    if ui.get_screen().as_str() != "login" {
+        return;
+    }
+    ui.set_login_mode("login".into());
+    ui.set_login_error("".into());
+    ui.set_login_notice(i18n::t(&state.borrow().lang, "We_have_sent_registration_email").into());
 }
 
 fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
@@ -3594,17 +3686,31 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
         Ok(loaded) => loaded,
         Err(err) => {
             let lang = state.borrow().lang.clone();
-            if err.ask_code {
-                ask_login_code(ui, state);
+            let Some(kind) = err.kind else {
+                ui.set_login_error(err.message.into());
                 return;
+            };
+            match zocket_protocol::login_outcome(kind, &err.message) {
+                zocket_protocol::LoginOutcome::AskCode => ask_login_code(ui, state),
+                zocket_protocol::LoginOutcome::InvalidCode => {
+                    let text = i18n::t(&lang, "Invalid_two_factor_code");
+                    ui.set_login_error(text.clone().into());
+                    notice(ui, text);
+                }
+                zocket_protocol::LoginOutcome::VerifyEmail => {
+                    ui.set_login_error("".into());
+                    ui.set_login_notice("".into());
+                    ui.set_login_mode("verify".into());
+                }
+                zocket_protocol::LoginOutcome::NotActivated => {
+                    ui.set_login_error(i18n::t(&lang, "Wait_activation_warning").into());
+                }
+                zocket_protocol::LoginOutcome::Rejected => {
+                    ui.set_login_error(
+                        i18n::t(&lang, "User_not_found_or_incorrect_password").into(),
+                    );
+                }
             }
-            if zocket_protocol::is_totp_invalid(&err.message) {
-                let text = i18n::t(&lang, "Invalid_two_factor_code");
-                ui.set_login_error(text.clone().into());
-                notice(ui, text);
-                return;
-            }
-            ui.set_login_error(err.message.into());
             return;
         }
     };
@@ -9866,23 +9972,25 @@ fn apply_zoom(ui: &App, state: &Shared) {
         return;
     }
     let scale = os * shell::zoom_factor(state.borrow().zoom_level);
-    let _ = ui.window().dispatch_event_with_result(
-        slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale },
-    );
+    let _ =
+        ui.window()
+            .dispatch_event_with_result(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
     let Some(physical) = ui.window().with_winit_window(|window| window.inner_size()) else {
         return;
     };
     if physical.width == 0 || physical.height == 0 {
         return;
     }
-    let _ = ui.window().dispatch_event_with_result(
-        slint::platform::WindowEvent::Resized {
+    let _ = ui
+        .window()
+        .dispatch_event_with_result(slint::platform::WindowEvent::Resized {
             size: slint::LogicalSize::new(
                 physical.width as f32 / scale,
                 physical.height as f32 / scale,
             ),
-        },
-    );
+        });
 }
 
 fn trail_step(ui: &App, state: &Shared, forward: bool) {
