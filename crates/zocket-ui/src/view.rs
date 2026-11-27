@@ -5306,6 +5306,14 @@ pub fn admin(ui: &App, state: &Shared) {
         t(lang, "Info"),
         page == "info",
     ));
+    if st.can("run-import") {
+        pages.push(nav_page(
+            "import",
+            "import",
+            t(lang, "Import"),
+            page == "import" || page.starts_with("import-"),
+        ));
+    }
     if st.can("view-room-administration") {
         pages.push(nav_page(
             "rooms",
@@ -5381,6 +5389,14 @@ pub fn admin(ui: &App, state: &Shared) {
             page == "oauth-apps" || page == "oauth-app",
         ));
     }
+    if st.can("manage-apps") {
+        pages.push(nav_page(
+            "apps",
+            "cube",
+            t(lang, "Apps"),
+            page == "apps" || page == "app" || page == "app-install" || page == "app-logs",
+        ));
+    }
     let groups = if show_settings && st.admin.settings_ready {
         setting_groups(&st.admin.settings, &st.admin.settings_filter, |key| {
             t(lang, key)
@@ -5421,6 +5437,8 @@ pub fn admin(ui: &App, state: &Shared) {
         "cloud" | "cloud-register" | "cloud-connect" | "cloud-linked" | "cloud-login" => {
             !st.can("manage-cloud")
         }
+        "import" | "import-history" | "import-prepare" | "import-progress" => !st.is_admin(),
+        "apps" | "app" | "app-install" | "app-logs" => !st.can("manage-apps"),
         _ => false,
     };
     ui.set_admin_unauthorized(unauthorized);
@@ -5475,6 +5493,29 @@ pub fn admin(ui: &App, state: &Shared) {
         "cloud" | "cloud-register" | "cloud-connect" | "cloud-linked" | "cloud-login" => {
             (t(lang, "Cloud_connect"), String::new())
         }
+        "import" => (t(lang, "Import"), String::new()),
+        "import-history" => (t(lang, "Recent_Import_History"), String::new()),
+        "import-prepare" => (
+            zocket_protocol::importer(&st.admin.import_key)
+                .map(|item| item.name.to_string())
+                .unwrap_or_else(|| t(lang, "Import")),
+            String::new(),
+        ),
+        "import-progress" => (t(lang, "Import"), String::new()),
+        "apps" => (
+            t(
+                lang,
+                if st.admin.apps_enabled == Some(false) {
+                    "Apps_WhatIsIt"
+                } else {
+                    "Apps"
+                },
+            ),
+            String::new(),
+        ),
+        "app-install" => (t(lang, "App_Installation"), String::new()),
+        "app" => (t(lang, "App_Details"), String::new()),
+        "app-logs" => (t(lang, "View_Logs"), String::new()),
         _ => (t(lang, "Info"), String::new()),
     };
     ui.set_admin_title(title.into());
@@ -5654,6 +5695,7 @@ pub fn admin(ui: &App, state: &Shared) {
         paint_admin_user(ui, &st);
     }
     paint_admin_room(ui, &st);
+    crate::admin_extra::paint(ui, &st);
 }
 
 fn sound_row(sound: &zocket_protocol::AdminSound, selected: &str) -> AdminSoundRow {

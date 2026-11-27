@@ -78,6 +78,28 @@ fn read_json(response: reqwest::blocking::Response) -> Result<Value, Error> {
     Err(Error::Message(text))
 }
 
+/// Like `read_json`, but an error string is `errorType` when the route set one.
+fn read_api(response: reqwest::blocking::Response) -> Result<Value, Error> {
+    let status = response.status();
+    let body: Value = response.json().unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(Error::Message(crate::rest_error_code(
+        &body,
+        status.as_u16(),
+    )))
+}
+
+/// Marketplace `fetch` with no session headers.
+pub fn fetch_public_json(url: &str) -> Result<Value, Error> {
+    let response = http_client()?
+        .get(url)
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    read_json(response)
+}
+
 pub fn public_post(server: &str, path: &str, body: Value) -> Result<Value, Error> {
     let server = normalize(server)?;
     let response = http_client()?
@@ -763,6 +785,76 @@ impl Rc0743Session {
     ) -> Result<Value, Error> {
         crate::upload::post_rooms_upload(&self.auth, spec, transfer)
     }
+
+    /// `DELETE /api/...` with the session headers. Apps uninstall uses this.
+    pub fn delete_json(&self, path: &str) -> Result<Value, Error> {
+        let response = self
+            .http
+            .delete(format!("{}{path}", self.auth.server))
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        read_api(response)
+    }
+
+    /// JSON `POST` that keeps `errorType` as the error string (import toasts).
+    pub fn post_api(&self, path: &str, body: Value) -> Result<Value, Error> {
+        let response = self
+            .http
+            .post(format!("{}{path}", self.auth.server))
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .json(&body)
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        read_api(response)
+    }
+
+    /// JSON `GET` that keeps `errorType` as the error string.
+    pub fn get_api(&self, path: &str) -> Result<Value, Error> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.auth.server))
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        read_api(response)
+    }
+
+    /// Multipart file post. The field name is `app` for an Apps zip.
+    pub fn post_file(
+        &self,
+        path: &str,
+        field: &str,
+        filename: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Value, Error> {
+        let mime = if mime.is_empty() {
+            "application/octet-stream"
+        } else {
+            mime
+        };
+        let part = reqwest::blocking::multipart::Part::bytes(bytes)
+            .file_name(filename.to_string())
+            .mime_str(mime)
+            .map_err(|err| Error::Message(err.to_string()))?;
+        let form = reqwest::blocking::multipart::Form::new().part(field.to_string(), part);
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(300))
+            .build()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        let response = client
+            .post(format!("{}{path}", self.auth.server))
+            .header("X-Auth-Token", &self.auth.token)
+            .header("X-User-Id", &self.auth.user_id)
+            .multipart(form)
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        read_api(response)
+    }
 }
 
 impl Session for Rc0743Session {
@@ -1280,6 +1372,23 @@ async fn ddp_loop(
         send(
             &mut socket,
             json!({"msg":"sub","id":id,"name":"stream-notify-all","params":[event, false]}),
+        )
+        .await?;
+    }
+    // Meteor.Streamer: subscription name is `stream-${name}`, then the event.
+    // Apps listens on login. Import progress is the `importers` streamer.
+    let stream = json!({"useCollection": false, "args": []});
+    for (id, name, event) in [
+        ("import-progress", "stream-importers", "progress"),
+        ("apps-added", "stream-apps", "app/added"),
+        ("apps-removed", "stream-apps", "app/removed"),
+        ("apps-updated", "stream-apps", "app/updated"),
+        ("apps-status", "stream-apps", "app/statusUpdate"),
+        ("apps-setting", "stream-apps", "app/settingUpdated"),
+    ] {
+        send(
+            &mut socket,
+            json!({"msg":"sub","id":id,"name":name,"params":[event, stream]}),
         )
         .await?;
     }

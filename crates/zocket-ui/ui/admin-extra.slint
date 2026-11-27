@@ -1,0 +1,410 @@
+// Import and Apps, the 0.74.3 admin pages that are not the shared admin tables.
+// Text fields live here. Paint does not write them, so a Japanese preedit stays.
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { RcButton, RcInput } from "widgets.slint";
+
+export struct ExtraRow {
+    id: string,
+    // section, prose, button, check, app, link, log, api, warn
+    kind: string,
+    title: string,
+    detail: string,
+    meta: string,
+    on: bool,
+    primary: bool,
+}
+
+export struct ExtraChoice {
+    key: string,
+    label: string,
+}
+
+export struct AppField {
+    id: string,
+    // string, password, int, bool, select, code, color, language
+    kind: string,
+    label: string,
+    placeholder: string,
+    description: string,
+    alert: string,
+    value: string,
+    current: string,
+    multiline: bool,
+    secret: bool,
+    changed: bool,
+    choices: [ExtraChoice],
+}
+
+export global AdminExtra {
+    in-out property <string> mode;
+    in-out property <bool> loading;
+    in-out property <bool> busy;
+    in-out property <bool> dirty;
+    in-out property <string> note;
+    in-out property <string> file-name;
+    in-out property <[ExtraRow]> rows;
+    in-out property <[AppField]> fields;
+    in-out property <bool> show-search;
+    in-out property <bool> show-url;
+    in-out property <string> url-label;
+    in-out property <string> primary-label;
+    in-out property <bool> primary-on;
+    // Set when the settings model is replaced. Paint skips the model while this matches.
+    in-out property <string> fields-stamp;
+}
+
+component FieldEditor inherits Rectangle {
+    in property <AppField> data;
+    callback edited(string, string);
+    in-out property <string> draft;
+    property <bool> open-menu: false;
+    property <string> choice-label: root.data.current;
+    init => {
+        root.draft = root.data.value;
+    }
+    height: body.preferred-height;
+    body := VerticalLayout {
+        alignment: start;
+        spacing: 4px;
+        padding-top: 8px;
+        Text {
+            text: root.data.label;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.darkest;
+            wrap: word-wrap;
+        }
+        if root.data.kind == "bool": Rectangle {
+            height: 28px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                Rectangle {
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 2px;
+                    border-width: 1px;
+                    border-color: Theme.gray;
+                    background: root.draft == "1" ? Theme.primary : #ffffff;
+                }
+                Text {
+                    text: root.draft == "1" ? T.tr("True") : T.tr("False");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.draft = root.draft == "1" ? "0" : "1";
+                    root.edited(root.data.id, root.draft);
+                }
+            }
+        }
+        if root.data.kind != "bool" && root.data.kind != "select" && root.data.kind != "language": RcInput {
+            secret: root.data.secret;
+            area: root.data.multiline || root.data.kind == "code";
+            placeholder: root.data.placeholder;
+            text <=> root.draft;
+            edited(text) => { root.edited(root.data.id, text); }
+        }
+        if root.data.kind == "select" || root.data.kind == "language": RcButton {
+            text: root.choice-label == "" ? root.data.placeholder : root.choice-label;
+            kind: "secondary";
+            clicked => { root.open-menu = !root.open-menu; }
+        }
+        if root.open-menu: VerticalLayout {
+            for choice in root.data.choices: Rectangle {
+                height: 32px;
+                background: touch.has-hover ? Theme.gray-lightest : #ffffff;
+                Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: choice.label;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.draft = choice.key;
+                        root.choice-label = choice.label;
+                        root.open-menu = false;
+                        root.edited(root.data.id, choice.key);
+                    }
+                }
+            }
+        }
+        if root.data.description != "": Text {
+            text: root.data.description;
+            font-size: 13px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
+        if root.data.alert != "": Text {
+            text: root.data.alert;
+            font-size: 13px;
+            color: Theme.error;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component AdminExtraBody inherits Rectangle {
+    callback command(string);
+    callback edited(string, string);
+    property <string> url-text;
+    property <string> search-text;
+    property <string> seen-mode;
+    property <string> mode: AdminExtra.mode;
+    changed mode => {
+        if root.seen-mode != root.mode {
+            root.seen-mode = root.mode;
+            root.url-text = "";
+            if root.mode != "apps" {
+                root.search-text = "";
+            }
+        }
+    }
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 8px;
+        alignment: start;
+        if AdminExtra.show-search: RcInput {
+            icon: "magnifier";
+            placeholder: "";
+            text <=> root.search-text;
+            edited(text) => { root.command("search\n" + text); }
+        }
+        if AdminExtra.note != "": Text {
+            text: AdminExtra.note;
+            font-size: 14px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if AdminExtra.loading: Text {
+            text: T.tr("Loading...");
+            font-size: 14px;
+            color: Theme.gray;
+        }
+        if AdminExtra.show-url: VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: AdminExtra.url-label;
+                font-size: 14px;
+                color: Theme.darkest;
+                wrap: word-wrap;
+            }
+            RcInput {
+                text <=> root.url-text;
+                placeholder: "https://";
+            }
+            if AdminExtra.file-name != "": Text {
+                text: AdminExtra.file-name;
+                font-size: 13px;
+                color: Theme.gray;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                RcButton {
+                    text: T.tr("Browse_Files");
+                    kind: "secondary";
+                    clicked => { root.command("pick"); }
+                }
+                RcButton {
+                    text: AdminExtra.primary-label;
+                    enabled: AdminExtra.primary-on && (AdminExtra.mode != "app-install" || root.url-text != "" || AdminExtra.file-name != "");
+                    clicked => { root.command("submit\n" + root.url-text); }
+                }
+            }
+        }
+        if AdminExtra.fields.length > 0 && AdminExtra.dirty: HorizontalLayout {
+            spacing: 8px;
+            height: 40px;
+            RcButton {
+                text: T.tr("Cancel");
+                kind: "secondary";
+                clicked => { root.command("cancel-edit"); }
+            }
+            RcButton {
+                text: T.tr("Save");
+                enabled: !AdminExtra.busy;
+                clicked => { root.command("save"); }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height + 12px;
+            body := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: 4px;
+                for row in AdminExtra.rows: VerticalLayout {
+                    spacing: 2px;
+                    if row.kind == "section": Text {
+                        text: row.title;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Theme.darkest;
+                        wrap: word-wrap;
+                    }
+                    if row.kind == "prose" || row.kind == "warn": Text {
+                        text: row.title;
+                        font-size: 14px;
+                        color: row.kind == "warn" ? Theme.error : Theme.dark;
+                        wrap: word-wrap;
+                    }
+                    if row.kind == "button": HorizontalLayout {
+                        height: 40px;
+                        alignment: start;
+                        RcButton {
+                            text: row.title;
+                            kind: row.primary ? "primary" : "secondary";
+                            enabled: !AdminExtra.busy;
+                            clicked => { root.command("row\n" + row.id); }
+                        }
+                    }
+                    if row.kind == "check": Rectangle {
+                        height: 28px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                border-radius: 2px;
+                                border-width: 1px;
+                                border-color: Theme.gray;
+                                background: row.on ? Theme.primary : #ffffff;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: row.title;
+                                font-size: 14px;
+                                color: Theme.dark;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            if row.detail != "": Text {
+                                text: row.detail;
+                                font-size: 13px;
+                                color: Theme.gray;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.command("check\n" + row.id); }
+                        }
+                    }
+                    if row.kind == "app": Rectangle {
+                        height: max(56px, app-col.preferred-height + 8px);
+                        background: app-touch.has-hover ? Theme.gray-lightest : transparent;
+                        app-col := VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: row.title;
+                                font-size: 14px;
+                                color: Theme.darkest;
+                                overflow: elide;
+                            }
+                            if row.detail != "": Text {
+                                text: row.detail;
+                                font-size: 13px;
+                                color: Theme.dark;
+                                wrap: word-wrap;
+                            }
+                            if row.meta != "": Text {
+                                text: row.meta;
+                                font-size: 12px;
+                                color: Theme.gray;
+                                wrap: word-wrap;
+                            }
+                        }
+                        app-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.command("open\n" + row.id); }
+                        }
+                        if row.primary: Rectangle {
+                            x: parent.width - 88px;
+                            y: 12px;
+                            width: 80px;
+                            height: 32px;
+                            RcButton {
+                                text: T.tr("Install");
+                                clicked => { root.command("get\n" + row.id); }
+                            }
+                        }
+                    }
+                    if row.kind == "link": Rectangle {
+                        height: link-label.preferred-height;
+                        link-label := Text {
+                            text: row.title;
+                            font-size: 14px;
+                            color: Theme.link;
+                            wrap: word-wrap;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.command("link\n" + row.id); }
+                        }
+                    }
+                    if row.kind == "log": VerticalLayout {
+                        spacing: 2px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: row.title;
+                                font-size: 14px;
+                                color: Theme.darkest;
+                                wrap: word-wrap;
+                            }
+                            RcButton {
+                                text: row.on ? T.tr("Collapse") : T.tr("Expand");
+                                kind: "secondary";
+                                clicked => { root.command("log\n" + row.id); }
+                            }
+                        }
+                        if row.on: Text {
+                            text: row.detail;
+                            font-size: 13px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if row.kind == "api": VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: row.title;
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.darkest;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: row.detail;
+                            font-size: 12px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                for field in AdminExtra.fields: FieldEditor {
+                    data: field;
+                    edited(id, value) => { root.edited(id, value); }
+                }
+            }
+        }
+    }
+}
