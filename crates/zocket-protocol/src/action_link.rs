@@ -81,10 +81,15 @@ pub fn action_link_params(name: &str, message_id: &str) -> Value {
     json!([name, message_id])
 }
 
+/// `room.jitsiTimeout` as epoch milliseconds. Mongo `$date` and ISO strings.
+pub fn jitsi_timeout_ms(timeout: Option<&Value>) -> Option<i64> {
+    ejson_millis(timeout)
+}
+
 /// `new Date((room && room.jitsiTimeout) || now)`. A missing or unparsable
 /// timeout is `now`, so the call is already over.
 pub fn jitsi_call_open(timeout: Option<&Value>, now_ms: i64) -> bool {
-    ejson_millis(timeout).is_some_and(|ms| ms > now_ms)
+    jitsi_timeout_ms(timeout).is_some_and(|ms| ms > now_ms)
 }
 
 /// Client half of a click, from the `method_id` the link stores.
