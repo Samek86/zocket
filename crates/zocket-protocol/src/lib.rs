@@ -158,15 +158,20 @@ pub use host::{
     validate_server, AddedHost, HostFailure, InfoRequest,
 };
 pub use livechat::{
-    added_agent, agent_record, agents_subscription_params, available_agents, blank_department,
-    choice_enabled, custom_field_error, custom_field_form, custom_field_name_ok,
-    custom_field_params, custom_field_rows, custom_fields_list_params, custom_fields_one_params,
+    add_agent_params, add_manager_params, added_agent, agent_record, agents_subscription_params,
+    apply_trigger_part, available_agents, blank_department, blank_trigger, choice_enabled,
+    custom_field_error, custom_field_form, custom_field_name_ok, custom_field_params,
+    custom_field_rows, custom_fields_list_params, custom_fields_one_params,
     department_agents_params, department_error, department_form, department_params,
-    department_rows, departments_list_params, departments_one_params, manager_link_on,
-    manager_links, radio_choice, remove_custom_field_params, remove_department_params,
-    selected_agents, with_agent, without_agent, write_agent_inputs, yes_no_key, AgentChoice,
+    department_rows, departments_list_params, departments_one_params, livechat_people,
+    manager_link_on, manager_links, managers_params, queue_sender_disabled, radio_choice,
+    remove_agent_params, remove_custom_field_params, remove_department_params,
+    remove_manager_params, remove_trigger_params, role_exceptions, selected_agents, trigger_form,
+    trigger_params, trigger_rows, triggers_list_params, triggers_one_params, user_suggests,
+    username_error, with_agent, without_agent, write_agent_inputs, yes_no_key, AgentChoice,
     CustomFieldForm, CustomFieldRow, CustomFieldSave, DepartmentForm, DepartmentRow,
-    DepartmentSave, ManagerLink,
+    DepartmentSave, LivechatPerson, ManagerLink, TriggerAction, TriggerCondition, TriggerForm,
+    TriggerRow, TriggerSave, UserSuggest,
 };
 pub use livechat::{
     agent_label, apply_agent_status, can_see_buttons, change_status_params, close_comment_error,

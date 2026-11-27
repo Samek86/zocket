@@ -224,6 +224,9 @@ export component RcInput inherits Rectangle {
     callback submitted(string);
     callback commit(string) -> bool;
     callback backspace();
+    // Up, Down, and Escape when a list is open. False leaves the key in the
+    // field. A preedit still belongs to the IME.
+    callback navigate(string) -> bool;
     height: root.area ? 88px : 40px;
     border-width: 2px;
     border-color: field.has-focus ? Theme.primary : Theme.gray-light;
@@ -273,6 +276,8 @@ export component RcInput inherits Rectangle {
         key-pressed(event) => {
             if self.preedit-text != "" {
                 reject
+            } else if root.navigate(event.text) {
+                accept
             } else if root.report-backspace && self.text == "" && (event.text == Key.Backspace || event.text == Key.Delete) {
                 root.backspace();
                 accept
