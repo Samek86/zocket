@@ -934,5 +934,13 @@
  "Started_At": "Started At",
  "Visitor_Info": "Visitor Info",
  "Would_you_like_to_return_the_inquiry": "Would you like to return the inquiry?",
- "or": "or"
+ "or": "or",
+ "Agent": "Agent",
+ "Count": "Count",
+ "Department": "Department",
+ "Livechat_Queue": "Livechat Queue",
+ "Nobody_available": "Nobody available",
+ "Order": "Order",
+ "Past_Chats": "Past Chats",
+ "show_offline_users": "show offline users"
 }

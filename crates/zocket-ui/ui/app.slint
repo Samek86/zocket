@@ -15,9 +15,9 @@ import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint"
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
-import { LivechatNav, CurrentChatsPage, VisitorPanel, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData } from "livechat.slint";
+import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, WebdavAccountRow, WebdavFileRow }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, WebdavAccountRow, WebdavFileRow }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2345,6 +2345,8 @@ component FlexPanel inherits Rectangle {
     callback visitor-save(string, string, string, string, string);
     callback visitor-pick(string, string);
     callback visitor-link(string);
+    in property <[PastChatRow]> past-chats;
+    callback past-open(string);
     callback direct-message();
     callback user-action(string);
     callback view-all();
@@ -2390,6 +2392,14 @@ component FlexPanel inherits Rectangle {
             save(name, email, phone, topic, tags) => { root.visitor-save(name, email, phone, topic, tags); }
             pick(kind, id) => { root.visitor-pick(kind, id); }
             open-link(url) => { root.visitor-link(url); }
+        }
+        if root.kind == "history": PastChatsPanel {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            rows: root.past-chats;
+            open(id) => { root.past-open(id); }
         }
         if root.kind == "user": UserInfoPanel {
             x: 0px;
@@ -3089,6 +3099,12 @@ export component App inherits Window {
     callback visitor-save(string, string, string, string, string);
     callback visitor-pick(string, string);
     callback visitor-link(string);
+    in property <[PastChatRow]> past-chats;
+    callback past-open(string);
+    in property <bool> livechat-queue: false;
+    in property <bool> livechat-queue-allowed: false;
+    in property <[QueueLine]> livechat-queue-lines;
+    callback livechat-queue-offline(string);
     in property <bool> admin-room-show-name;
     in property <string> admin-room-name;
     in property <bool> admin-room-name-edit;
@@ -3430,7 +3446,7 @@ export component App inherits Window {
         }
 
         room := Rectangle {
-            visible: root.screen == "main" && root.room-open && !root.livechat-chats;
+            visible: root.screen == "main" && root.room-open && !root.livechat-chats && !root.livechat-queue;
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width - (root.flex-open ? Theme.flex-width : 0px);
             height: parent.height;
@@ -3729,6 +3745,8 @@ export component App inherits Window {
             visitor-save(name, email, phone, topic, tags) => { root.visitor-save(name, email, phone, topic, tags); }
             visitor-pick(kind, id) => { root.visitor-pick(kind, id); }
             visitor-link(url) => { root.visitor-link(url); }
+            past-chats: root.past-chats;
+            past-open(id) => { root.past-open(id); }
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
@@ -3834,6 +3852,14 @@ export component App inherits Window {
             more => { root.livechat-more(); }
             open(id) => { root.livechat-open(id); }
             remove(id) => { root.livechat-remove(id); }
+        }
+        if root.screen == "main" && root.livechat-queue: QueuePage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            allowed: root.livechat-queue-allowed;
+            lines: root.livechat-queue-lines;
+            offline(id) => { root.livechat-queue-offline(id); }
         }
 
         if root.screen == "admin": AdminPage {
