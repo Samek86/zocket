@@ -105,6 +105,10 @@ fn pixels_from(image: &image::RgbaImage) -> slint::SharedPixelBuffer<slint::Rgba
     slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
 }
 
+pub fn clear_server_icons() {
+    FAVICONS.with(|cell| cell.borrow_mut().clear());
+}
+
 pub fn servers(ui: &App, state: &Shared) {
     let st = state.borrow();
     let ctrl = ui.get_ctrl_held();

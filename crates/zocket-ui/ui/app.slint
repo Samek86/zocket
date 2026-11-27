@@ -143,6 +143,11 @@ component ServerStrip inherits Rectangle {
     callback add-server();
     callback select(int);
     callback server-menu(int);
+    // from index, pointer y in the strip. Electron reorders on drop.
+    callback reorder(int, length);
+    property <int> press-index: -1;
+    property <length> press-y: 0px;
+    property <bool> dragged: false;
     width: Theme.strip-width;
     background: #2a2f37;
     for server[index] in root.servers: Rectangle {
@@ -229,10 +234,41 @@ component ServerStrip inherits Rectangle {
         }
         server-touch := TouchArea {
             mouse-cursor: pointer;
-            clicked => { root.select(index); }
+            // `clicked` runs before the pointer-up event. A drag reorders here
+            // so the following up does not also select the old tile.
+            clicked => {
+                if root.dragged {
+                    root.reorder(root.press-index, 14px + 58px * index + self.mouse-y);
+                    root.dragged = false;
+                    root.press-index = -1;
+                } else {
+                    root.select(index);
+                }
+            }
             pointer-event(event) => {
                 if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
                     root.server-menu(index);
+                }
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.press-index = index;
+                    root.press-y = 14px + 58px * index + self.mouse-y;
+                    root.dragged = false;
+                }
+                // Move events report button `other`, not the button that is held.
+                if event.kind == PointerEventKind.move && root.press-index == index {
+                    let y = 14px + 58px * index + self.mouse-y;
+                    if y > root.press-y + 6px || y < root.press-y - 6px {
+                        root.dragged = true;
+                    }
+                }
+                if event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.dragged && root.press-index == index {
+                    root.reorder(root.press-index, 14px + 58px * index + self.mouse-y);
+                    root.dragged = false;
+                    root.press-index = -1;
+                }
+                if event.kind == PointerEventKind.cancel {
+                    root.press-index = -1;
+                    root.dragged = false;
                 }
             }
         }
@@ -2640,6 +2676,7 @@ export component App inherits Window {
     callback add-server();
     callback select-server(int);
     callback server-menu(int);
+    callback reorder-server(int, length);
     callback add-connect(string);
     callback add-blur(string);
     callback about-check();
@@ -2740,6 +2777,7 @@ export component App inherits Window {
     callback token-action(string, string);
     callback menu-reload();
     callback menu-note(string);
+    callback menu-command(string);
     callback menu-copy();
     callback menu-paste();
     // 1 when the composer consumed an image paste.
@@ -3016,20 +3054,20 @@ export component App inherits Window {
         Menu {
             title: T.lang == "ja" ? "表示(V)" : "&View";
             MenuItem { title: T.lang == "ja" ? "再読み込み(R)" : "&Reload"; shortcut: @keys(Control + R); activated => { root.menu-reload(); } }
-            MenuItem { title: T.lang == "ja" ? "キャッシュを無視して再読み込み" : "Reload ignoring cache"; activated => { root.menu-reload(); } }
-            MenuItem { title: T.lang == "ja" ? "信頼する証明書をクリア" : "Clear trusted certificates"; activated => { root.menu-note("certificates"); } }
+            MenuItem { title: T.lang == "ja" ? "キャッシュを無視して再読み込み" : "Reload ignoring cache"; activated => { root.menu-command("reload-cache"); } }
+            MenuItem { title: T.lang == "ja" ? "信頼する証明書をクリア" : "Clear trusted certificates"; activated => { root.menu-command("certificates"); } }
             MenuItem { title: T.lang == "ja" ? "開発ツールを開く(D)" : "Open &DevTools"; shortcut: @keys(Control + Shift + I); activated => { root.menu-note("devtools"); } }
             MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "戻る(B)" : "&Back"; activated => { root.menu-note("back"); } }
-            MenuItem { title: T.lang == "ja" ? "進む(F)" : "&Forward"; activated => { root.menu-note("forward"); } }
+            MenuItem { title: T.lang == "ja" ? "戻る(B)" : "&Back"; shortcut: @keys(Alt + LeftArrow); activated => { root.menu-command("back"); } }
+            MenuItem { title: T.lang == "ja" ? "進む(F)" : "&Forward"; shortcut: @keys(Alt + RightArrow); activated => { root.menu-command("forward"); } }
             MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "トレイアイコン" : "Tray icon"; checkable: true; checked <=> root.show-tray; }
             MenuItem { title: T.lang == "ja" ? "メニューバー" : "Menu bar"; checkable: true; checked <=> root.show-menu-bar; }
             MenuItem { title: T.lang == "ja" ? "サーバー一覧" : "Server list"; checkable: true; checked <=> root.show-servers; }
             MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "ズームをリセット" : "Reset zoom"; shortcut: @keys(Control + "0"); activated => { root.menu-note("zoom-reset"); } }
-            MenuItem { title: T.lang == "ja" ? "拡大" : "Zoom in"; shortcut: @keys(Control + Plus); activated => { root.menu-note("zoom-in"); } }
-            MenuItem { title: T.lang == "ja" ? "縮小" : "Zoom out"; shortcut: @keys(Control + "-"); activated => { root.menu-note("zoom-out"); } }
+            MenuItem { title: T.lang == "ja" ? "ズームをリセット" : "Reset zoom"; shortcut: @keys(Control + "0"); activated => { root.menu-command("zoom-reset"); } }
+            MenuItem { title: T.lang == "ja" ? "拡大" : "Zoom in"; shortcut: @keys(Control + Plus); activated => { root.menu-command("zoom-in"); } }
+            MenuItem { title: T.lang == "ja" ? "縮小" : "Zoom out"; shortcut: @keys(Control + "-"); activated => { root.menu-command("zoom-out"); } }
         }
         Menu {
             title: T.lang == "ja" ? "ウィンドウ(W)" : "&Window";
@@ -3052,12 +3090,12 @@ export component App inherits Window {
         }
         Menu {
             title: T.lang == "ja" ? "ヘルプ(H)" : "&Help";
-            MenuItem { title: T.lang == "ja" ? "ドキュメント" : "Documentation"; activated => { root.menu-note("docs"); } }
+            MenuItem { title: T.lang == "ja" ? "ドキュメント" : "Documentation"; activated => { root.menu-command("docs"); } }
             MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "問題を報告する" : "Report issue"; activated => { root.menu-note("issue"); } }
-            MenuItem { title: T.lang == "ja" ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-note("reset"); } }
+            MenuItem { title: T.lang == "ja" ? "問題を報告する" : "Report issue"; activated => { root.menu-command("issue"); } }
+            MenuItem { title: T.lang == "ja" ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-command("reset"); } }
             MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-note("learn"); } }
+            MenuItem { title: T.lang == "ja" ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-command("learn"); } }
             MenuItem { title: T.lang == "ja" ? "zocket について" : "About zocket"; activated => { root.about-open = true; } }
         }
     }
@@ -3073,6 +3111,7 @@ export component App inherits Window {
         add-server => { root.add-server(); }
         select(index) => { root.select-server(index); }
         server-menu(index) => { root.server-menu(index); }
+        reorder(index, y) => { root.reorder-server(index, y); }
     }
 
     if root.screen == "add-server": AddServerScreen {
