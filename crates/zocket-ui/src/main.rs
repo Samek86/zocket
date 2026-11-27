@@ -37,6 +37,7 @@ mod sound;
 mod taskbar;
 mod upload;
 mod view;
+mod vrec;
 
 #[cfg(test)]
 mod row_layout;
@@ -284,6 +285,8 @@ pub struct State {
     pub geo_watch: bool,
     /// The share-location dialog. `rid` is the room the menu was opened in.
     pub location: Option<location::LocationDraft>,
+    /// `VRecDialog`. The camera processes live in here while the card is open.
+    pub vrec: Option<vrec::Live>,
 }
 
 /// Snippet page (`snippetPage`). `gen` drops a late publication.
@@ -713,6 +716,7 @@ impl State {
             geo: None,
             geo_watch: false,
             location: None,
+            vrec: None,
         }
     }
 
@@ -1277,6 +1281,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 upload::tick(&ui, &poller);
                 dropfile::sync(&ui, &poller);
                 location::ensure_watch(&poller);
+                vrec::tick(&ui, &poller);
                 view::reflow(&ui, &poller);
                 if ui.get_lightbox_open() {
                     paint_lightbox(&ui, &poller);
@@ -1286,6 +1291,7 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     let result = ui.run();
     timer.stop();
+    vrec::release(&state);
     // Images and the session must go while the window still exists; on Windows a
     // thread-local holding them aborts the process when it is torn down at exit.
     CONTEXT.with(|context| context.borrow_mut().take());
@@ -1410,6 +1416,13 @@ fn install_window_keys(ui: &App, state: &Shared) {
                 }
                 let (ctrl, meta, shift, alt) = key_mods();
                 let composing = ui.global::<InputFocus>().get_composing();
+                if ui.get_vrec_open()
+                    && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+                    && !composing
+                {
+                    vrec::discard(&ui, &shared);
+                    return EventResult::PreventDefault;
+                }
                 if ui.get_lightbox_open() {
                     let plain_zoom = !ctrl && !meta && !ui.get_ctrl_held();
                     let handled = match &event.logical_key {
@@ -1917,6 +1930,15 @@ fn wire(ui: &App, state: &Shared) {
         } else {
             location::dismiss(&ui, state);
         }
+    });
+    on!(ui, state, on_vrec_record, |ui, state| {
+        vrec::record(&ui, state);
+    });
+    on!(ui, state, on_vrec_ok, |ui, state| {
+        vrec::confirm(&ui, state);
+    });
+    on!(ui, state, on_vrec_cancel, |ui, state| {
+        vrec::discard(&ui, state);
     });
     on!(ui, state, on_upload_stop, |ui, state, id| {
         upload::stop(&ui, state, id);
@@ -7371,6 +7393,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             leave_typing(state, &room);
             record::cancel(ui, state);
             record::stop_playback(ui, state);
+            vrec::discard(ui, state);
             popup::close(ui, state);
             upload::reset(ui, state);
             let url = state.borrow().server.clone();
@@ -7436,7 +7459,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         "group-favorites" => toggle("sidebarShowFavorites", true),
         "unread-on-top" => toggle("sidebarShowUnread", false),
         "computer" => upload::pick(ui, state),
-        "video-message" => notice(ui, i18n::t(&state.borrow().lang, "Video_message")),
+        "video-message" => vrec::toggle(ui, state),
         "share-location" => location::open(ui, state),
         "administration" => open_admin(ui, state),
         _ => {}
@@ -9684,6 +9707,7 @@ fn maybe_hide_flex(ui: &App, state: &Shared) {
         || ui.get_upload_open()
         || ui.get_lightbox_open()
         || ui.get_location_open()
+        || ui.get_vrec_open()
         || ui.get_receipt_open()
         || ui.get_about_open()
         || ui.get_drop_over()

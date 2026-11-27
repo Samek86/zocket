@@ -26,6 +26,9 @@ pub struct Picked {
     pub name: String,
     pub mime: String,
     pub bytes: Vec<u8>,
+    /// First frame of a `video/*` file under 10MB. `fileUpload.js` shows a
+    /// `<video>` for that case; this client has no video surface in the dialog.
+    pub poster: Vec<u8>,
 }
 
 /// One upload the bar is drawing. The worker shares `sent` and `cancel`.
@@ -98,6 +101,7 @@ fn load_paths(paths: &[std::path::PathBuf]) -> Pick {
                 mime: mime_from_name(&name).unwrap_or("").to_string(),
                 name,
                 bytes,
+                poster: Vec::new(),
             }),
             Err(err) => return Pick::Failed(err.to_string()),
         }
@@ -140,6 +144,7 @@ fn load_dropped(paths: &[std::path::PathBuf]) -> Dropped {
                 mime: mime_from_name(&name).unwrap_or("").to_string(),
                 name,
                 bytes,
+                poster: Vec::new(),
             }),
             Err(err) => error = Some(err.to_string()),
         }
@@ -159,6 +164,7 @@ pub fn enqueue_png(ui: &App, state: &Shared, bytes: Vec<u8>) {
             name: "pasted-image.png".into(),
             mime: "image/png".into(),
             bytes,
+            poster: Vec::new(),
         }],
     );
 }
@@ -304,7 +310,16 @@ fn open_next(ui: &App, state: &Shared) {
         notice(ui, block_text(&state.borrow().lang, &block));
         return;
     }
-    let image = preview_image(&picked.mime, &picked.bytes);
+    let image = preview_image(&picked.mime, &picked.bytes).or_else(|| {
+        if picked.mime.starts_with("video/")
+            && !picked.bytes.is_empty()
+            && picked.bytes.len() <= PREVIEW_LIMIT
+        {
+            decode_png(&picked.poster)
+        } else {
+            None
+        }
+    });
     let summary = if image.is_some() {
         String::new()
     } else {
@@ -329,6 +344,20 @@ fn open_next(ui: &App, state: &Shared) {
     }
     state.borrow_mut().upload_draft = Some(picked);
     ui.set_upload_open(true);
+}
+
+fn decode_png(bytes: &[u8]) -> Option<slint::Image> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 || w > 2000 || h > 2000 {
+        return None;
+    }
+    Some(slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), w, h),
+    ))
 }
 
 fn preview_image(mime: &str, bytes: &[u8]) -> Option<slint::Image> {
@@ -480,16 +509,19 @@ mod tests {
                 name: "a.png".into(),
                 mime: "image/png".into(),
                 bytes: vec![1],
+                poster: Vec::new(),
             },
             super::Picked {
                 name: "b.txt".into(),
                 mime: "text/plain".into(),
                 bytes: vec![2],
+                poster: Vec::new(),
             },
             super::Picked {
                 name: "c.pdf".into(),
                 mime: "application/pdf".into(),
                 bytes: vec![3],
+                poster: Vec::new(),
             },
         ]);
         let names: Vec<&str> = queued.iter().map(|file| file.name.as_str()).collect();
