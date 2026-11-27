@@ -39,13 +39,15 @@ component SidebarItem inherits Rectangle {
     // Window coordinates of the menu anchor (top-left of the popover).
     callback menu(string, length, length);
     property <length> thumb: root.view-mode == "condensed" ? 18px : (root.view-mode == "extended" ? 36px : 27px);
-    property <length> name-x: root.hide-avatar ? 24px : 24px + root.thumb + 3px;
+    // The queue link skips the picture column (`isLivechatQueue`).
+    property <bool> queue: root.data.kind == "queue";
+    property <length> name-x: root.queue || root.hide-avatar ? 24px : 24px + root.thumb + 3px;
     property <bool> bright: root.data.alert || root.data.unread > 0;
     property <color> ink: root.bright ? #ffffff : Theme.gray;
     height: root.view-mode == "condensed" ? 24px : (root.view-mode == "extended" ? 52px : 34px);
     background: root.data.selected ? Theme.dark-medium : (touch.has-hover ? Theme.darkest : transparent);
     border-radius: 2px;
-    if !root.hide-avatar: Avatar {
+    if !root.hide-avatar && !root.queue: Avatar {
         x: 24px;
         y: (root.height - root.thumb) / 2;
         size: root.thumb;
@@ -60,6 +62,14 @@ component SidebarItem inherits Rectangle {
         border-radius: 3px;
         background: root.data.status == "online" ? Theme.success : (root.data.status == "away" ? Theme.alert : (root.data.status == "busy" ? Theme.error : Theme.darkest));
     }
+    if root.queue: Icon {
+        x: 24px;
+        y: root.line-y + 1px;
+        width: 16px;
+        height: 16px;
+        name: "queue";
+        tint: root.ink;
+    }
     if root.data.kind == "c" || root.data.kind == "p" || root.data.kind == "l": Icon {
         x: root.name-x;
         y: root.line-y + (root.data.kind == "l" ? 1px : 2px);
@@ -73,7 +83,7 @@ component SidebarItem inherits Rectangle {
             )
         );
     }
-    property <length> text-x: root.name-x + 22px;
+    property <length> text-x: root.queue ? 44px : root.name-x + 22px;
     property <length> badge-w: badge.visible ? badge.width + 6px : 0px;
     Text {
         x: root.text-x;
@@ -87,7 +97,7 @@ component SidebarItem inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
     }
-    if root.view-mode == "extended": Text {
+    if root.view-mode == "extended" && !root.queue: Text {
         x: root.name-x;
         y: root.line-y + 21px;
         width: root.width - 26px - root.name-x;
@@ -104,7 +114,7 @@ component SidebarItem inherits Rectangle {
         text: root.data.mentions > 0 ? "@ " + root.data.unread : root.data.unread;
     }
     // sidebar-item.css: the menu icon is hidden until the row is hovered.
-    if touch.has-hover: Icon {
+    if touch.has-hover && !root.queue: Icon {
         x: parent.width - 26px;
         y: (parent.height - 16px) / 2;
         width: 20px;
@@ -115,15 +125,16 @@ component SidebarItem inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            if self.mouse-x >= root.width - 32px {
+            if !root.queue && self.mouse-x >= root.width - 32px {
                 root.menu(root.data.id, root.absolute-position.x + root.width, root.absolute-position.y);
             } else {
                 root.open(root.data.id);
             }
         }
         // 0.74.3 opens the menu from the icon. A right click opens the same menu.
+        // The queue link is not a room, so it has no menu.
         pointer-event(event) => {
-            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+            if !root.queue && event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
                 root.menu(root.data.id, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
             }
         }
