@@ -150,6 +150,15 @@ impl Book {
         }
     }
 
+    /// Electron `sidebar.js` `servers-sorted`. The vec order is the strip order.
+    pub fn reorder(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.hosts.len() || to >= self.hosts.len() {
+            return;
+        }
+        let host = self.hosts.remove(from);
+        self.hosts.insert(to, host);
+    }
+
     pub fn to_json(&self) -> String {
         let mut body = json!({
             "active": self.active,
@@ -318,6 +327,15 @@ pub fn store_path() -> PathBuf {
     config_dir().join("servers.json")
 }
 
+/// Electron Help → Reset app data deletes the user-data directory.
+/// These are the files this client stores there.
+pub fn reset_stored_app_data() {
+    let dir = config_dir();
+    for name in ["servers.json", "token.key", "emoji.json"] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse, Book};
@@ -376,6 +394,21 @@ mod tests {
         book.remove("https://chat.example.com");
         assert!(book.hosts.is_empty());
         assert!(book.active.is_empty());
+        book.remember("https://a.example".into(), "A".into(), String::new());
+        book.remember("https://b.example".into(), "B".into(), String::new());
+        book.reorder(0, 1);
+        assert_eq!(book.hosts[0].url, "https://b.example");
+        assert_eq!(book.hosts[1].url, "https://a.example");
+        book.reorder(0, 0);
+        book.reorder(9, 0);
+        assert_eq!(book.hosts.len(), 2);
+        book.save();
+        std::fs::write(dir.join("emoji.json"), "{}").unwrap();
+        std::fs::write(dir.join("token.key"), "secret").unwrap();
+        super::reset_stored_app_data();
+        assert!(!super::store_path().exists());
+        assert!(!dir.join("emoji.json").exists());
+        assert!(!dir.join("token.key").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

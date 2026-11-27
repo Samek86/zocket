@@ -8,31 +8,42 @@ use std::sync::OnceLock;
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike, Utc};
 
-static EN: &str = include_str!("../i18n/en.json");
-static JA: &str = include_str!("../i18n/ja.json");
-
-fn table(lang: &str) -> &'static HashMap<String, String> {
-    static TABLES: OnceLock<(HashMap<String, String>, HashMap<String, String>)> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| {
-        (
-            serde_json::from_str(EN).unwrap_or_default(),
-            serde_json::from_str(JA).unwrap_or_default(),
-        )
-    });
-    if lang.to_ascii_lowercase().starts_with("ja") {
-        &tables.1
-    } else {
-        &tables.0
-    }
+fn catalogs() -> &'static HashMap<&'static str, HashMap<String, String>> {
+    static TABLES: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        crate::i18n_catalog::CATALOGS
+            .iter()
+            .map(|(code, raw)| (*code, serde_json::from_str(raw).unwrap_or_default()))
+            .collect()
+    })
 }
 
-/// Catalog id. The shipped tables are English and Japanese. `ja-JP` uses Japanese.
+fn catalog_code(code: &str) -> Option<&'static str> {
+    crate::i18n_catalog::CATALOGS
+        .iter()
+        .find(|(id, _)| id.eq_ignore_ascii_case(code))
+        .map(|(id, _)| *id)
+}
+
+fn table(lang: &str) -> &'static HashMap<String, String> {
+    let tables = catalogs();
+    tables
+        .get(ui_language(lang))
+        .or_else(|| tables.get("en"))
+        .expect("english catalog")
+}
+
+/// Catalog id for a saved or server language tag.
+///
+/// `ja-JP` uses Japanese. A regional tag that is not a shipped file is cut to
+/// its language (`en-US` → `en`, `zh-CN` → `zh`). Anything else uses English.
 pub fn ui_language(code: &str) -> &'static str {
-    if code.to_ascii_lowercase().starts_with("ja") {
-        "ja"
-    } else {
-        "en"
+    let filtered = filter_language(code);
+    if let Some(found) = catalog_code(&filtered) {
+        return found;
     }
+    let primary = filtered.split(['-', '_']).next().unwrap_or("");
+    catalog_code(primary).unwrap_or("en")
 }
 
 /// `client/startup/i18n.js` `filterLanguage`. `pt-br` becomes `pt-BR`.
@@ -535,6 +546,34 @@ pub fn shell(lang: &str, key: &str) -> Option<String> {
                 format!("Copyright © {year}, zocket")
             });
         }
+        "shell.reset-title" => {
+            if ja {
+                "アプリのデータをリセット"
+            } else {
+                "Reset app data"
+            }
+        }
+        "shell.reset-message" => {
+            if ja {
+                "すべてのチームからログアウトしアプリを元の設定に戻すことができます。 これは元に戻すことはできません。"
+            } else {
+                "This will sign you out from all your teams and reset the app back to its original settings. This cannot be undone."
+            }
+        }
+        "shell.reset-yes" => {
+            if ja {
+                "はい"
+            } else {
+                "Yes"
+            }
+        }
+        "shell.reset-cancel" => {
+            if ja {
+                "キャンセル"
+            } else {
+                "Cancel"
+            }
+        }
         "shell.reload-server" => {
             if ja {
                 "サーバーを再読み込み"
@@ -565,6 +604,17 @@ pub fn shell(lang: &str, key: &str) -> Option<String> {
 pub fn notice(id: &str, lang: &str) -> String {
     let ja = lang == "ja";
     match id {
+        // Electron calls `webContents.undo` / `cut` / `selectAll`. Slint keeps
+        // that stack inside the focused field, and a menu click must not steal
+        // an IME preedit, so the keys stay with the field.
+        "undo" if ja => "元に戻すは文字入力の Ctrl+Z です".into(),
+        "undo" => "Undo is Ctrl+Z in the text field".into(),
+        "redo" if ja => "やり直しは文字入力の Ctrl+Y です".into(),
+        "redo" => "Redo is Ctrl+Y in the text field".into(),
+        "cut" if ja => "切り取りは文字入力の Ctrl+X です".into(),
+        "cut" => "Cut is Ctrl+X in the text field".into(),
+        "select-all" if ja => "全て選択は文字入力の Ctrl+A です".into(),
+        "select-all" => "Select all is Ctrl+A in the text field".into(),
         "devtools" if ja => "このネイティブクライアントにウェブ開発ツールはありません".into(),
         "devtools" => "This native client has no web developer tools".into(),
         "certificates" if ja => "保存した証明書はありません".into(),
@@ -627,6 +677,22 @@ mod tests {
         assert_eq!(filter_language("ja"), "ja");
         assert_eq!(ui_language("ja-JP"), "ja");
         assert_eq!(ui_language("en-US"), "en");
+        assert_eq!(ui_language("de"), "de");
+        assert_eq!(ui_language("pt-br"), "pt-BR");
+        assert_eq!(ui_language("zh-CN"), "zh");
+        assert_eq!(ui_language("zz"), "en");
+        assert_eq!(t("de", "Language"), "Sprache");
+        assert_eq!(t("fr", "Language"), "Langue");
+        assert_eq!(t("zh", "Language"), "语言");
+        assert_eq!(t("pt-BR", "Language"), "Idioma");
+        assert_eq!(
+            shell("en", "shell.reset-title").as_deref(),
+            Some("Reset app data")
+        );
+        assert_eq!(
+            shell("ja", "shell.reset-yes").as_deref(),
+            Some("はい")
+        );
 
         // Server English, UI Japanese: the button offers English.
         assert_eq!(

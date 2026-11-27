@@ -1,0 +1,17 @@
+{
+ "#channel": "#kanal",
+ "12_Hour": "12 tunni kell",
+ "24_Hour": "24 tunni kell",
+ "@username": "@kasutajanimi",
+ "Accept": "Võta vastu",
+ "Accounts": "Kontod",
+ "Accounts_AllowAnonymousRead": "Luba anonüümne lugemine",
+ "Cancel": "Tühista",
+ "New_messages": "Uued teated",
+ "Options": "Valikud",
+ "Send": "Saada",
+ "Upload_file_question": "Faili üles laadima?",
+ "__username__is_no_longer__role__defined_by__user_by_": "__username__ ei ole enam __role__ poolt __user_by__",
+ "__username__was_set__role__by__user_by_": "__username__ määrati __role__ poolt __user_by__",
+ "access-permissions": "Juurdepääsu õiguste ekraan"
+}
