@@ -21,7 +21,8 @@ SOURCES = [
     REPO / "crates" / "zocket-ui" / "src",
     REPO / "crates" / "zocket-protocol" / "src",
 ]
-LITERAL = re.compile(r'"([A-Za-z0-9_\-.]+)"')
+# A key may contain spaces (`OAuth Apps`, the admin nav label).
+LITERAL = re.compile(r'"([A-Za-z0-9_\-.]+(?: [A-Za-z0-9_\-.]+)*)"')
 
 
 def main() -> int:

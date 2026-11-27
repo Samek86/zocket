@@ -397,6 +397,35 @@ pub fn day(lang: &str, ts: &str) -> String {
     }
 }
 
+/// moment `L LT` from `oauthApps.js` `dateFormated`.
+/// English is `MM/DD/YYYY h:mm A`. Japanese moment 2.22.2 is `YYYY/MM/DD HH:mm`.
+pub fn date_lt(lang: &str, ts: &str) -> String {
+    let Some(time) = local(ts) else {
+        return String::new();
+    };
+    if lang == "ja" {
+        format!(
+            "{:04}/{:02}/{:02} {:02}:{:02}",
+            time.year(),
+            time.month(),
+            time.day(),
+            time.hour(),
+            time.minute()
+        )
+    } else {
+        let (pm, hour) = time.hour12();
+        format!(
+            "{:02}/{:02}/{} {}:{:02} {}",
+            time.month(),
+            time.day(),
+            time.year(),
+            hour,
+            time.minute(),
+            if pm { "PM" } else { "AM" }
+        )
+    }
+}
+
 /// moment `L LTS` from `readReceipts.js`. English is `MM/DD/YYYY h:mm:ss A`.
 /// Japanese moment 2.22.2 is `YYYY/MM/DD HH:mm:ss`. The clock is local.
 pub fn receipt_stamp(lang: &str, ts: &str) -> String {
@@ -666,7 +695,7 @@ pub fn notice(id: &str, lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        attachment_time, clock_mode, date_time, filter_language, history_detail,
+        attachment_time, clock_mode, date_lt, date_time, filter_language, history_detail,
         login_language_label, message_time, offset_clock, receipt_stamp, shell,
         suggested_login_language, t, tf, time, time_ago, ui_language, ClockMode,
     };
@@ -828,6 +857,28 @@ mod tests {
         assert!(text.contains("2020"), "{text}");
         let japanese = time_ago("ja", "2020-01-02T15:00:00.000Z");
         assert!(japanese.contains("2020"), "{japanese}");
+    }
+
+    #[test]
+    fn oauth_app_time_is_moment_l_lt() {
+        std::env::set_var("TZ", "UTC");
+        assert_eq!(
+            date_lt("en", "2026-11-19T14:05:09.000Z"),
+            "11/19/2026 2:05 PM"
+        );
+        assert_eq!(
+            date_lt("en", "2026-11-19T00:00:00.000Z"),
+            "11/19/2026 12:00 AM"
+        );
+        assert_eq!(
+            date_lt("ja", "2026-11-19T14:05:09.000Z"),
+            "2026/11/19 14:05"
+        );
+        assert_eq!(
+            date_lt("ja", "2026-11-19T00:00:00.000Z"),
+            "2026/11/19 00:00"
+        );
+        assert_eq!(date_lt("en", ""), "");
     }
 
     #[test]
