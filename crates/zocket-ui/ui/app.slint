@@ -319,9 +319,10 @@ component LoginScreen inherits Rectangle {
     // `login/footer.html` `languageVersion`. Empty hides `.js-switch-language`.
     in property <string> language-label;
     callback submit();
+    callback back();
     callback switch-language();
     background: Theme.dark;
-    property <int> fields: root.mode == "register" ? 4 : (root.mode == "forgot" ? 1 : 2);
+    property <int> fields: root.mode == "register" ? 4 : (root.mode == "forgot" || root.mode == "verify" ? 1 : 2);
     property <length> card-h: 20px + (root.ask-server ? 56px : 0px) + 56px * root.fields + 12px + 40px + 12px + 19px + (root.mode == "login" ? 31px : 0px) + 20px + (root.error != "" || root.notice != "" ? 28px : 0px);
     property <length> stack: 82px + 20px + root.card-h + 20px + 55px + 55px;
     property <length> top: max(0px, (root.height - root.stack) / 2);
@@ -366,12 +367,12 @@ component LoginScreen inherits Rectangle {
                 padding-bottom: 8px;
                 RcInput { text <=> root.user; placeholder: T.tr("Email_or_username"); }
             }
-            if root.mode == "forgot": VerticalLayout {
+            if root.mode == "forgot" || root.mode == "verify": VerticalLayout {
                 padding-top: 8px;
                 padding-bottom: 8px;
                 RcInput { text <=> root.email; placeholder: T.tr("Email"); }
             }
-            if root.mode != "forgot": VerticalLayout {
+            if root.mode == "login" || root.mode == "register": VerticalLayout {
                 padding-top: 8px;
                 padding-bottom: 8px;
                 RcInput {
@@ -400,7 +401,7 @@ component LoginScreen inherits Rectangle {
                 alignment: center;
                 RcButton {
                     width: self.min-width + 16px;
-                    text: root.mode == "register" ? T.tr("Register_new_account") : (root.mode == "forgot" ? T.tr("Reset_password") : T.tr("Login"));
+                    text: root.mode == "register" ? T.tr("Register_new_account") : (root.mode == "forgot" ? T.tr("Reset_password") : (root.mode == "verify" ? T.tr("Send_confirmation_email") : T.tr("Login")));
                     enabled: !root.busy;
                     clicked => { root.submit(); }
                 }
@@ -434,7 +435,7 @@ component LoginScreen inherits Rectangle {
                     width: back.preferred-width;
                     height: 19px;
                     mouse-cursor: pointer;
-                    clicked => { root.mode = "login"; }
+                    clicked => { root.back(); }
                     back := Text { text: T.tr("Back_to_login"); font-size: 13.33px; color: Theme.text; vertical-alignment: center; }
                 }
             }
@@ -2672,6 +2673,7 @@ export component App inherits Window {
     in property <[UserChip]> create-suggestions;
 
     callback submit-login();
+    callback login-back();
     callback switch-language();
     callback add-server();
     callback select-server(int);
@@ -3147,6 +3149,7 @@ export component App inherits Window {
         ask-server: root.ask-server;
         language-label: root.login-language-label;
         submit => { root.submit-login(); }
+        back => { root.login-back(); }
         switch-language => { root.switch-language(); }
     }
 
