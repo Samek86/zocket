@@ -1,0 +1,1104 @@
+//! Livechat manager sidebar, current chats, and the visitor-info flex tab.
+//!
+//! The options item is `AccountBox` Livechat (`ui.js`). Current chats is
+//! `livechatCurrentChats`. Visitor info is `tabbar/visitorInfo` with edit,
+//! close, forward, and navigation.
+
+use chrono::TimeZone;
+use serde_json::{json, Value};
+use zocket_protocol::{
+    agent_label, can_see_buttons, close_comment_error, close_room_params, current_chats,
+    custom_rows, edit_seed, enabled_departments, forward_agents, guest_pool, has_subscription,
+    manager_visible, navigation_pages, next_chat_limit, remove_room_params, return_inquiry_params,
+    room_facebook, room_sms, room_tags, room_topic, rooms_params, save_info_params, sends_messages,
+    show_options, status_key, transfer_params, visitor_face, visitor_params, EditSeed, OptionsItem,
+    Rc0743Session, Room, RoomFilter, Session, CHAT_PAGE,
+};
+
+use crate::i18n::{self, t};
+use crate::{
+    background, notice, open_room, session, show_modal, view, App, LivechatChatRow, LivechatChoice,
+    LivechatNavItem, Shared, VisitorData, VisitorLine, VisitorPage,
+};
+
+type DocPage = Result<(Vec<Value>, Vec<Value>), String>;
+
+struct PageLoad {
+    gen: u64,
+    page: DocPage,
+}
+
+#[derive(Clone)]
+pub struct LivechatState {
+    pub nav: bool,
+    pub chats: bool,
+    pub allowed: bool,
+    pub can_remove: bool,
+    pub limit: i64,
+    pub filter: RoomFilter,
+    pub rooms: Vec<Value>,
+    pub agents: Vec<Value>,
+    pub loading: bool,
+    pub gen: u64,
+    pub mode: String,
+    pub visitor: Value,
+    pub fields: Vec<Value>,
+    pub pages: Vec<Value>,
+    pub pages_ready: bool,
+    pub departments: Vec<Value>,
+    pub forward_agents: Vec<Value>,
+    pub department_id: String,
+    pub user_id: String,
+    pub visitor_gen: u64,
+    pub edit_gen: i32,
+    pub seed: EditSeed,
+}
+
+impl Default for LivechatState {
+    fn default() -> Self {
+        Self {
+            nav: false,
+            chats: false,
+            allowed: false,
+            can_remove: false,
+            limit: CHAT_PAGE,
+            filter: RoomFilter::default(),
+            rooms: Vec::new(),
+            agents: Vec::new(),
+            loading: false,
+            gen: 0,
+            mode: String::new(),
+            visitor: Value::Null,
+            fields: Vec::new(),
+            pages: Vec::new(),
+            pages_ready: false,
+            departments: Vec::new(),
+            forward_agents: Vec::new(),
+            department_id: String::new(),
+            user_id: String::new(),
+            visitor_gen: 0,
+            edit_gen: 0,
+            seed: EditSeed {
+                name: String::new(),
+                email: String::new(),
+                phone: String::new(),
+                topic: String::new(),
+                tags: String::new(),
+            },
+        }
+    }
+}
+
+pub fn is_manager(state: &crate::State) -> bool {
+    manager_visible(
+        state.setting_bool("Livechat_enabled", false),
+        state.can("view-livechat-manager"),
+    )
+}
+
+pub fn options_items(state: &crate::State) -> Vec<OptionsItem> {
+    options_menu_for(state)
+}
+
+fn options_menu_for(state: &crate::State) -> Vec<OptionsItem> {
+    zocket_protocol::options_menu(admin_visible(state), is_manager(state))
+}
+
+pub fn show_options_menu(state: &crate::State) -> bool {
+    show_options(admin_visible(state), is_manager(state))
+}
+
+fn admin_visible(state: &crate::State) -> bool {
+    [
+        "manage-emoji",
+        "manage-integrations",
+        "manage-oauth-apps",
+        "manage-own-integrations",
+        "manage-sounds",
+        "view-logs",
+        "view-privileged-setting",
+        "view-room-administration",
+        "view-statistics",
+        "view-user-administration",
+    ]
+    .iter()
+    .any(|permission| state.can(permission))
+}
+
+pub fn has_role(state: &crate::State, role: &str) -> bool {
+    state
+        .me
+        .get("roles")
+        .and_then(|value| value.as_array())
+        .is_some_and(|roles| roles.iter().any(|item| item.as_str() == Some(role)))
+}
+
+/// Moment `L` at local midnight. Empty and unparseable dates are omitted.
+pub fn filter_midnight(lang: &str, text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = text
+        .split(['/', '-', '.'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let (year, month, day) = if lang == "ja" {
+        (parts[0], parts[1], parts[2])
+    } else {
+        (parts[2], parts[0], parts[1])
+    };
+    let year: i32 = year.parse().ok()?;
+    let month: u32 = month.parse().ok()?;
+    let day: u32 = day.parse().ok()?;
+    let date = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    let naive = date.and_hms_opt(0, 0, 0)?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|time| time.timestamp_millis())
+}
+
+pub fn open_nav(ui: &App, state: &Shared) {
+    if ui.get_screen().as_str() != "main" {
+        ui.set_screen("main".into());
+    }
+    state.borrow_mut().livechat.nav = true;
+    paint_nav(ui, state);
+}
+
+pub fn close_nav(ui: &App, state: &Shared) {
+    let chats = state.borrow().livechat.chats;
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.nav = false;
+        st.livechat.chats = false;
+    }
+    ui.set_livechat_nav(false);
+    ui.set_livechat_chats(false);
+    if chats {
+        state.borrow_mut().selected.clear();
+        state.borrow_mut().flex.clear();
+        ui.set_room_open(false);
+        ui.set_flex_open(false);
+    }
+}
+
+pub fn open_chats(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.nav = true;
+        st.livechat.chats = true;
+        st.livechat.allowed = st.can("view-livechat-manager");
+        st.livechat.can_remove = st.can("remove-closed-livechat-rooms");
+        st.livechat.limit = CHAT_PAGE;
+        st.livechat.filter = RoomFilter::default();
+        st.livechat.rooms.clear();
+        st.livechat.loading = true;
+        st.livechat.gen = st.livechat.gen.wrapping_add(1);
+        st.flex.clear();
+    }
+    ui.set_screen("main".into());
+    ui.set_flex_open(false);
+    paint_nav(ui, state);
+    paint_chats(ui, state);
+    load_chats(ui, state);
+}
+
+pub fn go(ui: &App, state: &Shared, id: &str) {
+    if id == "current" {
+        open_chats(ui, state);
+    }
+}
+
+pub fn apply_filter(
+    ui: &App,
+    state: &Shared,
+    name: &str,
+    agent: &str,
+    status: &str,
+    from: &str,
+    to: &str,
+) {
+    let lang = state.borrow().lang.clone();
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.filter = RoomFilter {
+            name: name.to_string(),
+            agent: agent.to_string(),
+            status: status.to_string(),
+            from: filter_midnight(&lang, from),
+            to: filter_midnight(&lang, to),
+        };
+        st.livechat.limit = CHAT_PAGE;
+        st.livechat.loading = true;
+        st.livechat.gen = st.livechat.gen.wrapping_add(1);
+    }
+    paint_chats(ui, state);
+    load_chats(ui, state);
+}
+
+pub fn load_more(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.limit = next_chat_limit(st.livechat.limit);
+        st.livechat.loading = true;
+        st.livechat.gen = st.livechat.gen.wrapping_add(1);
+    }
+    load_chats(ui, state);
+}
+
+fn load_chats(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.loading = false;
+        paint_chats(ui, state);
+        return;
+    };
+    let st = state.borrow();
+    if !st.livechat.allowed {
+        return;
+    }
+    let filter = st.livechat.filter.clone();
+    let limit = st.livechat.limit;
+    let gen = st.livechat.gen;
+    drop(st);
+    background(
+        move || PageLoad {
+            gen,
+            page: fetch_chats(&session, &filter, limit),
+        },
+        on_chats,
+    );
+}
+
+fn on_chats(ui: &App, state: &Shared, loaded: PageLoad) {
+    let PageLoad { gen, page: result } = loaded;
+    if state.borrow().livechat.gen != gen {
+        return;
+    }
+    match result {
+        Ok((rooms, agents)) => {
+            let mut st = state.borrow_mut();
+            st.livechat.rooms = rooms;
+            st.livechat.agents = agents;
+            st.livechat.loading = false;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.loading = false;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_chats(ui, state);
+}
+
+fn fetch_chats(session: &Rc0743Session, filter: &RoomFilter, limit: i64) -> DocPage {
+    let rooms = session
+        .subscribe("livechat:rooms", rooms_params(filter, 0, limit))
+        .map_err(|err| err.to_string())?;
+    let agents = session
+        .subscribe("livechat:agents", json!([]))
+        .map_err(|err| err.to_string())?;
+    Ok((rooms, agents))
+}
+
+pub fn open_chat(ui: &App, state: &Shared, id: &str) {
+    let doc = state
+        .borrow()
+        .livechat
+        .rooms
+        .iter()
+        .find(|doc| doc.get("_id").and_then(|value| value.as_str()) == Some(id))
+        .cloned();
+    if let Some(doc) = doc {
+        adopt_chat(state, &doc);
+    }
+    state.borrow_mut().livechat.chats = false;
+    ui.set_livechat_chats(false);
+    open_room(ui, state, id.to_string());
+}
+
+fn adopt_chat(state: &Shared, doc: &Value) {
+    let id = doc
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    if id.is_empty() {
+        return;
+    }
+    let mut st = state.borrow_mut();
+    if st.rooms.iter().any(|room| room.id == id) {
+        return;
+    }
+    let name = ["fname", "name", "label"]
+        .iter()
+        .find_map(|key| {
+            doc.get(*key)
+                .and_then(|value| value.as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    st.rooms.push(Room {
+        id,
+        kind: "l".into(),
+        name: name.clone(),
+        topic: room_topic(doc),
+        unread: 0,
+        alert: false,
+        favorite: false,
+        open: false,
+        last_message: String::new(),
+        users_count: 0,
+        sub: json!({ "rid": doc.get("_id").cloned().unwrap_or(Value::Null), "name": name, "t": "l" }),
+        room: doc.clone(),
+    });
+}
+
+pub fn ask_remove(ui: &App, state: &Shared, id: &str) {
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "livechat-remove",
+        &t(&lang, "Are_you_sure"),
+        "",
+        &t(&lang, "Yes"),
+        &t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("livechat-remove".into(), id.to_string()));
+}
+
+pub fn remove_chat(_ui: &App, state: &Shared, id: &str) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let id = id.to_string();
+    background(
+        move || {
+            session
+                .call("livechat:removeRoom", remove_room_params(&id))
+                .map(|_| id)
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(id) => {
+                state.borrow_mut().livechat.rooms.retain(|doc| {
+                    doc.get("_id").and_then(|value| value.as_str()) != Some(id.as_str())
+                });
+                let lang = state.borrow().lang.clone();
+                notice(
+                    ui,
+                    format!(
+                        "{} {}",
+                        t(&lang, "Deleted"),
+                        t(&lang, "Room_has_been_deleted")
+                    ),
+                );
+                paint_chats(ui, state);
+            }
+            Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+        },
+    );
+}
+
+pub fn paint_nav(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    let on = st.livechat.chats;
+    ui.set_livechat_nav(st.livechat.nav);
+    ui.set_livechat_nav_items(crate::model(vec![LivechatNavItem {
+        id: "current".into(),
+        label: t(lang, "Current_Chats").into(),
+        on,
+    }]));
+}
+
+pub fn paint_chats(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.clone();
+    let now = chrono::Local::now().timestamp_millis();
+    let rows = current_chats(&st.livechat.rooms, st.livechat.can_remove)
+        .into_iter()
+        .map(|row| LivechatChatRow {
+            id: row.id.into(),
+            name: row.name.into(),
+            agent: row.agent.into(),
+            started: stamp(&lang, row.started_ms.unwrap_or(now)).into(),
+            last: stamp(&lang, row.last_ms.unwrap_or(now)).into(),
+            status: t(&lang, status_key(row.open)).into(),
+            remove: row.remove,
+        })
+        .collect::<Vec<_>>();
+    let mut agent_docs = st.livechat.agents.clone();
+    agent_docs.sort_by(|left, right| {
+        text(left, "name")
+            .cmp(&text(right, "name"))
+            .then(text(left, "username").cmp(&text(right, "username")))
+            .then(text(left, "_id").cmp(&text(right, "_id")))
+    });
+    let agents = agent_docs
+        .iter()
+        .map(|agent| LivechatChoice {
+            id: text(agent, "_id").into(),
+            label: text(agent, "username").into(),
+        })
+        .collect::<Vec<_>>();
+    ui.set_livechat_chats(st.livechat.chats);
+    ui.set_livechat_allowed(st.livechat.allowed);
+    ui.set_livechat_loading(st.livechat.loading);
+    ui.set_livechat_rows(crate::model(rows));
+    ui.set_livechat_agents(crate::model(agents));
+}
+
+fn stamp(lang: &str, ms: i64) -> String {
+    let Some(time) = chrono::DateTime::from_timestamp_millis(ms) else {
+        return String::new();
+    };
+    i18n::receipt_stamp(lang, &time.to_rfc3339())
+}
+
+pub fn paint_visitor(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.clone();
+    let Some(room) = st.room().cloned() else {
+        return;
+    };
+    let face = visitor_face(&st.livechat.visitor, &room.room);
+    let heading = if !face.name.is_empty() {
+        face.name.clone()
+    } else {
+        face.username.clone()
+    };
+    let secondary = if !face.name.is_empty() {
+        face.username.clone()
+    } else {
+        String::new()
+    };
+    let mut lines = Vec::new();
+    if !face.utc.is_empty() {
+        lines.push(line("clock", format!(" (UTC {})", face.utc), "", false));
+    }
+    for mail in &face.emails {
+        lines.push(line("mail", mail.address.clone(), "", mail.verified));
+    }
+    for phone in &face.phones {
+        lines.push(line("phone", phone.clone(), "", false));
+    }
+    if face.show_login {
+        let created = face
+            .created_ms
+            .map(|ms| stamp(&lang, ms))
+            .unwrap_or_default();
+        let last = face
+            .last_login_ms
+            .map(|ms| stamp(&lang, ms))
+            .unwrap_or_default();
+        lines.push(line(
+            "calendar",
+            format!("{}: {created}", t(&lang, "Created_at")),
+            "",
+            false,
+        ));
+        lines.push(line(
+            "calendar",
+            format!("{}: {last}", t(&lang, "Last_login")),
+            "",
+            false,
+        ));
+    }
+    if !face.ip.is_empty() {
+        lines.push(line("laptop", face.ip.clone(), "", false));
+    }
+    if !face.os.is_empty() {
+        lines.push(line(&face.os_icon, face.os.clone(), "", false));
+    }
+    if !face.browser.is_empty() {
+        lines.push(line(&face.browser_icon, face.browser.clone(), "", false));
+    }
+    let mut room_lines = Vec::new();
+    let facebook = room_facebook(&room.room);
+    if !facebook.is_empty() {
+        room_lines.push(line(
+            "facebook",
+            format!("{}: {facebook}", t(&lang, "Facebook_Page")),
+            "",
+            false,
+        ));
+    }
+    if room_sms(&room.room) {
+        room_lines.push(line("mobile", t(&lang, "SMS_Enabled"), "", false));
+    }
+    let topic = room_topic(&room.room);
+    if !topic.is_empty() {
+        room_lines.push(line(
+            "",
+            format!("{}: {topic}", t(&lang, "Topic")),
+            "",
+            false,
+        ));
+    }
+    let tags = room_tags(&room.room);
+    if !tags.is_empty() {
+        room_lines.push(line("", format!("Tags: {tags}"), "", false));
+    }
+    let custom = custom_rows(&st.livechat.visitor, &room.room, &st.livechat.fields);
+    let custom_lines = custom
+        .iter()
+        .flatten()
+        .map(|row| line("", format!("{}: {}", row.label, row.value), "", false))
+        .collect::<Vec<_>>();
+    let pages = navigation_pages(&st.livechat.pages, &room.id)
+        .into_iter()
+        .map(|page| VisitorPage {
+            title: if page.title.is_empty() {
+                t(&lang, "Empty_title").into()
+            } else {
+                page.title.into()
+            },
+            href: page.href.into(),
+            when: page
+                .ts_ms
+                .map(|ms| stamp(&lang, ms))
+                .unwrap_or_default()
+                .into(),
+        })
+        .collect::<Vec<_>>();
+    let departments = enabled_departments(&st.livechat.departments);
+    let department_label = departments
+        .iter()
+        .find(|department| text(department, "_id") == st.livechat.department_id)
+        .map(|department| text(department, "name"))
+        .unwrap_or_default();
+    let user_label = st
+        .livechat
+        .forward_agents
+        .iter()
+        .find(|agent| text(agent, "_id") == st.livechat.user_id)
+        .map(agent_label)
+        .unwrap_or_default();
+    let data = VisitorData {
+        mode: st.livechat.mode.clone().into(),
+        heading: heading.into(),
+        secondary: secondary.into(),
+        status: face.status.into(),
+        lines: crate::model(lines),
+        room_lines: crate::model(room_lines),
+        show_buttons: can_see_buttons(
+            has_role(&st, "livechat-manager"),
+            has_subscription(&room.sub),
+        ),
+        room_open: sends_messages(room.room.get("open")),
+        guest_pool: guest_pool(&st.setting_str("Livechat_Routing_Method", "")),
+        show_custom: custom.is_some(),
+        custom: crate::model(custom_lines),
+        nav_loading: !st.livechat.pages_ready,
+        pages: crate::model(pages),
+        has_departments: !departments.is_empty(),
+        departments: crate::model(
+            departments
+                .iter()
+                .map(|department| LivechatChoice {
+                    id: text(department, "_id").into(),
+                    label: text(department, "name").into(),
+                })
+                .collect(),
+        ),
+        agents: crate::model(
+            st.livechat
+                .forward_agents
+                .iter()
+                .map(|agent| LivechatChoice {
+                    id: text(agent, "_id").into(),
+                    label: agent_label(agent).into(),
+                })
+                .collect(),
+        ),
+        department_label: department_label.into(),
+        user_label: user_label.into(),
+        visitor_name: face.username.into(),
+    };
+    let seed = st.livechat.seed.clone();
+    let edit_gen = st.livechat.edit_gen;
+    drop(st);
+    ui.set_visitor_data(data);
+    ui.set_visitor_edit_gen(edit_gen);
+    ui.set_visitor_seed_name(seed.name.into());
+    ui.set_visitor_seed_email(seed.email.into());
+    ui.set_visitor_seed_phone(seed.phone.into());
+    ui.set_visitor_seed_topic(seed.topic.into());
+    ui.set_visitor_seed_tags(seed.tags.into());
+}
+
+fn line(icon: &str, text: String, href: &str, verified: bool) -> VisitorLine {
+    VisitorLine {
+        glyph: glyph(icon).into(),
+        text: text.into(),
+        href: href.into(),
+        verified,
+    }
+}
+
+fn glyph(icon: &str) -> &'static str {
+    match icon {
+        "apple" => "\u{e91b}",
+        "windows" => "\u{e942}",
+        "linux" => "\u{e931}",
+        "android" => "\u{e919}",
+        "chrome" => ",",
+        "firefox" => "r",
+        "opera" => "-",
+        "ie" => "/",
+        "clock" => "\u{e842}",
+        "mail" => "4",
+        "phone" => "\u{e82f}",
+        "calendar" => "\u{e838}",
+        "laptop" => "\u{e891}",
+        "facebook" => "\u{e924}",
+        "mobile" => "\u{e893}",
+        "ok" => "O",
+        "edit" => "\u{e80e}",
+        "download" => "\u{e85a}",
+        "forward" => "\u{e804}",
+        "ccw" => "\u{e876}",
+        "trash" => "\u{e822}",
+        _ => "",
+    }
+}
+
+pub fn load_visitor(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room_id) = state.borrow().room().map(|room| room.id.clone()) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.livechat.mode.clear();
+        st.livechat.visitor = Value::Null;
+        st.livechat.fields.clear();
+        st.livechat.pages.clear();
+        st.livechat.pages_ready = false;
+        st.livechat.visitor_gen = st.livechat.visitor_gen.wrapping_add(1);
+        st.livechat.visitor_gen
+    };
+    paint_visitor(ui, state);
+    background(move || (gen, fetch_visitor(&session, &room_id)), on_visitor);
+}
+
+fn on_visitor(ui: &App, state: &Shared, (gen, result): (u64, Result<VisitorBundle, String>)) {
+    if state.borrow().livechat.visitor_gen != gen || state.borrow().flex != "visitor-info" {
+        return;
+    }
+    match result {
+        Ok(bundle) => {
+            let mut st = state.borrow_mut();
+            st.livechat.visitor = bundle.visitor;
+            st.livechat.fields = bundle.fields;
+            st.livechat.pages = bundle.pages;
+            st.livechat.pages_ready = true;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.pages_ready = true;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_visitor(ui, state);
+    view::flex(ui, state);
+}
+
+struct VisitorBundle {
+    visitor: Value,
+    fields: Vec<Value>,
+    pages: Vec<Value>,
+}
+
+fn fetch_visitor(session: &Rc0743Session, room_id: &str) -> Result<VisitorBundle, String> {
+    let visitors = session
+        .subscribe("livechat:visitorInfo", visitor_params(room_id))
+        .map_err(|err| err.to_string())?;
+    let pages = session
+        .subscribe("livechat:visitorPageVisited", visitor_params(room_id))
+        .map_err(|err| err.to_string())?;
+    let fields = session
+        .call("livechat:getCustomFields", json!([]))
+        .map_err(|err| err.to_string())?;
+    let fields = fields.as_array().cloned().unwrap_or_default();
+    Ok(VisitorBundle {
+        visitor: visitors.into_iter().next().unwrap_or(Value::Null),
+        fields,
+        pages,
+    })
+}
+
+pub fn visitor_action(ui: &App, state: &Shared, action: &str) {
+    match action {
+        "edit" => begin_edit(ui, state),
+        "cancel" => {
+            state.borrow_mut().livechat.mode.clear();
+            paint_visitor(ui, state);
+        }
+        "close" => ask_close(ui, state),
+        "forward" => begin_forward(ui, state),
+        "forward-send" => send_forward(ui, state),
+        "return" => ask_return(ui, state),
+        _ => {}
+    }
+}
+
+fn begin_edit(ui: &App, state: &Shared) {
+    let (visitor, room) = {
+        let st = state.borrow();
+        let Some(room) = st.room().cloned() else {
+            return;
+        };
+        (st.livechat.visitor.clone(), room.room.clone())
+    };
+    let mut st = state.borrow_mut();
+    st.livechat.seed = edit_seed(&visitor, &room);
+    st.livechat.edit_gen = st.livechat.edit_gen.wrapping_add(1);
+    st.livechat.mode = "edit".into();
+    drop(st);
+    paint_visitor(ui, state);
+}
+
+pub fn save_edit(
+    ui: &App,
+    state: &Shared,
+    name: &str,
+    email: &str,
+    phone: &str,
+    topic: &str,
+    tags: &str,
+) {
+    let (guest_id, room_id) = {
+        let st = state.borrow();
+        let guest_id = st
+            .livechat
+            .visitor
+            .get("_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        let room_id = st.room().map(|room| room.id.clone()).unwrap_or_default();
+        (guest_id, room_id)
+    };
+    state.borrow_mut().livechat.mode.clear();
+    paint_visitor(ui, state);
+    if guest_id.is_empty() || room_id.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let seed = EditSeed {
+        name: name.to_string(),
+        email: email.to_string(),
+        phone: phone.to_string(),
+        topic: topic.to_string(),
+        tags: tags.to_string(),
+    };
+    background(
+        move || {
+            session
+                .call(
+                    "livechat:saveInfo",
+                    save_info_params(&guest_id, &room_id, &seed),
+                )
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(_) => notice(ui, t(&state.borrow().lang, "Saved")),
+            Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+        },
+    );
+}
+
+fn ask_close(ui: &App, state: &Shared) {
+    let (lang, id) = {
+        let st = state.borrow();
+        let id = st.room().map(|room| room.id.clone()).unwrap_or_default();
+        (st.lang.clone(), id)
+    };
+    if id.is_empty() {
+        return;
+    }
+    show_modal(
+        ui,
+        state,
+        "livechat-close",
+        &t(&lang, "Closing_chat"),
+        "",
+        &t(&lang, "Send"),
+        &t(&lang, "Cancel"),
+        false,
+        true,
+        "",
+    );
+    ui.set_modal_placeholder(t(&lang, "Please_add_a_comment").into());
+    state.borrow_mut().confirm = Some(("livechat-close".into(), id));
+}
+
+pub fn submit_close(ui: &App, state: &Shared, room_id: &str, comment: &str) -> bool {
+    let lang = state.borrow().lang.clone();
+    if let Some(key) = close_comment_error(comment) {
+        show_modal(
+            ui,
+            state,
+            "livechat-close",
+            &t(&lang, "Closing_chat"),
+            &t(&lang, key),
+            &t(&lang, "Send"),
+            &t(&lang, "Cancel"),
+            false,
+            true,
+            "",
+        );
+        ui.set_modal_placeholder(t(&lang, "Please_add_a_comment").into());
+        ui.set_modal_input(comment.into());
+        state.borrow_mut().confirm = Some(("livechat-close".into(), room_id.to_string()));
+        return false;
+    }
+    let Some(session) = session(state) else {
+        return true;
+    };
+    let room_id = room_id.to_string();
+    let comment = comment.to_string();
+    background(
+        move || {
+            session
+                .call("livechat:closeRoom", close_room_params(&room_id, &comment))
+                .map(|_| room_id)
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(room_id) => {
+                mark_closed(state, &room_id);
+                notice(ui, t(&state.borrow().lang, "Chat_closed_successfully"));
+                view::header(ui, state);
+                if state.borrow().flex == "visitor-info" {
+                    paint_visitor(ui, state);
+                }
+                if state.borrow().livechat.chats {
+                    paint_chats(ui, state);
+                }
+            }
+            Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+        },
+    );
+    true
+}
+
+fn mark_closed(state: &Shared, room_id: &str) {
+    let mut st = state.borrow_mut();
+    if let Some(room) = st.rooms.iter_mut().find(|room| room.id == room_id) {
+        if let Some(obj) = room.room.as_object_mut() {
+            obj.insert("open".into(), json!(false));
+        }
+    }
+    for doc in &mut st.livechat.rooms {
+        if doc.get("_id").and_then(|value| value.as_str()) == Some(room_id) {
+            if let Some(obj) = doc.as_object_mut() {
+                obj.insert("open".into(), json!(false));
+            }
+        }
+    }
+}
+
+fn begin_forward(ui: &App, state: &Shared) {
+    state.borrow_mut().livechat.mode = "forward".into();
+    state.borrow_mut().livechat.department_id.clear();
+    state.borrow_mut().livechat.user_id.clear();
+    paint_visitor(ui, state);
+    let Some(session) = session(state) else {
+        return;
+    };
+    let my_id = state
+        .borrow()
+        .me
+        .get("_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string();
+    let gen = state.borrow().livechat.visitor_gen;
+    background(
+        move || PageLoad {
+            gen,
+            page: fetch_forward(&session, &my_id),
+        },
+        on_forward,
+    );
+}
+
+fn on_forward(ui: &App, state: &Shared, loaded: PageLoad) {
+    let PageLoad { gen, page: result } = loaded;
+    if state.borrow().livechat.visitor_gen != gen || state.borrow().livechat.mode != "forward" {
+        return;
+    }
+    if let Ok((departments, agents)) = result {
+        let mut st = state.borrow_mut();
+        st.livechat.departments = departments;
+        st.livechat.forward_agents = agents;
+    }
+    paint_visitor(ui, state);
+}
+
+fn fetch_forward(session: &Rc0743Session, my_id: &str) -> DocPage {
+    let departments = session
+        .subscribe("livechat:departments", json!([]))
+        .map_err(|err| err.to_string())?;
+    let agents = session
+        .subscribe("livechat:agents", json!([]))
+        .map_err(|err| err.to_string())?;
+    Ok((departments, forward_agents(&agents, my_id)))
+}
+
+pub fn pick_forward(ui: &App, state: &Shared, kind: &str, id: &str) {
+    let mut st = state.borrow_mut();
+    if kind == "department" {
+        st.livechat.department_id = id.to_string();
+        if !id.is_empty() {
+            st.livechat.user_id.clear();
+        }
+    } else if kind == "user" {
+        st.livechat.user_id = id.to_string();
+        if !id.is_empty() {
+            st.livechat.department_id.clear();
+        }
+    }
+    drop(st);
+    paint_visitor(ui, state);
+}
+
+fn send_forward(_ui: &App, state: &Shared) {
+    let (room_id, user_id, department_id) = {
+        let st = state.borrow();
+        let room_id = st.room().map(|room| room.id.clone()).unwrap_or_default();
+        (
+            room_id,
+            st.livechat.user_id.clone(),
+            st.livechat.department_id.clone(),
+        )
+    };
+    if room_id.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call(
+                    "livechat:transfer",
+                    transfer_params(&room_id, &user_id, &department_id),
+                )
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(value) if value.as_bool() != Some(false) && !value.is_null() => {
+                notice(ui, t(&state.borrow().lang, "Transferred"));
+                go_home(ui, state);
+            }
+            Ok(_) => notice(
+                ui,
+                t(&state.borrow().lang, "No_available_agents_to_transfer"),
+            ),
+            Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+        },
+    );
+}
+
+fn ask_return(ui: &App, state: &Shared) {
+    let (lang, id) = {
+        let st = state.borrow();
+        (
+            st.lang.clone(),
+            st.room().map(|room| room.id.clone()).unwrap_or_default(),
+        )
+    };
+    show_modal(
+        ui,
+        state,
+        "livechat-return",
+        &t(&lang, "Would_you_like_to_return_the_inquiry"),
+        "",
+        &t(&lang, "Yes"),
+        &t(&lang, "Cancel"),
+        false,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("livechat-return".into(), id));
+}
+
+pub fn return_inquiry(_ui: &App, state: &Shared, room_id: &str) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let room_id = room_id.to_string();
+    background(
+        move || {
+            session
+                .call("livechat:returnAsInquiry", return_inquiry_params(&room_id))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(_) => go_home(ui, state),
+            Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+        },
+    );
+}
+
+fn go_home(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.selected.clear();
+        st.flex.clear();
+        st.livechat.mode.clear();
+        st.livechat.chats = false;
+    }
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    ui.set_livechat_chats(false);
+    paint_nav(ui, state);
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|item| item.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_midnight;
+
+    #[test]
+    fn filter_dates_follow_moment_l() {
+        let english = filter_midnight("en", "01/02/2018").unwrap();
+        let japanese = filter_midnight("ja", "2018/01/02").unwrap();
+        let february = filter_midnight("en", "02/01/2018").unwrap();
+        assert_eq!(english, japanese);
+        assert_ne!(english, february);
+        assert!(filter_midnight("en", "").is_none());
+        assert!(filter_midnight("en", "nope").is_none());
+        assert!(filter_midnight("en", "13/40/2018").is_none());
+        let local = chrono::DateTime::<chrono::Local>::from(
+            chrono::DateTime::from_timestamp_millis(english).unwrap(),
+        );
+        assert_eq!(
+            local.date_naive(),
+            chrono::NaiveDate::from_ymd_opt(2018, 1, 2).unwrap()
+        );
+    }
+}

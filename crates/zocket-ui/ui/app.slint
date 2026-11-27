@@ -15,8 +15,9 @@ import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint"
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
+import { LivechatNav, CurrentChatsPage, VisitorPanel, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2240,6 +2241,17 @@ component FlexPanel inherits Rectangle {
     callback translate-pick(string);
     callback translate-save();
     callback translate-cancel();
+    in property <VisitorData> visitor;
+    in property <int> visitor-edit-gen;
+    in property <string> visitor-seed-name;
+    in property <string> visitor-seed-email;
+    in property <string> visitor-seed-phone;
+    in property <string> visitor-seed-topic;
+    in property <string> visitor-seed-tags;
+    callback visitor-action(string);
+    callback visitor-save(string, string, string, string, string);
+    callback visitor-pick(string, string);
+    callback visitor-link(string);
     callback direct-message();
     callback user-action(string);
     callback view-all();
@@ -2269,6 +2281,23 @@ component FlexPanel inherits Rectangle {
         // contextual-bar.css content padding is `--default-padding` (24px).
         // Message lists keep the message template's own 24/70 padding, so they
         // sit flush; the other panels pad 24px.
+        if root.kind == "visitor": VisitorPanel {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            data: root.visitor;
+            edit-gen: root.visitor-edit-gen;
+            seed-name: root.visitor-seed-name;
+            seed-email: root.visitor-seed-email;
+            seed-phone: root.visitor-seed-phone;
+            seed-topic: root.visitor-seed-topic;
+            seed-tags: root.visitor-seed-tags;
+            action(id) => { root.visitor-action(id); }
+            save(name, email, phone, topic, tags) => { root.visitor-save(name, email, phone, topic, tags); }
+            pick(kind, id) => { root.visitor-pick(kind, id); }
+            open-link(url) => { root.visitor-link(url); }
+        }
         if root.kind == "user": UserInfoPanel {
             x: 0px;
             y: 0px;
@@ -2896,6 +2925,30 @@ export component App inherits Window {
     callback admin-history-scrolled(length, length, length, length);
     callback admin-mailer-send();
     callback admin-copy-text(string);
+    in property <bool> livechat-nav: false;
+    in property <bool> livechat-chats: false;
+    in property <bool> livechat-allowed: false;
+    in property <bool> livechat-loading: false;
+    in property <[LivechatNavItem]> livechat-nav-items;
+    in property <[LivechatChatRow]> livechat-rows;
+    in property <[LivechatChoice]> livechat-agents;
+    callback livechat-close();
+    callback livechat-go(string);
+    callback livechat-filter(string, string, string, string, string);
+    callback livechat-more();
+    callback livechat-open(string);
+    callback livechat-remove(string);
+    in property <VisitorData> visitor-data;
+    in property <int> visitor-edit-gen;
+    in property <string> visitor-seed-name;
+    in property <string> visitor-seed-email;
+    in property <string> visitor-seed-phone;
+    in property <string> visitor-seed-topic;
+    in property <string> visitor-seed-tags;
+    callback visitor-action(string);
+    callback visitor-save(string, string, string, string, string);
+    callback visitor-pick(string, string);
+    callback visitor-link(string);
     in property <bool> admin-room-show-name;
     in property <string> admin-room-name;
     in property <bool> admin-room-name-edit;
@@ -3227,8 +3280,16 @@ export component App inherits Window {
             settings-edited(text) => { root.admin-settings-edited(text); }
         }
 
+        if root.livechat-nav && root.screen == "main": LivechatNav {
+            x: 0;
+            height: parent.height;
+            items: root.livechat-nav-items;
+            go(id) => { root.livechat-go(id); }
+            close => { root.livechat-close(); }
+        }
+
         room := Rectangle {
-            visible: root.screen == "main" && root.room-open;
+            visible: root.screen == "main" && root.room-open && !root.livechat-chats;
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width - (root.flex-open ? Theme.flex-width : 0px);
             height: parent.height;
@@ -3510,6 +3571,17 @@ export component App inherits Window {
             translate-language: root.translate-language;
             translate-editing: root.translate-editing;
             translate-languages: root.translate-languages;
+            visitor: root.visitor-data;
+            visitor-edit-gen: root.visitor-edit-gen;
+            visitor-seed-name: root.visitor-seed-name;
+            visitor-seed-email: root.visitor-seed-email;
+            visitor-seed-phone: root.visitor-seed-phone;
+            visitor-seed-topic: root.visitor-seed-topic;
+            visitor-seed-tags: root.visitor-seed-tags;
+            visitor-action(id) => { root.visitor-action(id); }
+            visitor-save(name, email, phone, topic, tags) => { root.visitor-save(name, email, phone, topic, tags); }
+            visitor-pick(kind, id) => { root.visitor-pick(kind, id); }
+            visitor-link(url) => { root.visitor-link(url); }
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
@@ -3600,6 +3672,20 @@ export component App inherits Window {
             disable => { root.security-action("disable"); }
             regenerate => { root.security-action("regenerate"); }
         }
+        if root.screen == "main" && root.livechat-chats: CurrentChatsPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            allowed: root.livechat-allowed;
+            loading: root.livechat-loading;
+            rows: root.livechat-rows;
+            agents: root.livechat-agents;
+            filter(name, agent, status, from, to) => { root.livechat-filter(name, agent, status, from, to); }
+            more => { root.livechat-more(); }
+            open(id) => { root.livechat-open(id); }
+            remove(id) => { root.livechat-remove(id); }
+        }
+
         if root.screen == "admin": AdminPage {
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width - (root.admin-panel != "" ? Theme.flex-width : 0px);

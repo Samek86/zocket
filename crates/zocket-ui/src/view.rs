@@ -220,19 +220,7 @@ pub fn tools(ui: &App, state: &Shared) {
     if st.can("create-c") || st.can("create-p") {
         tools.push(("create", "edit-rounded", "Create_A_New_Channel"));
     }
-    let admin = [
-        "manage-emoji",
-        "manage-integrations",
-        "manage-oauth-apps",
-        "manage-own-integrations",
-        "manage-sounds",
-        "view-logs",
-        "view-privileged-setting",
-        "view-room-administration",
-        "view-statistics",
-        "view-user-administration",
-    ];
-    if admin.iter().any(|permission| st.can(permission)) {
+    if crate::livechat_ui::show_options_menu(&st) {
         tools.push(("options", "menu", "Options"));
     }
     ui.set_tools(model(
@@ -616,7 +604,10 @@ pub fn header(ui: &App, state: &Shared) {
         .get("archived")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    ui.set_read_only(read_only || archived);
+    // `LivechatRoomType.canSendMessage` is `room.open === true`.
+    let livechat_closed =
+        room.kind == "l" && !zocket_protocol::sends_messages(room.room.get("open"));
+    ui.set_read_only(read_only || archived || livechat_closed);
     ui.set_read_only_label(
         if archived {
             t(lang, "Room_archived")
@@ -1891,6 +1882,7 @@ pub fn typing(ui: &App, state: &Shared) {
 
 fn flex_meta(id: &str) -> (&'static str, &'static str) {
     match id {
+        "visitor-info" => ("Visitor_Info", "info-circled"),
         "channel-settings" => ("Room_Info", "info-circled"),
         "rocket-search" => ("Search_Messages", "magnifier"),
         "members-list" => ("Members_List", "team"),
@@ -2122,6 +2114,7 @@ fn flex_kind(id: &str) -> &'static str {
         "push-notifications" => "notifications",
         "otr" => "otr",
         "user-info" => "user",
+        "visitor-info" => "visitor",
         "mail-messages" => "mail",
         "clean-history" => "prune",
         _ => "note",
@@ -4342,6 +4335,7 @@ pub const ICONS_USED: &[&str] = &[
     "star",
     "eye-off",
     "customize",
+    "livechat",
     "video",
     "map-pin",
     "computer",
@@ -4481,13 +4475,10 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
                 ),
             ]
         }
-        "options" => vec![item(
-            "item",
-            "administration",
-            t(lang, "Administration"),
-            "customize",
-            false,
-        )],
+        "options" => crate::livechat_ui::options_items(&st)
+            .into_iter()
+            .map(|entry| item("item", entry.id, t(lang, entry.label), entry.icon, false))
+            .collect(),
         "more" => st
             .room()
             .map(|room| {
