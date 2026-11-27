@@ -194,6 +194,14 @@ pub use livechat::{
     TriggerRow, TriggerSave, UserSuggest,
 };
 pub use livechat::{
+    appearance_after_reset, appearance_committed, appearance_from_docs, appearance_params,
+    appearance_subscription_params, bool_seed, css_color, install_notice, install_script,
+    judge_clock, local_to_utc, office_enabled_seed, office_enabled_value, office_from_docs,
+    office_rows, office_subscription_params, parse_appearance_message, public_setting_value,
+    rtrim_slashes, save_office_hours_params, save_setting_params, seed_bool, utc_to_local,
+    AppearanceValues, OfficeDay, APPEARANCE_IDS, OFFICE_SAVE_ORDER,
+};
+pub use livechat::{
     agent_label, apply_agent_status, can_see_buttons, change_status_params, close_comment_error,
     close_room_params, current_chats, custom_rows, edit_seed, enabled_departments, forward_agents,
     guest_pool, has_subscription, header_icon as livechat_header_icon, manager_visible, moment_ms,
