@@ -396,6 +396,15 @@ pub struct AdminView {
     pub integrations_gen: u64,
     pub integration_id: String,
     pub integration_incoming: bool,
+    /// `integrationHistory` documents for the open outgoing webhook.
+    pub history: Vec<Value>,
+    /// Window passed to `integrationHistory`. Starts at 25.
+    pub history_limit: i64,
+    pub history_ready: bool,
+    pub history_loading: bool,
+    pub history_gen: u64,
+    /// Expanded history ids. Rows start collapsed (`section-collapsed`).
+    pub history_open: HashSet<String>,
     pub logs: Vec<Value>,
     pub logs_ready: bool,
     pub logs_gen: u64,
@@ -509,6 +518,12 @@ impl AdminView {
             integrations_gen: 0,
             integration_id: String::new(),
             integration_incoming: true,
+            history: Vec::new(),
+            history_limit: zocket_protocol::INTEGRATION_HISTORY_PAGE,
+            history_ready: false,
+            history_loading: false,
+            history_gen: 0,
+            history_open: HashSet::new(),
             logs: Vec::new(),
             logs_ready: false,
             logs_gen: 0,
@@ -2727,6 +2742,14 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_admin_mailer_send, |ui, state| {
         send_admin_mail(&ui, state);
     });
+    on!(
+        ui,
+        state,
+        on_admin_history_scrolled,
+        |ui, state, previous, y, visible, content| {
+            admin_history_scrolled(&ui, state, previous, y, visible, content);
+        }
+    );
     on!(ui, state, on_admin_copy_text, |_ui, _state, text| {
         let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text.to_string()));
     });
@@ -12723,6 +12746,14 @@ fn admin_integration_command(ui: &App, state: &Shared, command: String) {
         "outgoing" => open_blank_integration(ui, state, false),
         "event" => view::admin(ui, state),
         "save" => save_admin_integration(ui, state),
+        "history" => open_outgoing_history(ui, state),
+        "back-detail" => {
+            state.borrow_mut().admin.page = "integration".into();
+            view::admin(ui, state);
+            seed_integration_form(ui, state);
+        }
+        "clear-history" => clear_outgoing_history(ui, state),
+        "history-more" => load_more_outgoing_history(ui, state),
         "delete" => {
             let lang = state.borrow().lang.clone();
             let id = state.borrow().admin.integration_id.clone();
@@ -12740,8 +12771,212 @@ fn admin_integration_command(ui: &App, state: &Shared, command: String) {
             );
             state.borrow_mut().confirm = Some(("integration-delete".into(), id));
         }
+        other if other.starts_with("replay:") => {
+            replay_outgoing_history(ui, state, other["replay:".len()..].to_string());
+        }
+        other if other.starts_with("toggle:") => {
+            let id = other["toggle:".len()..].to_string();
+            if !id.is_empty() {
+                let mut st = state.borrow_mut();
+                if !st.admin.history_open.remove(&id) {
+                    st.admin.history_open.insert(id);
+                }
+            }
+            view::admin(ui, state);
+        }
         _ => {}
     }
+}
+
+fn open_outgoing_history(ui: &App, state: &Shared) {
+    let (id, allowed) = {
+        let st = state.borrow();
+        let id = st.admin.integration_id.clone();
+        let doc = st
+            .admin
+            .integrations
+            .iter()
+            .find(|doc| json_str(doc, "_id") == id);
+        let user_id = st
+            .me
+            .get("_id")
+            .and_then(|value| value.as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                st.session
+                    .as_ref()
+                    .map(|session| session.auth().user_id.clone())
+            })
+            .unwrap_or_default();
+        (
+            id,
+            zocket_protocol::outgoing_history_allowed(doc, st.can("manage-integrations"), &user_id),
+        )
+    };
+    if id.is_empty() || !allowed {
+        notice(ui, i18n::t(&state.borrow().lang, "No_integration_found"));
+        state.borrow_mut().admin.page = "integrations".into();
+        view::admin(ui, state);
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.admin.page = "integration-history".into();
+        st.admin.history.clear();
+        st.admin.history_open.clear();
+        st.admin.history_limit = zocket_protocol::INTEGRATION_HISTORY_PAGE;
+        st.admin.history_ready = false;
+        st.admin.history_loading = true;
+        st.admin.history_gen = st.admin.history_gen.wrapping_add(1);
+    }
+    view::admin(ui, state);
+    load_admin_history(state);
+}
+
+fn load_more_outgoing_history(ui: &App, state: &Shared) {
+    let more = {
+        let st = state.borrow();
+        st.admin.page == "integration-history"
+            && !st.admin.history_loading
+            && st.admin.history_ready
+            && zocket_protocol::integration_history_more(
+                st.admin.history.len(),
+                st.admin.history_limit,
+            )
+    };
+    if !more {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.admin.history_limit += zocket_protocol::INTEGRATION_HISTORY_PAGE;
+        st.admin.history_loading = true;
+        st.admin.history_gen = st.admin.history_gen.wrapping_add(1);
+    }
+    view::admin(ui, state);
+    load_admin_history(state);
+}
+
+fn admin_history_scrolled(
+    ui: &App,
+    state: &Shared,
+    previous: f32,
+    y: f32,
+    visible: f32,
+    content: f32,
+) {
+    if state.borrow().admin.page != "integration-history" {
+        return;
+    }
+    if !scroll::reached_bottom(previous, y, visible, content) {
+        return;
+    }
+    load_more_outgoing_history(ui, state);
+}
+
+fn clear_outgoing_history(ui: &App, state: &Shared) {
+    if state.borrow().admin.page != "integration-history" || state.borrow().admin.busy {
+        return;
+    }
+    let id = state.borrow().admin.integration_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "clearIntegrationHistory",
+        zocket_protocol::clear_integration_history_params(&id),
+        "history-clear",
+        &id,
+    );
+}
+
+fn replay_outgoing_history(ui: &App, state: &Shared, history_id: String) {
+    if state.borrow().admin.page != "integration-history"
+        || state.borrow().admin.busy
+        || history_id.is_empty()
+    {
+        return;
+    }
+    let id = state.borrow().admin.integration_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    admin_method(
+        ui,
+        state,
+        "replayOutgoingIntegration",
+        zocket_protocol::replay_outgoing_integration_params(&id, &history_id),
+        "history-replay",
+        &history_id,
+    );
+}
+
+fn load_admin_history(state: &Shared) {
+    let (gen, id, limit) = {
+        let st = state.borrow();
+        (
+            st.admin.history_gen,
+            st.admin.integration_id.clone(),
+            st.admin.history_limit,
+        )
+    };
+    if id.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe(
+                        "integrationHistory",
+                        zocket_protocol::integration_history_params(&id, limit),
+                    )
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_history,
+    );
+}
+
+fn reload_outgoing_history(state: &Shared) {
+    if state.borrow().admin.page != "integration-history" {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.admin.history_loading = true;
+        st.admin.history_gen = st.admin.history_gen.wrapping_add(1);
+    }
+    load_admin_history(state);
+}
+
+fn finish_admin_history(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.history_gen != loaded.0 {
+        return;
+    }
+    match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.history = docs;
+            st.admin.history_ready = true;
+            st.admin.history_loading = false;
+        }
+        Err(err) => {
+            let mut st = state.borrow_mut();
+            st.admin.history_ready = true;
+            st.admin.history_loading = false;
+            drop(st);
+            notice(ui, err);
+        }
+    }
+    view::admin(ui, state);
 }
 
 fn open_blank_integration(ui: &App, state: &Shared, incoming: bool) {
@@ -14448,6 +14683,18 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 state.borrow_mut().admin.integrations_ready = false;
                 state.borrow_mut().admin.integrations_gen += 1;
                 load_admin_integrations(state);
+            }
+            "history-clear" => {
+                notice(ui, i18n::t(&lang, "Integration_History_Cleared"));
+                {
+                    let mut st = state.borrow_mut();
+                    st.admin.history.clear();
+                    st.admin.history_open.clear();
+                }
+                reload_outgoing_history(state);
+            }
+            "history-replay" => {
+                reload_outgoing_history(state);
             }
             "mailer" => {
                 notice(ui, i18n::t(&lang, "The_emails_are_being_sent"));
