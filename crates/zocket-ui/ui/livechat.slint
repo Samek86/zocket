@@ -1,11 +1,10 @@
 // Livechat manager and the visitor-info flex tab from Rocket.Chat 0.74.3.
-// Current chats is `livechatCurrentChats`. Departments and custom fields are
-// `livechatDepartments` / `livechatDepartmentForm` and `livechatCustomFields`
-// / `livechatCustomFieldForm`. Visitor info is `tabbar/visitorInfo`.
+// Current chats is `livechatCurrentChats`. Departments, custom fields,
+// triggers, and users are the manager pages. Visitor info is `tabbar/visitorInfo`.
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { InputFocus, RcButton, RcInput, RcRadio } from "widgets.slint";
+import { Avatar, AvatarData, InputFocus, RcButton, RcInput, RcRadio } from "widgets.slint";
 import "../fonts/fontello.ttf";
 
 export struct LivechatNavItem {
@@ -929,6 +928,39 @@ export struct LivechatAgentEdit {
     order: string,
 }
 
+export struct LivechatTriggerRow {
+    id: string,
+    name: string,
+    description: string,
+    enabled: string,
+}
+
+export struct LivechatCondition {
+    name: string,
+    value: string,
+}
+
+export struct LivechatAction {
+    sender: string,
+    agent-name: string,
+    message: string,
+}
+
+export struct LivechatPersonRow {
+    id: string,
+    username: string,
+    name: string,
+    email: string,
+    status: string,
+    avatar: AvatarData,
+}
+
+export struct LivechatSuggestRow {
+    username: string,
+    name: string,
+    status: string,
+}
+
 // A field whose text stays here. Rust does not write it back, so a Japanese
 // preedit is not replaced. Enter during a preedit stays with the IME.
 component TrackedInput inherits Rectangle {
@@ -1357,6 +1389,548 @@ component FieldForm inherits VerticalLayout {
     }
 }
 
+component KindSelect inherits Rectangle {
+    in-out property <string> value;
+    callback picked(string);
+    in-out property <bool> open: false;
+    height: root.open ? 104px : 40px;
+    min-width: 180px;
+    vertical-stretch: 0;
+    VerticalLayout {
+        Rectangle {
+            height: 40px;
+            border-width: 2px;
+            border-color: Theme.gray-light;
+            border-radius: 2px;
+            background: #ffffff;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: root.value == "time-on-site" ? T.tr("Visitor_time_on_site") : T.tr("Visitor_page_URL");
+                font-size: 14px;
+                color: Theme.dark-medium;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open = !root.open; }
+            }
+        }
+        if root.open: Rectangle {
+            height: 32px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: Theme.gray-light;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: T.tr("Visitor_page_URL");
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.open = false;
+                    root.picked("page-url");
+                }
+            }
+        }
+        if root.open: Rectangle {
+            height: 32px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: Theme.gray-light;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: T.tr("Visitor_time_on_site");
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.open = false;
+                    root.picked("time-on-site");
+                }
+            }
+        }
+    }
+}
+
+component SenderSelect inherits Rectangle {
+    in-out property <string> value;
+    in property <bool> queue-disabled;
+    callback picked(string);
+    in-out property <bool> open: false;
+    height: root.open ? 136px : 40px;
+    vertical-stretch: 0;
+    VerticalLayout {
+        Rectangle {
+            height: 40px;
+            border-width: 2px;
+            border-color: Theme.gray-light;
+            border-radius: 2px;
+            background: #ffffff;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: root.value == "queue" ? T.tr("Impersonate_next_agent_from_queue") : (root.value == "custom" ? T.tr("Custom_agent") : T.tr("Select_an_option"));
+                font-size: 14px;
+                color: Theme.dark-medium;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open = !root.open; }
+            }
+        }
+        if root.open: Rectangle {
+            height: 32px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: Theme.gray-light;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: T.tr("Select_an_option");
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.open = false;
+                    root.picked("");
+                }
+            }
+        }
+        if root.open: Rectangle {
+            height: 32px;
+            opacity: root.queue-disabled ? 0.45 : 1;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: Theme.gray-light;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: T.tr("Impersonate_next_agent_from_queue");
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TouchArea {
+                enabled: !root.queue-disabled;
+                mouse-cursor: root.queue-disabled ? default : pointer;
+                clicked => {
+                    root.open = false;
+                    root.picked("queue");
+                }
+            }
+        }
+        if root.open: Rectangle {
+            height: 32px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: Theme.gray-light;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: T.tr("Custom_agent");
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.open = false;
+                    root.picked("custom");
+                }
+            }
+        }
+    }
+}
+
+component ConditionRow inherits VerticalLayout {
+    in property <int> index;
+    in property <string> seed-name;
+    in property <string> seed-value;
+    callback part(string, int, string, string);
+    in-out property <string> name: root.seed-name == "time-on-site" ? "time-on-site" : "page-url";
+    in-out property <string> page-text: root.seed-name == "page-url" ? root.seed-value : "";
+    in-out property <string> time-text: root.seed-name == "time-on-site" ? root.seed-value : "";
+    spacing: 8px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        KindSelect {
+            width: 30%;
+            min-width: 180px;
+            value <=> root.name;
+            picked(id) => {
+                root.name = id;
+                root.part("condition", root.index, "name", id);
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0;
+            Rectangle {
+                height: root.name == "time-on-site" ? 0px : 40px;
+                clip: true;
+                RcInput {
+                    text <=> root.page-text;
+                    placeholder: T.tr("Enter_a_regex");
+                    edited(value) => { root.part("condition", root.index, "page-url", value); }
+                }
+            }
+            Rectangle {
+                height: root.name == "time-on-site" ? 40px : 0px;
+                clip: true;
+                RcInput {
+                    text <=> root.time-text;
+                    placeholder: T.tr("Time_in_seconds");
+                    edited(value) => { root.part("condition", root.index, "time-on-site", value); }
+                }
+            }
+        }
+    }
+}
+
+component ActionRow inherits VerticalLayout {
+    in property <int> index;
+    in property <string> seed-sender;
+    in property <string> seed-agent;
+    in property <string> seed-message;
+    in property <bool> queue-disabled;
+    callback part(string, int, string, string);
+    in-out property <string> sender: root.seed-sender;
+    in-out property <string> agent-text: root.seed-agent;
+    in-out property <string> message-text: root.seed-message;
+    spacing: 8px;
+    alignment: start;
+    SenderSelect {
+        value <=> root.sender;
+        queue-disabled: root.queue-disabled;
+        picked(id) => {
+            root.sender = id;
+            root.part("action", root.index, "sender", id);
+        }
+    }
+    Rectangle {
+        height: root.sender == "custom" ? 40px : 0px;
+        clip: true;
+        RcInput {
+            text <=> root.agent-text;
+            placeholder: T.tr("Name_of_agent");
+            edited(value) => { root.part("action", root.index, "agent", value); }
+        }
+    }
+    RcInput {
+        area: true;
+        text <=> root.message-text;
+        placeholder: T.tr("Message");
+        edited(value) => { root.part("action", root.index, "message", value); }
+    }
+}
+
+component TriggerFormView inherits VerticalLayout {
+    in property <string> seed-enabled;
+    in property <string> seed-run;
+    in property <string> seed-name;
+    in property <string> seed-description;
+    in property <[LivechatCondition]> conditions;
+    in property <[LivechatAction]> actions;
+    in property <bool> queue-disabled;
+    in property <bool> saving;
+    callback save(string, string, string, string);
+    callback back();
+    callback part(string, int, string, string);
+    in-out property <string> enabled-choice: root.seed-enabled;
+    in-out property <string> run-choice: root.seed-run;
+    in-out property <string> name-text: root.seed-name;
+    in-out property <string> description-text: root.seed-description;
+    alignment: start;
+    spacing: 12px;
+    Text { text: T.tr("Enabled"); font-size: 14px; color: Theme.text; }
+    RadioPair { choice <=> root.enabled-choice; }
+    Text { text: T.tr("Run_only_once_for_each_visitor"); font-size: 14px; color: Theme.text; wrap: word-wrap; }
+    RadioPair { choice <=> root.run-choice; }
+    Text { text: T.tr("Name"); font-size: 14px; color: Theme.text; }
+    RcInput { text <=> root.name-text; placeholder: T.tr("Name"); }
+    Text { text: T.tr("Description"); font-size: 14px; color: Theme.text; }
+    RcInput { text <=> root.description-text; placeholder: T.tr("Description"); }
+    Text { text: T.tr("Condition"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+    for cond[index] in root.conditions: ConditionRow {
+        index: index;
+        seed-name: cond.name;
+        seed-value: cond.value;
+        part(kind, at, field, value) => { root.part(kind, at, field, value); }
+    }
+    Text { text: T.tr("Action"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+    for act[index] in root.actions: ActionRow {
+        index: index;
+        seed-sender: act.sender;
+        seed-agent: act.agent-name;
+        seed-message: act.message;
+        queue-disabled: root.queue-disabled;
+        part(kind, at, field, value) => { root.part(kind, at, field, value); }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        FormButton {
+            glyph: "\u{2266}";
+            label: T.tr("Back");
+            clicked => { root.back(); }
+        }
+        FormButton {
+            primary: true;
+            glyph: root.saving ? "" : "\u{e8d5}";
+            label: root.saving ? T.tr("Saving") : T.tr("Save");
+            clicked => {
+                if !root.saving {
+                    root.save(root.enabled-choice, root.run-choice, root.name-text, root.description-text);
+                }
+            }
+        }
+    }
+}
+
+component AdderBody inherits VerticalLayout {
+    in property <string> seed;
+    in property <bool> saving;
+    in property <bool> active;
+    in property <bool> ready;
+    in property <[LivechatSuggestRow]> suggestions;
+    in property <int> selected;
+    callback query(string);
+    callback add(string);
+    callback pick(string);
+    callback move(int);
+    callback dismiss();
+    in-out property <string> text: root.seed;
+    spacing: 4px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: center;
+        RcInput {
+            horizontal-stretch: 1;
+            text <=> root.text;
+            placeholder: T.tr("Search_by_username");
+            submit-on-enter: true;
+            edited(value) => { root.query(value); }
+            submitted(value) => {
+                if root.active && root.suggestions.length > 0 && root.selected >= 0 && root.selected < root.suggestions.length {
+                    root.pick(root.suggestions[root.selected].username);
+                } else {
+                    root.add(value);
+                }
+            }
+            navigate(key) => {
+                if !root.active || root.suggestions.length == 0 {
+                    return false;
+                }
+                if key == Key.DownArrow {
+                    root.move(1);
+                    return true;
+                }
+                if key == Key.UpArrow {
+                    root.move(-1);
+                    return true;
+                }
+                if key == Key.Escape {
+                    root.dismiss();
+                    return true;
+                }
+                return false;
+            }
+        }
+        RcButton {
+            text: root.saving ? T.tr("Saving") : T.tr("Add");
+            clicked => {
+                if !root.saving {
+                    root.add(root.text);
+                }
+            }
+        }
+    }
+    if root.active && root.ready && root.suggestions.length == 0: Text {
+        text: T.tr("Nothing_found") + ".";
+        font-size: 13px;
+        color: Theme.gray;
+    }
+    if root.active && root.suggestions.length > 0: VerticalLayout {
+        alignment: start;
+        spacing: 0;
+        for row[index] in root.suggestions: Rectangle {
+            height: 28px;
+            background: index == root.selected ? Theme.gray-light : (suggest-touch.has-hover ? Theme.gray-lightest : #ffffff);
+            border-width: 1px;
+            border-color: Theme.gray-lightest;
+            HorizontalLayout {
+                padding-left: 8px;
+                spacing: 4px;
+                alignment: center;
+                Text {
+                    text: "@";
+                    font-size: 14px;
+                    color: Theme.status-color(row.status);
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: row.username;
+                    font-size: 13px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                }
+                if row.name != "": Text {
+                    text: "- " + row.name;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            suggest-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.pick(row.username); }
+            }
+        }
+    }
+}
+
+component UserAdder inherits VerticalLayout {
+    in property <string> seed;
+    in property <bool> flip;
+    in property <bool> saving;
+    in property <bool> active;
+    in property <bool> ready;
+    in property <[LivechatSuggestRow]> suggestions;
+    in property <int> selected;
+    callback query(string);
+    callback add(string);
+    callback pick(string);
+    callback move(int);
+    callback dismiss();
+    alignment: start;
+    if root.flip: AdderBody {
+        seed: root.seed;
+        saving: root.saving;
+        active: root.active;
+        ready: root.ready;
+        suggestions: root.suggestions;
+        selected: root.selected;
+        query(value) => { root.query(value); }
+        add(value) => { root.add(value); }
+        pick(value) => { root.pick(value); }
+        move(delta) => { root.move(delta); }
+        dismiss => { root.dismiss(); }
+    }
+    if !root.flip: AdderBody {
+        seed: root.seed;
+        saving: root.saving;
+        active: root.active;
+        ready: root.ready;
+        suggestions: root.suggestions;
+        selected: root.selected;
+        query(value) => { root.query(value); }
+        add(value) => { root.add(value); }
+        pick(value) => { root.pick(value); }
+        move(delta) => { root.move(delta); }
+        dismiss => { root.dismiss(); }
+    }
+}
+
+component PersonTable inherits VerticalLayout {
+    in property <string> role;
+    in property <[LivechatPersonRow]> people;
+    callback remove(string);
+    alignment: start;
+    spacing: 0;
+    Rectangle {
+        height: 36px;
+        background: Theme.gray-lightest;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            Rectangle { width: 36px; }
+            Text { horizontal-stretch: 34; text: T.tr("Name"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+            Text { horizontal-stretch: 33; text: T.tr("Username"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+            Text { horizontal-stretch: 33; text: T.tr("Email"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+            Rectangle { width: 28px; }
+        }
+    }
+    for person in root.people: Rectangle {
+        height: 44px;
+        border-width: 1px;
+        border-color: Theme.gray-lightest;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                Avatar {
+                    x: 0px;
+                    y: 4px;
+                    size: 28px;
+                    data: person.avatar;
+                }
+                Rectangle {
+                    x: 20px;
+                    y: 22px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: #ffffff;
+                    background: Theme.status-color(person.status);
+                }
+            }
+            Text { horizontal-stretch: 34; text: person.name; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+            Text { horizontal-stretch: 33; text: person.username; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+            Text { horizontal-stretch: 33; text: person.email; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+            TouchArea {
+                width: 28px;
+                mouse-cursor: pointer;
+                clicked => { root.remove(root.role + ":" + person.username); }
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "\u{e822}";
+                    font-family: "fontello";
+                    font-size: 14px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
 export component LivechatManagerPage inherits Rectangle {
     in property <string> mode;
     in property <string> title;
@@ -1377,12 +1951,39 @@ export component LivechatManagerPage inherits Rectangle {
     in property <string> field-scope;
     in property <string> field-visibility;
     in property <bool> field-locked;
+    in property <[LivechatTriggerRow]> triggers;
+    in property <[LivechatCondition]> conditions;
+    in property <[LivechatAction]> actions;
+    in property <string> trigger-enabled;
+    in property <string> trigger-run;
+    in property <string> trigger-name;
+    in property <string> trigger-description;
+    in property <bool> queue-disabled;
+    in property <[LivechatPersonRow]> managers;
+    in property <[LivechatPersonRow]> role-agents;
+    in property <[LivechatSuggestRow]> suggests;
+    in property <string> suggest-kind;
+    in property <bool> suggest-ready;
+    in property <int> suggest-index;
+    in property <bool> manager-saving;
+    in property <bool> agent-saving;
+    in property <string> mgr-seed;
+    in property <bool> mgr-flip;
+    in property <string> agt-seed;
+    in property <bool> agt-flip;
     callback open(string);
     callback remove(string);
     callback new();
     callback back();
     callback save-dept(string, string, string, string);
     callback save-field(string, string, string, string);
+    callback save-trigger(string, string, string, string);
+    callback trigger-part(string, int, string, string);
+    callback user-add(string, string);
+    callback user-query(string, string);
+    callback user-pick(string);
+    callback user-move(int);
+    callback user-dismiss();
     callback add-agent(string);
     callback remove-agent(string);
     callback agent-edit(string, string, string);
@@ -1578,6 +2179,136 @@ export component LivechatManagerPage inherits Rectangle {
                     saving: root.saving;
                     save(field, label, scope, visibility) => { root.save-field(field, label, scope, visibility); }
                     back => { root.back(); }
+                }
+                if root.mode == "triggers": VerticalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.gray-lightest;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { horizontal-stretch: 30; text: T.tr("Name"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 50; text: T.tr("Description"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 20; text: T.tr("Enabled"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Rectangle { width: 28px; }
+                        }
+                    }
+                    for row in root.triggers: Rectangle {
+                        height: 36px;
+                        background: trigger-touch.has-hover ? #f7f8fa : #ffffff;
+                        border-width: 1px;
+                        border-color: Theme.gray-lightest;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            trigger-touch := TouchArea {
+                                horizontal-stretch: 1;
+                                mouse-cursor: pointer;
+                                clicked => { root.open(row.id); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { horizontal-stretch: 30; text: row.name; font-size: 13px; color: Theme.link; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 50; text: row.description; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 20; text: row.enabled; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                            TouchArea {
+                                width: 28px;
+                                mouse-cursor: pointer;
+                                clicked => { root.remove(row.id); }
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "\u{e822}";
+                                    font-family: "fontello";
+                                    font-size: 14px;
+                                    color: Theme.dark;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        RcButton {
+                            text: T.tr("New_Trigger");
+                            clicked => { root.new(); }
+                        }
+                    }
+                }
+                if root.mode == "trigger": TriggerFormView {
+                    seed-enabled: root.trigger-enabled;
+                    seed-run: root.trigger-run;
+                    seed-name: root.trigger-name;
+                    seed-description: root.trigger-description;
+                    conditions: root.conditions;
+                    actions: root.actions;
+                    queue-disabled: root.queue-disabled;
+                    saving: root.saving;
+                    save(enabled, run, name, description) => { root.save-trigger(enabled, run, name, description); }
+                    back => { root.back(); }
+                    part(kind, index, field, value) => { root.trigger-part(kind, index, field, value); }
+                }
+                if root.mode == "users": VerticalLayout {
+                    spacing: 16px;
+                    alignment: start;
+                    Text { text: T.tr("Livechat_managers"); font-size: 18px; font-weight: 700; color: Theme.dark; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        Text { text: T.tr("Add_manager"); font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        UserAdder {
+                            horizontal-stretch: 1;
+                            seed: root.mgr-seed;
+                            flip: root.mgr-flip;
+                            saving: root.manager-saving;
+                            active: root.suggest-kind == "manager";
+                            ready: root.suggest-ready;
+                            suggestions: root.suggests;
+                            selected: root.suggest-index;
+                            query(value) => { root.user-query("manager", value); }
+                            add(value) => { root.user-add("manager", value); }
+                            pick(value) => { root.user-pick(value); }
+                            move(delta) => { root.user-move(delta); }
+                            dismiss => { root.user-dismiss(); }
+                        }
+                    }
+                    PersonTable {
+                        role: "manager";
+                        people: root.managers;
+                        remove(id) => { root.remove(id); }
+                    }
+                    Text { text: T.tr("Livechat_agents"); font-size: 18px; font-weight: 700; color: Theme.dark; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        Text { text: T.tr("Add_agent"); font-size: 14px; color: Theme.text; vertical-alignment: center; }
+                        UserAdder {
+                            horizontal-stretch: 1;
+                            seed: root.agt-seed;
+                            flip: root.agt-flip;
+                            saving: root.agent-saving;
+                            active: root.suggest-kind == "agent";
+                            ready: root.suggest-ready;
+                            suggestions: root.suggests;
+                            selected: root.suggest-index;
+                            query(value) => { root.user-query("agent", value); }
+                            add(value) => { root.user-add("agent", value); }
+                            pick(value) => { root.user-pick(value); }
+                            move(delta) => { root.user-move(delta); }
+                            dismiss => { root.user-dismiss(); }
+                        }
+                    }
+                    PersonTable {
+                        role: "agent";
+                        people: root.role-agents;
+                        remove(id) => { root.remove(id); }
+                    }
                 }
             }
         }

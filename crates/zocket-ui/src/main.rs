@@ -2362,6 +2362,18 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "livechat-remove-trigger" {
+            if ok {
+                livechat_ui::remove_trigger(&ui, state, &id);
+            }
+            return;
+        }
+        if kind == "livechat-remove-user" {
+            if ok {
+                livechat_ui::remove_user(&ui, state, &id);
+            }
+            return;
+        }
         if kind == "livechat-return" {
             if ok {
                 livechat_ui::return_inquiry(&ui, state, &id);
@@ -2991,6 +3003,61 @@ fn wire(ui: &App, state: &Shared) {
             livechat_ui::edit_catalog_agent(state, id.as_str(), count.as_str(), order.as_str());
         }
     );
+    on!(
+        ui,
+        state,
+        on_livechat_trigger_save,
+        |ui, state, enabled, run_once, name, description| {
+            livechat_ui::save_trigger(
+                &ui,
+                state,
+                enabled.as_str(),
+                run_once.as_str(),
+                name.as_str(),
+                description.as_str(),
+            );
+        }
+    );
+    on!(
+        ui,
+        state,
+        on_livechat_trigger_part,
+        |ui, state, kind, index, field, value| {
+            let _ = ui;
+            livechat_ui::edit_trigger_part(
+                state,
+                kind.as_str(),
+                index,
+                field.as_str(),
+                value.as_str(),
+            );
+        }
+    );
+    on!(
+        ui,
+        state,
+        on_livechat_user_add,
+        |ui, state, role, username| {
+            livechat_ui::add_user(&ui, state, role.as_str(), username.as_str());
+        }
+    );
+    on!(
+        ui,
+        state,
+        on_livechat_user_query,
+        |ui, state, role, term| {
+            livechat_ui::query_user(&ui, state, role.as_str(), term.as_str());
+        }
+    );
+    on!(ui, state, on_livechat_user_pick, |ui, state, username| {
+        livechat_ui::pick_user(&ui, state, username.as_str());
+    });
+    on!(ui, state, on_livechat_user_move, |ui, state, delta| {
+        livechat_ui::move_suggest(&ui, state, delta);
+    });
+    on!(ui, state, on_livechat_user_dismiss, |ui, state| {
+        livechat_ui::clear_suggests(&ui, state);
+    });
     on!(ui, state, on_past_open, |ui, state, id| {
         livechat_ui::open_past(&ui, state, id.as_str());
     });

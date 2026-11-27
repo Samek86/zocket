@@ -1185,6 +1185,8 @@ pub struct ManagerLink {
 }
 
 /// `livechatFlex.html` order, limited to the screens this client paints.
+/// Analytics, monitoring, installation, appearance, webhooks, Facebook, and
+/// office hours stay off the nav until those screens exist.
 pub fn manager_links() -> &'static [ManagerLink] {
     &[
         ManagerLink {
@@ -1192,8 +1194,16 @@ pub fn manager_links() -> &'static [ManagerLink] {
             label: "Current_Chats",
         },
         ManagerLink {
+            id: "users",
+            label: "User_management",
+        },
+        ManagerLink {
             id: "departments",
             label: "Departments",
+        },
+        ManagerLink {
+            id: "triggers",
+            label: "Triggers",
         },
         ManagerLink {
             id: "fields",
@@ -1206,7 +1216,9 @@ pub fn manager_links() -> &'static [ManagerLink] {
 pub fn manager_link_on(id: &str, chats: bool, page: &str) -> bool {
     match id {
         "current" => page.is_empty() && chats,
+        "users" => page == "users",
         "departments" => page == "departments" || page == "department",
+        "triggers" => page == "triggers" || page == "trigger",
         "fields" => page == "fields" || page == "field",
         _ => false,
     }
@@ -1612,6 +1624,438 @@ pub fn custom_field_params(save: &CustomFieldSave) -> Value {
             "visibility": save.visibility.trim(),
         }
     ])
+}
+
+/// One `livechatTriggers` row. The template does not sort; this client orders
+/// by name then `_id` because the subscription result is unordered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerRow {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: &'static str,
+}
+
+pub fn trigger_rows(docs: &[Value]) -> Vec<TriggerRow> {
+    let mut rows: Vec<TriggerRow> = docs
+        .iter()
+        .filter_map(|doc| {
+            let id = text(doc, "_id");
+            if id.is_empty() {
+                return None;
+            }
+            Some(TriggerRow {
+                id,
+                name: text(doc, "name"),
+                description: text(doc, "description"),
+                enabled: yes_no_key(doc.get("enabled")),
+            })
+        })
+        .collect();
+    rows.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    rows
+}
+
+/// `livechat:triggers` with no argument is the list.
+pub fn triggers_list_params() -> Value {
+    json!([])
+}
+
+/// Edit passes the id. New passes null: `FlowRouter.getParam('_id')` is
+/// undefined and EJSON writes null, so the publication queries `_id: null`.
+pub fn triggers_one_params(id: &str) -> Value {
+    if id.is_empty() {
+        json!([null])
+    } else {
+        json!([id])
+    }
+}
+
+pub fn remove_trigger_params(id: &str) -> Value {
+    json!([id])
+}
+
+/// `Livechat_Routing_Method === 'Guest_Pool'` disables the queue sender.
+pub fn queue_sender_disabled(routing: &str) -> bool {
+    routing == "Guest_Pool"
+}
+
+/// One condition row. Both inputs stay in the form; save reads the visible one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerCondition {
+    pub name: String,
+    pub page_url: String,
+    pub time_on_site: String,
+}
+
+impl TriggerCondition {
+    fn blank() -> Self {
+        Self {
+            name: "page-url".into(),
+            page_url: String::new(),
+            time_on_site: String::new(),
+        }
+    }
+
+    /// The value `livechatTriggersForm` puts on the condition it saves.
+    pub fn visible_value(&self) -> &str {
+        if self.name == "time-on-site" {
+            &self.time_on_site
+        } else {
+            &self.page_url
+        }
+    }
+}
+
+/// One send-message action. The select has no other action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerAction {
+    pub sender: String,
+    pub agent_name: String,
+    pub message: String,
+}
+
+impl TriggerAction {
+    fn blank() -> Self {
+        Self {
+            sender: String::new(),
+            agent_name: String::new(),
+            message: String::new(),
+        }
+    }
+}
+
+/// The trigger form. `enabled` is `None` when neither radio matches
+/// (`$eq` boolean). `run_once` is `yes`, `no`, or `""` (neither radio).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerForm {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: Option<bool>,
+    pub run_once: String,
+    pub conditions: Vec<TriggerCondition>,
+    pub actions: Vec<TriggerAction>,
+}
+
+/// New form: neither Enabled radio, Run once is No, one empty page-url
+/// condition, and one send-message action with no sender.
+pub fn blank_trigger() -> TriggerForm {
+    TriggerForm {
+        id: String::new(),
+        name: String::new(),
+        description: String::new(),
+        enabled: None,
+        run_once: "no".into(),
+        conditions: vec![TriggerCondition::blank()],
+        actions: vec![TriggerAction::blank()],
+    }
+}
+
+/// `(trigger && trigger.runOnce) || false`, then `$eq` against true and false.
+/// A boolean selects a radio. A truthy non-boolean matches neither. Falsy
+/// values become false, so No is checked.
+pub fn run_once_choice(value: Option<&Value>) -> &'static str {
+    match value {
+        Some(Value::Bool(true)) => "yes",
+        None | Some(Value::Null) | Some(Value::Bool(false)) => "no",
+        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => "no",
+        Some(Value::String(text)) if text.is_empty() => "no",
+        Some(_) => "",
+    }
+}
+
+pub fn trigger_form(doc: &Value) -> TriggerForm {
+    let mut form = blank_trigger();
+    form.id = text(doc, "_id");
+    form.name = text(doc, "name");
+    form.description = text(doc, "description");
+    form.enabled = match doc.get("enabled") {
+        Some(Value::Bool(flag)) => Some(*flag),
+        _ => None,
+    };
+    form.run_once = run_once_choice(doc.get("runOnce")).to_string();
+    form.conditions = conditions_from(doc);
+    form.actions = actions_from(doc);
+    form
+}
+
+fn conditions_from(doc: &Value) -> Vec<TriggerCondition> {
+    let Some(list) = doc.get("conditions").and_then(Value::as_array) else {
+        return vec![TriggerCondition::blank()];
+    };
+    if list.is_empty() {
+        return vec![TriggerCondition::blank()];
+    }
+    list.iter().map(condition_from).collect()
+}
+
+fn condition_from(doc: &Value) -> TriggerCondition {
+    let raw = text(doc, "name");
+    let value = scalar_text(doc.get("value"));
+    if raw == "time-on-site" {
+        TriggerCondition {
+            name: raw,
+            page_url: String::new(),
+            time_on_site: value,
+        }
+    } else if raw == "page-url" {
+        TriggerCondition {
+            name: raw,
+            page_url: value,
+            time_on_site: String::new(),
+        }
+    } else {
+        // An unknown name leaves every `selected` unset, so the browser shows
+        // the first option, and `valueFor` leaves the input empty.
+        TriggerCondition::blank()
+    }
+}
+
+fn actions_from(doc: &Value) -> Vec<TriggerAction> {
+    let Some(list) = doc.get("actions").and_then(Value::as_array) else {
+        return vec![TriggerAction::blank()];
+    };
+    if list.is_empty() {
+        return vec![TriggerAction::blank()];
+    }
+    list.iter().map(action_from).collect()
+}
+
+fn action_from(doc: &Value) -> TriggerAction {
+    let params = doc.get("params");
+    TriggerAction {
+        sender: params
+            .map(|value| text(value, "sender"))
+            .unwrap_or_default(),
+        agent_name: params.map(|value| text(value, "name")).unwrap_or_default(),
+        message: params
+            .map(|value| scalar_text(value.get("msg")))
+            .unwrap_or_default(),
+    }
+}
+
+/// A part edit from the form. `kind` is `condition` or `action`.
+pub fn apply_trigger_part(
+    form: &mut TriggerForm,
+    kind: &str,
+    index: i32,
+    field: &str,
+    value: &str,
+    queue_disabled: bool,
+) {
+    if index < 0 {
+        return;
+    }
+    let index = index as usize;
+    match kind {
+        "condition" => write_condition(&mut form.conditions, index, field, value),
+        "action" => write_action(&mut form.actions, index, field, value, queue_disabled),
+        _ => {}
+    }
+}
+
+fn write_condition(parts: &mut [TriggerCondition], index: usize, field: &str, value: &str) {
+    let Some(part) = parts.get_mut(index) else {
+        return;
+    };
+    match field {
+        "name" if value == "page-url" || value == "time-on-site" => part.name = value.to_string(),
+        "page-url" => part.page_url = value.to_string(),
+        "time-on-site" => part.time_on_site = value.to_string(),
+        _ => {}
+    }
+}
+
+fn write_action(
+    parts: &mut [TriggerAction],
+    index: usize,
+    field: &str,
+    value: &str,
+    queue_disabled: bool,
+) {
+    let Some(part) = parts.get_mut(index) else {
+        return;
+    };
+    match field {
+        "sender"
+            if value.is_empty() || value == "custom" || (value == "queue" && !queue_disabled) =>
+        {
+            part.sender = value.to_string();
+        }
+        "agent" => part.agent_name = value.to_string(),
+        "message" => part.message = value.to_string(),
+        _ => {}
+    }
+}
+
+/// Arguments of `livechat:saveTrigger`. Name and description are not trimmed.
+/// A new trigger omits `_id` (`FlowRouter.getParam` is undefined). Enabled and
+/// run-once are true only when that radio is `1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerSave {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub run_once: bool,
+    pub conditions: Vec<TriggerCondition>,
+    pub actions: Vec<TriggerAction>,
+}
+
+pub fn trigger_params(save: &TriggerSave) -> Value {
+    let conditions: Vec<Value> = save
+        .conditions
+        .iter()
+        .map(|part| {
+            json!({
+                "name": part.name,
+                "value": part.visible_value(),
+            })
+        })
+        .collect();
+    let actions: Vec<Value> = save
+        .actions
+        .iter()
+        .map(|part| {
+            let mut params = serde_json::Map::new();
+            params.insert("sender".into(), json!(part.sender));
+            params.insert("msg".into(), json!(part.message));
+            if part.sender == "custom" {
+                params.insert("name".into(), json!(part.agent_name));
+            }
+            json!({
+                "name": "send-message",
+                "params": Value::Object(params),
+            })
+        })
+        .collect();
+    let mut trigger = serde_json::Map::new();
+    if !save.id.is_empty() {
+        trigger.insert("_id".into(), json!(save.id));
+    }
+    trigger.insert("name".into(), json!(save.name));
+    trigger.insert("description".into(), json!(save.description));
+    trigger.insert("enabled".into(), json!(save.enabled));
+    trigger.insert("runOnce".into(), json!(save.run_once));
+    trigger.insert("conditions".into(), Value::Array(conditions));
+    trigger.insert("actions".into(), Value::Array(actions));
+    json!([Value::Object(trigger)])
+}
+
+/// One manager or agent row. `managers()` and `agents()` sort by `name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivechatPerson {
+    pub id: String,
+    pub name: String,
+    pub username: String,
+    pub email: String,
+    pub status: String,
+}
+
+pub fn livechat_people(docs: &[Value]) -> Vec<LivechatPerson> {
+    let mut rows: Vec<LivechatPerson> = docs
+        .iter()
+        .filter_map(|doc| {
+            let id = text(doc, "_id");
+            if id.is_empty() {
+                return None;
+            }
+            Some(LivechatPerson {
+                id,
+                name: text(doc, "name"),
+                username: text(doc, "username"),
+                email: first_email(doc),
+                status: text(doc, "status"),
+            })
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then(left.username.cmp(&right.username))
+            .then(left.id.cmp(&right.id))
+    });
+    rows
+}
+
+fn first_email(doc: &Value) -> String {
+    doc.get("emails")
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty())
+        .and_then(|list| list.first())
+        .map(|entry| text(entry, "address"))
+        .unwrap_or_default()
+}
+
+/// Usernames already in the role. The autocomplete rule lists them as exceptions.
+pub fn role_exceptions(docs: &[Value]) -> Vec<String> {
+    livechat_people(docs)
+        .into_iter()
+        .map(|person| person.username)
+        .filter(|username| !username.is_empty())
+        .collect()
+}
+
+/// `userSearch` rows. The publication sorts by username and keeps 10.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSuggest {
+    pub username: String,
+    pub name: String,
+    pub status: String,
+}
+
+pub fn user_suggests(docs: &[Value]) -> Vec<UserSuggest> {
+    let mut rows: Vec<UserSuggest> = docs
+        .iter()
+        .filter_map(|doc| {
+            let username = text(doc, "username");
+            if username.is_empty() {
+                return None;
+            }
+            Some(UserSuggest {
+                username,
+                name: text(doc, "name"),
+                status: text(doc, "status"),
+            })
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        left.username
+            .cmp(&right.username)
+            .then(left.name.cmp(&right.name))
+    });
+    rows.truncate(10);
+    rows
+}
+
+/// Empty after trim is `Please_fill_a_username`. The call still sends `.value`.
+pub fn username_error(username: &str) -> Option<&'static str> {
+    if username.trim().is_empty() {
+        Some("Please_fill_a_username")
+    } else {
+        None
+    }
+}
+
+pub fn add_manager_params(username: &str) -> Value {
+    json!([username])
+}
+
+pub fn add_agent_params(username: &str) -> Value {
+    json!([username])
+}
+
+pub fn remove_manager_params(username: &str) -> Value {
+    json!([username])
+}
+
+pub fn remove_agent_params(username: &str) -> Value {
+    json!([username])
+}
+
+pub fn managers_params() -> Value {
+    json!([])
 }
 
 #[cfg(test)]
@@ -2233,14 +2677,18 @@ mod tests {
 #[cfg(test)]
 mod manager_tests {
     use super::{
-        added_agent, agent_record, agents_subscription_params, available_agents, blank_department,
-        choice_enabled, custom_field_error, custom_field_form, custom_field_name_ok,
+        add_agent_params, add_manager_params, added_agent, agent_record,
+        agents_subscription_params, apply_trigger_part, available_agents, blank_department,
+        blank_trigger, choice_enabled, custom_field_error, custom_field_form, custom_field_name_ok,
         custom_field_params, custom_field_rows, custom_fields_list_params,
         custom_fields_one_params, department_agents_params, department_error, department_form,
         department_params, department_rows, departments_list_params, departments_one_params,
-        manager_link_on, manager_links, radio_choice, remove_custom_field_params,
-        remove_department_params, selected_agents, with_agent, without_agent, write_agent_inputs,
-        CustomFieldSave, DepartmentSave,
+        livechat_people, manager_link_on, manager_links, managers_params, queue_sender_disabled,
+        radio_choice, remove_agent_params, remove_custom_field_params, remove_department_params,
+        remove_manager_params, remove_trigger_params, role_exceptions, run_once_choice,
+        selected_agents, trigger_form, trigger_params, trigger_rows, triggers_list_params,
+        triggers_one_params, user_suggests, username_error, with_agent, without_agent,
+        write_agent_inputs, CustomFieldSave, DepartmentSave, TriggerSave,
     };
     use crate::ddp::method_call;
     use serde_json::json;
@@ -2248,10 +2696,17 @@ mod manager_tests {
     #[test]
     fn manager_nav_lists_the_screens_this_client_opens() {
         let ids: Vec<&str> = manager_links().iter().map(|link| link.id).collect();
-        assert_eq!(ids, ["current", "departments", "fields"]);
+        assert_eq!(
+            ids,
+            ["current", "users", "departments", "triggers", "fields"]
+        );
         assert!(manager_link_on("current", true, ""));
         assert!(!manager_link_on("current", true, "departments"));
+        assert!(manager_link_on("users", false, "users"));
+        assert!(!manager_link_on("users", false, "triggers"));
         assert!(manager_link_on("departments", false, "department"));
+        assert!(manager_link_on("triggers", false, "trigger"));
+        assert!(!manager_link_on("triggers", false, "fields"));
         assert!(manager_link_on("fields", false, "field"));
         assert!(!manager_link_on("fields", false, "departments"));
     }
@@ -2497,5 +2952,176 @@ mod manager_tests {
         assert_eq!(custom_fields_list_params(), json!([]));
         assert_eq!(custom_fields_one_params(""), json!([null]));
         assert_eq!(custom_fields_one_params("topic"), json!(["topic"]));
+    }
+
+    #[test]
+    fn trigger_list_and_form_follow_the_template() {
+        let rows = trigger_rows(&[
+            json!({"_id": "b", "name": "billing", "description": "Bills", "enabled": 1}),
+            json!({"_id": "s", "name": "Welcome", "enabled": false}),
+            json!({"name": "skip"}),
+        ]);
+        assert_eq!(rows[0].id, "s");
+        assert_eq!(rows[0].enabled, "No");
+        assert_eq!(rows[0].description, "");
+        assert_eq!(rows[1].name, "billing");
+        assert_eq!(rows[1].enabled, "Yes");
+
+        let blank = blank_trigger();
+        assert_eq!(blank.enabled, None);
+        assert_eq!(blank.run_once, "no");
+        assert_eq!(blank.conditions.len(), 1);
+        assert_eq!(blank.conditions[0].name, "page-url");
+        assert_eq!(blank.actions[0].sender, "");
+        assert!(queue_sender_disabled("Guest_Pool"));
+        assert!(!queue_sender_disabled("Least_Amount"));
+        assert_eq!(run_once_choice(None), "no");
+        assert_eq!(run_once_choice(Some(&json!(true))), "yes");
+        assert_eq!(run_once_choice(Some(&json!("once"))), "");
+
+        let loaded = trigger_form(&json!({
+            "_id": "s",
+            "name": "Welcome",
+            "description": "Hello",
+            "enabled": true,
+            "runOnce": false,
+            "conditions": [
+                {"name": "page-url", "value": "/pricing"},
+                {"name": "time-on-site", "value": 30},
+                {"name": "other", "value": "x"},
+            ],
+            "actions": [{
+                "name": "send-message",
+                "params": {"sender": "custom", "name": "Ada", "msg": "Hi"},
+            }],
+        }));
+        assert_eq!(loaded.enabled, Some(true));
+        assert_eq!(loaded.run_once, "no");
+        assert_eq!(loaded.conditions[0].visible_value(), "/pricing");
+        assert_eq!(loaded.conditions[1].name, "time-on-site");
+        assert_eq!(loaded.conditions[1].visible_value(), "30");
+        assert_eq!(loaded.conditions[2].name, "page-url");
+        assert_eq!(loaded.conditions[2].visible_value(), "");
+        assert_eq!(loaded.actions[0].agent_name, "Ada");
+        assert_eq!(trigger_form(&json!({"enabled": "yes"})).enabled, None);
+        assert_eq!(trigger_form(&json!({})).conditions.len(), 1);
+
+        let mut form = loaded;
+        apply_trigger_part(&mut form, "condition", 0, "name", "time-on-site", false);
+        apply_trigger_part(&mut form, "condition", 0, "time-on-site", "12", false);
+        apply_trigger_part(&mut form, "action", 0, "sender", "queue", true);
+        assert_eq!(form.actions[0].sender, "custom");
+        apply_trigger_part(&mut form, "action", 0, "sender", "queue", false);
+        apply_trigger_part(&mut form, "action", 0, "message", "Hello", false);
+        assert_eq!(form.conditions[0].name, "time-on-site");
+        assert_eq!(form.conditions[0].visible_value(), "12");
+        assert_eq!(form.conditions[0].page_url, "/pricing");
+        assert_eq!(form.actions[0].sender, "queue");
+        assert_eq!(form.actions[0].message, "Hello");
+
+        let created = TriggerSave {
+            id: String::new(),
+            name: "  Welcome  ".into(),
+            description: "Hello".into(),
+            enabled: false,
+            run_once: true,
+            conditions: form.conditions.clone(),
+            actions: form.actions.clone(),
+        };
+        let params = trigger_params(&created);
+        assert!(params[0].get("_id").is_none());
+        assert_eq!(params[0]["name"], "  Welcome  ");
+        assert_eq!(params[0]["enabled"], false);
+        assert_eq!(params[0]["runOnce"], true);
+        assert_eq!(params[0]["conditions"][0]["name"], "time-on-site");
+        assert_eq!(params[0]["conditions"][0]["value"], "12");
+        assert_eq!(params[0]["actions"][0]["name"], "send-message");
+        assert_eq!(params[0]["actions"][0]["params"]["sender"], "queue");
+        assert!(params[0]["actions"][0]["params"].get("name").is_none());
+        assert_eq!(params[0]["actions"][0]["params"]["msg"], "Hello");
+
+        let mut custom = form.actions[0].clone();
+        custom.sender = "custom".into();
+        let edited = TriggerSave {
+            id: "s".into(),
+            name: "Welcome".into(),
+            description: String::new(),
+            enabled: true,
+            run_once: false,
+            conditions: vec![form.conditions[0].clone()],
+            actions: vec![custom],
+        };
+        let params = trigger_params(&edited);
+        assert_eq!(params[0]["_id"], "s");
+        assert_eq!(params[0]["actions"][0]["params"]["name"], "Ada");
+        assert_eq!(
+            method_call("1", "livechat:saveTrigger", trigger_params(&edited))["method"],
+            "livechat:saveTrigger"
+        );
+        assert_eq!(
+            method_call("2", "livechat:removeTrigger", remove_trigger_params("s"))["params"],
+            json!(["s"])
+        );
+        assert_eq!(triggers_list_params(), json!([]));
+        assert_eq!(triggers_one_params(""), json!([null]));
+        assert_eq!(triggers_one_params("s"), json!(["s"]));
+    }
+
+    #[test]
+    fn user_lists_add_and_remove_follow_the_template() {
+        let managers = livechat_people(&[
+            json!({
+                "_id": "b",
+                "name": "Bea",
+                "username": "bea",
+                "status": "away",
+                "emails": [{"address": "bea@example.test"}],
+            }),
+            json!({
+                "_id": "a",
+                "name": "Ada",
+                "username": "ada",
+                "status": "online",
+                "emails": [],
+            }),
+            json!({"username": "skip"}),
+        ]);
+        assert_eq!(managers[0].username, "ada");
+        assert_eq!(managers[0].email, "");
+        assert_eq!(managers[0].status, "online");
+        assert_eq!(managers[1].email, "bea@example.test");
+        assert_eq!(
+            role_exceptions(&json_people()),
+            vec!["ada".to_string(), "bea".to_string()]
+        );
+        let suggests = user_suggests(&[
+            json!({"username": "cam", "name": "Cam", "status": "online"}),
+            json!({"username": "ada", "name": "Ada", "status": "offline"}),
+            json!({"name": "skip"}),
+        ]);
+        assert_eq!(suggests[0].username, "ada");
+        assert_eq!(suggests[1].name, "Cam");
+        assert_eq!(username_error("  "), Some("Please_fill_a_username"));
+        assert_eq!(username_error(" ada "), None);
+        assert_eq!(add_manager_params(" ada "), json!([" ada "]));
+        assert_eq!(add_agent_params("cam"), json!(["cam"]));
+        assert_eq!(remove_manager_params("bea"), json!(["bea"]));
+        assert_eq!(remove_agent_params("ada"), json!(["ada"]));
+        assert_eq!(managers_params(), json!([]));
+        assert_eq!(
+            method_call("1", "livechat:addManager", add_manager_params("ada"))["method"],
+            "livechat:addManager"
+        );
+        assert_eq!(
+            method_call("2", "livechat:removeAgent", remove_agent_params("cam"))["params"],
+            json!(["cam"])
+        );
+    }
+
+    fn json_people() -> Vec<serde_json::Value> {
+        vec![
+            json!({"_id": "b", "name": "Bea", "username": "bea"}),
+            json!({"_id": "a", "name": "Ada", "username": "ada"}),
+        ]
     }
 }
