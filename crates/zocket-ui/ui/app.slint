@@ -10,7 +10,7 @@ import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcIn
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
@@ -60,6 +60,10 @@ export struct MemberRow {
     username: string,
     status: string,
     avatar: AvatarData,
+    // `(Ignored)` when subscription.ignored contains the user. Empty otherwise.
+    ignored: string,
+    // `(UTC +9)` from onlineUsers. Empty when offline or the offset matches.
+    offset: string,
 }
 
 // One row from userActions.js (icon + label). `alert` is the red modifier
@@ -1415,11 +1419,15 @@ component MembersPanel inherits Rectangle {
     in property <string> counter;
     in property <string> filter-label;
     in property <bool> can-invite;
+    in property <bool> loading;
+    in property <bool> has-more;
     in-out property <string> query;
     callback query-edited(string);
     callback toggle-filter();
     callback invite();
     callback open-user(string);
+    callback member-menu(string, length, length);
+    callback show-more();
     VerticalLayout {
         width: 100%;
         height: 100%;
@@ -1465,7 +1473,7 @@ component MembersPanel inherits Rectangle {
                 }
             }
         }
-        Text {
+        if !root.loading: Text {
             height: 36px;
             text: root.counter;
             font-size: 14px;
@@ -1473,7 +1481,8 @@ component MembersPanel inherits Rectangle {
             vertical-alignment: center;
         }
         Rectangle { height: 1px; background: Theme.gray-light; }
-        Flickable {
+        if root.loading: LoadingDots { }
+        if !root.loading: Flickable {
             vertical-stretch: 1;
             content-height: list.preferred-height;
             list := VerticalLayout {
@@ -1481,13 +1490,17 @@ component MembersPanel inherits Rectangle {
                 alignment: start;
                 for member in root.members: Rectangle {
                     height: 52px;
-                    TouchArea {
+                    background: row-touch.has-hover || menu-touch.has-hover ? #eeeeee : transparent;
+                    row-touch := TouchArea {
+                        width: parent.width - 36px;
+                        height: 100%;
                         mouse-cursor: pointer;
                         clicked => { root.open-user(member.username); }
                     }
                     HorizontalLayout {
                         padding-top: 8px;
                         padding-bottom: 8px;
+                        padding-right: 36px;
                         spacing: 8px;
                         alignment: start;
                         Avatar { size: 36px; data: member.avatar; }
@@ -1502,6 +1515,12 @@ component MembersPanel inherits Rectangle {
                                 background: Theme.status-color(member.status);
                             }
                         }
+                        if member.ignored != "": Text {
+                            text: member.ignored;
+                            font-size: 16px;
+                            color: Theme.gray;
+                            vertical-alignment: center;
+                        }
                         Text {
                             text: member.name;
                             font-size: 16px;
@@ -1509,7 +1528,36 @@ component MembersPanel inherits Rectangle {
                             vertical-alignment: center;
                             overflow: elide;
                         }
+                        if member.offset != "": Text {
+                            text: member.offset;
+                            font-size: 14px;
+                            color: Theme.gray;
+                            vertical-alignment: center;
+                        }
                     }
+                    menu-touch := TouchArea {
+                        x: parent.width - 36px;
+                        width: 36px;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.member-menu(member.username, self.absolute-position.x, self.absolute-position.y + self.height);
+                        }
+                        Icon {
+                            x: 8px;
+                            y: 16px;
+                            width: 18px;
+                            height: 18px;
+                            name: "menu";
+                            visible: row-touch.has-hover || menu-touch.has-hover;
+                            tint: Theme.dark;
+                        }
+                    }
+                }
+                if root.has-more: RcButton {
+                    text: T.tr("Show_more");
+                    kind: "secondary";
+                    clicked => { root.show-more(); }
                 }
             }
         }
@@ -2187,10 +2235,46 @@ component NotificationsPanel inherits Rectangle {
     }
 }
 
+// videoFlexTab / videoFlexTabBbb. The meeting itself opens in the browser.
+component ConferencePanel inherits Rectangle {
+    in property <string> heading;
+    in property <string> body;
+    in property <string> primary;
+    in property <string> secondary;
+    callback act(string);
+    VerticalLayout {
+        width: 100%;
+        spacing: 12px;
+        alignment: start;
+        if root.heading != "": Text {
+            text: root.heading;
+            font-size: 18px;
+            font-weight: 600;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if root.body != "": Text {
+            text: root.body;
+            font-size: 14px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        if root.primary != "": RcButton {
+            text: root.primary;
+            clicked => { root.act("primary"); }
+        }
+        if root.secondary != "": RcButton {
+            text: root.secondary;
+            kind: "danger";
+            clicked => { root.act("secondary"); }
+        }
+    }
+}
+
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user" | "prune" | "mail" | "translate"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user" | "prune" | "mail" | "translate" | "conference"
     in property <string> kind;
     in property <UserInfoData> user;
     in property <string> otr-phase;
@@ -2199,6 +2283,12 @@ component FlexPanel inherits Rectangle {
     in property <string> counter;
     in property <string> filter-label;
     in property <bool> can-invite;
+    in property <bool> members-loading;
+    in property <bool> members-more;
+    in property <string> conference-heading;
+    in property <string> conference-body;
+    in property <string> conference-primary;
+    in property <string> conference-secondary;
     in property <bool> searched;
     in property <bool> global-search: false;
     in-out property <bool> search-all: false;
@@ -2222,6 +2312,9 @@ component FlexPanel inherits Rectangle {
     callback global-toggled(bool);
     callback action(string);
     callback toggle-filter();
+    callback member-menu(string, length, length);
+    callback show-more();
+    callback conference-act(string);
     callback notify-toggle(string);
     callback notify-pick(string);
     callback notify-save();
@@ -2307,7 +2400,7 @@ component FlexPanel inherits Rectangle {
             user-action(id) => { root.user-action(id); }
             view-all => { root.view-all(); }
         }
-        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr": Rectangle {
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "conference": Rectangle {
             x: 24px;
             y: 8px;
             width: parent.width - 48px;
@@ -2326,11 +2419,23 @@ component FlexPanel inherits Rectangle {
                 counter: root.counter;
                 filter-label: root.filter-label;
                 can-invite: root.can-invite;
+                loading: root.members-loading;
+                has-more: root.members-more;
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
                 toggle-filter => { root.toggle-filter(); }
                 invite => { root.action("invite"); }
                 open-user(username) => { root.open-user(username); }
+                member-menu(username, x, y) => { root.member-menu(username, x, y); }
+                show-more => { root.show-more(); }
+            }
+            if root.kind == "conference": ConferencePanel {
+                width: 100%;
+                heading: root.conference-heading;
+                body: root.conference-body;
+                primary: root.conference-primary;
+                secondary: root.conference-secondary;
+                act(which) => { root.conference-act(which); }
             }
             if root.kind == "files": FilesPanel {
                 width: 100%;
@@ -2568,6 +2673,12 @@ export component App inherits Window {
     in property <string> flex-counter;
     in property <string> flex-filter-label;
     in property <bool> flex-can-invite;
+    in property <bool> flex-loading: false;
+    in property <bool> members-more: false;
+    in property <string> conference-heading;
+    in property <string> conference-body;
+    in property <string> conference-primary;
+    in property <string> conference-secondary;
     in property <bool> flex-searched;
     in property <bool> flex-global-search: false;
     in-out property <bool> flex-search-all: false;
@@ -2809,6 +2920,9 @@ export component App inherits Window {
     callback message-action(string, string, length, length);
     callback message-user(string);
     callback member-user(string);
+    callback member-menu(string, length, length);
+    callback show-more();
+    callback conference-act(string);
     callback direct-message();
     callback user-action(string);
     callback view-all();
@@ -3580,6 +3694,12 @@ export component App inherits Window {
             counter: root.flex-counter;
             filter-label: root.flex-filter-label;
             can-invite: root.flex-can-invite;
+            members-loading: root.flex-loading;
+            members-more: root.members-more;
+            conference-heading: root.conference-heading;
+            conference-body: root.conference-body;
+            conference-primary: root.conference-primary;
+            conference-secondary: root.conference-secondary;
             searched: root.flex-searched;
             global-search: root.flex-global-search;
             search-all <=> root.flex-search-all;
@@ -3620,6 +3740,9 @@ export component App inherits Window {
             notify-save => { root.notify-save(); }
             notify-cancel => { root.notify-cancel(); }
             open-user(username) => { root.member-user(username); }
+            member-menu(username, x, y) => { root.member-menu(username, x, y); }
+            show-more => { root.show-more(); }
+            conference-act(which) => { root.conference-act(which); }
             message-user(id) => { root.message-user(id); }
             message-action(kind, id, x, y) => { root.flex-message-action(kind, id, x - root.strip, y); }
             preview(id, index, action) => { root.preview(id, index, action); }
