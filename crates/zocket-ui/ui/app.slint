@@ -16,7 +16,7 @@ import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileD
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
 import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
-import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow } from "livechat.slint";
+import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice } from "livechat.slint";
 
 export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow }
 
@@ -3163,6 +3163,17 @@ export component App inherits Window {
     callback livechat-user-pick(string);
     callback livechat-user-move(int);
     callback livechat-user-dismiss();
+    in property <bool> livechat-form-flip;
+    in property <LivechatAppearanceSeed> livechat-appearance-seed;
+    in property <[LivechatDay]> livechat-days;
+    in property <string> livechat-office-enabled;
+    in property <string> livechat-script;
+    in property <LivechatNotice> livechat-notice;
+    in property <string> livechat-preview-time;
+    pure callback livechat-hex(string) -> color;
+    callback livechat-appearance(string);
+    callback livechat-office(string, string, string) -> int;
+    callback livechat-copy(string);
     in property <bool> admin-room-show-name;
     in property <string> admin-room-name;
     in property <bool> admin-room-name-edit;
@@ -3978,6 +3989,17 @@ export component App inherits Window {
             user-pick(username) => { root.livechat-user-pick(username); }
             user-move(delta) => { root.livechat-user-move(delta); }
             user-dismiss => { root.livechat-user-dismiss(); }
+            form-flip: root.livechat-form-flip;
+            appearance-seed: root.livechat-appearance-seed;
+            days: root.livechat-days;
+            office-enabled: root.livechat-office-enabled;
+            script: root.livechat-script;
+            notice: root.livechat-notice;
+            preview-time: root.livechat-preview-time;
+            hex(value) => { return root.livechat-hex(value); }
+            appearance(payload) => { root.livechat-appearance(payload); }
+            office(action, key, value) => { return root.livechat-office(action, key, value); }
+            copy-script(text) => { root.livechat-copy(text); }
         }
 
         if root.screen == "admin": AdminPage {

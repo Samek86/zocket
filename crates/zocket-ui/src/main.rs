@@ -3141,6 +3141,26 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_livechat_user_dismiss, |ui, state| {
         livechat_ui::clear_suggests(&ui, state);
     });
+    on!(ui, state, on_livechat_appearance, |ui, state, payload| {
+        livechat_ui::appearance_message(&ui, state, payload.as_str());
+    });
+    on!(ui, state, on_livechat_copy, |ui, state, text| {
+        livechat_ui::copy_install_script(&ui, state, text.as_str());
+    });
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.on_livechat_office(move |action, key, value| {
+            let Some(app) = weak.upgrade() else {
+                return 0;
+            };
+            livechat_ui::office_act(&app, &shared, action.as_str(), key.as_str(), value.as_str())
+        });
+    }
+    ui.on_livechat_hex(|text| match zocket_protocol::css_color(text.as_str()) {
+        Some((red, green, blue)) => slint::Color::from_rgb_u8(red, green, blue),
+        None => slint::Color::from_argb_u8(0, 0, 0, 0),
+    });
     on!(ui, state, on_past_open, |ui, state, id| {
         livechat_ui::open_past(&ui, state, id.as_str());
     });

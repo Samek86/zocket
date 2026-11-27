@@ -1,40 +1,48 @@
 //! Livechat manager sidebar, current chats, departments, custom fields,
-//! triggers, users, and the visitor-info flex tab.
+//! triggers, users, office hours, appearance, installation, and the
+//! visitor-info flex tab.
 //!
 //! The options item is `AccountBox` Livechat (`ui.js`). Current chats is
-//! `livechatCurrentChats`. Departments, custom fields, triggers, and users are
-//! the manager pages. Visitor info is `tabbar/visitorInfo` with edit, close,
-//! forward, and navigation.
+//! `livechatCurrentChats`. Departments, custom fields, triggers, users,
+//! office hours, appearance, and installation are the manager pages. Visitor
+//! info is `tabbar/visitorInfo` with edit, close, forward, and navigation.
 
 use chrono::TimeZone;
 use serde_json::{json, Value};
 use zocket_protocol::{
     add_agent_params, add_manager_params, agent_label, agents_subscription_params,
-    apply_trigger_part, available_agents, blank_department, blank_trigger, can_see_buttons,
-    choice_enabled, close_comment_error, close_room_params, current_chats, custom_field_error,
-    custom_field_form, custom_field_params, custom_field_rows, custom_fields_list_params,
-    custom_fields_one_params, custom_rows, department_agents_params, department_error,
-    department_form, department_params, department_rows, departments_list_params,
-    departments_one_params, edit_seed, enabled_departments, forward_agents, guest_pool,
-    has_subscription, livechat_people, manager_link_on, manager_links, manager_visible,
-    managers_params, navigation_pages, next_chat_limit, past_chats, past_title, queue_departments,
-    queue_page_allowed, queue_sender_disabled, radio_choice, remove_agent_params,
-    remove_custom_field_params, remove_department_params, remove_manager_params,
-    remove_room_params, remove_trigger_params, return_inquiry_params, role_exceptions,
-    room_facebook, room_sms, room_tags, room_topic, room_visitor_id, rooms_params,
-    save_info_params, selected_agents, sends_messages, show_options, status_key, transfer_params,
-    trigger_form, trigger_params, trigger_rows, triggers_list_params, triggers_one_params,
-    user_suggests, username_error, visitor_face, visitor_history_params, visitor_params,
-    with_agent, without_agent, write_agent_inputs, CustomFieldSave, DepartmentSave, EditSeed,
-    OptionsItem, Rc0743Session, Room, RoomFilter, Session, TriggerForm, TriggerSave, CHAT_PAGE,
+    appearance_after_reset, appearance_committed, appearance_from_docs, appearance_params,
+    appearance_subscription_params, apply_trigger_part, available_agents, blank_department,
+    blank_trigger, bool_seed, can_see_buttons, choice_enabled, close_comment_error,
+    close_room_params, current_chats, custom_field_error, custom_field_form, custom_field_params,
+    custom_field_rows, custom_fields_list_params, custom_fields_one_params, custom_rows,
+    department_agents_params, department_error, department_form, department_params,
+    department_rows, departments_list_params, departments_one_params, edit_seed,
+    enabled_departments, forward_agents, guest_pool, has_subscription, install_notice,
+    install_script, judge_clock, livechat_people, local_to_utc, manager_link_on, manager_links,
+    manager_visible, managers_params, navigation_pages, next_chat_limit, office_enabled_seed,
+    office_enabled_value, office_from_docs, office_rows, office_subscription_params,
+    parse_appearance_message, past_chats, past_title, public_setting_path, public_setting_string,
+    public_setting_value, queue_departments, queue_page_allowed, queue_sender_disabled,
+    radio_choice, remove_agent_params, remove_custom_field_params, remove_department_params,
+    remove_manager_params, remove_room_params, remove_trigger_params, return_inquiry_params,
+    role_exceptions, room_facebook, room_sms, room_tags, room_topic, room_visitor_id, rooms_params,
+    save_info_params, save_office_hours_params, save_setting_params, selected_agents,
+    sends_messages, show_options, status_key, transfer_params, trigger_form, trigger_params,
+    trigger_rows, triggers_list_params, triggers_one_params, user_suggests, username_error,
+    visitor_face, visitor_history_params, visitor_params, with_agent, without_agent,
+    write_agent_inputs, AppearanceValues, CustomFieldSave, DepartmentSave, EditSeed, OfficeDay,
+    OptionsItem, Rc0743Session, Room, RoomFilter, Session, TriggerForm, TriggerSave,
+    OFFICE_SAVE_ORDER, CHAT_PAGE,
 };
 
 use crate::i18n::{self, t};
 use crate::{
     background, notice, open_room, session, show_modal, view, App, LivechatAction,
-    LivechatAgentEdit, LivechatChatRow, LivechatChoice, LivechatCondition, LivechatDeptRow,
-    LivechatFieldRow, LivechatNavItem, LivechatPersonRow, LivechatSuggestRow, LivechatTriggerRow,
-    PastChatRow, QueueLine, Shared, VisitorData, VisitorLine, VisitorPage,
+    LivechatAgentEdit, LivechatAppearanceSeed, LivechatChatRow, LivechatChoice, LivechatCondition,
+    LivechatDay, LivechatDeptRow, LivechatFieldRow, LivechatNavItem, LivechatNotice,
+    LivechatPersonRow, LivechatSuggestRow, LivechatTriggerRow, PastChatRow, QueueLine, Shared,
+    VisitorData, VisitorLine, VisitorPage,
 };
 
 type DocPage = Result<(Vec<Value>, Vec<Value>), String>;
@@ -79,7 +87,8 @@ pub struct LivechatState {
     pub offline: Vec<String>,
     pub history: Vec<Value>,
     pub history_gen: u64,
-    /// "" | "departments" | "department" | "fields" | "field" | "triggers" | "trigger" | "users"
+    /// "" | "departments" | "department" | "fields" | "field" | "triggers" |
+    /// "trigger" | "users" | "appearance" | "office" | "installation"
     pub catalog: String,
     pub catalog_allowed: bool,
     pub catalog_loading: bool,
@@ -120,6 +129,21 @@ pub struct LivechatState {
     /// The next paint may copy the form seeds. Later paints leave the fields
     /// alone so a Japanese preedit is not replaced.
     pub seed_form: bool,
+    /// Toggling this rebuilds the appearance and office forms from the seeds.
+    pub form_flip: bool,
+    /// Last publication values. Reset copies these, except the offline email.
+    pub appearance_saved: AppearanceValues,
+    /// All seven days, including ones the table does not draw.
+    pub office_days: Vec<OfficeDay>,
+    /// `""` | `"true"` | `"false"`. `""` is a missing setting (save sends null).
+    pub office_enabled: String,
+    /// Minutes east of UTC used to show and save the office clocks.
+    pub office_offset: i32,
+    pub script: String,
+    pub notice_before: String,
+    pub notice_bold: String,
+    pub notice_after: String,
+    pub preview_time: String,
 }
 
 impl Default for LivechatState {
@@ -198,6 +222,16 @@ impl Default for LivechatState {
             mgr_flip: false,
             agt_flip: false,
             seed_form: false,
+            form_flip: false,
+            appearance_saved: AppearanceValues::default(),
+            office_days: Vec::new(),
+            office_enabled: String::new(),
+            office_offset: 0,
+            script: String::new(),
+            notice_before: String::new(),
+            notice_bold: String::new(),
+            notice_after: String::new(),
+            preview_time: String::new(),
         }
     }
 }
@@ -643,6 +677,9 @@ pub fn go(ui: &App, state: &Shared, id: &str) {
         "departments" => open_departments(ui, state),
         "triggers" => open_triggers(ui, state),
         "fields" => open_fields(ui, state),
+        "installation" => open_installation(ui, state),
+        "appearance" => open_appearance(ui, state),
+        "office" => open_office(ui, state),
         _ => {}
     }
 }
@@ -711,6 +748,392 @@ pub fn open_users(ui: &App, state: &Shared) {
     if allowed {
         load_users(ui, state);
     }
+}
+
+pub fn open_appearance(ui: &App, state: &Shared) {
+    let allowed = begin_catalog(state, "appearance");
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.preview_time = preview_clock(&st.lang);
+        st.livechat.seed_form = true;
+    }
+    show_catalog(ui, state);
+    if !allowed {
+        return;
+    }
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || AppearanceLoad {
+            gen,
+            docs: session
+                .subscribe("livechat:appearance", appearance_subscription_params())
+                .map_err(|err| err.to_string()),
+        },
+        on_appearance,
+    );
+}
+
+struct AppearanceLoad {
+    gen: u64,
+    docs: Result<Vec<Value>, String>,
+}
+
+fn on_appearance(ui: &App, state: &Shared, loaded: AppearanceLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "appearance"
+    {
+        return;
+    }
+    match loaded.docs {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.livechat.appearance_saved = appearance_from_docs(&docs);
+            st.livechat.catalog_loading = false;
+            st.livechat.seed_form = true;
+            st.livechat.form_flip = !st.livechat.form_flip;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.catalog_loading = false;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn appearance_message(ui: &App, state: &Shared, payload: &str) {
+    let Some((action, values)) = parse_appearance_message(payload) else {
+        return;
+    };
+    if state.borrow().livechat.catalog != "appearance" {
+        return;
+    }
+    if action == "reset" {
+        {
+            let mut st = state.borrow_mut();
+            st.livechat.appearance_saved =
+                appearance_after_reset(&st.livechat.appearance_saved, &values.email);
+            st.livechat.form_flip = !st.livechat.form_flip;
+            st.livechat.seed_form = true;
+        }
+        paint_catalog(ui, state);
+        return;
+    }
+    if state.borrow().livechat.catalog_saving {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    state.borrow_mut().livechat.catalog_saving = true;
+    paint_catalog(ui, state);
+    let stored = appearance_committed(&values);
+    let params = appearance_params(&values);
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || AppearanceSave {
+            gen,
+            stored,
+            result: session
+                .call("livechat:saveAppearance", params)
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+        },
+        on_appearance_save,
+    );
+}
+
+struct AppearanceSave {
+    gen: u64,
+    stored: AppearanceValues,
+    result: Result<(), String>,
+}
+
+fn on_appearance_save(ui: &App, state: &Shared, saved: AppearanceSave) {
+    if state.borrow().livechat.catalog_gen != saved.gen
+        || state.borrow().livechat.catalog != "appearance"
+    {
+        return;
+    }
+    state.borrow_mut().livechat.catalog_saving = false;
+    match saved.result {
+        Ok(()) => {
+            let lang = state.borrow().lang.clone();
+            {
+                let mut st = state.borrow_mut();
+                st.livechat.appearance_saved = saved.stored;
+                st.livechat.form_flip = !st.livechat.form_flip;
+                st.livechat.seed_form = true;
+            }
+            notice(ui, t(&lang, "Settings_updated"));
+        }
+        Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn open_office(ui: &App, state: &Shared) {
+    let allowed = begin_catalog(state, "office");
+    show_catalog(ui, state);
+    if !allowed {
+        return;
+    }
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || OfficeLoad {
+            gen,
+            page: fetch_office(&session),
+        },
+        on_office,
+    );
+}
+
+struct OfficeLoad {
+    gen: u64,
+    page: Result<(Vec<Value>, Option<Value>), String>,
+}
+
+fn fetch_office(session: &Rc0743Session) -> Result<(Vec<Value>, Option<Value>), String> {
+    let docs = session
+        .subscribe("livechat:officeHour", office_subscription_params())
+        .map_err(|err| err.to_string())?;
+    let enabled = session
+        .get_json(&public_setting_path("Livechat_enable_office_hours"))
+        .ok()
+        .and_then(|body| public_setting_value(&body, "Livechat_enable_office_hours"));
+    Ok((docs, enabled))
+}
+
+fn on_office(ui: &App, state: &Shared, loaded: OfficeLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen || state.borrow().livechat.catalog != "office"
+    {
+        return;
+    }
+    match loaded.page {
+        Ok((docs, enabled)) => {
+            let offset = offset_minutes();
+            let mut st = state.borrow_mut();
+            st.livechat.office_offset = offset;
+            st.livechat.office_days = office_from_docs(&docs, offset);
+            st.livechat.office_enabled = office_enabled_seed(enabled.as_ref()).to_string();
+            st.livechat.catalog_loading = false;
+            st.livechat.seed_form = true;
+            st.livechat.form_flip = !st.livechat.form_flip;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.catalog_loading = false;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+/// Office form edits and Save. Returns the clock verdict for a time field.
+pub fn office_act(ui: &App, state: &Shared, action: &str, key: &str, value: &str) -> i32 {
+    if state.borrow().livechat.catalog != "office" {
+        return 0;
+    }
+    match action {
+        "enabled" => {
+            state.borrow_mut().livechat.office_enabled = value.to_string();
+            0
+        }
+        "open" => {
+            let mut st = state.borrow_mut();
+            if let Some(day) = st.livechat.office_days.iter_mut().find(|day| day.day == key) {
+                day.open = value == "true";
+            }
+            0
+        }
+        "start" | "finish" => {
+            let mut st = state.borrow_mut();
+            let Some(day) = st.livechat.office_days.iter_mut().find(|day| day.day == key) else {
+                return 0;
+            };
+            let verdict = judge_clock(&day.start, &day.finish, action, value);
+            if verdict > 0 {
+                if action == "start" {
+                    day.start = value.to_string();
+                } else {
+                    day.finish = value.to_string();
+                }
+            }
+            verdict
+        }
+        "save" => {
+            save_office(ui, state);
+            0
+        }
+        _ => 0,
+    }
+}
+
+fn save_office(ui: &App, state: &Shared) {
+    if state.borrow().livechat.catalog_saving {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let (days, enabled, offset, gen) = {
+        let mut st = state.borrow_mut();
+        st.livechat.catalog_saving = true;
+        (
+            st.livechat.office_days.clone(),
+            st.livechat.office_enabled.clone(),
+            st.livechat.office_offset,
+            st.livechat.catalog_gen,
+        )
+    };
+    paint_catalog(ui, state);
+    background(
+        move || OfficeSave {
+            gen,
+            result: save_office_calls(&session, &days, &enabled, offset),
+        },
+        on_office_save,
+    );
+}
+
+struct OfficeSave {
+    gen: u64,
+    result: (Option<String>, Result<(), String>),
+}
+
+fn save_office_calls(
+    session: &Rc0743Session,
+    days: &[OfficeDay],
+    enabled: &str,
+    offset: i32,
+) -> (Option<String>, Result<(), String>) {
+    let mut day_error = None;
+    for name in OFFICE_SAVE_ORDER {
+        let Some(day) = days.iter().find(|day| day.day == name) else {
+            continue;
+        };
+        let start = local_to_utc(&day.start, offset);
+        let finish = local_to_utc(&day.finish, offset);
+        if let Err(err) = session.call(
+            "livechat:saveOfficeHours",
+            save_office_hours_params(&day.day, &start, &finish, day.open),
+        ) {
+            if day_error.is_none() {
+                day_error = Some(err.to_string());
+            }
+        }
+    }
+    let setting = session
+        .call(
+            "saveSetting",
+            save_setting_params(
+                "Livechat_enable_office_hours",
+                office_enabled_value(enabled),
+            ),
+        )
+        .map(|_| ())
+        .map_err(|err| err.to_string());
+    (day_error, setting)
+}
+
+fn on_office_save(ui: &App, state: &Shared, saved: OfficeSave) {
+    if state.borrow().livechat.catalog_gen != saved.gen || state.borrow().livechat.catalog != "office"
+    {
+        return;
+    }
+    state.borrow_mut().livechat.catalog_saving = false;
+    let lang = state.borrow().lang.clone();
+    let (day_error, setting) = saved.result;
+    if let Some(err) = day_error {
+        notice(ui, t(&lang, &err));
+    }
+    match setting {
+        Ok(()) => notice(ui, t(&lang, "Office_hours_updated")),
+        Err(err) => notice(ui, t(&lang, &err)),
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn open_installation(ui: &App, state: &Shared) {
+    let allowed = begin_catalog(state, "installation");
+    {
+        let mut st = state.borrow_mut();
+        let (before, bold, after) = install_notice(&t(
+            &st.lang,
+            "To_install_RocketChat_Livechat_in_your_website_copy_paste_this_code_above_the_last_body_tag_on_your_site",
+        ));
+        st.livechat.notice_before = before;
+        st.livechat.notice_bold = bold;
+        st.livechat.notice_after = after;
+        st.livechat.script.clear();
+    }
+    show_catalog(ui, state);
+    if !allowed {
+        return;
+    }
+    let Some(session) = session(state) else {
+        finish_installation(ui, state, "");
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || InstallationLoad {
+            gen,
+            url: session
+                .get_json(&public_setting_path("Site_Url"))
+                .ok()
+                .and_then(|body| public_setting_string(&body, "Site_Url"))
+                .unwrap_or_default(),
+        },
+        on_installation,
+    );
+}
+
+struct InstallationLoad {
+    gen: u64,
+    url: String,
+}
+
+fn on_installation(ui: &App, state: &Shared, loaded: InstallationLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "installation"
+    {
+        return;
+    }
+    finish_installation(ui, state, &loaded.url);
+}
+
+fn finish_installation(ui: &App, state: &Shared, url: &str) {
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.script = install_script(url);
+        st.livechat.catalog_loading = false;
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn copy_install_script(ui: &App, state: &Shared, text: &str) {
+    if state.borrow().livechat.catalog != "installation" {
+        return;
+    }
+    let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text.to_string()));
+    notice(ui, t(&state.borrow().lang, "Copied"));
+}
+
+fn offset_minutes() -> i32 {
+    chrono::Local::now().offset().local_minus_utc() / 60
+}
+
+fn preview_clock(lang: &str) -> String {
+    i18n::time(lang, &chrono::Local::now().to_rfc3339())
 }
 
 pub fn open_department_form(ui: &App, state: &Shared, id: &str) {
@@ -1836,6 +2259,9 @@ fn catalog_title(page: &str, route_id: &str) -> &'static str {
         "trigger" if route_id.is_empty() => "New_Trigger",
         "trigger" => "Edit_Trigger",
         "users" => "Livechat_Users",
+        "installation" => "Installation",
+        "appearance" => "Appearance",
+        "office" => "Office_Hours",
         _ => "",
     }
 }
@@ -1958,7 +2384,45 @@ pub fn paint_catalog(ui: &App, state: &Shared) {
             })
             .collect::<Vec<_>>();
         ui.set_livechat_actions(crate::model(actions));
+        let saved = &st.livechat.appearance_saved;
+        ui.set_livechat_appearance_seed(LivechatAppearanceSeed {
+            title: saved.title.clone().into(),
+            color: saved.color.clone().into(),
+            show_email: bool_seed(saved.show_agent_email).into(),
+            offline_form: bool_seed(saved.display_offline_form).into(),
+            unavailable: saved.offline_unavailable.clone().into(),
+            offline_message: saved.offline_message.clone().into(),
+            offline_success: saved.offline_success.clone().into(),
+            offline_title: saved.offline_title.clone().into(),
+            offline_color: saved.offline_color.clone().into(),
+            email: saved.email.clone().into(),
+            finished: saved.finished.clone().into(),
+            registration: bool_seed(saved.registration).into(),
+            name_field: bool_seed(saved.name_field).into(),
+            email_field: bool_seed(saved.email_field).into(),
+            registration_message: saved.registration_message.clone().into(),
+        });
+        let days = office_rows(&st.livechat.office_days)
+            .into_iter()
+            .map(|day| LivechatDay {
+                key: day.day.clone().into(),
+                name: t(&lang, &day.day).into(),
+                open: day.open,
+                start: day.start.into(),
+                finish: day.finish.into(),
+            })
+            .collect::<Vec<_>>();
+        ui.set_livechat_days(crate::model(days));
+        ui.set_livechat_office_enabled(st.livechat.office_enabled.clone().into());
+        ui.set_livechat_preview_time(st.livechat.preview_time.clone().into());
     }
+    ui.set_livechat_form_flip(st.livechat.form_flip);
+    ui.set_livechat_script(st.livechat.script.clone().into());
+    ui.set_livechat_notice(LivechatNotice {
+        before: st.livechat.notice_before.clone().into(),
+        bold: st.livechat.notice_bold.clone().into(),
+        after: st.livechat.notice_after.clone().into(),
+    });
     let users_page = st.livechat.catalog == "users";
     drop(st);
     state.borrow_mut().livechat.seed_form = false;

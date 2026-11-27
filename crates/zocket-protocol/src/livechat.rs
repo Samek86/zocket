@@ -1185,8 +1185,7 @@ pub struct ManagerLink {
 }
 
 /// `livechatFlex.html` order, limited to the screens this client paints.
-/// Analytics, monitoring, installation, appearance, webhooks, Facebook, and
-/// office hours stay off the nav until those screens exist.
+/// Analytics, monitoring, webhooks, and Facebook stay off the nav.
 pub fn manager_links() -> &'static [ManagerLink] {
     &[
         ManagerLink {
@@ -1209,6 +1208,18 @@ pub fn manager_links() -> &'static [ManagerLink] {
             id: "fields",
             label: "Custom_Fields",
         },
+        ManagerLink {
+            id: "installation",
+            label: "Installation",
+        },
+        ManagerLink {
+            id: "appearance",
+            label: "Appearance",
+        },
+        ManagerLink {
+            id: "office",
+            label: "Office_Hours",
+        },
     ]
 }
 
@@ -1220,6 +1231,9 @@ pub fn manager_link_on(id: &str, chats: bool, page: &str) -> bool {
         "departments" => page == "departments" || page == "department",
         "triggers" => page == "triggers" || page == "trigger",
         "fields" => page == "fields" || page == "field",
+        "installation" => page == "installation",
+        "appearance" => page == "appearance",
+        "office" => page == "office",
         _ => false,
     }
 }
@@ -2058,6 +2072,533 @@ pub fn managers_params() -> Value {
     json!([])
 }
 
+/// `livechat:appearance` publishes these setting ids, in the order
+/// `saveAppearance` checks and the form submits.
+pub const APPEARANCE_IDS: [&str; 15] = [
+    "Livechat_title",
+    "Livechat_title_color",
+    "Livechat_show_agent_email",
+    "Livechat_display_offline_form",
+    "Livechat_offline_form_unavailable",
+    "Livechat_offline_message",
+    "Livechat_offline_success_message",
+    "Livechat_offline_title",
+    "Livechat_offline_title_color",
+    "Livechat_offline_email",
+    "Livechat_conversation_finished_message",
+    "Livechat_registration_form",
+    "Livechat_name_field_registration_form",
+    "Livechat_email_field_registration_form",
+    "Livechat_registration_form_message",
+];
+
+const APPEARANCE_TRIMMED: [&str; 7] = [
+    "Livechat_title",
+    "Livechat_offline_form_unavailable",
+    "Livechat_offline_message",
+    "Livechat_offline_success_message",
+    "Livechat_offline_title",
+    "Livechat_conversation_finished_message",
+    "Livechat_registration_form_message",
+];
+
+/// One appearance form. A missing boolean stays `None` (`setting && setting.value`
+/// is null, and save sends that null until the control is touched). Strings
+/// use `""` when the setting is missing: `s.trim` of null is `""`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppearanceValues {
+    pub title: String,
+    pub color: String,
+    pub show_agent_email: Option<bool>,
+    pub display_offline_form: Option<bool>,
+    pub offline_unavailable: String,
+    pub offline_message: String,
+    pub offline_success: String,
+    pub offline_title: String,
+    pub offline_color: String,
+    pub email: String,
+    pub finished: String,
+    pub registration: Option<bool>,
+    pub name_field: Option<bool>,
+    pub email_field: Option<bool>,
+    pub registration_message: String,
+}
+
+pub fn appearance_subscription_params() -> Value {
+    json!([])
+}
+
+pub fn office_subscription_params() -> Value {
+    json!([])
+}
+
+/// `""` leaves both the True radio unchecked in the helper sense and the False
+/// radio checked (`!value`). `"true"` and `"false"` are the touched values.
+pub fn bool_seed(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "",
+    }
+}
+
+pub fn seed_bool(seed: &str) -> Option<bool> {
+    match seed {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn setting_doc<'a>(docs: &'a [Value], id: &str) -> Option<&'a Value> {
+    docs.iter()
+        .find(|doc| text(doc, "_id") == id)
+}
+
+fn setting_string(docs: &[Value], id: &str) -> String {
+    setting_doc(docs, id)
+        .and_then(|doc| doc.get("value"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn setting_bool(docs: &[Value], id: &str) -> Option<bool> {
+    let value = setting_doc(docs, id)?.get("value")?;
+    match value {
+        Value::Bool(flag) => Some(*flag),
+        Value::Null => None,
+        other => Some(truthy(Some(other))),
+    }
+}
+
+pub fn appearance_from_docs(docs: &[Value]) -> AppearanceValues {
+    AppearanceValues {
+        title: setting_string(docs, "Livechat_title"),
+        color: setting_string(docs, "Livechat_title_color"),
+        show_agent_email: setting_bool(docs, "Livechat_show_agent_email"),
+        display_offline_form: setting_bool(docs, "Livechat_display_offline_form"),
+        offline_unavailable: setting_string(docs, "Livechat_offline_form_unavailable"),
+        offline_message: setting_string(docs, "Livechat_offline_message"),
+        offline_success: setting_string(docs, "Livechat_offline_success_message"),
+        offline_title: setting_string(docs, "Livechat_offline_title"),
+        offline_color: setting_string(docs, "Livechat_offline_title_color"),
+        email: setting_string(docs, "Livechat_offline_email"),
+        finished: setting_string(docs, "Livechat_conversation_finished_message"),
+        registration: setting_bool(docs, "Livechat_registration_form"),
+        name_field: setting_bool(docs, "Livechat_name_field_registration_form"),
+        email_field: setting_bool(docs, "Livechat_email_field_registration_form"),
+        registration_message: setting_string(docs, "Livechat_registration_form_message"),
+    }
+}
+
+/// `s.trim` (`String.prototype.trim`). Null becomes `""` before this is called.
+fn js_trim(value: &str) -> String {
+    value.trim().to_string()
+}
+
+fn appearance_wire(values: &AppearanceValues, id: &str) -> Value {
+    let text = match id {
+        "Livechat_title" => values.title.as_str(),
+        "Livechat_title_color" => values.color.as_str(),
+        "Livechat_offline_form_unavailable" => values.offline_unavailable.as_str(),
+        "Livechat_offline_message" => values.offline_message.as_str(),
+        "Livechat_offline_success_message" => values.offline_success.as_str(),
+        "Livechat_offline_title" => values.offline_title.as_str(),
+        "Livechat_offline_title_color" => values.offline_color.as_str(),
+        "Livechat_offline_email" => values.email.as_str(),
+        "Livechat_conversation_finished_message" => values.finished.as_str(),
+        "Livechat_registration_form_message" => values.registration_message.as_str(),
+        _ => "",
+    };
+    let flag = match id {
+        "Livechat_show_agent_email" => Some(values.show_agent_email),
+        "Livechat_display_offline_form" => Some(values.display_offline_form),
+        "Livechat_registration_form" => Some(values.registration),
+        "Livechat_name_field_registration_form" => Some(values.name_field),
+        "Livechat_email_field_registration_form" => Some(values.email_field),
+        _ => None,
+    };
+    let value = if let Some(flag) = flag {
+        match flag {
+            Some(bit) => Value::Bool(bit),
+            None => Value::Null,
+        }
+    } else if APPEARANCE_TRIMMED.contains(&id) {
+        Value::String(js_trim(text))
+    } else {
+        Value::String(text.to_string())
+    };
+    json!({ "_id": id, "value": value })
+}
+
+/// Values after `s.trim` on the fields the submit handler trims. This is what
+/// the publication writes back into the inputs.
+pub fn appearance_committed(values: &AppearanceValues) -> AppearanceValues {
+    AppearanceValues {
+        title: js_trim(&values.title),
+        color: values.color.clone(),
+        show_agent_email: values.show_agent_email,
+        display_offline_form: values.display_offline_form,
+        offline_unavailable: js_trim(&values.offline_unavailable),
+        offline_message: js_trim(&values.offline_message),
+        offline_success: js_trim(&values.offline_success),
+        offline_title: js_trim(&values.offline_title),
+        offline_color: values.offline_color.clone(),
+        email: values.email.clone(),
+        finished: js_trim(&values.finished),
+        registration: values.registration,
+        name_field: values.name_field,
+        email_field: values.email_field,
+        registration_message: js_trim(&values.registration_message),
+    }
+}
+
+/// `livechat:saveAppearance` argument. Trimmed fields use `s.trim`. Colors and
+/// the offline email are not trimmed. An untouched missing boolean is null.
+pub fn appearance_params(values: &AppearanceValues) -> Value {
+    let settings: Vec<Value> = APPEARANCE_IDS
+        .iter()
+        .map(|id| appearance_wire(values, id))
+        .collect();
+    json!([settings])
+}
+
+/// Reset copies the saved publication back, except `offlineEmail`. The 0.74.3
+/// handler never reads `Livechat_offline_email` in the reset click.
+pub fn appearance_after_reset(saved: &AppearanceValues, email: &str) -> AppearanceValues {
+    let mut next = saved.clone();
+    next.email = email.to_string();
+    next
+}
+
+/// The form posts one string. Backslash and newline are escaped the way the
+/// Slint `replace-all` chain does (`\` first, then newline), then fields are
+/// joined with a raw newline. Field 0 is `save` or `reset`.
+pub fn parse_appearance_message(payload: &str) -> Option<(&'static str, AppearanceValues)> {
+    let fields = unescape_fields(payload);
+    if fields.len() < 16 {
+        return None;
+    }
+    let action = match fields[0].as_str() {
+        "save" => "save",
+        "reset" => "reset",
+        _ => return None,
+    };
+    Some((
+        action,
+        AppearanceValues {
+            title: fields[1].clone(),
+            color: fields[2].clone(),
+            show_agent_email: seed_bool(&fields[3]),
+            display_offline_form: seed_bool(&fields[4]),
+            offline_unavailable: fields[5].clone(),
+            offline_message: fields[6].clone(),
+            offline_success: fields[7].clone(),
+            offline_title: fields[8].clone(),
+            offline_color: fields[9].clone(),
+            email: fields[10].clone(),
+            finished: fields[11].clone(),
+            registration: seed_bool(&fields[12]),
+            name_field: seed_bool(&fields[13]),
+            email_field: seed_bool(&fields[14]),
+            registration_message: fields[15].clone(),
+        },
+    ))
+}
+
+fn unescape_fields(payload: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = payload.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => current.push('\n'),
+                Some('\\') => current.push('\\'),
+                Some(other) => {
+                    current.push('\\');
+                    current.push(other);
+                }
+                None => current.push('\\'),
+            }
+        } else if ch == '\n' {
+            fields.push(std::mem::take(&mut current));
+        } else {
+            current.push(ch);
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+/// `#RGB` or `#RRGGBB`. Anything else is not a swatch color.
+pub fn css_color(text: &str) -> Option<(u8, u8, u8)> {
+    let hex = text.trim().strip_prefix('#')?;
+    let expanded = match hex.len() {
+        3 => {
+            let chars: Vec<char> = hex.chars().collect();
+            if !chars.iter().all(|ch| ch.is_ascii_hexdigit()) {
+                return None;
+            }
+            format!("{0}{0}{1}{1}{2}{2}", chars[0], chars[1], chars[2])
+        }
+        6 if hex.chars().all(|ch| ch.is_ascii_hexdigit()) => hex.to_string(),
+        _ => return None,
+    };
+    let red = u8::from_str_radix(&expanded[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&expanded[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&expanded[4..6], 16).ok()?;
+    Some((red, green, blue))
+}
+
+/// `s.rtrim(siteUrl, '/')`. A missing setting is `""`.
+pub fn rtrim_slashes(value: &str) -> String {
+    value.trim_end_matches('/').to_string()
+}
+
+/// `livechatInstallation` `script` helper. The cache buster is the literal
+/// in the 0.74.3 template.
+pub fn install_script(site_url: &str) -> String {
+    let site = rtrim_slashes(site_url);
+    format!(
+        "<!-- Start of Rocket.Chat Livechat Script -->\n<script type=\"text/javascript\">\n(function(w, d, s, u) {{\n\tw.RocketChat = function(c) {{ w.RocketChat._.push(c) }}; w.RocketChat._ = []; w.RocketChat.url = u;\n\tvar h = d.getElementsByTagName(s)[0], j = d.createElement(s);\n\tj.async = true; j.src = '{site}/packages/rocketchat_livechat/assets/rocketchat-livechat.min.js?_=201702160944';\n\th.parentNode.insertBefore(j, h);\n}})(window, document, 'script', '{site}/livechat');\n</script>\n<!-- End of Rocket.Chat Livechat Script -->"
+    )
+}
+
+/// The install paragraph is `{{{_ key}}}`: entities decode and `<strong>` is
+/// the emphasized `</body>`. Returns the text before, inside, and after it.
+pub fn install_notice(html: &str) -> (String, String, String) {
+    let decoded = decode_entities(html);
+    let Some((before, rest)) = decoded.split_once("<strong>") else {
+        return (decoded, String::new(), String::new());
+    };
+    let Some((bold, after)) = rest.split_once("</strong>") else {
+        return (decoded, String::new(), String::new());
+    };
+    (before.to_string(), bold.to_string(), after.to_string())
+}
+
+fn decode_entities(html: &str) -> String {
+    html.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+}
+
+/// Weekday order of the `dayVars` object. Save walks that object, not the
+/// table, so Monday is the first `livechat:saveOfficeHours` call.
+pub const OFFICE_SAVE_ORDER: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
+/// One office-hours row after UTC clocks are shown in local time.
+/// `present` is false when the publication has no document for that day.
+/// Those days stay off the table and still save the `onCreated` defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfficeDay {
+    pub day: String,
+    pub code: i64,
+    pub open: bool,
+    pub start: String,
+    pub finish: String,
+    pub present: bool,
+}
+
+fn default_office(day: &str) -> (i64, bool, &'static str, &'static str) {
+    match day {
+        "Monday" => (1, true, "08:00", "20:00"),
+        "Tuesday" => (2, true, "00:00", "00:00"),
+        "Wednesday" => (3, true, "00:00", "00:00"),
+        "Thursday" => (4, true, "00:00", "00:00"),
+        "Friday" => (5, true, "00:00", "00:00"),
+        "Saturday" => (6, false, "00:00", "00:00"),
+        "Sunday" => (0, false, "00:00", "00:00"),
+        _ => (i64::MAX, false, "00:00", "00:00"),
+    }
+}
+
+/// `moment.utc(start, 'HH:mm').local()` using `offset_minutes` east of UTC.
+/// A value that is not a clock is returned unchanged.
+pub fn shift_clock(hhmm: &str, add_minutes: i32) -> Option<String> {
+    let minutes = parse_hhmm(hhmm)?;
+    let shifted = (minutes + add_minutes).rem_euclid(24 * 60);
+    Some(format!("{:02}:{:02}", shifted / 60, shifted % 60))
+}
+
+pub fn utc_to_local(hhmm: &str, offset_minutes: i32) -> String {
+    shift_clock(hhmm, offset_minutes).unwrap_or_else(|| hhmm.to_string())
+}
+
+pub fn local_to_utc(hhmm: &str, offset_minutes: i32) -> String {
+    shift_clock(hhmm, -offset_minutes).unwrap_or_else(|| hhmm.to_string())
+}
+
+fn parse_hhmm(text: &str) -> Option<i32> {
+    let (hour_text, minute_text) = text.split_once(':')?;
+    if hour_text.is_empty()
+        || hour_text.len() > 2
+        || minute_text.len() != 2
+        || !hour_text.chars().all(|ch| ch.is_ascii_digit())
+        || !minute_text.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour: i32 = hour_text.parse().ok()?;
+    let minute: i32 = minute_text.parse().ok()?;
+    if (0..24).contains(&hour) && (0..60).contains(&minute) {
+        Some(hour * 60 + minute)
+    } else {
+        None
+    }
+}
+
+fn clock_shaped(text: &str) -> bool {
+    let Some((hour_text, minute_text)) = text.split_once(':') else {
+        return false;
+    };
+    !hour_text.is_empty()
+        && hour_text.len() <= 2
+        && minute_text.len() == 2
+        && hour_text.chars().all(|ch| ch.is_ascii_digit())
+        && minute_text.chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// `1` stores the clock, `0` is still being typed, `-1` crosses the other end
+/// or is a finished clock that is not a time (`24:00`). `isSameOrBefore` /
+/// `isSameOrAfter` include equality.
+pub fn judge_clock(start: &str, finish: &str, field: &str, value: &str) -> i32 {
+    if !clock_shaped(value) {
+        return 0;
+    }
+    let Some(minutes) = parse_hhmm(value) else {
+        return -1;
+    };
+    let other = if field == "start" { finish } else { start };
+    let Some(other_minutes) = parse_hhmm(other) else {
+        return 1;
+    };
+    let ok = if field == "start" {
+        minutes <= other_minutes
+    } else if field == "finish" {
+        minutes >= other_minutes
+    } else {
+        return 0;
+    };
+    if ok {
+        1
+    } else {
+        -1
+    }
+}
+
+fn doc_code(doc: &Value) -> i64 {
+    match doc.get("code") {
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|value| value as i64))
+            .unwrap_or(i64::MAX),
+        _ => i64::MAX,
+    }
+}
+
+/// Defaults from `onCreated`, then each publication row overwrites that day.
+/// Stored `HH:mm` values are UTC and become local with `offset_minutes`.
+pub fn office_from_docs(docs: &[Value], offset_minutes: i32) -> Vec<OfficeDay> {
+    let mut days: Vec<OfficeDay> = OFFICE_SAVE_ORDER
+        .iter()
+        .map(|day| {
+            let (code, open, start, finish) = default_office(day);
+            OfficeDay {
+                day: (*day).to_string(),
+                code,
+                open,
+                start: start.to_string(),
+                finish: finish.to_string(),
+                present: false,
+            }
+        })
+        .collect();
+    let mut rows: Vec<&Value> = docs
+        .iter()
+        .filter(|doc| !text(doc, "day").is_empty())
+        .collect();
+    rows.sort_by_key(|doc| doc_code(doc));
+    for doc in rows {
+        let name = text(doc, "day");
+        let Some(day) = days.iter_mut().find(|day| day.day == name) else {
+            continue;
+        };
+        day.present = true;
+        day.code = doc_code(doc);
+        day.open = truthy(doc.get("open"));
+        let start = text(doc, "start");
+        let finish = text(doc, "finish");
+        if !start.is_empty() {
+            day.start = utc_to_local(&start, offset_minutes);
+        }
+        if !finish.is_empty() {
+            day.finish = utc_to_local(&finish, offset_minutes);
+        }
+    }
+    days
+}
+
+/// Table order is `sort: { code: 1 }`. Days with no document are not drawn.
+pub fn office_rows(days: &[OfficeDay]) -> Vec<OfficeDay> {
+    let mut rows: Vec<OfficeDay> = days.iter().filter(|day| day.present).cloned().collect();
+    rows.sort_by(|left, right| left.code.cmp(&right.code).then(left.day.cmp(&right.day)));
+    rows
+}
+
+pub fn save_office_hours_params(day: &str, start_utc: &str, finish_utc: &str, open: bool) -> Value {
+    json!([day, start_utc, finish_utc, open])
+}
+
+/// `RocketChat.settings.set` is `Meteor.call('saveSetting', id, value)`.
+/// The callback is not the `editor` argument.
+pub fn save_setting_params(id: &str, value: Value) -> Value {
+    json!([id, value])
+}
+
+pub fn office_enabled_value(seed: &str) -> Value {
+    match seed_bool(seed) {
+        Some(flag) => Value::Bool(flag),
+        None => Value::Null,
+    }
+}
+
+/// `settings.public` row `value`, including a boolean.
+pub fn public_setting_value(body: &Value, id: &str) -> Option<Value> {
+    body.get("settings")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("_id").and_then(|value| value.as_str()) == Some(id))?
+        .get("value")
+        .cloned()
+}
+
+pub fn office_enabled_seed(value: Option<&Value>) -> &'static str {
+    match value {
+        Some(Value::Bool(true)) => "true",
+        Some(Value::Bool(false)) => "false",
+        Some(Value::Null) | None => "",
+        Some(other) => {
+            if truthy(Some(other)) {
+                "true"
+            } else {
+                "false"
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2698,8 +3239,21 @@ mod manager_tests {
         let ids: Vec<&str> = manager_links().iter().map(|link| link.id).collect();
         assert_eq!(
             ids,
-            ["current", "users", "departments", "triggers", "fields"]
+            [
+                "current",
+                "users",
+                "departments",
+                "triggers",
+                "fields",
+                "installation",
+                "appearance",
+                "office",
+            ]
         );
+        assert!(manager_link_on("installation", false, "installation"));
+        assert!(manager_link_on("appearance", false, "appearance"));
+        assert!(manager_link_on("office", false, "office"));
+        assert!(!manager_link_on("office", false, "appearance"));
         assert!(manager_link_on("current", true, ""));
         assert!(!manager_link_on("current", true, "departments"));
         assert!(manager_link_on("users", false, "users"));
@@ -3123,5 +3677,193 @@ mod manager_tests {
             json!({"_id": "b", "name": "Bea", "username": "bea"}),
             json!({"_id": "a", "name": "Ada", "username": "ada"}),
         ]
+    }
+}
+
+#[cfg(test)]
+mod rest_screen_tests {
+    use super::{
+        appearance_after_reset, appearance_from_docs, appearance_params, css_color, install_notice,
+        install_script, judge_clock, local_to_utc, office_enabled_seed, office_enabled_value,
+        office_from_docs, office_rows, parse_appearance_message, public_setting_value,
+        rtrim_slashes, save_office_hours_params, save_setting_params, shift_clock, utc_to_local,
+        AppearanceValues, OFFICE_SAVE_ORDER,
+    };
+    use serde_json::json;
+
+    fn escape_field(value: &str) -> String {
+        value.replace('\\', "\\\\").replace('\n', "\\n")
+    }
+
+    fn appearance_message(action: &str, values: &AppearanceValues) -> String {
+        let bools = |value: Option<bool>| match value {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "",
+        };
+        [
+            action,
+            values.title.as_str(),
+            values.color.as_str(),
+            bools(values.show_agent_email),
+            bools(values.display_offline_form),
+            values.offline_unavailable.as_str(),
+            values.offline_message.as_str(),
+            values.offline_success.as_str(),
+            values.offline_title.as_str(),
+            values.offline_color.as_str(),
+            values.email.as_str(),
+            values.finished.as_str(),
+            bools(values.registration),
+            bools(values.name_field),
+            bools(values.email_field),
+            values.registration_message.as_str(),
+        ]
+        .into_iter()
+        .map(escape_field)
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    #[test]
+    fn appearance_save_trims_the_template_fields_and_keeps_null_booleans() {
+        let docs = vec![
+            json!({"_id": "Livechat_title", "value": "  Desk \n"}),
+            json!({"_id": "Livechat_title_color", "value": " #C1272D "}),
+            json!({"_id": "Livechat_offline_email", "value": " desk@example.test "}),
+            json!({"_id": "Livechat_offline_message", "value": "Leave\na note  "}),
+            json!({"_id": "Livechat_show_agent_email", "value": true}),
+            json!({"_id": "Livechat_registration_form", "value": false}),
+        ];
+        let loaded = appearance_from_docs(&docs);
+        assert_eq!(loaded.title, "  Desk \n");
+        assert_eq!(loaded.show_agent_email, Some(true));
+        assert_eq!(loaded.display_offline_form, None);
+        assert_eq!(loaded.registration, Some(false));
+        assert_eq!(loaded.email, " desk@example.test ");
+
+        let mut edited = loaded.clone();
+        edited.registration_message = "  hello \u{3000}".to_string();
+        let params = appearance_params(&edited);
+        let settings = &params[0];
+        let value = |id: &str| {
+            settings
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["_id"] == id)
+                .unwrap()["value"]
+                .clone()
+        };
+        assert_eq!(value("Livechat_title"), json!("Desk"));
+        assert_eq!(value("Livechat_offline_message"), json!("Leave\na note"));
+        assert_eq!(value("Livechat_title_color"), json!(" #C1272D "));
+        assert_eq!(value("Livechat_offline_email"), json!(" desk@example.test "));
+        assert_eq!(value("Livechat_show_agent_email"), json!(true));
+        assert_eq!(value("Livechat_display_offline_form"), json!(null));
+        assert_eq!(value("Livechat_registration_form"), json!(false));
+        assert_eq!(value("Livechat_registration_form_message"), json!("hello"));
+        assert_eq!(params[0].as_array().unwrap().len(), 15);
+
+        let message = appearance_message("save", &edited);
+        let (action, parsed) = parse_appearance_message(&message).unwrap();
+        assert_eq!(action, "save");
+        assert_eq!(parsed.title, edited.title);
+        assert_eq!(parsed.offline_message, "Leave\na note  ");
+        assert_eq!(parsed.email, " desk@example.test ");
+        assert_eq!(parsed.show_agent_email, Some(true));
+        assert_eq!(parsed.display_offline_form, None);
+
+        let reset = appearance_after_reset(&loaded, "typed@example.test");
+        assert_eq!(reset.title, loaded.title);
+        assert_eq!(reset.email, "typed@example.test");
+        assert!(parse_appearance_message("nope").is_none());
+    }
+
+    #[test]
+    fn installation_script_trims_the_site_and_decodes_the_paragraph() {
+        assert_eq!(rtrim_slashes("https://example.test///"), "https://example.test");
+        assert_eq!(rtrim_slashes(""), "");
+        let script = install_script("https://example.test/");
+        assert!(script.contains("j.src = 'https://example.test/packages/rocketchat_livechat/assets/rocketchat-livechat.min.js?_=201702160944';"));
+        assert!(script.contains("'https://example.test/livechat'"));
+        assert!(script.starts_with("<!-- Start of Rocket.Chat Livechat Script -->"));
+        assert!(script.ends_with("<!-- End of Rocket.Chat Livechat Script -->"));
+        assert!(!install_script("").contains("https://"));
+
+        let html = "copy &amp; paste above the last <strong>&lt;/body&gt;</strong> tag.";
+        assert_eq!(
+            install_notice(html),
+            (
+                "copy & paste above the last ".into(),
+                "</body>".into(),
+                " tag.".into()
+            )
+        );
+        assert_eq!(css_color(" #C1272D "), Some((0xc1, 0x27, 0x2d)));
+        assert_eq!(css_color("#abc"), Some((0xaa, 0xbb, 0xcc)));
+        assert_eq!(css_color("red"), None);
+    }
+
+    #[test]
+    fn office_hours_convert_clocks_and_save_monday_first() {
+        assert_eq!(shift_clock("08:00", 540).as_deref(), Some("17:00"));
+        assert_eq!(utc_to_local("20:00", 540), "05:00");
+        assert_eq!(local_to_utc("01:00", 540), "16:00");
+        assert_eq!(utc_to_local("08:00", -300), "03:00");
+        assert_eq!(local_to_utc("03:00", -300), "08:00");
+        assert_eq!(utc_to_local("not-a-clock", 540), "not-a-clock");
+
+        let docs = vec![
+            json!({"day": "Monday", "start": "08:00", "finish": "20:00", "open": true, "code": 1}),
+            json!({"day": "Sunday", "start": "00:00", "finish": "00:00", "open": false, "code": 0}),
+            json!({"day": "Saturday", "start": "09:30", "finish": "12:00", "open": true, "code": 6}),
+        ];
+        let days = office_from_docs(&docs, 540);
+        assert_eq!(
+            days.iter().map(|day| day.day.as_str()).collect::<Vec<_>>(),
+            OFFICE_SAVE_ORDER
+        );
+        let monday = days.iter().find(|day| day.day == "Monday").unwrap();
+        assert_eq!(monday.start, "17:00");
+        assert_eq!(monday.finish, "05:00");
+        assert!(monday.open);
+        let tuesday = days.iter().find(|day| day.day == "Tuesday").unwrap();
+        assert!(!tuesday.present);
+        assert_eq!(tuesday.start, "00:00");
+        assert!(tuesday.open);
+        let sunday = days.iter().find(|day| day.day == "Sunday").unwrap();
+        assert_eq!(sunday.start, "09:00");
+        assert!(!sunday.open);
+
+        let rows = office_rows(&days);
+        assert_eq!(
+            rows.iter().map(|day| day.day.as_str()).collect::<Vec<_>>(),
+            ["Sunday", "Monday", "Saturday"]
+        );
+
+        assert_eq!(judge_clock("09:00", "17:00", "start", "18:00"), -1);
+        assert_eq!(judge_clock("09:00", "17:00", "finish", "09:00"), 1);
+        assert_eq!(judge_clock("09:00", "17:00", "start", "09"), 0);
+        assert_eq!(judge_clock("09:00", "17:00", "finish", "24:00"), -1);
+        assert_eq!(judge_clock("09:00", "17:00", "start", "8:30"), 1);
+
+        assert_eq!(
+            save_office_hours_params("Monday", "08:00", "11:00", true),
+            json!(["Monday", "08:00", "11:00", true])
+        );
+        assert_eq!(
+            save_setting_params("Livechat_enable_office_hours", json!(true)),
+            json!(["Livechat_enable_office_hours", true])
+        );
+        assert_eq!(office_enabled_value(""), json!(null));
+        assert_eq!(office_enabled_value("false"), json!(false));
+
+        let body = json!({"settings": [{"_id": "Livechat_enable_office_hours", "value": false}]});
+        assert_eq!(
+            office_enabled_seed(public_setting_value(&body, "Livechat_enable_office_hours").as_ref()),
+            "false"
+        );
+        assert_eq!(office_enabled_seed(None), "");
     }
 }
