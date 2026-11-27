@@ -998,6 +998,161 @@ pub fn incoming_curl(url: &str, alias: &str, emoji: &str, avatar: &str) -> Strin
     )
 }
 
+/// `integrationsOutgoingHistory.js` starts at 25 and adds 25 when `.content`
+/// is scrolled to the bottom.
+pub const INTEGRATION_HISTORY_PAGE: i64 = 25;
+
+/// One `integration_history` row, newest `_updatedAt` first. Optional fields
+/// are `Some` when the key is present, including a null value (`hasProperty`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationHistory {
+    pub id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    /// `iconClass`: `error`, then `success` when `finished`, otherwise still running.
+    pub tone: &'static str,
+    /// `statusI18n`: `typeof error !== 'undefined' && error`.
+    pub failed: bool,
+    pub event: String,
+    pub event_label_key: String,
+    pub step: String,
+    /// `jsonStringify(history.data)`. Empty when the value is missing or falsy.
+    pub data: String,
+    pub prepare_sent: Option<String>,
+    pub process_sent: Option<String>,
+    pub url: Option<String>,
+    pub http_call: Option<String>,
+    pub http_error: Option<String>,
+    pub http_result: Option<String>,
+    pub error_stack: Option<String>,
+}
+
+/// The history page is the outgoing form's History button. `manage-integrations`
+/// sees any outgoing row. `manage-own-integrations` sees only rows it created.
+pub fn outgoing_history_allowed(doc: Option<&Value>, manage_all: bool, user_id: &str) -> bool {
+    let Some(doc) = doc else {
+        return false;
+    };
+    if text(doc, "type") != "webhook-outgoing" {
+        return false;
+    }
+    if manage_all {
+        return true;
+    }
+    !user_id.is_empty() && pointer_text(doc, "/_createdBy/_id") == user_id
+}
+
+/// Publication `integrationHistory(integrationId, limit)`.
+pub fn integration_history_params(id: &str, limit: i64) -> Value {
+    let limit = if limit > 0 {
+        limit
+    } else {
+        INTEGRATION_HISTORY_PAGE
+    };
+    json!([id, limit])
+}
+
+/// DDP `replayOutgoingIntegration({ integrationId, historyId })`.
+pub fn replay_outgoing_integration_params(integration_id: &str, history_id: &str) -> Value {
+    json!([{ "integrationId": integration_id, "historyId": history_id }])
+}
+
+/// DDP `clearIntegrationHistory(integrationId)`.
+pub fn clear_integration_history_params(id: &str) -> Value {
+    json!([id])
+}
+
+/// A full window can have another page. The template's `count() > limit` never
+/// holds: the publication passes that same `limit` to Mongo. Scrolling still
+/// adds 25, which is the case `count == limit`.
+pub fn integration_history_more(count: usize, limit: i64) -> bool {
+    limit > 0 && count as i64 >= limit
+}
+
+/// `histories()` sorted by `_updatedAt` descending, then id so a tie is stable.
+pub fn integration_history(docs: &[Value]) -> Vec<IntegrationHistory> {
+    let mut rows: Vec<(i64, IntegrationHistory)> = docs
+        .iter()
+        .filter_map(|doc| {
+            let id = doc_id(doc);
+            if id.is_empty() {
+                return None;
+            }
+            let event = text(doc, "event");
+            let failed = doc.get("error").is_some_and(js_truthy);
+            let finished = doc.get("finished").is_some_and(js_truthy);
+            let tone = if failed {
+                "error"
+            } else if finished {
+                "success"
+            } else {
+                "pending"
+            };
+            Some((
+                ts_millis(doc.get("_updatedAt")),
+                IntegrationHistory {
+                    id,
+                    created_at: crate::ts_string(doc.get("_createdAt")),
+                    updated_at: crate::ts_string(doc.get("_updatedAt")),
+                    tone,
+                    failed,
+                    event_label_key: outgoing_event(&event)
+                        .map(|item| item.label_key.to_string())
+                        .unwrap_or_default(),
+                    event,
+                    step: text(doc, "step"),
+                    data: doc.get("data").map(history_json).unwrap_or_default(),
+                    prepare_sent: optional_json(doc, "prepareSentMessage"),
+                    process_sent: optional_json(doc, "processSentMessage"),
+                    url: optional_plain(doc, "url"),
+                    http_call: optional_json(doc, "httpCallData"),
+                    http_error: optional_json(doc, "httpError"),
+                    http_result: optional_json(doc, "httpResult"),
+                    error_stack: optional_json(doc, "errorStack"),
+                },
+            ))
+        })
+        .collect();
+    rows.sort_by(|left, right| right.0.cmp(&left.0).then(right.1.id.cmp(&left.1.id)));
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// `jsonStringify`: a falsy value is `""`, an object is pretty JSON, anything
+/// else is its text. Highlight.js is not applied.
+fn history_json(value: &Value) -> String {
+    if !js_truthy(value) {
+        return String::new();
+    }
+    if value.is_object() || value.is_array() {
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    } else {
+        scalar_string(value).unwrap_or_default()
+    }
+}
+
+fn optional_json(doc: &Value, key: &str) -> Option<String> {
+    doc.get(key).map(history_json)
+}
+
+/// `{{ history.url }}` prints a string. A null still shows the row.
+fn optional_plain(doc: &Value, key: &str) -> Option<String> {
+    doc.get(key).map(|value| match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => scalar_string(other).unwrap_or_default(),
+    })
+}
+
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(on) => *on,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
 /// `Mailer.sendMail`. Empty from and a body without `[unsubscribe]` are
 /// rejected before the call, with the mailer's own error keys.
 pub fn mailer_params(
@@ -1476,6 +1631,108 @@ mod tests {
             mailer_params(" a@b.c ", "Hi", "Bye [unsubscribe]", true, "").unwrap(),
             json!(["a@b.c", "Hi", "Bye [unsubscribe]", "1", ""])
         );
+    }
+
+    #[test]
+    fn outgoing_history_sorts_newest_first_and_keeps_present_fields() {
+        let docs = vec![
+            json!({
+                "_id": "old",
+                "event": "sendMessage",
+                "step": "start",
+                "finished": true,
+                "_createdAt": {"$date": 1_700_000_000_000_i64},
+                "_updatedAt": {"$date": 1_700_000_000_000_i64},
+                "data": {"room": "general"},
+                "url": "https://example.test/hook"
+            }),
+            json!({
+                "_id": "new",
+                "event": "fileUploaded",
+                "step": "after-http-call",
+                "error": true,
+                "finished": false,
+                "_createdAt": {"$date": 1_700_000_100_000_i64},
+                "_updatedAt": {"$date": 1_700_000_100_000_i64},
+                "data": null,
+                "httpResult": "{\n  \"ok\": 1\n}",
+                "errorStack": "Error: no",
+                "prepareSentMessage": {"msg": "hi"}
+            }),
+            json!({
+                "_id": "run",
+                "event": "nope",
+                "step": "pre-http-call",
+                "_updatedAt": {"$date": 1_700_000_050_000_i64},
+                "httpError": null
+            }),
+        ];
+        let rows = integration_history(&docs);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["new", "run", "old"]
+        );
+        assert!(rows[0].failed);
+        assert_eq!(rows[0].tone, "error");
+        assert_eq!(rows[0].data, "");
+        assert_eq!(rows[0].http_result.as_deref(), Some("{\n  \"ok\": 1\n}"));
+        assert_eq!(rows[0].error_stack.as_deref(), Some("Error: no"));
+        assert!(rows[0].prepare_sent.as_ref().unwrap().contains("\"msg\""));
+        assert!(rows[0].url.is_none());
+        assert_eq!(
+            rows[0].event_label_key,
+            "Integrations_Outgoing_Type_FileUploaded"
+        );
+        assert!(!rows[1].failed);
+        assert_eq!(rows[1].tone, "pending");
+        assert_eq!(rows[1].http_error.as_deref(), Some(""));
+        assert_eq!(rows[1].event_label_key, "");
+        assert_eq!(rows[1].event, "nope");
+        assert!(!rows[2].failed);
+        assert_eq!(rows[2].tone, "success");
+        assert!(rows[2].data.contains("\"room\""));
+        assert_eq!(rows[2].url.as_deref(), Some("https://example.test/hook"));
+        assert!(rows[2].http_result.is_none());
+        assert_eq!(
+            rows[2].event_label_key,
+            "Integrations_Outgoing_Type_SendMessage"
+        );
+        let quiet = integration_history(&[json!({
+            "_id": "ok",
+            "error": false,
+            "finished": true,
+            "data": 0
+        })]);
+        assert!(!quiet[0].failed);
+        assert_eq!(quiet[0].data, "");
+    }
+
+    #[test]
+    fn outgoing_history_calls_and_who_may_open_them() {
+        assert_eq!(
+            integration_history_params("out", 0),
+            json!(["out", INTEGRATION_HISTORY_PAGE])
+        );
+        assert_eq!(integration_history_params("out", 50), json!(["out", 50]));
+        assert_eq!(
+            replay_outgoing_integration_params("out", "hist"),
+            json!([{"integrationId": "out", "historyId": "hist"}])
+        );
+        assert_eq!(clear_integration_history_params("out"), json!(["out"]));
+        assert!(!integration_history_more(24, 25));
+        assert!(integration_history_more(25, 25));
+        let outgoing = json!({
+            "_id": "out",
+            "type": "webhook-outgoing",
+            "_createdBy": {"_id": "ada"}
+        });
+        let incoming =
+            json!({"_id": "in", "type": "webhook-incoming", "_createdBy": {"_id": "ada"}});
+        assert!(outgoing_history_allowed(Some(&outgoing), true, "other"));
+        assert!(outgoing_history_allowed(Some(&outgoing), false, "ada"));
+        assert!(!outgoing_history_allowed(Some(&outgoing), false, "other"));
+        assert!(!outgoing_history_allowed(Some(&incoming), true, "ada"));
+        assert!(!outgoing_history_allowed(None, true, "ada"));
     }
 
     #[test]

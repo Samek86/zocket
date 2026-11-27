@@ -14,9 +14,9 @@ import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe,
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
-import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminForm } from "admin.slint";
+import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2846,6 +2846,9 @@ export component App inherits Window {
     in property <string> admin-mail-placeholder;
     in property <[AdminLogLine]> admin-logs;
     in property <[AdminChoice]> admin-int-events;
+    in property <[AdminHistoryRow]> admin-history;
+    in property <bool> admin-history-more;
+    in property <bool> admin-history-busy;
     in property <string> admin-count;
     in property <bool> admin-more;
     in property <bool> admin-unauthorized;
@@ -2877,6 +2880,7 @@ export component App inherits Window {
     callback admin-role-command(string);
     callback admin-pick-integration(string);
     callback admin-integration-command(string);
+    callback admin-history-scrolled(length, length, length, length);
     callback admin-mailer-send();
     callback admin-copy-text(string);
     in property <bool> admin-room-show-name;
@@ -3631,6 +3635,9 @@ export component App inherits Window {
             mail-placeholder: root.admin-mail-placeholder;
             logs: root.admin-logs;
             int-events: root.admin-int-events;
+            history: root.admin-history;
+            history-more: root.admin-history-more;
+            history-busy: root.admin-history-busy;
             query-edited(text) => { root.admin-query-edited(text); }
             refresh => { root.admin-refresh(); }
             more => { root.admin-load-more(); }
@@ -3649,6 +3656,7 @@ export component App inherits Window {
             role-command(command) => { root.admin-role-command(command); }
             pick-integration(id) => { root.admin-pick-integration(id); }
             integration-command(command) => { root.admin-integration-command(command); }
+            history-scrolled(previous, y, visible, content) => { root.admin-history-scrolled(previous, y, visible, content); }
             mailer-send => { root.admin-mailer-send(); }
             copy-text(text) => { root.admin-copy-text(text); }
         }

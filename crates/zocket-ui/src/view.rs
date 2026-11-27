@@ -24,12 +24,13 @@ use zocket_protocol::{
 use crate::i18n::{self, sprintf, t, tf};
 use crate::{
     avatar, background, emoji, flow, markdown, model, prefs, AdminAct, AdminChoice, AdminEmojiRow,
-    AdminIntegrationRow, AdminLine, AdminLogLine, AdminNavItem, AdminPermCell, AdminPermRole,
-    AdminPermRow, AdminRoleOpt, AdminRoleUser, AdminRoomRow, AdminSettingRow, AdminSoundRow,
-    AdminUserRow, App, Attachment, DirectoryRow, EmojiCell, EmojiTab, FileRow, FlexRow,
-    HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg, MsgLine, MsgPiece, NotifyRow,
-    PopItem, ProfileData, PruneForm, Reaction, ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow,
-    ServerEntry, Shared, TokenChip, TokenRow, ToolButton, UserChip, UserInfoData,
+    AdminHistoryField, AdminHistoryRow, AdminIntegrationRow, AdminLine, AdminLogLine, AdminNavItem,
+    AdminPermCell, AdminPermRole, AdminPermRow, AdminRoleOpt, AdminRoleUser, AdminRoomRow,
+    AdminSettingRow, AdminSoundRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell,
+    EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg,
+    MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm, Reaction, ReceiptRow,
+    RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenChip, TokenRow, ToolButton,
+    UserChip, UserInfoData,
 };
 
 thread_local! {
@@ -5153,7 +5154,7 @@ pub fn admin(ui: &App, state: &Shared) {
         "sounds" => !st.can("manage-sounds"),
         "group" => !show_settings,
         "permissions" | "role" => !st.can("access-permissions"),
-        "integrations" | "integration" | "integration-new" => {
+        "integrations" | "integration" | "integration-new" | "integration-history" => {
             !st.can("manage-integrations") && !st.can("manage-own-integrations")
         }
         "mailer" => !st.can("access-mailer"),
@@ -5182,6 +5183,10 @@ pub fn admin(ui: &App, state: &Shared) {
                     "Integration_Outgoing_WebHook"
                 },
             ),
+            String::new(),
+        ),
+        "integration-history" => (
+            t(lang, "Integration_Outgoing_WebHook_History"),
             String::new(),
         ),
         "mailer" => (t(lang, "Mailer"), String::new()),
@@ -5260,6 +5265,7 @@ pub fn admin(ui: &App, state: &Shared) {
     ui.set_admin_group_id(st.admin.group.clone().into());
     paint_admin_permissions(ui, &st, lang);
     paint_admin_integrations(ui, &st, lang);
+    paint_admin_history(ui, &st, lang);
     paint_admin_logs(ui, &st);
     paint_admin_role(ui, &st, lang);
     let (emojis, emojis_more) = admin_emoji_list(
@@ -5327,7 +5333,7 @@ pub fn admin(ui: &App, state: &Shared) {
             false,
             !st.admin.permissions_ready || !st.admin.roles_ready,
         ),
-        "integrations" | "integration" | "integration-new" => (
+        "integrations" | "integration" | "integration-new" | "integration-history" => (
             String::new(),
             false,
             !st.admin.integrations_ready && page == "integrations",
@@ -6187,6 +6193,137 @@ fn paint_admin_integrations(ui: &App, st: &crate::State, lang: &str) {
     let emoji = ui.global::<crate::AdminForm>().get_int_emoji().to_string();
     let avatar = ui.global::<crate::AdminForm>().get_int_avatar().to_string();
     ui.set_admin_int_curl(zocket_protocol::incoming_curl(&url, &alias, &emoji, &avatar).into());
+}
+
+fn paint_admin_history(ui: &App, st: &crate::State, lang: &str) {
+    if st.admin.page != "integration-history" {
+        ui.set_admin_history(model(Vec::new()));
+        ui.set_admin_history_more(false);
+        ui.set_admin_history_busy(false);
+        return;
+    }
+    let rows = zocket_protocol::integration_history(&st.admin.history);
+    let open = &st.admin.history_open;
+    ui.set_admin_history(model(
+        rows.into_iter()
+            .map(|row| {
+                let event = if row.event_label_key.is_empty() {
+                    row.event.clone()
+                } else {
+                    t(lang, &row.event_label_key)
+                };
+                let mut fields = vec![
+                    history_field(
+                        lang,
+                        "Status",
+                        if row.failed { "Failure" } else { "Success" },
+                    ),
+                    history_field_text(
+                        lang,
+                        "Integration_Outgoing_WebHook_History_Time_Triggered",
+                        &i18n::history_detail(lang, &row.created_at),
+                    ),
+                    history_field_text(
+                        lang,
+                        "Integration_Outgoing_WebHook_History_Time_Ended_Or_Error",
+                        &i18n::history_detail(lang, &row.updated_at),
+                    ),
+                    history_field_text(lang, "Event_Trigger", &event),
+                    history_field_text(
+                        lang,
+                        "Integration_Outgoing_WebHook_History_Trigger_Step",
+                        &row.step,
+                    ),
+                    history_field_text(
+                        lang,
+                        "Integration_Outgoing_WebHook_History_Data_Passed_To_Trigger",
+                        &row.data,
+                    ),
+                ];
+                push_history_field(
+                    &mut fields,
+                    lang,
+                    "Integration_Outgoing_WebHook_History_Messages_Sent_From_Prepare_Script",
+                    row.prepare_sent.as_deref(),
+                );
+                push_history_field(
+                    &mut fields,
+                    lang,
+                    "Integration_Outgoing_WebHook_History_Messages_Sent_From_Process_Script",
+                    row.process_sent.as_deref(),
+                );
+                push_history_field(&mut fields, lang, "URL", row.url.as_deref());
+                push_history_field(
+                    &mut fields,
+                    lang,
+                    "Integration_Outgoing_WebHook_History_Data_Passed_To_URL",
+                    row.http_call.as_deref(),
+                );
+                push_history_field(
+                    &mut fields,
+                    lang,
+                    "Integration_Outgoing_WebHook_History_Http_Response_Error",
+                    row.http_error.as_deref(),
+                );
+                push_history_field(
+                    &mut fields,
+                    lang,
+                    "Integration_Outgoing_WebHook_History_Http_Response",
+                    row.http_result.as_deref(),
+                );
+                push_history_field(
+                    &mut fields,
+                    lang,
+                    "Integration_Outgoing_WebHook_History_Error_Stacktrace",
+                    row.error_stack.as_deref(),
+                );
+                let icon = match row.tone {
+                    "error" => "cross-circled",
+                    "success" => "checkmark-circled",
+                    _ => "info-circled",
+                };
+                AdminHistoryRow {
+                    id: row.id.clone().into(),
+                    icon: icon.into(),
+                    tone: row.tone.into(),
+                    when: i18n::receipt_stamp(lang, &row.created_at).into(),
+                    open: open.contains(&row.id),
+                    fields: model(fields),
+                }
+            })
+            .collect(),
+    ));
+    ui.set_admin_history_busy(st.admin.history_loading);
+    ui.set_admin_history_more(
+        !st.admin.history_loading
+            && st.admin.history_ready
+            && zocket_protocol::integration_history_more(
+                st.admin.history.len(),
+                st.admin.history_limit,
+            ),
+    );
+}
+
+fn history_field(lang: &str, label: &str, value_key: &str) -> AdminHistoryField {
+    history_field_text(lang, label, &t(lang, value_key))
+}
+
+fn history_field_text(lang: &str, label: &str, value: &str) -> AdminHistoryField {
+    AdminHistoryField {
+        label: t(lang, label).into(),
+        value: value.into(),
+    }
+}
+
+fn push_history_field(
+    fields: &mut Vec<AdminHistoryField>,
+    lang: &str,
+    label: &str,
+    value: Option<&str>,
+) {
+    if let Some(value) = value {
+        fields.push(history_field_text(lang, label, value));
+    }
 }
 
 fn paint_admin_logs(ui: &App, st: &crate::State) {
