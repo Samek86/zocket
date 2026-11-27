@@ -18,6 +18,7 @@ mod i18n;
 mod i18n_catalog;
 mod icons;
 mod katex;
+mod livechat_ui;
 mod location;
 mod markdown;
 mod memory;
@@ -287,6 +288,7 @@ pub struct State {
     pub location: Option<location::LocationDraft>,
     /// `VRecDialog`. The camera processes live in here while the card is open.
     pub vrec: Option<vrec::Live>,
+    pub livechat: livechat_ui::LivechatState,
 }
 
 /// Snippet page (`snippetPage`). `gen` drops a late publication.
@@ -717,6 +719,7 @@ impl State {
             geo_watch: false,
             location: None,
             vrec: None,
+            livechat: livechat_ui::LivechatState::default(),
         }
     }
 
@@ -935,6 +938,7 @@ impl State {
         self.rung.clear();
         self.security_busy = false;
         self.otr.clear();
+        self.livechat = livechat_ui::LivechatState::default();
         if let Some(mut child) = self.audio_child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -2196,6 +2200,24 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "livechat-close" {
+            if ok {
+                livechat_ui::submit_close(&ui, state, &id, &code);
+            }
+            return;
+        }
+        if kind == "livechat-remove" {
+            if ok {
+                livechat_ui::remove_chat(&ui, state, &id);
+            }
+            return;
+        }
+        if kind == "livechat-return" {
+            if ok {
+                livechat_ui::return_inquiry(&ui, state, &id);
+            }
+            return;
+        }
         if kind == "integration-delete" {
             if ok {
                 let incoming = state.borrow().admin.integration_incoming;
@@ -2711,6 +2733,67 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_admin_close, |ui, state| {
         let _ = state;
         ui.set_screen("main".into());
+    });
+    on!(ui, state, on_livechat_close, |ui, state| {
+        livechat_ui::close_nav(&ui, state);
+    });
+    on!(ui, state, on_livechat_go, |ui, state, id| {
+        livechat_ui::go(&ui, state, id.as_str());
+    });
+    on!(
+        ui,
+        state,
+        on_livechat_filter,
+        |ui, state, name, agent, status, from, to| {
+            livechat_ui::apply_filter(
+                &ui,
+                state,
+                name.as_str(),
+                agent.as_str(),
+                status.as_str(),
+                from.as_str(),
+                to.as_str(),
+            );
+        }
+    );
+    on!(ui, state, on_livechat_more, |ui, state| {
+        livechat_ui::load_more(&ui, state);
+    });
+    on!(ui, state, on_livechat_open, |ui, state, id| {
+        livechat_ui::open_chat(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_livechat_remove, |ui, state, id| {
+        livechat_ui::ask_remove(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_visitor_action, |ui, state, id| {
+        livechat_ui::visitor_action(&ui, state, id.as_str());
+    });
+    on!(
+        ui,
+        state,
+        on_visitor_save,
+        |ui, state, name, email, phone, topic, tags| {
+            livechat_ui::save_edit(
+                &ui,
+                state,
+                name.as_str(),
+                email.as_str(),
+                phone.as_str(),
+                topic.as_str(),
+                tags.as_str(),
+            );
+        }
+    );
+    on!(ui, state, on_visitor_pick, |ui, state, kind, id| {
+        livechat_ui::pick_forward(&ui, state, kind.as_str(), id.as_str());
+    });
+    on!(ui, state, on_visitor_link, |ui, state, url| {
+        let _ = state;
+        let url = url.to_string();
+        if url.starts_with("https://") || url.starts_with("http://") {
+            let _ = opener::open(url);
+        }
+        let _ = ui;
     });
     on!(ui, state, on_admin_refresh, |ui, state| {
         if state.borrow().admin.page == "logs" {
@@ -4029,6 +4112,11 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     view::header(ui, state);
     view::messages(ui, state);
     view::paint_snippet(ui, state);
+    state.borrow_mut().livechat.chats = false;
+    ui.set_livechat_chats(false);
+    if state.borrow().livechat.nav {
+        livechat_ui::paint_nav(ui, state);
+    }
     let reset_search = switched && state.borrow().flex == "rocket-search";
     if reset_search {
         let mut st = state.borrow_mut();
@@ -4039,6 +4127,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     // The flex tab's `rid` changed, so mentions, starred, and pinned subscribe
     // again from the first page (`autorun` on `this.data.rid`).
     let reset_list = switched && zocket_protocol::flex_list_pages(&state.borrow().flex);
+    let reset_visitor = switched && state.borrow().flex == "visitor-info";
     if reset_list {
         let mut st = state.borrow_mut();
         let id = st.flex.clone();
@@ -4051,7 +4140,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     } else {
         view::flex(ui, state);
     }
-    if reset_search || reset_list {
+    if reset_search || reset_list || reset_visitor {
         reload_flex(ui, state);
     }
     let Some(session) = session(state) else {
@@ -5638,6 +5727,10 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
 }
 
 fn reload_flex(ui: &App, state: &Shared) {
+    if state.borrow().flex == "visitor-info" {
+        livechat_ui::load_visitor(ui, state);
+        return;
+    }
     let Some(session) = session(state) else {
         state.borrow_mut().flex_loading = false;
         return;
@@ -7438,6 +7531,8 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_screen("login".into());
             ui.set_room_open(false);
             ui.set_flex_open(false);
+            ui.set_livechat_nav(false);
+            ui.set_livechat_chats(false);
             prepare_login_language(ui, state);
         }
         "view-extended" | "view-medium" | "view-condensed" => {
@@ -7462,6 +7557,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         "video-message" => vrec::toggle(ui, state),
         "share-location" => location::open(ui, state),
         "administration" => open_admin(ui, state),
+        "livechat" => livechat_ui::open_nav(ui, state),
         _ => {}
     }
     view::tools(ui, state);

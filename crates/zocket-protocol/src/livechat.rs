@@ -137,14 +137,16 @@ pub fn header_icon() -> &'static str {
 }
 
 /// Flex buttons whose group includes `live` and whose panel this client already
-/// opens. `TabBar.size` is 4, so these three stay on the bar.
+/// opens. `TabBar.size` is 4, so these four stay on the bar.
 ///
-/// `visitor-info`, `external-search`, and `visitor-history` are later screens.
-/// `addGroup('message-search')` does not match the `rocket-search` button, so
-/// search is not on a livechat room. Video is only registered when Jitsi is on,
-/// and that button is still missing here.
+/// `visitor-info` is order 0 (`ui.js`). Files, starred, and notifications are
+/// the `live` groups this client already opens. `addGroup('message-search')`
+/// does not match the `rocket-search` button, so search is not on a livechat
+/// room. Past chats (`visitor-history`, order 11), knowledge base
+/// (`external-search`, order 10), and video stay off the bar.
 pub fn room_header_actions() -> Vec<HeaderAction> {
     let specs = [
+        ("visitor-info", "Visitor_Info", "info-circled"),
         ("uploaded-files-list", "Room_uploaded_file_list", "clip"),
         ("starred-messages", "Starred_Messages", "star"),
         ("push-notifications", "Notifications_Preferences", "bell"),
@@ -261,12 +263,699 @@ fn text(value: &Value, key: &str) -> String {
         .to_string()
 }
 
+/// `AccountBox` Livechat item: `Livechat_enabled` and `view-livechat-manager`.
+pub fn manager_visible(enabled: bool, can_manage: bool) -> bool {
+    enabled && can_manage
+}
+
+/// One row of the sidebar options popover. AccountBox items come first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionsItem {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: &'static str,
+}
+
+/// `sidebarHeader.js` options column: `AccountBox.getItems()` then Administration.
+/// Livechat is the only `AccountBox.addItem` in 0.74.3.
+pub fn options_menu(admin: bool, livechat: bool) -> Vec<OptionsItem> {
+    let mut items = Vec::new();
+    if livechat {
+        items.push(OptionsItem {
+            id: "livechat",
+            label: "Livechat",
+            icon: "livechat",
+        });
+    }
+    if admin {
+        items.push(OptionsItem {
+            id: "administration",
+            label: "Administration",
+            icon: "customize",
+        });
+    }
+    items
+}
+
+/// The options toolbar button shows when either column has a row.
+pub fn show_options(admin: bool, livechat: bool) -> bool {
+    admin || livechat
+}
+
+/// `livechatCurrentChats` starts at 20 and Load more adds 20.
+pub const CHAT_PAGE: i64 = 20;
+
+pub fn next_chat_limit(limit: i64) -> i64 {
+    limit.saturating_add(CHAT_PAGE)
+}
+
+/// Filter object sent as the first argument of `livechat:rooms`.
+///
+/// The form always includes `name`, `agent`, and `status` (empty strings stay).
+/// `from` and `to` are omitted when the field was empty. Millis are local
+/// midnight of the parsed moment `L` date, as EJSON `{$date}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoomFilter {
+    pub name: String,
+    pub agent: String,
+    pub status: String,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+}
+
+pub fn rooms_params(filter: &RoomFilter, offset: i64, limit: i64) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), Value::String(filter.name.clone()));
+    body.insert("agent".into(), Value::String(filter.agent.clone()));
+    body.insert("status".into(), Value::String(filter.status.clone()));
+    if let Some(ms) = filter.from {
+        body.insert("from".into(), json!({ "$date": ms }));
+    }
+    if let Some(ms) = filter.to {
+        body.insert("to".into(), json!({ "$date": ms }));
+    }
+    json!([Value::Object(body), offset, limit])
+}
+
+/// One current-chats row. `open` is the room document's `open` flag (`!!` is
+/// not used: only boolean true is Opened).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRow {
+    pub id: String,
+    pub name: String,
+    pub agent: String,
+    pub started_ms: Option<i64>,
+    pub last_ms: Option<i64>,
+    pub open: bool,
+    pub remove: bool,
+}
+
+/// `LivechatRoom.find({ t: 'l' }, { sort: { ts: -1 } })`.
+///
+/// A missing `ts` sorts last. The trash icon needs `remove-closed-livechat-rooms`
+/// and `isClosed` (`!this.open`).
+pub fn current_chats(docs: &[Value], can_remove: bool) -> Vec<ChatRow> {
+    let mut rows: Vec<ChatRow> = docs
+        .iter()
+        .filter(|doc| doc.get("t").and_then(|value| value.as_str()) == Some("l"))
+        .map(|doc| ChatRow {
+            id: text(doc, "_id"),
+            name: text(doc, "fname"),
+            agent: doc
+                .pointer("/servedBy/username")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            started_ms: field_ms(doc.get("ts")),
+            last_ms: field_ms(doc.get("lm")),
+            open: doc.get("open").and_then(|value| value.as_bool()) == Some(true),
+            remove: false,
+        })
+        .collect();
+    for row in &mut rows {
+        row.remove = can_remove && !row.open;
+    }
+    rows.sort_by(|left, right| {
+        right
+            .started_ms
+            .cmp(&left.started_ms)
+            .then(left.id.cmp(&right.id))
+    });
+    rows
+}
+
+pub fn status_key(open: bool) -> &'static str {
+    if open {
+        "Opened"
+    } else {
+        "Closed"
+    }
+}
+
+/// `moment(field)` is the current time when the field is missing.
+pub fn moment_ms(value: Option<&Value>, now_ms: i64) -> i64 {
+    field_ms(value).unwrap_or(now_ms)
+}
+
+/// `LivechatRoomType.canSendMessage`: only `room.open === true`.
+pub fn sends_messages(open_field: Option<&Value>) -> bool {
+    open_field.and_then(|value| value.as_bool()) == Some(true)
+}
+
+pub fn remove_room_params(room_id: &str) -> Value {
+    json!([room_id])
+}
+
+/// Blank and whitespace-only comments stay in the dialog
+/// (`Please_add_a_comment_to_close_the_room`). The sent comment is not trimmed.
+pub fn close_comment_error(comment: &str) -> Option<&'static str> {
+    if comment.is_empty() || comment.trim().is_empty() {
+        Some("Please_add_a_comment_to_close_the_room")
+    } else {
+        None
+    }
+}
+
+pub fn close_room_params(room_id: &str, comment: &str) -> Value {
+    json!([room_id, comment])
+}
+
+/// `livechat:transfer`. A chosen user wins; otherwise a department. Neither
+/// still calls the method with only `roomId`, the same as an untouched form.
+pub fn transfer_params(room_id: &str, user_id: &str, department_id: &str) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("roomId".into(), Value::String(room_id.to_string()));
+    if !user_id.is_empty() {
+        body.insert("userId".into(), Value::String(user_id.to_string()));
+    } else if !department_id.is_empty() {
+        body.insert(
+            "departmentId".into(),
+            Value::String(department_id.to_string()),
+        );
+    }
+    json!([Value::Object(body)])
+}
+
+pub fn save_info_params(guest_id: &str, room_id: &str, seed: &EditSeed) -> Value {
+    json!([
+        {
+            "_id": guest_id,
+            "name": seed.name,
+            "email": seed.email,
+            "phone": seed.phone,
+        },
+        {
+            "_id": room_id,
+            "topic": seed.topic,
+            "tags": seed.tags,
+        }
+    ])
+}
+
+pub fn return_inquiry_params(room_id: &str) -> Value {
+    json!([room_id])
+}
+
+pub fn visitor_params(room_id: &str) -> Value {
+    json!([{ "rid": room_id }])
+}
+
+/// Agents the forward select lists: not me, not offline, livechat available.
+/// Sort is `name`, then `username`.
+pub fn forward_agents(agents: &[Value], my_id: &str) -> Vec<Value> {
+    let mut rows: Vec<Value> = agents
+        .iter()
+        .filter(|agent| text(agent, "_id") != my_id)
+        .filter(|agent| text(agent, "status") != "offline")
+        .filter(|agent| text(agent, "statusLivechat") == "available")
+        .cloned()
+        .collect();
+    rows.sort_by(|left, right| {
+        text(left, "name")
+            .cmp(&text(right, "name"))
+            .then(text(left, "username").cmp(&text(right, "username")))
+            .then(text(left, "_id").cmp(&text(right, "_id")))
+    });
+    rows
+}
+
+pub fn agent_label(agent: &Value) -> String {
+    let name = text(agent, "name");
+    if !name.is_empty() {
+        name
+    } else {
+        text(agent, "username")
+    }
+}
+
+/// `LivechatDepartment.find({ enabled: true })`. Order is the publication order.
+pub fn enabled_departments(departments: &[Value]) -> Vec<Value> {
+    departments
+        .iter()
+        .filter(|department| {
+            department.get("enabled").and_then(|value| value.as_bool()) == Some(true)
+        })
+        .cloned()
+        .collect()
+}
+
+/// `visitorInfo` `canSeeButtons`: the `livechat-manager` role, or a subscription.
+pub fn can_see_buttons(is_manager: bool, subscribed: bool) -> bool {
+    is_manager || subscribed
+}
+
+pub fn guest_pool(routing: &str) -> bool {
+    routing == "Guest_Pool"
+}
+
+/// A real subscription document has `_id` (synthetic rows opened from Current
+/// chats do not). `canSeeButtons` uses `Subscriptions.findOne({ rid })`.
+pub fn has_subscription(sub: &Value) -> bool {
+    sub.get("_id").and_then(|value| value.as_str()).is_some()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditSeed {
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub topic: String,
+    pub tags: String,
+}
+
+/// Edit form values. Tags use `Array#toString` (comma, no space), not `joinTags`.
+pub fn edit_seed(visitor: &Value, room: &Value) -> EditSeed {
+    EditSeed {
+        name: text(visitor, "name"),
+        email: visitor
+            .pointer("/visitorEmails/0/address")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string(),
+        phone: visitor
+            .pointer("/phone/0/phoneNumber")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string(),
+        topic: text(room, "topic"),
+        tags: tags_field(room.get("tags")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomRow {
+    pub label: String,
+    pub value: String,
+}
+
+/// `visitorInfo` `customFields`. `None` when both `livechatData` maps are empty
+/// (the heading stays hidden). An empty vec still shows the heading: every
+/// value was hidden or had no field definition.
+pub fn custom_rows(visitor: &Value, room: &Value, fields: &[Value]) -> Option<Vec<CustomRow>> {
+    let data = merged_livechat_data(visitor.get("livechatData"), room.get("livechatData"));
+    if data.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for (id, value) in data {
+        let Some(field) = fields.iter().find(|field| text(field, "_id") == id) else {
+            continue;
+        };
+        if text(field, "visibility") == "hidden" {
+            continue;
+        }
+        rows.push(CustomRow {
+            label: text(field, "label"),
+            value: display_value(&value),
+        });
+    }
+    Some(rows)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavPage {
+    pub title: String,
+    pub href: String,
+    pub ts_ms: Option<i64>,
+}
+
+/// `visitorNavigation` pages for this room, newest first.
+/// An empty title is the `Empty_title` string (the caller translates it).
+pub fn navigation_pages(docs: &[Value], room_id: &str) -> Vec<NavPage> {
+    let mut pages: Vec<NavPage> = docs
+        .iter()
+        .filter(|doc| text(doc, "rid") == room_id)
+        .map(|doc| NavPage {
+            title: doc
+                .pointer("/navigation/page/title")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            href: doc
+                .pointer("/navigation/page/location/href")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            ts_ms: field_ms(doc.get("ts")),
+        })
+        .collect();
+    pages.sort_by(|left, right| {
+        right
+            .ts_ms
+            .cmp(&left.ts_ms)
+            .then(left.href.cmp(&right.href))
+    });
+    pages
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitorMail {
+    pub address: String,
+    pub verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitorFace {
+    pub name: String,
+    pub username: String,
+    /// Empty when `userAgent` is missing. The status icon is inside that check.
+    pub status: String,
+    pub utc: String,
+    pub emails: Vec<VisitorMail>,
+    pub phones: Vec<String>,
+    pub created_ms: Option<i64>,
+    pub last_login_ms: Option<i64>,
+    pub show_login: bool,
+    pub ip: String,
+    pub os: String,
+    pub os_icon: String,
+    pub browser: String,
+    pub browser_icon: String,
+}
+
+/// The visitor card. Status, OS, and browser are filled only when `userAgent`
+/// is set, matching the `user()` helper.
+pub fn visitor_face(visitor: &Value, room: &Value) -> VisitorFace {
+    let agent = text(visitor, "userAgent");
+    let parsed = if agent.is_empty() {
+        None
+    } else {
+        Some(parse_user_agent(&agent))
+    };
+    let status = if parsed.is_some() {
+        room.pointer("/v/status")
+            .and_then(|value| value.as_str())
+            .filter(|status| !status.is_empty())
+            .unwrap_or("offline")
+            .to_string()
+    } else {
+        String::new()
+    };
+    let (os, os_icon, browser, browser_icon) = match parsed {
+        Some(parsed) => (
+            parsed.os,
+            parsed.os_icon,
+            parsed.browser,
+            parsed.browser_icon,
+        ),
+        None => (String::new(), String::new(), String::new(), String::new()),
+    };
+    VisitorFace {
+        name: text(visitor, "name"),
+        username: text(visitor, "username"),
+        status,
+        utc: scalar_text(visitor.get("utc")),
+        emails: visitor_emails(visitor.get("visitorEmails")),
+        phones: visitor_phones(visitor.get("phone")),
+        created_ms: field_ms(visitor.get("createdAt")),
+        last_login_ms: field_ms(visitor.get("lastLogin")),
+        show_login: visitor
+            .get("lastLogin")
+            .is_some_and(|value| !value.is_null()),
+        ip: text(visitor, "ip"),
+        os,
+        os_icon,
+        browser,
+        browser_icon,
+    }
+}
+
+/// OS and browser names from the subset of ua-parser-js 0.7 that the visitor
+/// card displays. The icon is `name.toLowerCase()`, except Mac OS and iOS,
+/// which use `apple`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedAgent {
+    pub os: String,
+    pub os_icon: String,
+    pub browser: String,
+    pub browser_icon: String,
+}
+
+pub fn parse_user_agent(agent: &str) -> ParsedAgent {
+    let (os_name, os_version) = os_of(agent);
+    let (browser_name, browser_version) = browser_of(agent);
+    ParsedAgent {
+        os: join_name(os_name, os_version.as_deref()),
+        os_icon: os_icon(os_name),
+        browser: join_name(browser_name, browser_version.as_deref()),
+        browser_icon: browser_name.unwrap_or("").to_lowercase(),
+    }
+}
+
+pub fn room_facebook(room: &Value) -> String {
+    room.pointer("/facebook/page/name")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+pub fn room_sms(room: &Value) -> bool {
+    match room.get("sms") {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) => !value.is_empty(),
+        Some(Value::Object(_)) | Some(Value::Array(_)) => true,
+        Some(Value::Number(value)) => value.as_f64().unwrap_or(0.0) != 0.0,
+        _ => false,
+    }
+}
+
+pub fn room_topic(room: &Value) -> String {
+    text(room, "topic")
+}
+
+pub fn room_tags(room: &Value) -> String {
+    match room.get("tags") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        Some(Value::String(value)) if !value.is_empty() => value.clone(),
+        _ => String::new(),
+    }
+}
+
+fn field_ms(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    let iso = crate::ddp::ts_string(Some(value));
+    if iso.is_empty() {
+        None
+    } else {
+        crate::ddp::iso_millis(&iso)
+    }
+}
+
+fn tags_field(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+fn visitor_emails(value: Option<&Value>) -> Vec<VisitorMail> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let address = text(item, "address");
+            if address.is_empty() {
+                None
+            } else {
+                Some(VisitorMail {
+                    address,
+                    verified: item.get("verified").and_then(|value| value.as_bool()) == Some(true),
+                })
+            }
+        })
+        .collect()
+}
+
+fn visitor_phones(value: Option<&Value>) -> Vec<String> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let number = text(item, "phoneNumber");
+            if number.is_empty() {
+                None
+            } else {
+                Some(number)
+            }
+        })
+        .collect()
+}
+
+fn scalar_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) if !text.is_empty() => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Bool(value)) => value.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(value) => value.to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn merged_livechat_data(visitor: Option<&Value>, room: Option<&Value>) -> Vec<(String, Value)> {
+    let mut rows: Vec<(String, Value)> = Vec::new();
+    extend_data(&mut rows, visitor);
+    extend_data(&mut rows, room);
+    rows
+}
+
+fn extend_data(rows: &mut Vec<(String, Value)>, value: Option<&Value>) {
+    let Some(Value::Object(obj)) = value else {
+        return;
+    };
+    for (key, item) in obj {
+        if let Some((_, slot)) = rows.iter_mut().find(|(id, _)| id == key) {
+            *slot = item.clone();
+        } else {
+            rows.push((key.clone(), item.clone()));
+        }
+    }
+}
+
+fn join_name(name: Option<&str>, version: Option<&str>) -> String {
+    match (name, version.filter(|version| !version.is_empty())) {
+        (Some(name), Some(version)) => format!("{name} {version}"),
+        (Some(name), None) => name.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn os_icon(name: Option<&str>) -> String {
+    match name {
+        Some("Mac OS" | "iOS") => "apple".into(),
+        Some(name) => name.to_lowercase(),
+        None => String::new(),
+    }
+}
+
+fn os_of(agent: &str) -> (Option<&str>, Option<String>) {
+    if agent.contains("iPhone") || agent.contains("iPad") || agent.contains("iPod") {
+        return (
+            Some("iOS"),
+            version_after(agent, &["iPhone OS ", "CPU OS ", "OS "]),
+        );
+    }
+    if let Some(version) = capture_after(agent, "Android ") {
+        return (Some("Android"), Some(version));
+    }
+    if let Some(nt) = capture_after(agent, "Windows NT ") {
+        let pair = nt.split('.').take(2).collect::<Vec<_>>().join(".");
+        let version = match pair.as_str() {
+            "10.0" => "10".to_string(),
+            "6.3" => "8.1".to_string(),
+            "6.2" => "8".to_string(),
+            "6.1" => "7".to_string(),
+            "6.0" => "Vista".to_string(),
+            "5.1" => "XP".to_string(),
+            other => other.to_string(),
+        };
+        return (Some("Windows"), Some(version));
+    }
+    if agent.contains("Mac OS X") {
+        let version = capture_after(agent, "Mac OS X ").map(|text| text.replace('_', "."));
+        return (Some("Mac OS"), version);
+    }
+    if agent.contains("Linux") {
+        return (Some("Linux"), None);
+    }
+    (None, None)
+}
+
+fn browser_of(agent: &str) -> (Option<&str>, Option<String>) {
+    if let Some(version) = token_version(agent, "Edg/") {
+        return (Some("Edge"), Some(version));
+    }
+    if let Some(version) = token_version(agent, "Edge/") {
+        return (Some("Edge"), Some(version));
+    }
+    if let Some(version) = token_version(agent, "OPR/") {
+        return (Some("Opera"), Some(version));
+    }
+    if let Some(version) = token_version(agent, "Chrome/") {
+        return (Some("Chrome"), Some(version));
+    }
+    if let Some(version) = token_version(agent, "Firefox/") {
+        return (Some("Firefox"), Some(version));
+    }
+    if agent.contains("MSIE") || agent.contains("Trident/") {
+        let version = token_version(agent, "MSIE ").or_else(|| token_version(agent, "rv:"));
+        return (Some("IE"), version);
+    }
+    if agent.contains("Safari") {
+        if let Some(version) = token_version(agent, "Version/") {
+            let name = if agent.contains("Mobile") {
+                "Mobile Safari"
+            } else {
+                "Safari"
+            };
+            return (Some(name), Some(version));
+        }
+    }
+    (None, None)
+}
+
+fn version_after(agent: &str, markers: &[&str]) -> Option<String> {
+    for marker in markers {
+        if let Some(version) = capture_after(agent, marker) {
+            return Some(version.replace('_', "."));
+        }
+    }
+    None
+}
+
+fn capture_after(agent: &str, marker: &str) -> Option<String> {
+    let rest = agent.split_once(marker)?.1;
+    let token: String = rest
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == '_')
+        .collect();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+fn token_version(agent: &str, marker: &str) -> Option<String> {
+    capture_after(agent, marker).map(|token| token.replace('_', "."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_agent_status, change_status_params, header_icon, next_agent_status, room_title, rows,
-        section_visible, sidebar_label, status_after_failure, status_of, toggle_hint_key,
-        toggle_icon, visitor_status, AgentGate, CHANGE_STATUS,
+        agent_label, apply_agent_status, can_see_buttons, change_status_params,
+        close_comment_error, close_room_params, current_chats, custom_rows, edit_seed,
+        enabled_departments, forward_agents, guest_pool, has_subscription, header_icon,
+        manager_visible, moment_ms, navigation_pages, next_agent_status, next_chat_limit,
+        options_menu, parse_user_agent, remove_room_params, return_inquiry_params, room_facebook,
+        room_sms, room_tags, room_title, room_topic, rooms_params, rows, save_info_params,
+        section_visible, sends_messages, show_options, sidebar_label, status_after_failure,
+        status_key, status_of, toggle_hint_key, toggle_icon, transfer_params, visitor_face,
+        visitor_status, AgentGate, RoomFilter, CHANGE_STATUS,
     };
     use crate::ddp::method_call;
     use crate::group::{header_actions, SidebarOptions};
@@ -407,10 +1096,7 @@ mod tests {
             .collect();
         // Missing fname sorts first. Alert stays in the list until Unread is on.
         // A favorite stays in both lists.
-        assert_eq!(
-            shown,
-            ["Livechat", "zed", "Ada", "bob", "Favorites", "Ada"]
-        );
+        assert_eq!(shown, ["Livechat", "zed", "Ada", "bob", "Favorites", "Ada"]);
 
         let unread = SidebarOptions {
             show_unread: true,
@@ -489,6 +1175,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "visitor-info",
                 "uploaded-files-list",
                 "starred-messages",
                 "push-notifications"
@@ -497,5 +1184,244 @@ mod tests {
         assert!(actions.iter().all(|action| !action.in_more));
         assert!(!ids.contains(&"members-list"));
         assert!(!ids.contains(&"mentions"));
+        assert!(!ids.contains(&"visitor-history"));
+        assert!(!ids.contains(&"external-search"));
+    }
+
+    #[test]
+    fn options_menu_puts_livechat_before_administration() {
+        assert!(!manager_visible(false, true));
+        assert!(!manager_visible(true, false));
+        assert!(manager_visible(true, true));
+        assert!(!show_options(false, false));
+        assert!(show_options(false, true));
+        assert_eq!(
+            options_menu(true, true)
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            ["livechat", "administration"]
+        );
+        assert_eq!(options_menu(false, true)[0].icon, "livechat");
+        assert!(options_menu(false, false).is_empty());
+    }
+
+    #[test]
+    fn current_chats_filter_sort_and_the_trash_icon() {
+        let filter = RoomFilter {
+            name: "ada".into(),
+            agent: String::new(),
+            status: "opened".into(),
+            from: Some(1_514_764_800_000),
+            to: None,
+        };
+        assert_eq!(
+            rooms_params(&filter, 0, 20),
+            json!([
+                {
+                    "name": "ada",
+                    "agent": "",
+                    "status": "opened",
+                    "from": {"$date": 1_514_764_800_000_i64}
+                },
+                0,
+                20
+            ])
+        );
+        assert_eq!(next_chat_limit(20), 40);
+
+        let docs = vec![
+            json!({"_id": "a", "t": "l", "fname": "Ada", "ts": {"$date": 2000}, "lm": {"$date": 3000}, "open": true, "servedBy": {"username": "agent"}}),
+            json!({"_id": "b", "t": "l", "fname": "Bea", "open": false, "servedBy": {"username": "bea"}}),
+            json!({"_id": "c", "t": "c", "fname": "general", "ts": {"$date": 9000}}),
+            json!({"_id": "d", "t": "l", "fname": "Dee", "ts": {"$date": 1000}, "open": false}),
+        ];
+        let rows = current_chats(&docs, true);
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["a", "d", "b"]
+        );
+        assert!(rows[0].open);
+        assert!(!rows[0].remove);
+        assert_eq!(rows[0].agent, "agent");
+        assert_eq!(status_key(true), "Opened");
+        assert!(!rows[1].open);
+        assert!(rows[1].remove);
+        assert_eq!(status_key(false), "Closed");
+        assert!(!current_chats(&docs, false)[1].remove);
+        assert!(!sends_messages(Some(&json!(false))));
+        assert!(sends_messages(Some(&json!(true))));
+        assert!(!sends_messages(None));
+        assert_eq!(moment_ms(None, 42), 42);
+        assert_eq!(moment_ms(Some(&json!({"$date": 7})), 42), 7);
+    }
+
+    #[test]
+    fn close_forward_and_save_match_the_visitor_buttons() {
+        assert_eq!(
+            close_comment_error(""),
+            Some("Please_add_a_comment_to_close_the_room")
+        );
+        assert_eq!(
+            close_comment_error("   "),
+            Some("Please_add_a_comment_to_close_the_room")
+        );
+        assert_eq!(close_comment_error(" done "), None);
+        assert_eq!(
+            close_room_params("room", " done "),
+            json!(["room", " done "])
+        );
+        assert_eq!(
+            transfer_params("room", "agent", "dept"),
+            json!([{"roomId": "room", "userId": "agent"}])
+        );
+        assert_eq!(
+            transfer_params("room", "", "dept"),
+            json!([{"roomId": "room", "departmentId": "dept"}])
+        );
+        assert_eq!(transfer_params("room", "", ""), json!([{"roomId": "room"}]));
+        assert_eq!(remove_room_params("room"), json!(["room"]));
+        assert_eq!(return_inquiry_params("room"), json!(["room"]));
+        assert!(can_see_buttons(true, false));
+        assert!(can_see_buttons(false, true));
+        assert!(!can_see_buttons(false, false));
+        assert!(guest_pool("Guest_Pool"));
+        assert!(!guest_pool("Auto_Selection"));
+        assert!(has_subscription(&json!({"_id": "sub"})));
+        assert!(!has_subscription(&json!({"rid": "room", "name": "Ada"})));
+
+        let visitor = json!({
+            "_id": "v1",
+            "name": "Ada",
+            "username": "guest-1",
+            "visitorEmails": [{"address": "ada@example.test", "verified": true}],
+            "phone": [{"phoneNumber": "+1555"}],
+        });
+        let room = json!({"_id": "r1", "topic": "billing", "tags": ["vip", "new"]});
+        let seed = edit_seed(&visitor, &room);
+        assert_eq!(seed.email, "ada@example.test");
+        assert_eq!(seed.phone, "+1555");
+        assert_eq!(seed.tags, "vip,new");
+        assert_eq!(
+            save_info_params("v1", "r1", &seed)[1]["tags"],
+            json!("vip,new")
+        );
+    }
+
+    #[test]
+    fn forward_lists_and_custom_fields_follow_the_helpers() {
+        let agents = vec![
+            json!({"_id": "me", "name": "Me", "username": "me", "status": "online", "statusLivechat": "available"}),
+            json!({"_id": "off", "name": "Off", "username": "off", "status": "offline", "statusLivechat": "available"}),
+            json!({"_id": "busy", "name": "Bea", "username": "bea", "status": "busy", "statusLivechat": "available"}),
+            json!({"_id": "away", "name": "Ada", "username": "ada", "status": "away", "statusLivechat": "not-available"}),
+            json!({"_id": "zed", "name": "Ada", "username": "zed", "status": "online", "statusLivechat": "available"}),
+        ];
+        let listed = forward_agents(&agents, "me");
+        let ids: Vec<&str> = listed
+            .iter()
+            .map(|agent| agent["_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["zed", "busy"]);
+        assert_eq!(agent_label(&listed[1]), "Bea");
+
+        let departments = vec![
+            json!({"_id": "d1", "name": "Sales", "enabled": true}),
+            json!({"_id": "d2", "name": "Old", "enabled": false}),
+            json!({"_id": "d3", "name": "Unset"}),
+        ];
+        assert_eq!(enabled_departments(&departments).len(), 1);
+
+        let visitor = json!({"livechatData": {"a": "one", "b": "two"}});
+        let room = json!({"livechatData": {"b": "room", "c": "three"}});
+        let fields = vec![
+            json!({"_id": "a", "label": "A", "visibility": "visible"}),
+            json!({"_id": "b", "label": "B", "visibility": "hidden"}),
+            json!({"_id": "c", "label": "C"}),
+        ];
+        let rows = custom_rows(&visitor, &room, &fields).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].label, "A");
+        assert_eq!(rows[0].value, "one");
+        assert_eq!(rows[1].label, "C");
+        assert_eq!(rows[1].value, "three");
+        assert!(custom_rows(&json!({}), &json!({}), &fields).is_none());
+        let hidden =
+            custom_rows(&json!({"livechatData": {"b": "x"}}), &json!({}), &fields).unwrap();
+        assert!(hidden.is_empty());
+    }
+
+    #[test]
+    fn visitor_card_reads_the_agent_and_the_room() {
+        let chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.77 Safari/537.36";
+        let parsed = parse_user_agent(chrome);
+        assert_eq!(parsed.os, "Windows 10");
+        assert_eq!(parsed.os_icon, "windows");
+        assert_eq!(parsed.browser, "Chrome 70.0.3538.77");
+        assert_eq!(parsed.browser_icon, "chrome");
+
+        let safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Safari/605.1.15";
+        let parsed = parse_user_agent(safari);
+        assert_eq!(parsed.os, "Mac OS 10.14.6");
+        assert_eq!(parsed.os_icon, "apple");
+        assert_eq!(parsed.browser, "Safari 13.0.3");
+
+        let phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 12_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.0 Mobile/15E148 Safari/604.1";
+        let parsed = parse_user_agent(phone);
+        assert_eq!(parsed.os, "iOS 12.1");
+        assert_eq!(parsed.os_icon, "apple");
+        assert_eq!(parsed.browser, "Mobile Safari 12.0");
+        assert_eq!(parsed.browser_icon, "mobile safari");
+
+        let visitor = json!({
+            "name": "Ada",
+            "username": "guest-1",
+            "userAgent": chrome,
+            "utc": 9,
+            "ip": "203.0.113.4",
+            "visitorEmails": [{"address": "ada@example.test", "verified": true}, {"address": "other@example.test"}],
+            "phone": [{"phoneNumber": "+1555"}],
+            "lastLogin": {"$date": 1_700_000_000_000_i64},
+            "createdAt": {"$date": 1_600_000_000_000_i64},
+        });
+        let room = json!({
+            "topic": "billing",
+            "tags": ["vip", "new"],
+            "v": {"status": "online"},
+            "facebook": {"page": {"name": "Shop"}},
+            "sms": true,
+        });
+        let face = visitor_face(&visitor, &room);
+        assert_eq!(face.name, "Ada");
+        assert_eq!(face.username, "guest-1");
+        assert_eq!(face.status, "online");
+        assert_eq!(face.utc, "9");
+        assert_eq!(face.os_icon, "windows");
+        assert!(face.show_login);
+        assert_eq!(face.emails.len(), 2);
+        assert!(face.emails[0].verified);
+        assert_eq!(face.phones, ["+1555"]);
+        assert_eq!(face.ip, "203.0.113.4");
+        assert_eq!(room_facebook(&room), "Shop");
+        assert!(room_sms(&room));
+        assert_eq!(room_tags(&room), "vip, new");
+        assert_eq!(room_topic(&room), "billing");
+
+        let bare = visitor_face(&json!({"username": "guest-2"}), &json!({}));
+        assert!(bare.status.is_empty());
+        assert!(bare.os.is_empty());
+        assert!(!bare.show_login);
+
+        let pages = navigation_pages(
+            &[
+                json!({"rid": "r1", "ts": {"$date": 1}, "navigation": {"page": {"title": "", "location": {"href": "https://example.test/a"}}}}),
+                json!({"rid": "r1", "ts": {"$date": 5}, "navigation": {"page": {"title": "Pricing", "location": {"href": "https://example.test/b"}}}}),
+                json!({"rid": "other", "ts": {"$date": 9}, "navigation": {"page": {"title": "Nope"}}}),
+            ],
+            "r1",
+        );
+        assert_eq!(pages[0].title, "Pricing");
+        assert_eq!(pages[1].title, "");
+        assert_eq!(pages[1].href, "https://example.test/a");
     }
 }
