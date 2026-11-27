@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod admin_extra;
 mod avatar;
 mod away;
 mod badge;
@@ -489,6 +490,45 @@ pub struct AdminView {
     pub cloud: Value,
     pub cloud_ready: bool,
     pub cloud_gen: u64,
+    /// Import wizard (`adminImport*.js`). Checkboxes live in `import_checked`.
+    pub import_key: String,
+    pub import_users: Vec<Value>,
+    pub import_channels: Vec<Value>,
+    pub import_messages: i64,
+    pub import_loaded: bool,
+    pub import_preparing: bool,
+    pub import_step: String,
+    pub import_completed: i64,
+    pub import_total: i64,
+    pub import_history: Vec<Value>,
+    pub import_file_name: String,
+    pub import_checked: HashSet<String>,
+    pub import_gen: u64,
+    /// Apps. `None` until `apps/is-enabled` returns.
+    pub apps_enabled: Option<bool>,
+    pub apps_tab: String,
+    pub apps_query: String,
+    pub apps_sort: String,
+    pub apps_desc: bool,
+    pub apps_market: Vec<Value>,
+    pub apps_installed: Vec<Value>,
+    pub apps_ready: bool,
+    pub apps_loading: bool,
+    pub apps_error: String,
+    pub apps_gen: u64,
+    pub app_id: String,
+    pub app: Value,
+    pub app_settings: Vec<Value>,
+    pub app_apis: Vec<Value>,
+    pub app_logs: Vec<Value>,
+    pub app_logs_open: HashSet<String>,
+    pub app_installing: bool,
+    pub app_file_name: String,
+    pub app_file: Option<Vec<u8>>,
+    pub app_note: String,
+    pub app_update_id: String,
+    pub app_ready: bool,
+    pub app_error: String,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -608,6 +648,43 @@ impl AdminView {
             cloud: Value::Null,
             cloud_ready: false,
             cloud_gen: 0,
+            import_key: String::new(),
+            import_users: Vec::new(),
+            import_channels: Vec::new(),
+            import_messages: 0,
+            import_loaded: false,
+            import_preparing: false,
+            import_step: String::new(),
+            import_completed: 0,
+            import_total: 0,
+            import_history: Vec::new(),
+            import_file_name: String::new(),
+            import_checked: HashSet::new(),
+            import_gen: 0,
+            apps_enabled: None,
+            apps_tab: "marketplace".into(),
+            apps_query: String::new(),
+            apps_sort: "name".into(),
+            apps_desc: false,
+            apps_market: Vec::new(),
+            apps_installed: Vec::new(),
+            apps_ready: false,
+            apps_loading: false,
+            apps_error: String::new(),
+            apps_gen: 0,
+            app_id: String::new(),
+            app: Value::Null,
+            app_settings: Vec::new(),
+            app_apis: Vec::new(),
+            app_logs: Vec::new(),
+            app_logs_open: HashSet::new(),
+            app_installing: false,
+            app_file_name: String::new(),
+            app_file: None,
+            app_note: String::new(),
+            app_update_id: String::new(),
+            app_ready: false,
+            app_error: String::new(),
         }
     }
 }
@@ -2907,6 +2984,12 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_admin_go, |ui, state, kind, id| {
         admin_go(&ui, state, kind.to_string(), id.to_string());
+    });
+    on!(ui, state, on_admin_extra_command, |ui, state, command| {
+        admin_extra::command(&ui, state, command.to_string());
+    });
+    on!(ui, state, on_admin_extra_edited, |ui, state, id, value| {
+        admin_extra::edited(&ui, state, id.to_string(), value.to_string());
     });
     on!(ui, state, on_admin_close, |ui, state| {
         let _ = state;
@@ -11729,6 +11812,12 @@ fn poll(ui: &App, state: &Shared) {
                 }
                 other => emoji_events.push(other),
             },
+            LiveEvent::ImportProgress(progress) => {
+                admin_extra::on_progress(ui, state, &progress);
+            }
+            LiveEvent::AppStream { event, payload } => {
+                admin_extra::on_app_stream(ui, state, &event, &payload);
+            }
             LiveEvent::CustomSound(change) => {
                 let id = change.id().to_string();
                 zocket_protocol::apply_sound_change(&mut st.audio_assets, change);
@@ -13069,6 +13158,21 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.cloud_ready = false;
                 Some("cloud")
             }
+            "page" if id == "import" => {
+                st.admin.page = "import".into();
+                st.admin.panel.clear();
+                st.admin.import_preparing = false;
+                Some("import")
+            }
+            "page" if id == "apps" => {
+                st.admin.page = "apps".into();
+                st.admin.panel.clear();
+                st.admin.apps_enabled = None;
+                st.admin.apps_ready = false;
+                st.admin.apps_error.clear();
+                st.admin.apps_tab = "marketplace".into();
+                Some("apps")
+            }
             "page" => {
                 st.admin.page = id;
                 st.admin.panel.clear();
@@ -13103,6 +13207,7 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
         Some("logs") => load_admin_logs(state),
         Some("oauth-apps") => load_admin_oauth_apps(state),
         Some("cloud") => load_admin_cloud(state, true),
+        Some("import") | Some("apps") => admin_extra::opened(state),
         _ => {}
     }
 }

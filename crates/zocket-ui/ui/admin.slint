@@ -6,6 +6,7 @@
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon, Avatar, AvatarData, RcButton, RcInput, RcRadio, RcSelect, RcSwitch } from "widgets.slint";
+import { AdminExtraBody } from "admin-extra.slint";
 
 // Text of the role, integration, and mailer forms. Paint does not write these,
 // so a Japanese preedit in the field is kept.
@@ -997,6 +998,9 @@ export component AdminPage inherits Rectangle {
     callback history-scrolled(length, length, length, length);
     callback mailer-send();
     callback copy-text(string);
+    callback extra-command(string);
+    callback extra-edited(string, string);
+    property <bool> extra-page: root.page == "import" || root.page == "import-history" || root.page == "import-prepare" || root.page == "import-progress" || root.page == "apps" || root.page == "app" || root.page == "app-install" || root.page == "app-logs";
     property <bool> list-page: root.page == "info" || root.page == "users" || root.page == "rooms" || root.page == "emoji" || root.page == "sounds" || root.page == "group" || root.page == "integrations" || root.page == "oauth-apps";
     property <bool> cloud-page: root.page == "cloud" || root.page == "cloud-register" || root.page == "cloud-connect" || root.page == "cloud-linked" || root.page == "cloud-login";
     background: #ffffff;
@@ -1109,6 +1113,11 @@ export component AdminPage inherits Rectangle {
             color: Theme.dark;
             vertical-alignment: center;
             wrap: word-wrap;
+        }
+        if !root.unauthorized && root.extra-page: AdminExtraBody {
+            vertical-stretch: 1;
+            command(command) => { root.extra-command(command); }
+            edited(id, value) => { root.extra-edited(id, value); }
         }
         if !root.unauthorized && root.page == "info" && root.warning: Rectangle {
             height: warn.preferred-height + 24px;
