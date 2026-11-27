@@ -4,10 +4,14 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Icon, Avatar, AvatarData, InputFocus, RcButton, RcInput, RcSwitch, RcRadio, RcSelect } from "widgets.slint";
+import { Icon, Avatar, AvatarData, InputFocus, RcButton, RcInput, RcSwitch, RcRadio, RcSelect, WebdavAccountRow } from "widgets.slint";
+
+export { WebdavAccountRow }
 
 export component AccountNav inherits Rectangle {
     in property <string> page;
+    // `accountFlex.js` shows Integrations when `Webdav_Integration_Enabled` is on.
+    in property <bool> webdav: false;
     callback go(string);
     callback close();
     width: Theme.sidebar-width;
@@ -41,10 +45,15 @@ export component AccountNav inherits Rectangle {
         { id: "preferences", icon: "customize", key: "Preferences" },
         { id: "profile", icon: "user", key: "Profile" },
         { id: "security", icon: "lock", key: "Security" },
+        { id: "integrations", icon: "code", key: "Integrations" },
         { id: "tokens", icon: "key", key: "Personal_Access_Tokens" },
     ]: Rectangle {
-        y: 69px + 34px * index;
+        // Integrations sits before tokens. Hiding it pulls tokens up one row.
+        property <bool> shown: item.id != "integrations" || root.webdav;
+        property <int> slot: index - (!root.webdav && index > 3 ? 1 : 0);
+        y: 69px + 34px * slot;
         height: 34px;
+        visible: shown;
         background: root.page == item.id ? Theme.gray-light : (touch.has-hover ? #e8e9eb : transparent);
         Icon {
             x: 24px;
@@ -741,5 +750,79 @@ export component TokensPage inherits Rectangle {
             Icon { width: 20px; height: 16px; name: "trash"; tint: Theme.error; }
         }
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.gray-light; }
+    }
+}
+
+// `accountIntegrations.html`. The select lists every account. Remove calls
+// `removeWebdavAccount` for the selected id.
+export component IntegrationsPage inherits Rectangle {
+    in property <[WebdavAccountRow]> accounts;
+    in property <string> selected;
+    callback pick(string);
+    callback remove();
+    background: #ffffff;
+    PageHeader {
+        width: root.width;
+        title: T.tr("Integrations");
+    }
+    Flickable {
+        y: 78px;
+        width: 100%;
+        height: root.height - 78px;
+        content-height: column.y + column.preferred-height + 40px;
+        column := VerticalLayout {
+            x: (parent.width - self.width) / 2;
+            y: 25px;
+            width: min(649px, parent.width - 48px);
+            spacing: 12px;
+            Text {
+                text: T.tr("WebDAV");
+                font-size: 20px;
+                font-weight: 500;
+                color: Theme.text;
+                height: 24px;
+            }
+            Text {
+                text: T.tr("WebDAV_Accounts");
+                font-size: 14px;
+                color: Theme.dark;
+            }
+            Rectangle {
+                border-width: 1px;
+                border-color: Theme.gray-light;
+                height: max(40px, root.accounts.length * 36px);
+                clip: true;
+                for account[index] in root.accounts: Rectangle {
+                    y: 36px * index;
+                    width: 100%;
+                    height: 36px;
+                    background: root.selected == account.id ? Theme.gray-light : (row.has-hover ? #f7f8fa : transparent);
+                    Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: 100%;
+                        text: account.label;
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    row := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick(account.id); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                RcButton {
+                    width: self.min-width;
+                    kind: "secondary";
+                    text: T.tr("Remove");
+                    enabled: root.selected != "";
+                    clicked => { root.remove(); }
+                }
+            }
+        }
     }
 }

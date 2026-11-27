@@ -45,6 +45,7 @@ mod translate;
 mod typing;
 mod upload;
 mod video;
+mod webdav;
 
 pub use action_link::{
     action_link_params, action_links, client_action, jitsi_call_open, ActionLink, ClientAction,
@@ -240,6 +241,14 @@ pub use upload::{
 pub use video::{
     composer_actions, file_name as video_file_name, is_webm, place_dialog, video_message_visible,
     ComposerEntry, DialogFrame, RecordClick, Take, VideoChrome, MIME as VIDEO_MIME,
+};
+pub use webdav::{
+    absolute_url, account_for_menu, account_gaps, account_label, add_account_params,
+    decode_ejson_binary, ejson_binary, folder_is_root, get_file_params, list_params, listed_mime,
+    message_has_file, node_thumb, parent_folder, plus_entries, read_add, read_file_bytes,
+    read_list, read_upload, remove_account_params, same_server, save_target, show_save_action,
+    strip_http_scheme, upload_file_params, upload_menu_id, webdav_account, AccountDraft,
+    AccountGaps, NodeThumb, PlusEntry, SaveTarget, WebdavAccount, WebdavNode,
 };
 
 use std::fmt;
