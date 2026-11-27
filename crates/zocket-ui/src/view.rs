@@ -15,10 +15,10 @@ use zocket_protocol::{
     livechat_room_title, livechat_rows, livechat_sidebar_label, livechat_status,
     livechat_visitor_status, local_spotlight, merge_spotlight, message_point, message_previews,
     pdf_canvas_link, poster_key, resolve_prune, room_facts, setting_groups, share_available,
-    shared_place, user_role_options, video_box, video_message_visible, AdminActionPerms, AgentGate,
-    Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields,
-    PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy,
-    Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    shared_place, show_save_action, user_role_options, video_box, video_message_visible,
+    AdminActionPerms, AgentGate, Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind,
+    PruneError, PruneFields, PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts,
+    RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
@@ -30,7 +30,7 @@ use crate::{
     EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg,
     MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm, Reaction, ReceiptRow,
     RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenChip, TokenRow, ToolButton,
-    UserChip, UserInfoData,
+    UserChip, UserInfoData, WebdavAccountRow, WebdavFileRow,
 };
 
 thread_local! {
@@ -223,6 +223,7 @@ pub fn tools(ui: &App, state: &Shared) {
     if crate::livechat_ui::show_options_menu(&st) {
         tools.push(("options", "menu", "Options"));
     }
+    ui.set_account_webdav(st.setting_bool("Webdav_Integration_Enabled", false));
     ui.set_tools(model(
         tools
             .into_iter()
@@ -4178,6 +4179,21 @@ mod message_menu_tests {
         other.permissions.insert("auto-translate".into());
         let labels = ids(&other);
         assert_eq!(labels.last().map(String::as_str), Some("msg:translate"));
+
+        let mut saved = state(false, None, "en");
+        saved
+            .settings
+            .insert("Webdav_Integration_Enabled".into(), json!(true));
+        saved.webdav_accounts.push(zocket_protocol::WebdavAccount {
+            id: "abc".into(),
+            username: "ada".into(),
+            server_url: "https://files.example".into(),
+            name: "Notes".into(),
+        });
+        assert!(!ids(&saved).iter().any(|id| id == "msg:webdav"));
+        saved.messages[0].raw["file"] = json!({"_id": "f1", "name": "notes.txt"});
+        let with_file = ids(&saved);
+        assert_eq!(with_file.last().map(String::as_str), Some("msg:webdav"));
         assert_eq!(
             message_items(&other)
                 .into_iter()
@@ -4282,7 +4298,7 @@ fn composer_menu(st: &crate::State) -> Vec<PopItem> {
         &st.setting_str("MapView_GMapsAPIKey", ""),
         st.geo,
     );
-    composer_actions(upload, video, location)
+    let mut rows: Vec<PopItem> = composer_actions(upload, video, location)
         .into_iter()
         .map(|entry| {
             if entry.kind == "title" {
@@ -4291,7 +4307,70 @@ fn composer_menu(st: &crate::State) -> Vec<PopItem> {
                 item("item", entry.id, t(lang, entry.label), entry.icon, false)
             }
         })
-        .collect()
+        .collect();
+    let webdav = st.setting_bool("Webdav_Integration_Enabled", false);
+    for entry in zocket_protocol::plus_entries(webdav, &st.webdav_accounts) {
+        if entry.kind == "title" {
+            rows.push(title(t(lang, &entry.label)));
+        } else {
+            rows.push(item(
+                "item",
+                &entry.id,
+                t(lang, &entry.label),
+                entry.icon,
+                false,
+            ));
+        }
+    }
+    rows
+}
+
+/// Account rows for Integrations and the Save to WebDAV list.
+pub fn webdav_accounts(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    ui.set_webdav_accounts(model(
+        st.webdav_accounts
+            .iter()
+            .map(|account| WebdavAccountRow {
+                id: account.id.clone().into(),
+                label: t(lang, &account.label()).into(),
+            })
+            .collect(),
+    ));
+    ui.set_webdav_selected(st.webdav_selected.clone().into());
+}
+
+/// `webdavFilePicker` rows. `back` is drawn by the dialog when the folder is not `/`.
+pub fn webdav_picker(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let Some(picker) = &st.webdav_picker else {
+        ui.set_webdav_picker_open(false);
+        return;
+    };
+    let lang = st.lang.as_str();
+    ui.set_webdav_picker_title(tf(lang, "Upload_From", &[("name", &picker.label)]).into());
+    ui.set_webdav_picker_back(!zocket_protocol::folder_is_root(&picker.folder));
+    ui.set_webdav_picker_loading(picker.loading);
+    ui.set_webdav_picker_rows(model(
+        picker
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let thumb =
+                    zocket_protocol::node_thumb(&node.basename, &node.node_type, &node.mime);
+                WebdavFileRow {
+                    id: index.to_string().into(),
+                    icon: thumb.icon.into(),
+                    extension: thumb.extension.into(),
+                    name: node.basename.clone().into(),
+                    detail: node.lastmod.clone().into(),
+                }
+            })
+            .collect(),
+    ));
+    ui.set_webdav_picker_open(true);
 }
 
 /// `mapview.js`: a static map when the key is set, otherwise the Shared Location link.
@@ -4339,6 +4418,9 @@ pub const ICONS_USED: &[&str] = &[
     "video",
     "map-pin",
     "computer",
+    "plus",
+    "cloud-plus",
+    "upload",
     "info-circled",
     "team",
     "user-plus",
@@ -4772,6 +4854,21 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
             "msg:translate",
             t(lang, "Toggle_original_translated"),
             "language",
+            false,
+        ));
+    }
+    let has_file = zocket_protocol::message_has_file(&message.raw);
+    if show_save_action(
+        st.setting_bool("Webdav_Integration_Enabled", false),
+        room_subscribed(st, &message.room_id),
+        !st.webdav_accounts.is_empty(),
+        has_file,
+    ) {
+        items.push(item(
+            "item",
+            "msg:webdav",
+            t(lang, "Save_To_Webdav"),
+            "upload",
             false,
         ));
     }
