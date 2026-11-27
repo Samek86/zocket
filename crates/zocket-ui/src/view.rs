@@ -5325,6 +5325,14 @@ pub fn admin(ui: &App, state: &Shared) {
             page == "permissions" || page == "role",
         ));
     }
+    if st.can("manage-cloud") {
+        pages.push(nav_page(
+            "cloud",
+            "cloud-plus",
+            t(lang, "Cloud"),
+            page == "cloud" || page.starts_with("cloud-"),
+        ));
+    }
     if st.can("manage-sounds") {
         pages.push(nav_page(
             "sounds",
@@ -5365,6 +5373,14 @@ pub fn admin(ui: &App, state: &Shared) {
             page == "mailer",
         ));
     }
+    if st.can("manage-oauth-apps") {
+        pages.push(nav_page(
+            "oauth-apps",
+            "discover",
+            t(lang, "OAuth Apps"),
+            page == "oauth-apps" || page == "oauth-app",
+        ));
+    }
     let groups = if show_settings && st.admin.settings_ready {
         setting_groups(&st.admin.settings, &st.admin.settings_filter, |key| {
             t(lang, key)
@@ -5401,10 +5417,21 @@ pub fn admin(ui: &App, state: &Shared) {
         }
         "mailer" => !st.can("access-mailer"),
         "logs" => !st.can("view-logs"),
+        "oauth-apps" | "oauth-app" => !st.can("manage-oauth-apps"),
+        "cloud" | "cloud-register" | "cloud-connect" | "cloud-linked" | "cloud-login" => {
+            !st.can("manage-cloud")
+        }
         _ => false,
     };
     ui.set_admin_unauthorized(unauthorized);
-    ui.set_admin_unauthorized_text(t(lang, "You_are_not_authorized_to_view_this_page").into());
+    let denied = match page {
+        "oauth-apps" | "oauth-app" => "Not_authorized",
+        "cloud" | "cloud-register" | "cloud-connect" | "cloud-linked" | "cloud-login" => {
+            "Not_found_or_not_allowed"
+        }
+        _ => "You_are_not_authorized_to_view_this_page",
+    };
+    ui.set_admin_unauthorized_text(t(lang, denied).into());
 
     let (title, description) = match page {
         "rooms" => (t(lang, "Rooms"), String::new()),
@@ -5433,6 +5460,21 @@ pub fn admin(ui: &App, state: &Shared) {
         ),
         "mailer" => (t(lang, "Mailer"), String::new()),
         "logs" => (t(lang, "View_Logs"), String::new()),
+        "oauth-apps" => (t(lang, "OAuth Apps"), String::new()),
+        "oauth-app" => (
+            t(
+                lang,
+                if st.admin.oauth_app_id.is_empty() {
+                    "New_Application"
+                } else {
+                    "OAuth Apps"
+                },
+            ),
+            String::new(),
+        ),
+        "cloud" | "cloud-register" | "cloud-connect" | "cloud-linked" | "cloud-login" => {
+            (t(lang, "Cloud_connect"), String::new())
+        }
         _ => (t(lang, "Info"), String::new()),
     };
     ui.set_admin_title(title.into());
@@ -5581,6 +5623,10 @@ pub fn admin(ui: &App, state: &Shared) {
             !st.admin.integrations_ready && page == "integrations",
         ),
         "logs" => (String::new(), false, !st.admin.logs_ready),
+        "oauth-apps" => (String::new(), false, !st.admin.oauth_apps_ready),
+        "cloud" | "cloud-register" | "cloud-connect" | "cloud-linked" | "cloud-login" => {
+            (String::new(), false, !st.admin.cloud_ready)
+        }
         "role" => {
             let room_scope = st.admin.role_docs.iter().any(|doc| {
                 text(doc, "/_id") == st.admin.selected_id && text(doc, "/scope") == "Subscriptions"
@@ -6331,6 +6377,31 @@ fn paint_admin_permissions(ui: &App, st: &crate::State, lang: &str) {
 
 fn paint_admin_integrations(ui: &App, st: &crate::State, lang: &str) {
     let page = st.admin.page.as_str();
+    if page == "oauth-apps" {
+        let rows = zocket_protocol::oauth_app_rows(&st.admin.oauth_apps);
+        ui.set_admin_integrations(model(
+            rows.into_iter()
+                .map(|row| {
+                    let detail = i18n::plain(&tf(
+                        lang,
+                        "Created_at_s_by_s",
+                        &[
+                            ("0", &i18n::date_lt(lang, &row.created_at)),
+                            ("1", &row.created_by),
+                        ],
+                    ));
+                    AdminIntegrationRow {
+                        id: row.id.into(),
+                        title: row.name.into(),
+                        detail: detail.into(),
+                        meta: SharedString::default(),
+                    }
+                })
+                .collect(),
+        ));
+        ui.set_admin_int_events(model(Vec::new()));
+        return;
+    }
     if page != "integrations" && !page.starts_with("integration") {
         ui.set_admin_integrations(model(Vec::new()));
         ui.set_admin_int_events(model(Vec::new()));
