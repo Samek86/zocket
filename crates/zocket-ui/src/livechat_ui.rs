@@ -7,7 +7,8 @@
 //! office hours, appearance, and installation are the manager pages. Visitor
 //! info is `tabbar/visitorInfo` with edit, close, forward, and navigation.
 
-use chrono::TimeZone;
+use chrono::{Datelike, TimeZone, Timelike};
+use slint::ComponentHandle;
 use serde_json::{json, Value};
 use zocket_protocol::{
     add_agent_params, add_manager_params, agent_label, agents_subscription_params,
@@ -40,8 +41,9 @@ use crate::i18n::{self, t};
 use crate::{
     background, notice, open_room, session, show_modal, view, App, LivechatAction,
     LivechatAgentEdit, LivechatAppearanceSeed, LivechatChatRow, LivechatChoice, LivechatCondition,
-    LivechatDay, LivechatDeptRow, LivechatFieldRow, LivechatNavItem, LivechatNotice,
-    LivechatPersonRow, LivechatSuggestRow, LivechatTriggerRow, PastChatRow, QueueLine, Shared,
+    LivechatDay, LivechatDeptRow, LivechatFieldRow, LivechatMetric, LivechatNavItem,
+    LivechatNotice, LivechatPageRow, LivechatPair, LivechatPersonRow, LivechatPoint,
+    LivechatSuggestRow, LivechatTriggerRow, PastChatRow, QueueLine, Shared,
     VisitorData, VisitorLine, VisitorPage,
 };
 
@@ -144,6 +146,7 @@ pub struct LivechatState {
     pub notice_bold: String,
     pub notice_after: String,
     pub preview_time: String,
+    pub desk: DeskState,
 }
 
 impl Default for LivechatState {
@@ -232,6 +235,64 @@ impl Default for LivechatState {
             notice_bold: String::new(),
             notice_after: String::new(),
             preview_time: String::new(),
+            desk: DeskState::default(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DeskState {
+    pub hook: zocket_protocol::WebhookForm,
+    pub hook_edited: bool,
+    pub hook_field: String,
+    pub fb_on: bool,
+    pub fb_token: bool,
+    pub fb_busy: bool,
+    pub fb_pages: Vec<zocket_protocol::FacebookPage>,
+    pub range: zocket_protocol::DateRange,
+    pub group: String,
+    pub chart: String,
+    pub metrics: Vec<zocket_protocol::Metric>,
+    pub points: Vec<zocket_protocol::Point>,
+    pub chart_title: String,
+    pub heads: Vec<String>,
+    pub table: Vec<(String, String)>,
+    pub monitor: Option<zocket_protocol::MonitorSnap>,
+    pub knowledge: Vec<zocket_protocol::ExternalNote>,
+}
+
+impl Default for DeskState {
+    fn default() -> Self {
+        Self {
+            hook: zocket_protocol::WebhookForm {
+                has_url: false,
+                url: String::new(),
+                token: String::new(),
+                on_close: false,
+                on_offline: false,
+                on_visitor: false,
+                on_agent: false,
+            },
+            hook_edited: false,
+            hook_field: String::new(),
+            fb_on: false,
+            fb_token: false,
+            fb_busy: false,
+            fb_pages: Vec::new(),
+            range: zocket_protocol::DateRange {
+                value: "this-week".into(),
+                from: (1970, 1, 1),
+                to: (1970, 1, 1),
+            },
+            group: "conversations".into(),
+            chart: "total-conversations".into(),
+            metrics: Vec::new(),
+            points: Vec::new(),
+            chart_title: String::new(),
+            heads: Vec::new(),
+            table: Vec::new(),
+            monitor: None,
+            knowledge: Vec::new(),
         }
     }
 }
@@ -680,6 +741,10 @@ pub fn go(ui: &App, state: &Shared, id: &str) {
         "installation" => open_installation(ui, state),
         "appearance" => open_appearance(ui, state),
         "office" => open_office(ui, state),
+        "webhooks" => open_webhooks(ui, state),
+        "facebook" => open_facebook(ui, state),
+        "analytics" => open_analytics(ui, state),
+        "monitor" => open_monitor(ui, state),
         _ => {}
     }
 }
@@ -2262,6 +2327,10 @@ fn catalog_title(page: &str, route_id: &str) -> &'static str {
         "installation" => "Installation",
         "appearance" => "Appearance",
         "office" => "Office_Hours",
+        "webhooks" => "Webhooks",
+        "facebook" => "Facebook Messenger",
+        "analytics" => "Analytics",
+        "monitor" => "Real_Time_Monitoring",
         _ => "",
     }
 }
@@ -2417,6 +2486,7 @@ pub fn paint_catalog(ui: &App, state: &Shared) {
         ui.set_livechat_preview_time(st.livechat.preview_time.clone().into());
     }
     ui.set_livechat_form_flip(st.livechat.form_flip);
+    paint_desk(ui, &st);
     ui.set_livechat_script(st.livechat.script.clone().into());
     ui.set_livechat_notice(LivechatNotice {
         before: st.livechat.notice_before.clone().into(),
@@ -3325,6 +3395,1023 @@ fn text(value: &Value, key: &str) -> String {
         .and_then(|item| item.as_str())
         .unwrap_or("")
         .to_string()
+}
+
+fn desk_now() -> zocket_protocol::Now {
+    let local = chrono::Local::now();
+    zocket_protocol::Now {
+        year: local.year(),
+        month: local.month(),
+        day: local.day(),
+        minute_of_day: local.hour() * 60 + local.minute(),
+        offset_east: local.offset().local_minus_utc() / 60,
+    }
+}
+
+fn paint_desk(ui: &App, st: &crate::State) {
+    let lang = st.lang.as_str();
+    let desk = &st.livechat.desk;
+    ui.set_livechat_hook_url(desk.hook.url.clone().into());
+    ui.set_livechat_hook_token(desk.hook.token.clone().into());
+    ui.set_livechat_hook_close(desk.hook.on_close);
+    ui.set_livechat_hook_offline(desk.hook.on_offline);
+    ui.set_livechat_hook_visitor(desk.hook.on_visitor);
+    ui.set_livechat_hook_agent(desk.hook.on_agent);
+    ui.set_livechat_hook_test(desk_test_on(desk));
+    ui.set_livechat_fb_on(desk.fb_on);
+    ui.set_livechat_fb_token(desk.fb_token);
+    ui.set_livechat_fb_busy(desk.fb_busy);
+    let pages = desk
+        .fb_pages
+        .iter()
+        .map(|page| LivechatPageRow {
+            id: page.id.clone().into(),
+            name: page.name.clone().into(),
+            on: page.subscribed,
+        })
+        .collect::<Vec<_>>();
+    ui.set_livechat_fb_pages(crate::model(pages));
+    ui.set_livechat_an_group(desk.group.clone().into());
+    ui.set_livechat_an_chart(desk.chart.clone().into());
+    ui.set_livechat_an_chart_label(t(lang, &desk.chart_title).into());
+    let group = zocket_protocol::group_by_value(&desk.group);
+    let charts = group
+        .charts
+        .iter()
+        .map(|chart| LivechatChoice {
+            id: chart.value.into(),
+            label: t(lang, chart.name).into(),
+        })
+        .collect::<Vec<_>>();
+    ui.set_livechat_an_charts(crate::model(charts));
+    ui.set_livechat_an_from(zocket_protocol::format_range_day(desk.range.from, lang).into());
+    ui.set_livechat_an_to(zocket_protocol::format_range_day(desk.range.to, lang).into());
+    ui.set_livechat_an_from_l(zocket_protocol::format_l(desk.range.from, lang).into());
+    ui.set_livechat_an_to_l(zocket_protocol::format_l(desk.range.to, lang).into());
+    ui.set_livechat_an_range(desk.range.value.clone().into());
+    ui.set_livechat_an_prev(zocket_protocol::show_prev(&desk.range.value));
+    ui.set_livechat_an_next(zocket_protocol::show_next(&desk.range.value));
+    ui.set_livechat_metrics(crate::model(metric_rows(lang, &desk.metrics)));
+    ui.set_livechat_points(crate::model(point_rows(&desk.points)));
+    ui.set_livechat_head_left(desk.heads.first().map(|head| t(lang, head)).unwrap_or_default().into());
+    ui.set_livechat_head_right(desk.heads.get(1).map(|head| t(lang, head)).unwrap_or_default().into());
+    let table = desk
+        .table
+        .iter()
+        .map(|(name, value)| LivechatPair {
+            name: name.clone().into(),
+            open: value.clone().into(),
+            closed: String::new().into(),
+        })
+        .collect::<Vec<_>>();
+    ui.set_livechat_table(crate::model(table));
+    let monitor = desk.monitor.clone();
+    let (cards, chats, statuses, agents, depts, departments, timings, reaction, duration) =
+        match monitor {
+            Some(snap) => {
+                let mut cards = snap.conversations.clone();
+                cards.push(snap.visitors.clone());
+                (
+                    metric_rows(lang, &cards),
+                    raw_metrics(&snap.chats),
+                    raw_metrics(&snap.statuses),
+                    pairs(&snap.per_agent),
+                    snap.show_departments,
+                    pairs(&snap.per_department),
+                    metric_rows(lang, &snap.timings),
+                    point_rows(&snap.reaction),
+                    point_rows(&snap.duration),
+                )
+            }
+            None => (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                false,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
+        };
+    ui.set_livechat_mon_cards(crate::model(cards));
+    ui.set_livechat_mon_chats(crate::model(chats));
+    ui.set_livechat_mon_status(crate::model(statuses));
+    ui.set_livechat_mon_agents(crate::model(agents));
+    ui.set_livechat_mon_depts(depts);
+    ui.set_livechat_mon_departments(crate::model(departments));
+    ui.set_livechat_mon_timings(crate::model(timings));
+    ui.set_livechat_mon_reaction(crate::model(reaction));
+    ui.set_livechat_mon_duration(crate::model(duration));
+}
+
+fn desk_test_on(desk: &DeskState) -> bool {
+    let disabled = if desk.hook_edited {
+        zocket_protocol::test_disabled_edited(desk.hook.has_url, &desk.hook.url, &desk.hook_field)
+    } else {
+        zocket_protocol::test_disabled_saved(desk.hook.has_url, &desk.hook.url)
+    };
+    !disabled
+}
+
+fn metric_rows(_lang: &str, metrics: &[zocket_protocol::Metric]) -> Vec<LivechatMetric> {
+    raw_metrics(metrics)
+}
+
+fn raw_metrics(metrics: &[zocket_protocol::Metric]) -> Vec<LivechatMetric> {
+    metrics
+        .iter()
+        .map(|metric| LivechatMetric {
+            title: metric.title.clone().into(),
+            value: metric.value.clone().into(),
+        })
+        .collect()
+}
+
+fn point_rows(points: &[zocket_protocol::Point]) -> Vec<LivechatPoint> {
+    points
+        .iter()
+        .map(|point| LivechatPoint {
+            label: point.label.clone().into(),
+            value: point.value.clone().into(),
+            share: point.share,
+        })
+        .collect()
+}
+
+fn pairs(rows: &[(String, String, String)]) -> Vec<LivechatPair> {
+    rows.iter()
+        .map(|(name, open, closed)| LivechatPair {
+            name: name.clone().into(),
+            open: open.clone().into(),
+            closed: closed.clone().into(),
+        })
+        .collect()
+}
+
+pub fn open_webhooks(ui: &App, state: &Shared) {
+    let allowed = begin_catalog(state, "webhooks");
+    state.borrow_mut().livechat.seed_form = true;
+    show_catalog(ui, state);
+    if !allowed {
+        return;
+    }
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || HookLoad {
+            gen,
+            docs: session
+                .subscribe("livechat:integration", json!([]))
+                .map_err(|err| err.to_string()),
+        },
+        on_webhooks,
+    );
+}
+
+struct HookLoad {
+    gen: u64,
+    docs: Result<Vec<Value>, String>,
+}
+
+fn on_webhooks(ui: &App, state: &Shared, loaded: HookLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "webhooks"
+    {
+        return;
+    }
+    match loaded.docs {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.livechat.desk.hook = zocket_protocol::webhook_from_docs(&docs);
+            st.livechat.desk.hook_field = st.livechat.desk.hook.url.clone();
+            st.livechat.desk.hook_edited = false;
+            st.livechat.catalog_loading = false;
+            st.livechat.seed_form = true;
+            st.livechat.form_flip = !st.livechat.form_flip;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.catalog_loading = false;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn open_facebook(ui: &App, state: &Shared) {
+    let allowed = begin_catalog(state, "facebook");
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.desk.fb_on = false;
+        st.livechat.desk.fb_token = false;
+        st.livechat.desk.fb_pages.clear();
+        st.livechat.desk.fb_busy = false;
+    }
+    show_catalog(ui, state);
+    if !allowed {
+        return;
+    }
+    facebook_call(ui, state, "initial", "");
+}
+
+pub fn open_analytics(ui: &App, state: &Shared) {
+    let manager = begin_catalog(state, "analytics");
+    let see = state.borrow().can("view-livechat-analytics");
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.catalog_allowed = manager && see;
+        st.livechat.catalog_loading = manager && see;
+        st.livechat.desk.range = zocket_protocol::default_range(desk_now());
+        st.livechat.desk.group = "conversations".into();
+        st.livechat.desk.chart = "total-conversations".into();
+        st.livechat.desk.chart_title = "Total_conversations".into();
+        st.livechat.desk.metrics.clear();
+        st.livechat.desk.points.clear();
+        st.livechat.desk.heads.clear();
+        st.livechat.desk.table.clear();
+    }
+    show_catalog(ui, state);
+    if manager && see {
+        load_analytics(ui, state);
+    }
+}
+
+pub fn open_monitor(ui: &App, state: &Shared) {
+    let manager = begin_catalog(state, "monitor");
+    let see = state.borrow().can("view-livechat-analytics");
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.catalog_allowed = manager && see;
+        st.livechat.catalog_loading = manager && see;
+        st.livechat.desk.monitor = None;
+    }
+    show_catalog(ui, state);
+    if manager && see {
+        load_monitor(ui, state);
+    }
+}
+
+pub fn desk(ui: &App, state: &Shared, action: &str, a: &str, b: &str, c: &str) {
+    match action {
+        "url" => {
+            let mut st = state.borrow_mut();
+            if st.livechat.catalog != "webhooks" {
+                return;
+            }
+            st.livechat.desk.hook_edited = true;
+            st.livechat.desk.hook_field = a.to_string();
+            let saved = st.livechat.desk.hook.url.clone();
+            let has = st.livechat.desk.hook.has_url;
+            let disabled = zocket_protocol::test_disabled_edited(has, &saved, a);
+            drop(st);
+            ui.set_livechat_hook_test(!disabled);
+        }
+        "reset" => {
+            let mut st = state.borrow_mut();
+            if st.livechat.catalog != "webhooks" {
+                return;
+            }
+            st.livechat.desk.hook_field = st.livechat.desk.hook.url.clone();
+            st.livechat.desk.hook_edited = false;
+            st.livechat.seed_form = true;
+            st.livechat.form_flip = !st.livechat.form_flip;
+            drop(st);
+            paint_catalog(ui, state);
+        }
+        "save" => save_webhook(ui, state, a, b, c),
+        "test" => test_webhook(ui, state),
+        "docs" => {
+            let _ = opener::open(zocket_protocol::WEBHOOK_DOCS);
+        }
+        "enable" => facebook_call(ui, state, "enable", ""),
+        "disable" => ask_disable_facebook(ui, state),
+        "reload" => facebook_call(ui, state, "reload", ""),
+        "page" => facebook_page(ui, state, a, b == "1"),
+        "group" => {
+            let mut st = state.borrow_mut();
+            if st.livechat.catalog != "analytics" {
+                return;
+            }
+            st.livechat.desk.group = a.to_string();
+            let group = zocket_protocol::group_by_value(a);
+            st.livechat.desk.chart = group.charts[0].value.to_string();
+            st.livechat.desk.chart_title = group.charts[0].name.to_string();
+            st.livechat.catalog_loading = true;
+            drop(st);
+            show_catalog(ui, state);
+            load_analytics(ui, state);
+        }
+        "chart" => {
+            let mut st = state.borrow_mut();
+            if st.livechat.catalog != "analytics" {
+                return;
+            }
+            let group = zocket_protocol::group_by_value(&st.livechat.desk.group);
+            let chart = zocket_protocol::chart_by_value(group, a);
+            st.livechat.desk.chart = chart.value.to_string();
+            st.livechat.desk.chart_title = chart.name.to_string();
+            st.livechat.catalog_loading = true;
+            drop(st);
+            show_catalog(ui, state);
+            load_analytics(ui, state);
+        }
+        "shift" => {
+            let order: i32 = a.parse().unwrap_or(0);
+            let now = desk_now();
+            let mut fault = None;
+            {
+                let mut st = state.borrow_mut();
+                if st.livechat.catalog != "analytics" {
+                    return;
+                }
+                match zocket_protocol::shift_range(&st.livechat.desk.range, order, now) {
+                    Ok(range) => {
+                        st.livechat.desk.range = range;
+                        st.livechat.catalog_loading = true;
+                    }
+                    Err(err) => fault = Some(err),
+                }
+            }
+            if let Some(err) = fault {
+                date_fault(ui, state, err);
+                return;
+            }
+            show_catalog(ui, state);
+            load_analytics(ui, state);
+        }
+        "preset" => {
+            let now = desk_now();
+            let mut fault = None;
+            {
+                let mut st = state.borrow_mut();
+                if st.livechat.catalog != "analytics" {
+                    return;
+                }
+                match zocket_protocol::preset_range(a, now) {
+                    Ok(range) => {
+                        st.livechat.desk.range = range;
+                        st.livechat.catalog_loading = true;
+                    }
+                    Err(err) => fault = Some(err),
+                }
+            }
+            if let Some(err) = fault {
+                date_fault(ui, state, err);
+                return;
+            }
+            show_catalog(ui, state);
+            load_analytics(ui, state);
+        }
+        "custom" => {
+            let now = desk_now();
+            let lang = state.borrow().lang.clone();
+            let mut fault = None;
+            {
+                let mut st = state.borrow_mut();
+                if st.livechat.catalog != "analytics" {
+                    return;
+                }
+                match zocket_protocol::custom_range(a, b, &lang, now) {
+                    Ok(range) => {
+                        st.livechat.desk.range = range;
+                        st.livechat.catalog_loading = true;
+                    }
+                    Err(err) => fault = Some(err),
+                }
+            }
+            if let Some(err) = fault {
+                date_fault(ui, state, err);
+                return;
+            }
+            show_catalog(ui, state);
+            load_analytics(ui, state);
+        }
+        _ => {}
+    }
+}
+
+fn date_fault(ui: &App, state: &Shared, fault: zocket_protocol::DateFault) {
+    let lang = state.borrow().lang.clone();
+    notice(
+        ui,
+        format!(
+            "{}: {}",
+            t(&lang, fault.title_key()),
+            t(&lang, fault.message_key())
+        ),
+    );
+}
+
+fn save_webhook(ui: &App, state: &Shared, url: &str, token: &str, flags: &str) {
+    if state.borrow().livechat.catalog != "webhooks" {
+        return;
+    }
+    let chars: Vec<char> = flags.chars().collect();
+    let on_close = chars.first().copied() == Some('1');
+    let on_offline = chars.get(1).copied() == Some('1');
+    let on_visitor = chars.get(2).copied() == Some('1');
+    let on_agent = chars.get(3).copied() == Some('1');
+    let params = zocket_protocol::webhook_save_params(url, token, on_close, on_offline, on_visitor, on_agent);
+    state.borrow_mut().livechat.catalog_saving = true;
+    paint_catalog(ui, state);
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_saving = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    let url = url.trim().to_string();
+    let token = token.trim().to_string();
+    background(
+        move || HookSave {
+            gen,
+            url,
+            token,
+            on_close,
+            on_offline,
+            on_visitor,
+            on_agent,
+            result: session
+                .call("livechat:saveIntegration", params)
+                .map_err(|err| err.to_string()),
+        },
+        on_webhook_save,
+    );
+}
+
+struct HookSave {
+    gen: u64,
+    url: String,
+    token: String,
+    on_close: bool,
+    on_offline: bool,
+    on_visitor: bool,
+    on_agent: bool,
+    result: Result<Value, String>,
+}
+
+fn on_webhook_save(ui: &App, state: &Shared, saved: HookSave) {
+    if state.borrow().livechat.catalog_gen != saved.gen
+        || state.borrow().livechat.catalog != "webhooks"
+    {
+        return;
+    }
+    state.borrow_mut().livechat.catalog_saving = false;
+    let lang = state.borrow().lang.clone();
+    match saved.result {
+        Ok(_) => {
+            let mut st = state.borrow_mut();
+            st.livechat.desk.hook.has_url = true;
+            st.livechat.desk.hook_field = saved.url.clone();
+            st.livechat.desk.hook.url = saved.url;
+            st.livechat.desk.hook.token = saved.token;
+            st.livechat.desk.hook.on_close = saved.on_close;
+            st.livechat.desk.hook.on_offline = saved.on_offline;
+            st.livechat.desk.hook.on_visitor = saved.on_visitor;
+            st.livechat.desk.hook.on_agent = saved.on_agent;
+            st.livechat.desk.hook_edited = false;
+            st.livechat.seed_form = true;
+            st.livechat.form_flip = !st.livechat.form_flip;
+            drop(st);
+            notice(ui, t(&lang, "Saved"));
+        }
+        Err(err) => notice(ui, t(&lang, &err)),
+    }
+    paint_catalog(ui, state);
+}
+
+fn test_webhook(_ui: &App, state: &Shared) {
+    if state.borrow().livechat.catalog != "webhooks" || !desk_test_on(&state.borrow().livechat.desk)
+    {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || HookTest {
+            gen,
+            result: session
+                .call("livechat:webhookTest", json!([]))
+                .map(|_| ())
+                .map_err(|err| err.to_string()),
+        },
+        on_webhook_test,
+    );
+}
+
+struct HookTest {
+    gen: u64,
+    result: Result<(), String>,
+}
+
+fn on_webhook_test(ui: &App, state: &Shared, tested: HookTest) {
+    if state.borrow().livechat.catalog_gen != tested.gen
+        || state.borrow().livechat.catalog != "webhooks"
+    {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    match tested.result {
+        Ok(()) => notice(ui, t(&lang, "It_works")),
+        Err(err) => notice(ui, t(&lang, &err)),
+    }
+}
+
+fn ask_disable_facebook(ui: &App, state: &Shared) {
+    if state.borrow().livechat.catalog != "facebook" {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "livechat-facebook-disable",
+        &t(&lang, "Disable_Facebook_integration"),
+        &t(&lang, "Are_you_sure_you_want_to_disable_Facebook_integration"),
+        &t(&lang, "Yes"),
+        &t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state
+        .borrow_mut()
+        .confirm = Some(("livechat-facebook-disable".into(), String::new()));
+}
+
+pub fn disable_facebook(ui: &App, state: &Shared) {
+    facebook_call(ui, state, "disable", "");
+}
+
+fn facebook_page(ui: &App, state: &Shared, id: &str, on: bool) {
+    if state.borrow().livechat.catalog != "facebook" || id.is_empty() {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        if let Some(page) = st.livechat.desk.fb_pages.iter_mut().find(|page| page.id == id) {
+            page.subscribed = on;
+        }
+    }
+    paint_catalog(ui, state);
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    let id = id.to_string();
+    let action = if on { "subscribe" } else { "unsubscribe" };
+    background(
+        move || FacebookLoad {
+            gen,
+            kind: "page".into(),
+            page: id.clone(),
+            on,
+            result: session
+                .call(
+                    "livechat:facebook",
+                    zocket_protocol::facebook_params(action, &id),
+                )
+                .map_err(|err| err.to_string()),
+        },
+        on_facebook,
+    );
+}
+
+fn facebook_call(ui: &App, state: &Shared, kind: &str, page: &str) {
+    if state.borrow().livechat.catalog != "facebook" && kind != "initial" {
+        // initial is only started from open_facebook, which already set the page.
+    }
+    if state.borrow().livechat.catalog != "facebook" {
+        return;
+    }
+    if kind == "reload" || kind == "initial" {
+        state.borrow_mut().livechat.desk.fb_busy = true;
+        if kind == "initial" {
+            state.borrow_mut().livechat.catalog_loading = true;
+        }
+        paint_catalog(ui, state);
+    }
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        state.borrow_mut().livechat.desk.fb_busy = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    let action = match kind {
+        "reload" => "list-pages",
+        "initial" => "initialState",
+        other => other,
+    }
+    .to_string();
+    let kind = kind.to_string();
+    let page = page.to_string();
+    background(
+        move || FacebookLoad {
+            gen,
+            kind,
+            page,
+            on: false,
+            result: session
+                .call("livechat:facebook", zocket_protocol::facebook_params(&action, ""))
+                .map_err(|err| err.to_string()),
+        },
+        on_facebook,
+    );
+}
+
+struct FacebookLoad {
+    gen: u64,
+    kind: String,
+    page: String,
+    on: bool,
+    result: Result<Value, String>,
+}
+
+fn on_facebook(ui: &App, state: &Shared, loaded: FacebookLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "facebook"
+    {
+        return;
+    }
+    if loaded.kind == "disable" {
+        state.borrow_mut().livechat.catalog_loading = false;
+        state.borrow_mut().livechat.desk.fb_busy = false;
+        let lang = state.borrow().lang.clone();
+        match loaded.result {
+            Ok(_) => {
+                let mut st = state.borrow_mut();
+                st.livechat.desk.fb_on = false;
+                st.livechat.desk.fb_pages.clear();
+                drop(st);
+                notice(ui, t(&lang, "Integration_disabled"));
+            }
+            Err(err) => notice(ui, t(&lang, &err)),
+        }
+        paint_catalog(ui, state);
+        return;
+    }
+    let step = match &loaded.result {
+        Ok(value) => zocket_protocol::facebook_step(None, Some(value)),
+        Err(err) => zocket_protocol::facebook_step(Some(err), None),
+    };
+    if matches!(step, zocket_protocol::FacebookStep::RetryEnable) && loaded.kind != "enable" {
+        facebook_call(ui, state, "enable", "");
+        return;
+    }
+    let mut load_pages = false;
+    match step {
+        zocket_protocol::FacebookStep::Oauth { url } => {
+            if let Some(url) = url {
+                let _ = opener::open(url);
+            }
+            apply_facebook_error_fn(state, &loaded.kind);
+        }
+        zocket_protocol::FacebookStep::Failed { reason } => {
+            if loaded.kind == "page" {
+                let mut st = state.borrow_mut();
+                if let Some(page) = st
+                    .livechat
+                    .desk
+                    .fb_pages
+                    .iter_mut()
+                    .find(|page| page.id == loaded.page)
+                {
+                    page.subscribed = !loaded.on;
+                }
+            } else {
+                apply_facebook_error_fn(state, &loaded.kind);
+                let lang = state.borrow().lang.clone();
+                notice(
+                    ui,
+                    format!("{}: {}", t(&lang, "Error_loading_pages"), t(&lang, &reason)),
+                );
+            }
+        }
+        zocket_protocol::FacebookStep::RetryEnable => {
+            apply_facebook_error_fn(state, &loaded.kind);
+        }
+        zocket_protocol::FacebookStep::Success => {
+            if let Ok(value) = &loaded.result {
+                apply_facebook_success(state, &loaded, value);
+            }
+            load_pages = matches!(loaded.kind.as_str(), "initial" | "enable")
+                && state.borrow().livechat.desk.fb_on;
+        }
+    }
+    paint_catalog(ui, state);
+    if load_pages {
+        facebook_call(ui, state, "reload", "");
+    }
+}
+
+fn apply_facebook_error_fn(state: &Shared, kind: &str) {
+    let mut st = state.borrow_mut();
+    st.livechat.catalog_loading = false;
+    st.livechat.desk.fb_busy = false;
+    if kind == "enable" {
+        st.livechat.desk.fb_on = true;
+    }
+    if kind == "page" {
+        // A failed subscribe leaves the switch where the click put it only
+        // when `success` is true. Anything else restores the previous side.
+    }
+}
+
+fn apply_facebook_success(state: &Shared, loaded: &FacebookLoad, value: &Value) {
+    let mut st = state.borrow_mut();
+    st.livechat.catalog_loading = false;
+    st.livechat.desk.fb_busy = false;
+    match loaded.kind.as_str() {
+        "initial" => {
+            let (enabled, token) = zocket_protocol::facebook_state(value);
+            st.livechat.desk.fb_on = enabled;
+            st.livechat.desk.fb_token = token;
+        }
+        "enable" => {
+            st.livechat.desk.fb_on = true;
+            drop(st);
+        }
+        "disable" => {
+            st.livechat.desk.fb_on = false;
+            st.livechat.desk.fb_pages.clear();
+        }
+        "reload" => {
+            st.livechat.desk.fb_pages = zocket_protocol::facebook_pages(value);
+        }
+        "page" if !zocket_protocol::subscribe_succeeded(value) => {
+            if let Some(page) = st
+                .livechat
+                .desk
+                .fb_pages
+                .iter_mut()
+                .find(|page| page.id == loaded.page)
+            {
+                page.subscribed = !loaded.on;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn load_analytics(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    let desk = state.borrow().livechat.desk.clone();
+    let offset = desk_now().offset_east;
+    let group = *zocket_protocol::group_by_value(&desk.group);
+    let chart = zocket_protocol::chart_by_value(&group, &desk.chart);
+    background(
+        move || AnalyticsLoad {
+            gen,
+            overview: session
+                .call(
+                    "livechat:getAnalyticsOverviewData",
+                    zocket_protocol::analytics_overview_params(&desk.range, offset, &group),
+                )
+                .map_err(|err| err.to_string()),
+            chart: session
+                .call(
+                    "livechat:getAnalyticsChartData",
+                    zocket_protocol::analytics_chart_params(&desk.range, offset, chart),
+                )
+                .map_err(|err| err.to_string()),
+            agent: session
+                .call(
+                    "livechat:getAgentOverviewData",
+                    zocket_protocol::analytics_agent_params(&desk.range, offset, chart),
+                )
+                .map_err(|err| err.to_string()),
+        },
+        on_analytics,
+    );
+}
+
+struct AnalyticsLoad {
+    gen: u64,
+    overview: Result<Value, String>,
+    chart: Result<Value, String>,
+    agent: Result<Value, String>,
+}
+
+fn on_analytics(ui: &App, state: &Shared, loaded: AnalyticsLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "analytics"
+    {
+        return;
+    }
+    state.borrow_mut().livechat.catalog_loading = false;
+    let lang = state.borrow().lang.clone();
+    match loaded.overview {
+        Ok(value) => state.borrow_mut().livechat.desk.metrics = zocket_protocol::overview_metrics(&value),
+        Err(err) => {
+            state.borrow_mut().livechat.desk.metrics.clear();
+            notice(ui, t(&lang, &err));
+        }
+    }
+    match loaded.chart {
+        Ok(value) => {
+            if let Some((title, points)) = zocket_protocol::chart_points(&value) {
+                state.borrow_mut().livechat.desk.chart_title = title;
+                state.borrow_mut().livechat.desk.points = points;
+            } else {
+                state.borrow_mut().livechat.desk.points.clear();
+            }
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.desk.points.clear();
+            notice(ui, t(&lang, &err));
+        }
+    }
+    match loaded.agent {
+        Ok(value) => {
+            let (heads, rows) = zocket_protocol::agent_table(&value);
+            let mut st = state.borrow_mut();
+            st.livechat.desk.heads = heads;
+            st.livechat.desk.table = rows;
+        }
+        Err(err) => {
+            let mut st = state.borrow_mut();
+            st.livechat.desk.heads.clear();
+            st.livechat.desk.table.clear();
+            drop(st);
+            notice(ui, t(&lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+fn load_monitor(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    let now = desk_now();
+    let lang = state.borrow().lang.clone();
+    background(
+        move || {
+            let params = zocket_protocol::monitor_params(now);
+            MonitorLoad {
+                gen,
+                now,
+                lang,
+                chats: session
+                    .subscribe("livechat:monitoring", params.clone())
+                    .map_err(|err| err.to_string()),
+                agents: session
+                    .subscribe("livechat:agents", json!([]))
+                    .map_err(|err| err.to_string()),
+                departments: session
+                    .subscribe("livechat:departments", json!([]))
+                    .map_err(|err| err.to_string()),
+                visitors: session
+                    .subscribe("livechat:visitors", params)
+                    .map_err(|err| err.to_string()),
+            }
+        },
+        on_monitor,
+    );
+}
+
+struct MonitorLoad {
+    gen: u64,
+    now: zocket_protocol::Now,
+    lang: String,
+    chats: Result<Vec<Value>, String>,
+    agents: Result<Vec<Value>, String>,
+    departments: Result<Vec<Value>, String>,
+    visitors: Result<Vec<Value>, String>,
+}
+
+fn on_monitor(ui: &App, state: &Shared, loaded: MonitorLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen || state.borrow().livechat.catalog != "monitor"
+    {
+        return;
+    }
+    state.borrow_mut().livechat.catalog_loading = false;
+    let lang = state.borrow().lang.clone();
+    let mut failed = None;
+    let chats = loaded.chats.unwrap_or_else(|err| {
+        failed = Some(err);
+        Vec::new()
+    });
+    let agents = loaded.agents.unwrap_or_else(|err| {
+        failed.get_or_insert(err);
+        Vec::new()
+    });
+    let departments = loaded.departments.unwrap_or_else(|err| {
+        failed.get_or_insert(err);
+        Vec::new()
+    });
+    let visitors = loaded.visitors.unwrap_or_else(|err| {
+        failed.get_or_insert(err);
+        Vec::new()
+    });
+    if let Some(err) = failed {
+        notice(ui, t(&lang, &err));
+    }
+    state.borrow_mut().livechat.desk.monitor = Some(zocket_protocol::monitor_snapshot(
+        &chats,
+        &agents,
+        &departments,
+        visitors.len(),
+        loaded.now,
+        &loaded.lang,
+    ));
+    paint_catalog(ui, state);
+}
+
+pub fn load_knowledge(_ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room) = state.borrow().room().map(|room| room.id.clone()) else {
+        return;
+    };
+    let gen = state.borrow().flex_gen;
+    background(
+        move || {
+            let docs = session
+                .subscribe(
+                    "livechat:externalMessages",
+                    zocket_protocol::external_params(&room),
+                )
+                .map_err(|err| err.to_string());
+            KnowledgeLoad { gen, room, docs }
+        },
+        on_knowledge,
+    );
+}
+
+struct KnowledgeLoad {
+    gen: u64,
+    room: String,
+    docs: Result<Vec<Value>, String>,
+}
+
+fn on_knowledge(ui: &App, state: &Shared, loaded: KnowledgeLoad) {
+    if state.borrow().flex_gen != loaded.gen || state.borrow().flex != "external-search" {
+        return;
+    }
+    if state.borrow().selected != loaded.room {
+        return;
+    }
+    match loaded.docs {
+        Ok(docs) => {
+            state.borrow_mut().livechat.desk.knowledge =
+                zocket_protocol::external_notes(&docs, &loaded.room);
+        }
+        Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+    }
+    paint_knowledge(ui, state);
+}
+
+pub fn paint_knowledge(ui: &App, state: &Shared) {
+    let rows = state
+        .borrow()
+        .livechat
+        .desk
+        .knowledge
+        .iter()
+        .map(|note| PastChatRow {
+            id: note.id.clone().into(),
+            title: note.msg.clone().into(),
+        })
+        .collect::<Vec<_>>();
+    ui.set_knowledge(crate::model(rows));
+}
+
+pub fn pick_knowledge(ui: &App, state: &Shared, id: &str) {
+    if ui.get_read_only() || ui.global::<crate::InputFocus>().get_composing() {
+        return;
+    }
+    let msg = state
+        .borrow()
+        .livechat
+        .desk
+        .knowledge
+        .iter()
+        .find(|note| note.id == id)
+        .map(|note| note.msg.clone());
+    let Some(msg) = msg else {
+        return;
+    };
+    ui.invoke_set_composer(msg.clone().into());
+    let room = state.borrow().selected.clone();
+    zocket_protocol::store_messagebox(&mut state.borrow_mut().messagebox, &room, &msg);
 }
 
 #[cfg(test)]

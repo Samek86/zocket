@@ -160,10 +160,9 @@ pub fn queue_page_allowed(manager: bool, status: &str, show_link: bool) -> bool 
 ///
 /// `visitor-info` is order 0. Files and starred are order 3. Notifications
 /// are order 100. `addGroup('message-search')` does not match `rocket-search`,
-/// so search is not on a livechat room. Knowledge base (`external-search`,
-/// order 10) and video stay off. Past chats (`visitor-history`, order 11)
-/// is the next button this client opens, so it sits in the kebab. The four
-/// on the bar stay visitor info, files, starred, and notifications.
+/// so search is not on a livechat room. Video stays off this bar. Knowledge
+/// base (`external-search`, order 10) is the fourth button. Past chats
+/// (`visitor-history`, order 11) and notifications (order 100) sit in the kebab.
 pub fn room_header_actions() -> Vec<HeaderAction> {
     let specs = [
         ("visitor-info", "Visitor_Info", "info-circled", false),
@@ -174,13 +173,14 @@ pub fn room_header_actions() -> Vec<HeaderAction> {
             false,
         ),
         ("starred-messages", "Starred_Messages", "star", false),
+        ("external-search", "Knowledge_Base", "lightbulb", false),
+        ("visitor-history", "Past_Chats", "chat", true),
         (
             "push-notifications",
             "Notifications_Preferences",
             "bell",
-            false,
+            true,
         ),
-        ("visitor-history", "Past_Chats", "chat", true),
     ];
     specs
         .iter()
@@ -1184,13 +1184,20 @@ pub struct ManagerLink {
     pub label: &'static str,
 }
 
-/// `livechatFlex.html` order, limited to the screens this client paints.
-/// Analytics, monitoring, webhooks, and Facebook stay off the nav.
+/// `livechatFlex.html` order. The dashboard route is not a row in that list.
 pub fn manager_links() -> &'static [ManagerLink] {
     &[
         ManagerLink {
             id: "current",
             label: "Current_Chats",
+        },
+        ManagerLink {
+            id: "analytics",
+            label: "Analytics",
+        },
+        ManagerLink {
+            id: "monitor",
+            label: "Real_Time_Monitoring",
         },
         ManagerLink {
             id: "users",
@@ -1217,6 +1224,14 @@ pub fn manager_links() -> &'static [ManagerLink] {
             label: "Appearance",
         },
         ManagerLink {
+            id: "webhooks",
+            label: "Webhooks",
+        },
+        ManagerLink {
+            id: "facebook",
+            label: "Facebook Messenger",
+        },
+        ManagerLink {
             id: "office",
             label: "Office_Hours",
         },
@@ -1233,6 +1248,10 @@ pub fn manager_link_on(id: &str, chats: bool, page: &str) -> bool {
         "fields" => page == "fields" || page == "field",
         "installation" => page == "installation",
         "appearance" => page == "appearance",
+        "analytics" => page == "analytics",
+        "monitor" => page == "monitor",
+        "webhooks" => page == "webhooks",
+        "facebook" => page == "facebook",
         "office" => page == "office",
         _ => false,
     }
@@ -2841,17 +2860,20 @@ mod tests {
                 "visitor-info",
                 "uploaded-files-list",
                 "starred-messages",
-                "push-notifications",
-                "visitor-history"
+                "external-search",
+                "visitor-history",
+                "push-notifications"
             ]
         );
         assert!(actions[..4].iter().all(|action| !action.in_more));
         assert!(actions[4].in_more);
+        assert!(actions[5].in_more);
+        assert_eq!(actions[3].title, "Knowledge_Base");
+        assert_eq!(actions[3].icon, "lightbulb");
         assert_eq!(actions[4].title, "Past_Chats");
         assert_eq!(actions[4].icon, "chat");
         assert!(!ids.contains(&"members-list"));
         assert!(!ids.contains(&"mentions"));
-        assert!(!ids.contains(&"external-search"));
     }
 
     #[test]
@@ -3241,15 +3263,24 @@ mod manager_tests {
             ids,
             [
                 "current",
+                "analytics",
+                "monitor",
                 "users",
                 "departments",
                 "triggers",
                 "fields",
                 "installation",
                 "appearance",
+                "webhooks",
+                "facebook",
                 "office",
             ]
         );
+        assert!(manager_link_on("analytics", false, "analytics"));
+        assert!(manager_link_on("monitor", false, "monitor"));
+        assert!(manager_link_on("webhooks", false, "webhooks"));
+        assert!(manager_link_on("facebook", false, "facebook"));
+        assert!(!manager_link_on("analytics", false, "monitor"));
         assert!(manager_link_on("installation", false, "installation"));
         assert!(manager_link_on("appearance", false, "appearance"));
         assert!(manager_link_on("office", false, "office"));

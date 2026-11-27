@@ -993,6 +993,76 @@ export struct LivechatNotice {
     after: string,
 }
 
+export struct LivechatMetric {
+    title: string,
+    value: string,
+}
+
+export struct LivechatPoint {
+    label: string,
+    value: string,
+    share: int,
+}
+
+export struct LivechatPageRow {
+    id: string,
+    name: string,
+    on: bool,
+}
+
+export struct LivechatPair {
+    name: string,
+    open: string,
+    closed: string,
+}
+
+export component KnowledgePanel inherits Rectangle {
+    in property <[PastChatRow]> rows;
+    callback pick(string);
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: column.preferred-height;
+        column := VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: T.tr("Knowledge_Base");
+                font-size: 22px;
+                color: Theme.dark;
+            }
+            for row in root.rows: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                TouchArea {
+                    width: 28px;
+                    height: 28px;
+                    mouse-cursor: pointer;
+                    clicked => { root.pick(row.id); }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "\u{e80e}";
+                        font-family: "fontello";
+                        font-size: 16px;
+                        color: Theme.dark;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: row.title;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
 // A field whose text stays here. Rust does not write it back, so a Japanese
 // preedit is not replaced. Enter during a preedit stays with the IME.
 component TrackedInput inherits Rectangle {
@@ -1055,12 +1125,15 @@ component FormButton inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
     in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
     callback clicked();
     height: 36px;
     horizontal-stretch: 0;
     min-width: label-text.preferred-width + (root.glyph == "" ? 24px : 44px);
     border-radius: 2px;
-    background: root.primary ? (touch.has-hover ? Theme.primary-light : Theme.primary) : (touch.has-hover ? Theme.gray-light : Theme.gray-medium);
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.danger ? Theme.error : (root.primary ? (touch.has-hover ? Theme.primary-light : Theme.primary) : (touch.has-hover ? Theme.gray-light : Theme.gray-medium));
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
@@ -1070,18 +1143,19 @@ component FormButton inherits Rectangle {
             text: root.glyph;
             font-family: "fontello";
             font-size: 14px;
-            color: root.primary ? #ffffff : Theme.dark;
+            color: root.primary || root.danger ? #ffffff : Theme.dark;
             vertical-alignment: center;
         }
         label-text := Text {
             text: root.label;
             font-size: 14px;
-            color: root.primary ? #ffffff : Theme.dark;
+            color: root.primary || root.danger ? #ffffff : Theme.dark;
             vertical-alignment: center;
         }
     }
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -2516,6 +2590,468 @@ component InstallationBody inherits VerticalLayout {
     }
 }
 
+component HookCheck inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled();
+    height: 22px;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: 3px;
+            border-width: 1px;
+            border-color: Theme.gray;
+            background: root.checked ? Theme.primary : #ffffff;
+        }
+        Text {
+            text: root.label;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+component WebhookBody inherits VerticalLayout {
+    in property <string> seed-url;
+    in property <string> seed-token;
+    in property <bool> seed-close;
+    in property <bool> seed-offline;
+    in property <bool> seed-visitor;
+    in property <bool> seed-agent;
+    in property <bool> test-on;
+    in property <bool> saving;
+    callback act(string, string, string, string);
+    spacing: 12px;
+    alignment: start;
+    property <string> url: root.seed-url;
+    property <string> token: root.seed-token;
+    property <bool> on-close: root.seed-close;
+    property <bool> on-offline: root.seed-offline;
+    property <bool> on-visitor: root.seed-visitor;
+    property <bool> on-agent: root.seed-agent;
+    Text {
+        text: T.tr("You_can_use_webhooks_to_easily_integrate_livechat_with_your_CRM");
+        font-size: 14px;
+        color: Theme.dark;
+        wrap: word-wrap;
+    }
+    TouchArea {
+        height: 20px;
+        mouse-cursor: pointer;
+        clicked => { root.act("docs", "", "", ""); }
+        Text {
+            text: T.tr("Click_here") + " " + T.tr("to_see_more_details_on_how_to_integrate");
+            font-size: 14px;
+            color: Theme.link;
+            wrap: word-wrap;
+        }
+    }
+    Text { text: T.tr("Webhook_URL"); font-size: 14px; color: Theme.dark; }
+    TrackedInput {
+        seed: root.seed-url;
+        edited(value) => {
+            root.url = value;
+            root.act("url", value, "", "");
+        }
+    }
+    Text { text: T.tr("Secret_token"); font-size: 14px; color: Theme.dark; }
+    TrackedInput {
+        seed: root.seed-token;
+        edited(value) => { root.token = value; }
+    }
+    HookCheck {
+        label: T.tr("Send_request_on_chat_close");
+        checked: root.on-close;
+        toggled => { root.on-close = !root.on-close; }
+    }
+    HookCheck {
+        label: T.tr("Send_request_on_offline_messages");
+        checked: root.on-offline;
+        toggled => { root.on-offline = !root.on-offline; }
+    }
+    HookCheck {
+        label: T.tr("Send_request_on_visitor_message");
+        checked: root.on-visitor;
+        toggled => { root.on-visitor = !root.on-visitor; }
+    }
+    HookCheck {
+        label: T.tr("Send_request_on_agent_message");
+        checked: root.on-agent;
+        toggled => { root.on-agent = !root.on-agent; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        FormButton {
+            danger: true;
+            glyph: "\u{e876}";
+            label: T.tr("Reset");
+            clicked => { root.act("reset", "", "", ""); }
+        }
+        FormButton {
+            enabled: root.test-on && !root.saving;
+            label: T.tr("Send_Test");
+            clicked => { root.act("test", "", "", ""); }
+        }
+        FormButton {
+            primary: true;
+            enabled: !root.saving;
+            glyph: "\u{e8d5}";
+            label: T.tr("Save");
+            clicked => {
+                root.act("save", root.url, root.token, (root.on-close ? "1" : "0") + (root.on-offline ? "1" : "0") + (root.on-visitor ? "1" : "0") + (root.on-agent ? "1" : "0"));
+            }
+        }
+    }
+}
+
+component FacebookBody inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <bool> has-token;
+    in property <bool> busy;
+    in property <[LivechatPageRow]> pages;
+    callback act(string, string, string, string);
+    spacing: 12px;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        if root.enabled: FormButton {
+            label: T.tr("Reload_Pages");
+            clicked => { root.act("reload", "", "", ""); }
+        }
+        if root.enabled: FormButton {
+            danger: true;
+            label: "Disable";
+            clicked => { root.act("disable", "", "", ""); }
+        }
+        if !root.enabled: FormButton {
+            primary: true;
+            enabled: root.has-token;
+            label: T.tr("Enable");
+            clicked => { root.act("enable", "", "", ""); }
+        }
+    }
+    if !root.enabled && !root.has-token: VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: T.tr("You_have_to_set_an_API_token_first_in_order_to_use_the_integration");
+            font-size: 14px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+        Text {
+            text: T.tr("Please_go_to_the_Administration_page_then_Livechat_Facebook");
+            font-size: 14px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+    }
+    if root.busy: Text { text: T.tr("Loading..."); font-size: 14px; color: Theme.gray; }
+    if !root.busy: VerticalLayout {
+        spacing: 8px;
+        alignment: start;
+        for page in root.pages: HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            RcSwitch {
+                checked: page.on;
+                toggled(on) => { root.act("page", page.id, on ? "1" : "0", ""); }
+            }
+            Text { text: page.name; font-size: 14px; color: Theme.dark; vertical-alignment: center; }
+        }
+        if root.enabled && root.pages.length == 0: Text {
+            text: T.tr("No_pages_yet_Try_hitting_Reload_Pages_button");
+            font-size: 14px;
+            color: Theme.dark;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component DatePick inherits Rectangle {
+    in property <string> id;
+    in property <string> label;
+    in property <bool> bold;
+    callback picked(string);
+    height: 28px;
+    background: root.bold ? Theme.gray-lightest : #ffffff;
+    Text {
+        x: 8px;
+        height: 100%;
+        text: root.label;
+        font-size: 14px;
+        font-weight: root.bold ? 700 : 400;
+        color: Theme.dark;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(root.id); }
+    }
+}
+
+component MetricGrid inherits VerticalLayout {
+    in property <[LivechatMetric]> metrics;
+    spacing: 8px;
+    alignment: start;
+    for metric in root.metrics: VerticalLayout {
+        spacing: 2px;
+        Text { text: metric.value; font-size: 22px; font-weight: 700; color: Theme.dark; }
+        Text { text: T.tr(metric.title); font-size: 13px; color: Theme.gray; wrap: word-wrap; }
+    }
+}
+
+component AnalyticsBody inherits VerticalLayout {
+    in property <string> group;
+    in property <string> chart;
+    in property <[LivechatChoice]> charts;
+    in property <string> from;
+    in property <string> to;
+    in property <string> from-l;
+    in property <string> to-l;
+    in property <string> range-value;
+    in property <string> chart-label;
+    in property <bool> show-prev;
+    in property <bool> show-next;
+    in property <[LivechatMetric]> metrics;
+    in property <[LivechatPoint]> points;
+    in property <string> head-left;
+    in property <string> head-right;
+    in property <[LivechatPair]> rows;
+    callback act(string, string, string, string);
+    spacing: 16px;
+    alignment: start;
+    in-out property <string> open-which: "";
+    in-out property <bool> custom-open: false;
+    in-out property <string> from-text: root.from-l;
+    in-out property <string> to-text: root.to-l;
+    property <string> group-label: root.group == "productivity" ? T.tr("Productivity") : T.tr("Conversations");
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: start;
+        VerticalLayout {
+            width: 220px;
+            spacing: 4px;
+            Rectangle {
+                height: 36px;
+                border-width: 1px;
+                border-color: Theme.gray-light;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-which = root.open-which == "group" ? "" : "group"; root.custom-open = false; }
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: 100%;
+                        text: root.group-label;
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if root.open-which == "group": VerticalLayout {
+                TouchArea {
+                    height: 28px;
+                    clicked => { root.open-which = ""; root.act("group", "conversations", "", ""); }
+                    Text { x: 8px; text: T.tr("Conversations"); font-size: 14px; vertical-alignment: center; }
+                }
+                TouchArea {
+                    height: 28px;
+                    clicked => { root.open-which = ""; root.act("group", "productivity", "", ""); }
+                    Text { x: 8px; text: T.tr("Productivity"); font-size: 14px; vertical-alignment: center; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: center;
+            if root.show-prev: TouchArea {
+                width: 28px;
+                height: 28px;
+                mouse-cursor: pointer;
+                clicked => { root.act("shift", "-1", "", ""); }
+                Text { text: "\u{226a}"; font-family: "fontello"; font-size: 18px; color: Theme.dark; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            TouchArea {
+                height: 28px;
+                mouse-cursor: pointer;
+                clicked => { root.open-which = root.open-which == "range" ? "" : "range"; root.custom-open = false; }
+                Text {
+                    text: root.from + "  to  " + root.to;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                }
+            }
+            if root.show-next: TouchArea {
+                width: 28px;
+                height: 28px;
+                mouse-cursor: pointer;
+                clicked => { root.act("shift", "1", "", ""); }
+                Text { text: "\u{226b}"; font-family: "fontello"; font-size: 18px; color: Theme.dark; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+    }
+    if root.open-which == "range" && !root.custom-open: VerticalLayout {
+        spacing: 2px;
+        DatePick { id: "today"; label: T.tr("Today"); bold: root.range-value == "today"; picked(id) => { root.open-which = ""; root.act("preset", id, "", ""); } }
+        DatePick { id: "yesterday"; label: T.tr("Yesterday"); bold: root.range-value == "yesterday"; picked(id) => { root.open-which = ""; root.act("preset", id, "", ""); } }
+        DatePick { id: "this-week"; label: T.tr("This_week"); bold: root.range-value == "this-week"; picked(id) => { root.open-which = ""; root.act("preset", id, "", ""); } }
+        DatePick { id: "prev-week"; label: T.tr("Previous_week"); bold: root.range-value == "prev-week"; picked(id) => { root.open-which = ""; root.act("preset", id, "", ""); } }
+        DatePick { id: "this-month"; label: T.tr("This_month"); bold: root.range-value == "this-month"; picked(id) => { root.open-which = ""; root.act("preset", id, "", ""); } }
+        DatePick { id: "prev-month"; label: T.tr("Previous_month"); bold: root.range-value == "prev-month"; picked(id) => { root.open-which = ""; root.act("preset", id, "", ""); } }
+        DatePick { id: "custom"; label: T.tr("Custom_dates"); bold: root.range-value == "custom"; picked(_) => { root.custom-open = true; root.open-which = ""; } }
+    }
+    if root.custom-open: VerticalLayout {
+        spacing: 8px;
+        width: 220px;
+        TrackedInput {
+            seed: root.from-l;
+            edited(value) => { root.from-text = value; }
+        }
+        TrackedInput {
+            seed: root.to-l;
+            edited(value) => { root.to-text = value; }
+        }
+        FormButton {
+            primary: true;
+            label: "Ok";
+            clicked => {
+                root.custom-open = false;
+                root.act("custom", root.from-text, root.to-text, "");
+            }
+        }
+    }
+    MetricGrid { metrics: root.metrics; }
+    VerticalLayout {
+        width: 260px;
+        spacing: 4px;
+        Rectangle {
+            height: 36px;
+            border-width: 1px;
+            border-color: Theme.gray-light;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open-which = root.open-which == "chart" ? "" : "chart"; }
+                Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: 100%;
+                    text: root.chart-label;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        if root.open-which == "chart": VerticalLayout {
+            for choice in root.charts: TouchArea {
+                height: 28px;
+                clicked => { root.open-which = ""; root.act("chart", choice.id, "", ""); }
+                Text { x: 8px; text: choice.label; font-size: 14px; vertical-alignment: center; }
+            }
+        }
+    }
+    Flickable {
+        height: 130px;
+        width: 100%;
+        content-width: bars.preferred-width;
+        content-height: 130px;
+        bars := HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            for point in root.points: VerticalLayout {
+                width: 48px;
+                height: 120px;
+                alignment: end;
+                spacing: 2px;
+                Rectangle {
+                    height: 4px + (point.share * 64px) / 100;
+                    background: #2de0a5;
+                }
+                Text { text: point.value; font-size: 10px; color: Theme.dark; horizontal-alignment: center; }
+                Text { text: point.label; font-size: 9px; color: Theme.gray; horizontal-alignment: center; overflow: elide; }
+            }
+        }
+    }
+    if root.head-left != "" || root.rows.length > 0: VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            Rectangle { width: 160px; height: 28px; background: Theme.gray-lightest; Text { x: 8px; text: root.head-left; font-size: 12px; font-weight: 700; vertical-alignment: center; } }
+            Rectangle { width: 160px; height: 28px; background: Theme.gray-lightest; Text { x: 8px; text: root.head-right; font-size: 12px; font-weight: 700; vertical-alignment: center; } }
+        }
+        for row in root.rows: HorizontalLayout {
+            Text { width: 160px; text: row.name; font-size: 13px; color: Theme.dark; }
+            Text { width: 160px; text: row.open; font-size: 13px; color: Theme.dark; }
+        }
+    }
+}
+
+component MonitorBody inherits VerticalLayout {
+    in property <[LivechatMetric]> cards;
+    in property <[LivechatMetric]> chats;
+    in property <[LivechatMetric]> statuses;
+    in property <[LivechatPair]> agents;
+    in property <bool> show-departments;
+    in property <[LivechatPair]> departments;
+    in property <[LivechatMetric]> timings;
+    in property <[LivechatPoint]> reaction;
+    in property <[LivechatPoint]> duration;
+    spacing: 16px;
+    alignment: start;
+    Text { text: "Chats"; font-size: 16px; font-weight: 700; color: Theme.dark; }
+    MetricGrid { metrics: root.cards; }
+    HorizontalLayout {
+        spacing: 16px;
+        for metric in root.chats: VerticalLayout {
+            width: 100px;
+            Rectangle { width: 12px; height: 12px; background: metric.title == "Open" ? #2de0a5 : metric.title == "Queue" ? #ffd21f : #f5455c; }
+            Text { text: metric.title; font-size: 12px; color: Theme.dark; }
+            Text { text: metric.value; font-size: 18px; font-weight: 700; color: Theme.dark; }
+        }
+    }
+    Text { text: "Agents"; font-size: 16px; font-weight: 700; color: Theme.dark; }
+    HorizontalLayout {
+        spacing: 16px;
+        for metric in root.statuses: VerticalLayout {
+            width: 90px;
+            Text { text: metric.title; font-size: 12px; color: Theme.dark; }
+            Text { text: metric.value; font-size: 18px; font-weight: 700; color: Theme.dark; }
+        }
+    }
+    Text { text: T.tr("Open") + " / " + T.tr("Closed"); font-size: 14px; font-weight: 700; color: Theme.dark; }
+    for row in root.agents: Text {
+        text: row.name + "  " + row.open + " / " + row.closed;
+        font-size: 13px;
+        color: Theme.dark;
+    }
+    if root.show-departments: VerticalLayout {
+        spacing: 4px;
+        Text { text: T.tr("Departments"); font-size: 14px; font-weight: 700; color: Theme.dark; }
+        for row in root.departments: Text {
+            text: row.name + "  " + row.open + " / " + row.closed;
+            font-size: 13px;
+            color: Theme.dark;
+        }
+    }
+    MetricGrid { metrics: root.timings; }
+    Text { text: T.tr("Avg_reaction_time") + " · " + T.tr("Longest_reaction_time") + " · " + T.tr("Avg_response_time") + " · " + T.tr("Longest_response_time"); font-size: 12px; color: Theme.gray; wrap: word-wrap; }
+    for point in root.reaction: Text { text: point.label + "  " + point.value; font-size: 12px; color: Theme.dark; }
+    Text { text: T.tr("Avg_chat_duration") + " · " + T.tr("Longest_chat_duration"); font-size: 12px; color: Theme.gray; wrap: word-wrap; }
+    for point in root.duration: Text { text: point.label + "  " + point.value; font-size: 12px; color: Theme.dark; }
+}
+
 export component LivechatManagerPage inherits Rectangle {
     in property <string> mode;
     in property <string> title;
@@ -2563,10 +3099,47 @@ export component LivechatManagerPage inherits Rectangle {
     in property <string> script;
     in property <LivechatNotice> notice;
     in property <string> preview-time;
+    in property <string> hook-url;
+    in property <string> hook-token;
+    in property <bool> hook-close;
+    in property <bool> hook-offline;
+    in property <bool> hook-visitor;
+    in property <bool> hook-agent;
+    in property <bool> hook-test;
+    in property <bool> fb-on;
+    in property <bool> fb-token;
+    in property <bool> fb-busy;
+    in property <[LivechatPageRow]> fb-pages;
+    in property <string> an-group;
+    in property <string> an-chart;
+    in property <string> an-chart-label;
+    in property <[LivechatChoice]> an-charts;
+    in property <string> an-from;
+    in property <string> an-to;
+    in property <string> an-from-l;
+    in property <string> an-to-l;
+    in property <string> an-range;
+    in property <bool> an-prev;
+    in property <bool> an-next;
+    in property <[LivechatMetric]> metrics;
+    in property <[LivechatPoint]> points;
+    in property <string> head-left;
+    in property <string> head-right;
+    in property <[LivechatPair]> table;
+    in property <[LivechatMetric]> mon-cards;
+    in property <[LivechatMetric]> mon-chats;
+    in property <[LivechatMetric]> mon-status;
+    in property <[LivechatPair]> mon-agents;
+    in property <bool> mon-depts;
+    in property <[LivechatPair]> mon-departments;
+    in property <[LivechatMetric]> mon-timings;
+    in property <[LivechatPoint]> mon-reaction;
+    in property <[LivechatPoint]> mon-duration;
     pure callback hex(string) -> color;
     callback appearance(string);
     callback office(string, string, string) -> int;
     callback copy-script(string);
+    callback desk(string, string, string, string);
     callback open(string);
     callback remove(string);
     callback new();
@@ -2936,6 +3509,65 @@ export component LivechatManagerPage inherits Rectangle {
                     script: root.script;
                     notice: root.notice;
                     copy(text) => { root.copy-script(text); }
+                }
+                if root.mode == "webhooks" && root.form-flip: WebhookBody {
+                    seed-url: root.hook-url;
+                    seed-token: root.hook-token;
+                    seed-close: root.hook-close;
+                    seed-offline: root.hook-offline;
+                    seed-visitor: root.hook-visitor;
+                    seed-agent: root.hook-agent;
+                    test-on: root.hook-test;
+                    saving: root.saving;
+                    act(action, a, b, c) => { root.desk(action, a, b, c); }
+                }
+                if root.mode == "webhooks" && !root.form-flip: WebhookBody {
+                    seed-url: root.hook-url;
+                    seed-token: root.hook-token;
+                    seed-close: root.hook-close;
+                    seed-offline: root.hook-offline;
+                    seed-visitor: root.hook-visitor;
+                    seed-agent: root.hook-agent;
+                    test-on: root.hook-test;
+                    saving: root.saving;
+                    act(action, a, b, c) => { root.desk(action, a, b, c); }
+                }
+                if root.mode == "facebook": FacebookBody {
+                    enabled: root.fb-on;
+                    has-token: root.fb-token;
+                    busy: root.fb-busy;
+                    pages: root.fb-pages;
+                    act(action, a, b, c) => { root.desk(action, a, b, c); }
+                }
+                if root.mode == "analytics": AnalyticsBody {
+                    group: root.an-group;
+                    chart: root.an-chart;
+                    chart-label: root.an-chart-label;
+                    charts: root.an-charts;
+                    from: root.an-from;
+                    to: root.an-to;
+                    from-l: root.an-from-l;
+                    to-l: root.an-to-l;
+                    range-value: root.an-range;
+                    show-prev: root.an-prev;
+                    show-next: root.an-next;
+                    metrics: root.metrics;
+                    points: root.points;
+                    head-left: root.head-left;
+                    head-right: root.head-right;
+                    rows: root.table;
+                    act(action, a, b, c) => { root.desk(action, a, b, c); }
+                }
+                if root.mode == "monitor": MonitorBody {
+                    cards: root.mon-cards;
+                    chats: root.mon-chats;
+                    statuses: root.mon-status;
+                    agents: root.mon-agents;
+                    show-departments: root.mon-depts;
+                    departments: root.mon-departments;
+                    timings: root.mon-timings;
+                    reaction: root.mon-reaction;
+                    duration: root.mon-duration;
                 }
             }
         }
