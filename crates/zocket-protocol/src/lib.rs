@@ -39,6 +39,7 @@ mod reaction;
 mod receipt;
 mod reply;
 mod room_edit;
+mod rooms_open;
 mod slash;
 mod snippet;
 mod spotlight;
@@ -215,6 +216,10 @@ pub use room_edit::{
     FieldGate, PurgeNotice, RoomDraft, RoomEditCall, RoomEditConfirm, RoomEditPlan, RoomFacts,
     RoomPerms, RoomPolicy,
 };
+pub use rooms_open::{
+    keep_live_message, max_rooms_open, plan_stream_sync, HeldStreams, OpenOutcome, RoomSlots,
+    StreamChange,
+};
 pub use slash::{
     client_slash_commands, commands_list_path, merge_commands, meteor_id, parse_commands_list,
     slash_command_call, slash_command_params, slash_invocation, SlashCommand, SlashMessage,
@@ -306,7 +311,8 @@ pub trait Session: Send + Sync {
     fn members(&self, room: &Room) -> Result<Vec<Member>, Error>;
     fn files(&self, room: &Room) -> Result<Vec<String>, Error>;
     fn mentions(&self, room: &Room) -> Result<Vec<ChatMessage>, Error>;
-    fn watch(&self, room_id: &str);
+    /// Visible room (typing) and every room `RoomManager` still has open.
+    fn watch(&self, visible: &str, open: &[String]);
     fn mark_read(&self, room_id: &str);
     fn toggle_favorite(&self, room_id: &str, favorite: bool);
     /// DDP `hideRoom`. Room info and the sidebar row menu both use this.
