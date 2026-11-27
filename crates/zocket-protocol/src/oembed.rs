@@ -7,6 +7,12 @@
 //! `oembedUrlWidget.js`: an explicit `urls[i].collapsed` wins, otherwise
 //! `collapseMediaByDefault`.
 //!
+//! `oembedFrameWidget` shows the provider, author, and title only when both
+//! the label and its URL are set, then the description and the `oembedHtml`
+//! iframe. `oembedVideoWidget` is the host link, the title, and
+//! `<video controls class="inline-video">`. `oembedSandstormGrain` is the
+//! grain button; the click is `Meteor.call('sandstormOffer', token, descriptor)`.
+//!
 //! The hide control is `room.js` `click .collapse-switch`. That handler
 //! writes `urls.<index>.collapsed` on the client collection
 //! (`ChatMessage` is `new Mongo.Collection(null)`). It is not a DDP method.
@@ -22,6 +28,16 @@ use crate::{Auth, Error};
 /// Largest preview image kept. The widget is at most 200px tall.
 pub const PREVIEW_IMAGE_CAP: usize = 512 * 1024;
 
+/// Largest video file the inline player will fetch. The browser would stream;
+/// this client plays a downloaded file.
+pub const MEDIA_CAP: usize = 64 * 1024 * 1024;
+
+/// `.rc-old .inline-video` max width.
+pub const VIDEO_MAX_W: f32 = 480.0;
+/// `.rc-old .inline-video` max height. Compact messages use 150.
+pub const VIDEO_MAX_H: f32 = 270.0;
+pub const VIDEO_COMPACT_H: f32 = 150.0;
+
 /// Which `oembedBaseWidget` template 0.74.3 would pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewKind {
@@ -31,11 +47,11 @@ pub enum PreviewKind {
     Image,
     /// `headers.contentType` matches `audio/*`. Drawn as `<audio controls>`.
     Audio,
-    /// Video content type, or `twitterPlayerStreamContentType`. The player is not drawn.
+    /// `oembedVideoWidget`. `headers.contentType` or `twitterPlayerStreamContentType` is `video/*`.
     Video,
-    /// `meta.oembedHtml`. The HTML is not drawn.
+    /// `oembedFrameWidget`. `meta.oembedHtml` is set. The HTML itself is not rendered.
     Frame,
-    /// `meta.sandstorm.grain`. `sandstormOffer` is not called.
+    /// `oembedSandstormGrain`. The button calls `sandstormOffer`.
     Sandstorm,
 }
 
@@ -56,6 +72,25 @@ pub struct Preview {
     pub collapsed: bool,
     /// `oembedImageWidget` `loadImage` is false (`autoImageLoad` off, no `downloadImages`).
     pub click_to_load: bool,
+    /// `<video><source src>`. `twitterPlayerStream`, otherwise the page url.
+    pub player: String,
+    /// `<source type>`. Stream content type, otherwise `headers.contentType`.
+    pub mime: String,
+    /// First http(s) `<iframe src>` in `oembedHtml`. The markup is not kept.
+    pub frame_src: String,
+    /// Iframe `width` / `height` attributes. `0` is the HTML default, 300×150.
+    pub frame_w: u32,
+    pub frame_h: u32,
+    /// Frame provider link, or the video host link. Empty when the template's pair is incomplete.
+    pub site_href: String,
+    /// Frame author line. Empty unless both `oembedAuthorName` and `oembedAuthorUrl` are set.
+    pub author: String,
+    pub author_href: String,
+    /// Frame title link (`oembedUrl`). Empty unless both the title and that URL are set.
+    pub title_href: String,
+    /// `sandstormOffer` arguments. Empty unless this row is a grain.
+    pub offer_token: String,
+    pub offer_descriptor: String,
 }
 
 /// Settings and the one preference the widgets read.
@@ -270,6 +305,138 @@ pub fn fetch_preview_image(
     Ok(buf)
 }
 
+/// GET the bytes `<video>` or `<audio>` would load.
+///
+/// A relative `/file-upload` path is the Rocket.Chat origin and keeps the
+/// session cookies. Any other host is fetched with no session headers, the
+/// same rule as a preview image. The read stops at [`MEDIA_CAP`].
+pub fn fetch_media(
+    http: &reqwest::blocking::Client,
+    auth: &Auth,
+    url: &str,
+) -> Result<Vec<u8>, Error> {
+    let absolute = if url.starts_with("https://") || url.starts_with("http://") {
+        url.to_string()
+    } else if url.starts_with('/') {
+        format!("{}{url}", auth.server)
+    } else {
+        return Err(Error::Message("media url must be http(s)".into()));
+    };
+    let mut request = http.get(&absolute);
+    if preview_uses_session_auth(&auth.server, &absolute) {
+        request = request
+            .header("X-Auth-Token", &auth.token)
+            .header("X-User-Id", &auth.user_id)
+            .header(
+                reqwest::header::COOKIE,
+                format!("rc_uid={}; rc_token={}", auth.user_id, auth.token),
+            );
+    }
+    let response = request
+        .timeout(Duration::from_secs(30))
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(Error::Message(format!("HTTP {status}")));
+    }
+    let mut buf = Vec::new();
+    response
+        .take((MEDIA_CAP as u64) + 1)
+        .read_to_end(&mut buf)
+        .map_err(|err| Error::Message(err.to_string()))?;
+    if buf.len() > MEDIA_CAP {
+        return Err(Error::Message("the video is too large to play".into()));
+    }
+    Ok(buf)
+}
+
+/// Cache key for the first frame of a video url. It is not an image URL.
+pub fn poster_key(url: &str) -> String {
+    format!("poster:{url}")
+}
+
+/// `Meteor.call('sandstormOffer', token, descriptor)` from `sandstormOembed`.
+pub fn sandstorm_offer_params(token: &str, descriptor: &str) -> Value {
+    json!([token, descriptor])
+}
+
+/// `<video><source>` when `baseWidget` would pick `oembedVideoWidget`.
+pub fn video_player(item: &Value) -> Option<(String, String)> {
+    let meta = item.get("meta");
+    if widget_kind(item, meta) != PreviewKind::Video {
+        return None;
+    }
+    let (player, mime) = player_source(item, meta);
+    if player.is_empty() {
+        None
+    } else {
+        Some((player, mime))
+    }
+}
+
+/// Fit `.inline-video` inside the message column.
+///
+/// Width is 100% up to 480px. Height follows the picture and stops at 270px,
+/// or 150px in a compact message. No picture yet uses a 16:9 frame.
+pub fn video_box(pixel_w: u32, pixel_h: u32, column: f32, compact: bool) -> (f32, f32) {
+    let max_h = if compact {
+        VIDEO_COMPACT_H
+    } else {
+        VIDEO_MAX_H
+    };
+    let max_w = column.clamp(1.0, VIDEO_MAX_W);
+    if pixel_w == 0 || pixel_h == 0 {
+        let height = (max_w * 9.0 / 16.0).min(max_h);
+        let width = (height * 16.0 / 9.0).min(max_w);
+        return (width, height);
+    }
+    let mut width = pixel_w as f32;
+    let mut height = pixel_h as f32;
+    if width > max_w {
+        height *= max_w / width;
+        width = max_w;
+    }
+    if height > max_h {
+        width *= max_h / height;
+        height = max_h;
+    }
+    (width, height)
+}
+
+/// The iframe box. Compact messages force `266×150`. Otherwise the tag's
+/// width and height are used, and a missing attribute is the HTML default
+/// of 300×150. A box wider than the column scales down.
+pub fn frame_box(attr_w: u32, attr_h: u32, column: f32, compact: bool) -> (f32, f32) {
+    let column = column.max(1.0);
+    if compact {
+        let width = 266.0_f32.min(column);
+        let height = if width < 266.0 {
+            150.0 * width / 266.0
+        } else {
+            150.0
+        };
+        return (width, height);
+    }
+    let width = if attr_w == 0 { 300.0 } else { attr_w as f32 };
+    let height = if attr_h == 0 { 150.0 } else { attr_h as f32 };
+    if width <= column {
+        (width, height)
+    } else {
+        let scale = column / width;
+        (column, height * scale)
+    }
+}
+
+/// `blockquote.sandstorm-grain img` is 50px wide and keeps its aspect.
+pub fn grain_icon_box(pixel_w: u32, pixel_h: u32) -> (f32, f32) {
+    if pixel_w == 0 || pixel_h == 0 {
+        return (50.0, 50.0);
+    }
+    let height = 50.0 * pixel_h as f32 / pixel_w as f32;
+    (50.0, height.max(1.0))
+}
+
 fn sender_blocked(list: &str, username: Option<&str>) -> bool {
     // `(list || '').split(',').map(trim).includes(username)`.
     // A missing username is `undefined`, and `includes(undefined)` is false.
@@ -290,9 +457,16 @@ fn preview_from(item: &Value, index: usize, policy: &EmbedPolicy) -> Option<Prev
     let (protocol, host) = page_parts(item);
     let meta = item.get("meta");
     let kind = widget_kind(item, meta);
-    let collapsed = shown_collapsed(item, policy.collapse_media);
+    // Video and frame templates are `{{#if parsedUrl}}`. An empty object is
+    // truthy. The URL card does not check this. Image and audio keep the
+    // host fallback `page_parts` already applies.
+    if matches!(kind, PreviewKind::Video | PreviewKind::Frame) && !js_truthy(item.get("parsedUrl"))
+    {
+        return None;
+    }
+    let collapsed = kind != PreviewKind::Sandstorm && shown_collapsed(item, policy.collapse_media);
     let click_to_load = kind == PreviewKind::Image && !load_image(policy, item);
-    let (title, description, site, image, image_cap) = match kind {
+    let drawn = match kind {
         PreviewKind::Link => {
             let meta = meta?;
             let title = first_text(meta, &["ogTitle", "twitterTitle", "title", "pageTitle"]);
@@ -309,21 +483,27 @@ fn preview_from(item: &Value, index: usize, policy: &EmbedPolicy) -> Option<Prev
             } else {
                 60
             };
-            (
-                title.unwrap_or_default(),
-                description.unwrap_or_default(),
-                host,
+            Drawn {
+                title: title.unwrap_or_default(),
+                description: description.unwrap_or_default(),
+                site: host,
                 image,
-                cap,
-            )
+                image_cap: cap,
+                ..Drawn::empty()
+            }
         }
         PreviewKind::Image => {
             if host.is_empty() && protocol.is_empty() {
                 return None;
             }
-            (String::new(), String::new(), host, url.to_string(), 200)
+            Drawn {
+                site: host,
+                image: url.to_string(),
+                image_cap: 200,
+                ..Drawn::empty()
+            }
         }
-        PreviewKind::Audio | PreviewKind::Video => {
+        PreviewKind::Audio => {
             if host.is_empty() {
                 return None;
             }
@@ -332,42 +512,149 @@ fn preview_from(item: &Value, index: usize, policy: &EmbedPolicy) -> Option<Prev
                     first_text(meta, &["ogTitle", "twitterTitle", "title", "pageTitle"])
                 })
                 .unwrap_or_default();
-            (title, String::new(), host, String::new(), 0)
+            Drawn {
+                title,
+                site: host,
+                ..Drawn::empty()
+            }
+        }
+        PreviewKind::Video => {
+            let title = meta
+                .and_then(|meta| {
+                    first_text(meta, &["ogTitle", "twitterTitle", "title", "pageTitle"])
+                })
+                .unwrap_or_default();
+            let (player, mime) = player_source(item, meta);
+            Drawn {
+                title,
+                site: host,
+                player: player.clone(),
+                mime,
+                // The host `<a href>` is the `url` helper, which is the player source.
+                site_href: player,
+                ..Drawn::empty()
+            }
         }
         PreviewKind::Frame => {
             let meta = meta?;
-            let site = first_text(meta, &["oembedProviderName"]).unwrap_or(host);
-            let title = first_text(meta, &["oembedTitle"]).unwrap_or_default();
+            let (site, site_href) = link_pair(meta, "oembedProviderName", "oembedProviderUrl");
+            let (author, author_href) = link_pair(meta, "oembedAuthorName", "oembedAuthorUrl");
+            let (title, title_href) = link_pair(meta, "oembedTitle", "oembedUrl");
             let description = first_text(meta, &["oembedDescription"]).unwrap_or_default();
-            if site.is_empty() && title.is_empty() && description.is_empty() {
-                return None;
+            let (frame_src, frame_w, frame_h) = iframe_of(meta.get("oembedHtml"));
+            Drawn {
+                title,
+                description,
+                site,
+                frame_src,
+                frame_w,
+                frame_h,
+                site_href,
+                author,
+                author_href,
+                title_href,
+                ..Drawn::empty()
             }
-            (title, description, site, String::new(), 0)
         }
         PreviewKind::Sandstorm => {
-            let title = meta
-                .and_then(|meta| meta.pointer("/sandstorm/grain/grainTitle"))
+            let grain = meta.and_then(|meta| meta.pointer("/sandstorm/grain"));
+            let title = grain
+                .and_then(|grain| grain.get("grainTitle"))
                 .and_then(|value| value.as_str())
                 .unwrap_or("")
                 .to_string();
-            if title.is_empty() {
-                return None;
+            let token = grain
+                .and_then(|grain| grain.get("token"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let descriptor = grain
+                .and_then(|grain| grain.get("descriptor"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            let icon = grain
+                .and_then(|grain| grain.get("appIconUrl"))
+                .and_then(|value| value.as_str())
+                .and_then(openable)
+                .unwrap_or_default();
+            let cap = if icon.is_empty() { 0 } else { 50 };
+            Drawn {
+                title,
+                image: icon,
+                image_cap: cap,
+                offer_token: token,
+                offer_descriptor: descriptor,
+                ..Drawn::empty()
             }
-            (title, String::new(), String::new(), String::new(), 0)
         }
     };
     Some(Preview {
         index,
         kind,
         url: url.to_string(),
-        site,
-        title,
-        description,
-        image,
-        image_cap,
+        site: drawn.site,
+        title: drawn.title,
+        description: drawn.description,
+        image: drawn.image,
+        image_cap: drawn.image_cap,
         collapsed,
         click_to_load,
+        player: drawn.player,
+        mime: drawn.mime,
+        frame_src: drawn.frame_src,
+        frame_w: drawn.frame_w,
+        frame_h: drawn.frame_h,
+        site_href: drawn.site_href,
+        author: drawn.author,
+        author_href: drawn.author_href,
+        title_href: drawn.title_href,
+        offer_token: drawn.offer_token,
+        offer_descriptor: drawn.offer_descriptor,
     })
+}
+
+/// The strings a widget adds on top of an empty card.
+struct Drawn {
+    title: String,
+    description: String,
+    site: String,
+    image: String,
+    image_cap: u32,
+    player: String,
+    mime: String,
+    frame_src: String,
+    frame_w: u32,
+    frame_h: u32,
+    site_href: String,
+    author: String,
+    author_href: String,
+    title_href: String,
+    offer_token: String,
+    offer_descriptor: String,
+}
+
+impl Drawn {
+    fn empty() -> Self {
+        Self {
+            title: String::new(),
+            description: String::new(),
+            site: String::new(),
+            image: String::new(),
+            image_cap: 0,
+            player: String::new(),
+            mime: String::new(),
+            frame_src: String::new(),
+            frame_w: 0,
+            frame_h: 0,
+            site_href: String::new(),
+            author: String::new(),
+            author_href: String::new(),
+            title_href: String::new(),
+            offer_token: String::new(),
+            offer_descriptor: String::new(),
+        }
+    }
 }
 
 fn widget_kind(item: &Value, meta: Option<&Value>) -> PreviewKind {
@@ -391,13 +678,9 @@ fn widget_kind(item: &Value, meta: Option<&Value>) -> PreviewKind {
     if js_truthy(meta.and_then(|meta| meta.get("oembedHtml"))) {
         return PreviewKind::Frame;
     }
-    if meta
-        .and_then(|meta| meta.pointer("/sandstorm/grain"))
-        .is_some()
-        && !meta
-            .and_then(|meta| meta.pointer("/sandstorm/grain"))
-            .is_some_and(|value| value.is_null())
-    {
+    // `if (this.meta && this.meta.sandstorm && this.meta.sandstorm.grain)`.
+    // An empty object is truthy in JavaScript, unlike `js_truthy`.
+    if grain_present(meta.and_then(|meta| meta.pointer("/sandstorm/grain"))) {
         return PreviewKind::Sandstorm;
     }
     PreviewKind::Link
@@ -426,20 +709,182 @@ fn load_image(policy: &EmbedPolicy, item: &Value) -> bool {
     true
 }
 
-/// The row `room.slint` draws. Audio is the `<audio controls>` player.
-/// Video, frames, and Sandstorm stay on the text card.
+/// The row `room.slint` draws.
+///
+/// A collapsed image, audio clip, or URL card is `"collapsed"`. Video and
+/// frame keep their kind so the host line stays while the player is hidden.
+/// A grain has no collapse helper, so it is always `"grain"`.
 pub fn row_kind(preview: &Preview) -> &'static str {
-    if preview.collapsed {
-        "collapsed"
-    } else if preview.click_to_load {
-        "click"
-    } else {
-        match preview.kind {
-            PreviewKind::Image => "image",
-            PreviewKind::Audio => "audio",
-            _ => "card",
-        }
+    match preview.kind {
+        PreviewKind::Sandstorm => "grain",
+        PreviewKind::Video => "video",
+        PreviewKind::Frame => "frame",
+        _ if preview.collapsed => "collapsed",
+        PreviewKind::Image if preview.click_to_load => "click",
+        PreviewKind::Image => "image",
+        PreviewKind::Audio => "audio",
+        PreviewKind::Link => "card",
     }
+}
+
+/// `oembedVideoWidget` `url` and `contentType` helpers.
+fn player_source(item: &Value, meta: Option<&Value>) -> (String, String) {
+    let stream = meta
+        .and_then(|meta| text_field(meta, "twitterPlayerStream"))
+        .unwrap_or("");
+    let page = item
+        .get("url")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let player = if stream.is_empty() { page } else { stream };
+    let stream_type = meta
+        .and_then(|meta| text_field(meta, "twitterPlayerStreamContentType"))
+        .unwrap_or("");
+    let header = item
+        .pointer("/headers/contentType")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let mime = if stream_type.is_empty() {
+        header
+    } else {
+        stream_type
+    };
+    (player.to_string(), mime.to_string())
+}
+
+fn text_field<'a>(meta: &'a Value, key: &str) -> Option<&'a str> {
+    meta.get(key)
+        .and_then(|value| value.as_str())
+        .filter(|text| !text.is_empty())
+}
+
+/// Both the label and an http(s) URL, or neither. The frame template nests
+/// `{{#if name}}{{#if url}}`.
+fn link_pair(meta: &Value, label_key: &str, href_key: &str) -> (String, String) {
+    let label = first_text(meta, &[label_key]).unwrap_or_default();
+    let href = first_text(meta, &[href_key]).unwrap_or_default();
+    match openable(&href) {
+        Some(href) if !label.is_empty() => (label, href),
+        _ => (String::new(), String::new()),
+    }
+}
+
+fn iframe_of(html: Option<&Value>) -> (String, u32, u32) {
+    html.and_then(|value| value.as_str())
+        .and_then(parse_iframe)
+        .unwrap_or((String::new(), 0, 0))
+}
+
+/// The first `<iframe>` whose `src` is http(s). Other markup is ignored.
+fn parse_iframe(html: &str) -> Option<(String, u32, u32)> {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find("<iframe") {
+        let start = from + rel;
+        let after = start + "<iframe".len();
+        let boundary_ok = match html[after..].chars().next() {
+            None => true,
+            Some(ch) => ch.is_whitespace() || ch == '>',
+        };
+        if !boundary_ok {
+            from = after;
+            continue;
+        }
+        let Some(end) = html[after..].find('>') else {
+            break;
+        };
+        let attrs = &html[after..after + end];
+        if let Some(src) = attr_value(attrs, "src").and_then(|value| openable(&value)) {
+            let width = attr_value(attrs, "width")
+                .and_then(|value| parse_px(&value))
+                .unwrap_or(0);
+            let height = attr_value(attrs, "height")
+                .and_then(|value| parse_px(&value))
+                .unwrap_or(0);
+            return Some((src, width, height));
+        }
+        from = after + end;
+    }
+    None
+}
+
+fn attr_value(attrs: &str, name: &str) -> Option<String> {
+    let lower = attrs.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    let mut offset = 0;
+    while let Some(pos) = lower[offset..].find(&needle) {
+        let abs = offset + pos;
+        let before_ok = abs == 0
+            || attrs
+                .as_bytes()
+                .get(abs - 1)
+                .is_some_and(|byte| byte.is_ascii_whitespace());
+        let after = abs + needle.len();
+        if before_ok {
+            let rest = attrs[after..].trim_start();
+            if let Some(value) = rest.strip_prefix('=') {
+                return Some(read_attr_value(value.trim_start()));
+            }
+        }
+        offset = abs + needle.len();
+    }
+    None
+}
+
+fn read_attr_value(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(quote) if quote == '"' || quote == '\'' => {
+            let mut out = String::new();
+            for ch in chars {
+                if ch == quote {
+                    break;
+                }
+                out.push(ch);
+            }
+            out
+        }
+        Some(ch) => {
+            let mut out = String::from(ch);
+            for next in chars {
+                if next.is_whitespace() {
+                    break;
+                }
+                out.push(next);
+            }
+            out
+        }
+        None => String::new(),
+    }
+}
+
+fn parse_px(raw: &str) -> Option<u32> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.ends_with('%') {
+        return None;
+    }
+    let raw = raw.trim_end_matches("px").trim();
+    let digits: String = raw.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+/// An http(s) URL this client will open. `javascript:` and other schemes are dropped.
+fn openable(raw: &str) -> Option<String> {
+    let raw = underscore_unescape(raw.trim());
+    let raw = raw.trim();
+    if raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return None;
+    }
+    if raw.starts_with("https://") || raw.starts_with("http://") {
+        return Some(raw.to_string());
+    }
+    raw.strip_prefix("//")
+        .filter(|rest| !rest.is_empty())
+        .map(|rest| format!("https://{rest}"))
 }
 
 fn page_parts(item: &Value) -> (String, String) {
@@ -558,6 +1003,15 @@ fn underscore_unescape(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn grain_present(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Number(number)) => number.as_f64() != Some(0.0),
+        Some(_) => true,
+    }
 }
 
 fn js_truthy(value: Option<&Value>) -> bool {
@@ -814,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_is_the_player_row_and_video_stays_a_card() {
+    fn audio_is_the_player_row_and_a_collapsed_video_keeps_its_kind() {
         let audio = json!({
             "u": { "username": "ada" },
             "urls": [{
@@ -844,53 +1298,146 @@ mod tests {
                 "meta": { "ogTitle": "Clip" }
             }]
         });
-        assert_eq!(row_kind(&message_previews(&video, &policy())[0]), "card");
+        assert_eq!(row_kind(&message_previews(&video, &policy())[0]), "video");
     }
 
     #[test]
-    fn frames_do_not_carry_html_and_sandstorm_does_not_carry_the_token() {
+    fn frame_widget_keeps_the_iframe_src_and_only_paired_links() {
         let frame = json!({
             "u": { "username": "ada" },
             "urls": [{
                 "url": "https://www.youtube.com/watch?v=abc",
                 "parsedUrl": { "host": "www.youtube.com", "protocol": "https:" },
                 "meta": {
-                    "oembedHtml": "<iframe src=\"https://www.youtube.com/embed/abc\"></iframe>",
+                    "oembedHtml": "<iframe width=\"355\" height=\"200\" src=\"https://www.youtube.com/embed/abc?rel=0&amp;start=1\" frameborder=\"0\"></iframe>",
                     "oembedTitle": "A talk",
+                    "oembedUrl": "https://www.youtube.com/watch?v=abc",
                     "oembedDescription": "About the talk",
                     "oembedProviderName": "YouTube",
+                    "oembedProviderUrl": "https://www.youtube.com/",
+                    "oembedAuthorName": "Ada",
                     "ogTitle": "not this"
                 }
             }]
         });
         let preview = &message_previews(&frame, &policy())[0];
         assert_eq!(preview.kind, PreviewKind::Frame);
+        assert_eq!(row_kind(preview), "frame");
         assert_eq!(preview.site, "YouTube");
+        assert_eq!(preview.site_href, "https://www.youtube.com/");
         assert_eq!(preview.title, "A talk");
+        assert_eq!(preview.title_href, "https://www.youtube.com/watch?v=abc");
+        // Author name without `oembedAuthorUrl` is not a link.
+        assert!(preview.author.is_empty());
         assert_eq!(preview.description, "About the talk");
+        assert_eq!(
+            preview.frame_src,
+            "https://www.youtube.com/embed/abc?rel=0&start=1"
+        );
+        assert_eq!((preview.frame_w, preview.frame_h), (355, 200));
         assert!(!preview.description.contains("iframe"));
-        assert!(!preview.title.contains("iframe"));
+        assert!(!preview.title.contains('<'));
+        assert!(preview.player.is_empty());
 
+        let bare = json!({
+            "u": { "username": "ada" },
+            "urls": [{
+                "url": "https://www.youtube.com/watch?v=abc",
+                "parsedUrl": { "host": "www.youtube.com" },
+                "meta": {
+                    "oembedHtml": "<iframe src='https://player.example/embed/1'></iframe>",
+                    "oembedTitle": "No url",
+                    "oembedProviderName": "YouTube"
+                }
+            }]
+        });
+        let preview = &message_previews(&bare, &policy())[0];
+        assert!(preview.site.is_empty());
+        assert!(preview.title.is_empty());
+        assert_eq!(preview.frame_src, "https://player.example/embed/1");
+        assert_eq!((preview.frame_w, preview.frame_h), (0, 0));
+        assert_eq!(frame_box(0, 0, 400.0, false), (300.0, 150.0));
+        assert_eq!(frame_box(355, 200, 800.0, true), (266.0, 150.0));
+        assert_eq!(frame_box(355, 200, 800.0, false), (355.0, 200.0));
+    }
+
+    #[test]
+    fn a_script_src_is_not_an_iframe_and_parsed_url_is_required() {
+        let script = json!({
+            "u": { "username": "ada" },
+            "urls": [{
+                "url": "https://example.com/x",
+                "parsedUrl": { "host": "example.com" },
+                "meta": {
+                    "oembedHtml": "<iframe src=\"javascript:alert(1)\"></iframe><iframe src=\"data:text/html,hi\"></iframe>",
+                    "oembedDescription": "text only"
+                }
+            }]
+        });
+        let preview = &message_previews(&script, &policy())[0];
+        assert_eq!(preview.kind, PreviewKind::Frame);
+        assert!(preview.frame_src.is_empty());
+        assert_eq!(preview.description, "text only");
+
+        let missing = json!({
+            "u": { "username": "ada" },
+            "urls": [{
+                "url": "https://cdn.example/clip.mp4",
+                "headers": { "contentType": "video/mp4" },
+                "meta": { "ogTitle": "Clip", "oembedHtml": "<iframe src=\"https://example.com/e\"></iframe>" }
+            }]
+        });
+        assert!(message_previews(&missing, &policy()).is_empty());
+    }
+
+    #[test]
+    fn sandstorm_grain_carries_the_offer_arguments_and_ignores_collapse() {
         let grain = json!({
             "u": { "username": "ada" },
             "urls": [{
-                "url": "grain://notes",
+                "url": "https://grain.example/notes",
                 "meta": {
                     "sandstorm": {
-                        "grain": { "grainTitle": "Notes", "token": "secret-token", "descriptor": "d" }
+                        "grain": {
+                            "grainTitle": "Notes",
+                            "token": "grain-token",
+                            "descriptor": "desc-1",
+                            "appIconUrl": "https://grain.example/icon.png"
+                        }
                     }
                 }
             }]
         });
-        let preview = &message_previews(&grain, &policy())[0];
+        let mut collapsed = policy();
+        collapsed.collapse_media = true;
+        let preview = &message_previews(&grain, &collapsed)[0];
         assert_eq!(preview.kind, PreviewKind::Sandstorm);
+        assert_eq!(row_kind(preview), "grain");
+        assert!(!preview.collapsed);
         assert_eq!(preview.title, "Notes");
-        assert!(!preview.title.contains("secret-token"));
+        assert_eq!(preview.offer_token, "grain-token");
+        assert_eq!(preview.offer_descriptor, "desc-1");
+        assert_eq!(preview.image, "https://grain.example/icon.png");
+        assert_eq!(preview.image_cap, 50);
+        assert!(!preview.title.contains("grain-token"));
         assert!(preview.description.is_empty());
+        assert_eq!(
+            sandstorm_offer_params(&preview.offer_token, &preview.offer_descriptor),
+            json!(["grain-token", "desc-1"])
+        );
+        let call = crate::ddp::method_call(
+            "1",
+            "sandstormOffer",
+            sandstorm_offer_params("grain-token", "desc-1"),
+        );
+        assert_eq!(call["method"], "sandstormOffer");
+        assert_eq!(call["params"], json!(["grain-token", "desc-1"]));
+        assert_eq!(grain_icon_box(100, 40), (50.0, 20.0));
+        assert_eq!(grain_icon_box(0, 0), (50.0, 50.0));
     }
 
     #[test]
-    fn video_content_type_beats_a_url_card_and_has_no_player_url() {
+    fn video_content_type_uses_the_player_source() {
         let message = json!({
             "u": { "username": "ada" },
             "urls": [{
@@ -902,10 +1449,58 @@ mod tests {
         });
         let preview = &message_previews(&message, &policy())[0];
         assert_eq!(preview.kind, PreviewKind::Video);
+        assert_eq!(row_kind(preview), "video");
         assert_eq!(preview.site, "cdn.example");
         assert_eq!(preview.title, "Clip");
+        assert_eq!(preview.player, "https://cdn.example/clip.mp4");
+        assert_eq!(preview.site_href, preview.player);
+        assert_eq!(preview.mime, "video/mp4");
         assert!(preview.image.is_empty());
         assert!(preview.description.is_empty());
+        assert!(preview.title_href.is_empty());
+        let (width, height) = video_box(0, 0, 600.0, false);
+        assert!((width - 480.0).abs() < 0.01);
+        assert!((height - 270.0).abs() < 0.01);
+        let (width, height) = video_box(0, 0, 600.0, true);
+        assert!((height - 150.0).abs() < 0.01);
+        assert!((width - 150.0 * 16.0 / 9.0).abs() < 0.01);
+
+        let stream = json!({
+            "u": { "username": "ada" },
+            "urls": [{
+                "url": "https://twitter.example/status/1",
+                "parsedUrl": { "host": "twitter.example", "protocol": "https:" },
+                "headers": { "contentType": "text/html" },
+                "meta": {
+                    "ogTitle": "A clip",
+                    "twitterPlayerStream": "https://cdn.example/stream.mp4",
+                    "twitterPlayerStreamContentType": "video/mp4",
+                    "oembedHtml": "<iframe src=\"https://example.com/embed\"></iframe>"
+                }
+            }]
+        });
+        let preview = &message_previews(&stream, &policy())[0];
+        assert_eq!(preview.kind, PreviewKind::Video);
+        assert_eq!(preview.player, "https://cdn.example/stream.mp4");
+        assert_eq!(preview.mime, "video/mp4");
+        assert_eq!(preview.site, "twitter.example");
+        assert_eq!(
+            video_player(&stream["urls"][0]),
+            Some(("https://cdn.example/stream.mp4".into(), "video/mp4".into()))
+        );
+        assert_eq!(
+            poster_key(&preview.player),
+            "poster:https://cdn.example/stream.mp4"
+        );
+
+        let mut collapsed = policy();
+        collapsed.collapse_media = true;
+        let hidden = &message_previews(&message, &collapsed)[0];
+        assert!(hidden.collapsed);
+        assert_eq!(row_kind(hidden), "video");
+        let mut open = message.clone();
+        open["urls"][0]["collapsed"] = json!(false);
+        assert!(!message_previews(&open, &collapsed)[0].collapsed);
     }
 
     #[test]

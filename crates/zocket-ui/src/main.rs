@@ -8492,13 +8492,22 @@ fn preview_action(ui: &App, state: &Shared, id: String, index: usize, action: St
         record::toggle_preview(ui, state, id, index as i32);
         return;
     }
-    if action == "open" {
-        if preview_opens_gallery(state, &id, index) {
+    if action == "offer" {
+        offer_grain(ui, state, &id, index);
+        return;
+    }
+    if action == "open"
+        || action == "site"
+        || action == "title"
+        || action == "author"
+        || action == "frame"
+    {
+        if action == "open" && preview_opens_gallery(state, &id, index) {
             // `photoswipe.js` listens for `.gallery-item`, which the image widget uses.
             open_lightbox(ui, state, &id, gallery::ImageSource::Url, index);
             return;
         }
-        let url = preview_url(state, &id, index);
+        let url = preview_target(state, &id, index, &action);
         if url.starts_with("https://") || url.starts_with("http://") {
             background(
                 move || opener::open(&url).map_err(|err| err.to_string()),
@@ -8519,10 +8528,14 @@ fn preview_action(ui: &App, state: &Shared, id: String, index: usize, action: St
             .find(|message| message.id == id)
             .is_some_and(|message| may_hide_preview(&st, message))
     };
+    let policy = {
+        let st = state.borrow();
+        preview_policy(&st)
+    };
     let changed = {
         let mut st = state.borrow_mut();
-        let room = patch_preview(&mut st.messages, &id, index, &action, allowed);
-        let flex = patch_preview(&mut st.flex_messages, &id, index, &action, allowed);
+        let room = patch_preview(&mut st.messages, &id, index, &action, allowed, &policy);
+        let flex = patch_preview(&mut st.flex_messages, &id, index, &action, allowed, &policy);
         room || flex
     };
     if !changed {
@@ -8543,6 +8556,7 @@ fn patch_preview(
     index: usize,
     action: &str,
     allowed: bool,
+    policy: &zocket_protocol::EmbedPolicy,
 ) -> bool {
     let mut changed = false;
     for message in list {
@@ -8554,6 +8568,14 @@ fn patch_preview(
             "hide" if allowed => zocket_protocol::apply_collapse(&mut message.raw, index, false),
             // The collapsed row's switch stores false.
             "expand" => zocket_protocol::apply_collapse(&mut message.raw, index, true),
+            // Video and frame chevrons. `data-collapsed` is the shown flag.
+            "switch" => {
+                let shown = zocket_protocol::message_previews(&message.raw, policy)
+                    .into_iter()
+                    .find(|preview| preview.index == index)
+                    .is_some_and(|preview| preview.collapsed);
+                zocket_protocol::apply_collapse(&mut message.raw, index, shown)
+            }
             "load" => {
                 let url = message
                     .raw
@@ -8595,20 +8617,88 @@ fn preview_opens_gallery(state: &Shared, id: &str, index: usize) -> bool {
         })
 }
 
-fn preview_url(state: &Shared, id: &str, index: usize) -> String {
+fn preview_policy(st: &State) -> zocket_protocol::EmbedPolicy {
+    let flags = prefs::render_flags(&{
+        let mut merged = st.prefs.clone();
+        for (key, value) in &st.pref_edits {
+            merged.insert(key.clone(), value.clone());
+        }
+        merged
+    });
+    view::embed_policy(st, flags)
+}
+
+/// The URL a preview link opens. `"open"` is the page. The others are the
+/// frame and video template hrefs.
+fn preview_target(state: &Shared, id: &str, index: usize, action: &str) -> String {
     let st = state.borrow();
+    let policy = preview_policy(&st);
     st.messages
         .iter()
         .chain(st.flex_messages.iter())
         .find(|message| message.id == id)
         .and_then(|message| {
-            message
-                .raw
-                .pointer(&format!("/urls/{index}/url"))
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
+            zocket_protocol::message_previews(&message.raw, &policy)
+                .into_iter()
+                .find(|preview| preview.index == index)
+        })
+        .map(|preview| match action {
+            "site" => {
+                if preview.site_href.is_empty() {
+                    preview.url
+                } else {
+                    preview.site_href
+                }
+            }
+            "title" => preview.title_href,
+            "author" => preview.author_href,
+            "frame" => preview.frame_src,
+            _ => preview.url,
         })
         .unwrap_or_default()
+}
+
+/// `window.sandstormOembed`: `Meteor.call('sandstormOffer', token, descriptor)`.
+fn offer_grain(_ui: &App, state: &Shared, id: &str, index: usize) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let found = {
+        let st = state.borrow();
+        let policy = preview_policy(&st);
+        st.messages
+            .iter()
+            .chain(st.flex_messages.iter())
+            .find(|message| message.id == id)
+            .and_then(|message| {
+                zocket_protocol::message_previews(&message.raw, &policy)
+                    .into_iter()
+                    .find(|preview| {
+                        preview.index == index
+                            && preview.kind == zocket_protocol::PreviewKind::Sandstorm
+                    })
+                    .map(|preview| (preview.offer_token, preview.offer_descriptor))
+            })
+    };
+    let Some((token, descriptor)) = found else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call(
+                    "sandstormOffer",
+                    zocket_protocol::sandstorm_offer_params(&token, &descriptor),
+                )
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
 }
 
 fn may_hide_preview(st: &State, message: &ChatMessage) -> bool {
