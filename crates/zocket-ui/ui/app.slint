@@ -15,9 +15,9 @@ import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint"
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
-import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow } from "livechat.slint";
+import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, WebdavAccountRow, WebdavFileRow }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, WebdavAccountRow, WebdavFileRow }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -3105,6 +3105,34 @@ export component App inherits Window {
     in property <bool> livechat-queue-allowed: false;
     in property <[QueueLine]> livechat-queue-lines;
     callback livechat-queue-offline(string);
+    in property <string> livechat-manager;
+    in property <bool> livechat-manager-allowed;
+    in property <bool> livechat-manager-loading;
+    in property <bool> livechat-manager-saving;
+    in property <string> livechat-manager-title;
+    in property <[LivechatDeptRow]> livechat-dept-rows;
+    in property <[LivechatFieldRow]> livechat-field-rows;
+    in property <[LivechatAgentEdit]> livechat-selected-agents;
+    in property <[LivechatChoice]> livechat-available-agents;
+    in property <bool> livechat-agent-flip;
+    in property <string> livechat-dept-enabled;
+    in property <string> livechat-dept-name;
+    in property <string> livechat-dept-description;
+    in property <string> livechat-dept-show;
+    in property <string> livechat-field-name;
+    in property <string> livechat-field-label;
+    in property <string> livechat-field-scope;
+    in property <string> livechat-field-visibility;
+    in property <bool> livechat-field-locked;
+    callback livechat-manager-open(string);
+    callback livechat-manager-remove(string);
+    callback livechat-manager-new();
+    callback livechat-manager-back();
+    callback livechat-dept-save(string, string, string, string);
+    callback livechat-field-save(string, string, string, string);
+    callback livechat-agent-add(string);
+    callback livechat-agent-remove(string);
+    callback livechat-agent-edit(string, string, string);
     in property <bool> admin-room-show-name;
     in property <string> admin-room-name;
     in property <bool> admin-room-name-edit;
@@ -3446,7 +3474,7 @@ export component App inherits Window {
         }
 
         room := Rectangle {
-            visible: root.screen == "main" && root.room-open && !root.livechat-chats && !root.livechat-queue;
+            visible: root.screen == "main" && root.room-open && !root.livechat-chats && !root.livechat-queue && root.livechat-manager == "";
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width - (root.flex-open ? Theme.flex-width : 0px);
             height: parent.height;
@@ -3860,6 +3888,39 @@ export component App inherits Window {
             allowed: root.livechat-queue-allowed;
             lines: root.livechat-queue-lines;
             offline(id) => { root.livechat-queue-offline(id); }
+        }
+        if root.screen == "main" && root.livechat-manager != "": LivechatManagerPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            mode: root.livechat-manager;
+            title: root.livechat-manager-title;
+            allowed: root.livechat-manager-allowed;
+            loading: root.livechat-manager-loading;
+            saving: root.livechat-manager-saving;
+            departments: root.livechat-dept-rows;
+            fields: root.livechat-field-rows;
+            agents: root.livechat-selected-agents;
+            available: root.livechat-available-agents;
+            agent-flip: root.livechat-agent-flip;
+            dept-enabled: root.livechat-dept-enabled;
+            dept-name: root.livechat-dept-name;
+            dept-description: root.livechat-dept-description;
+            dept-show: root.livechat-dept-show;
+            field-name: root.livechat-field-name;
+            field-label: root.livechat-field-label;
+            field-scope: root.livechat-field-scope;
+            field-visibility: root.livechat-field-visibility;
+            field-locked: root.livechat-field-locked;
+            open(id) => { root.livechat-manager-open(id); }
+            remove(id) => { root.livechat-manager-remove(id); }
+            new => { root.livechat-manager-new(); }
+            back => { root.livechat-manager-back(); }
+            save-dept(enabled, name, description, show) => { root.livechat-dept-save(enabled, name, description, show); }
+            save-field(field, label, scope, visibility) => { root.livechat-field-save(field, label, scope, visibility); }
+            add-agent(id) => { root.livechat-agent-add(id); }
+            remove-agent(id) => { root.livechat-agent-remove(id); }
+            agent-edit(id, count, order) => { root.livechat-agent-edit(id, count, order); }
         }
 
         if root.screen == "admin": AdminPage {

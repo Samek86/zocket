@@ -152,6 +152,17 @@ pub use host::{
     validate_server, AddedHost, HostFailure, InfoRequest,
 };
 pub use livechat::{
+    added_agent, agent_record, agents_subscription_params, available_agents, blank_department,
+    choice_enabled, custom_field_error, custom_field_form, custom_field_name_ok,
+    custom_field_params, custom_field_rows, custom_fields_list_params, custom_fields_one_params,
+    department_agents_params, department_error, department_form, department_params,
+    department_rows, departments_list_params, departments_one_params, manager_link_on,
+    manager_links, radio_choice, remove_custom_field_params, remove_department_params,
+    selected_agents, with_agent, without_agent, write_agent_inputs, yes_no_key, AgentChoice,
+    CustomFieldForm, CustomFieldRow, CustomFieldSave, DepartmentForm, DepartmentRow,
+    DepartmentSave, ManagerLink,
+};
+pub use livechat::{
     agent_label, apply_agent_status, can_see_buttons, change_status_params, close_comment_error,
     close_room_params, current_chats, custom_rows, edit_seed, enabled_departments, forward_agents,
     guest_pool, has_subscription, header_icon as livechat_header_icon, manager_visible, moment_ms,
