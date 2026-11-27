@@ -1,10 +1,11 @@
 // Livechat manager and the visitor-info flex tab from Rocket.Chat 0.74.3.
-// Current chats is `livechatCurrentChats`. Visitor info is `tabbar/visitorInfo`
-// with its edit, forward, and navigation children.
+// Current chats is `livechatCurrentChats`. Departments and custom fields are
+// `livechatDepartments` / `livechatDepartmentForm` and `livechatCustomFields`
+// / `livechatCustomFieldForm`. Visitor info is `tabbar/visitorInfo`.
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { RcButton, RcInput } from "widgets.slint";
+import { InputFocus, RcButton, RcInput, RcRadio } from "widgets.slint";
 import "../fonts/fontello.ttf";
 
 export struct LivechatNavItem {
@@ -899,6 +900,684 @@ export component PastChatsPanel inherits Rectangle {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+export struct LivechatDeptRow {
+    id: string,
+    name: string,
+    description: string,
+    agents: string,
+    enabled: string,
+    registration: string,
+}
+
+export struct LivechatFieldRow {
+    id: string,
+    label: string,
+    scope: string,
+    visibility: string,
+}
+
+export struct LivechatAgentEdit {
+    id: string,
+    username: string,
+    count: string,
+    order: string,
+}
+
+// A field whose text stays here. Rust does not write it back, so a Japanese
+// preedit is not replaced. Enter during a preedit stays with the IME.
+component TrackedInput inherits Rectangle {
+    in property <bool> read-only: false;
+    in property <bool> area: false;
+    // Initial text only. A later change of `seed` does not rewrite `text`,
+    // so a Japanese preedit in this field is kept.
+    in property <string> seed;
+    in-out property <string> text: root.seed;
+    callback edited(string);
+    height: root.area ? 132px : 24px;
+    border-width: root.area ? 2px : 1px;
+    border-color: field.has-focus ? Theme.primary : Theme.gray-light;
+    border-radius: 2px;
+    background: root.read-only ? Theme.gray-lightest : #ffffff;
+    property <bool> tracked: false;
+    field := TextInput {
+        x: 8px;
+        y: root.area ? 8px : 0px;
+        width: parent.width - 16px;
+        height: root.area ? parent.height - 16px : parent.height;
+        text <=> root.text;
+        read-only: root.read-only;
+        single-line: !root.area;
+        wrap: root.area ? word-wrap : no-wrap;
+        vertical-alignment: root.area ? top : center;
+        font-size: 14px;
+        color: Theme.dark-medium;
+        edited => { root.edited(self.text); }
+        changed preedit-text => {
+            if self.has-focus {
+                InputFocus.composing = self.preedit-text != "";
+            }
+        }
+        changed has-focus => {
+            if self.has-focus && !root.tracked {
+                root.tracked = true;
+                InputFocus.field(true);
+            }
+            if !self.has-focus && root.tracked {
+                root.tracked = false;
+                InputFocus.field(false);
+                InputFocus.composing = false;
+            }
+        }
+        key-pressed(event) => {
+            if self.preedit-text != "" {
+                reject
+            } else {
+                reject
+            }
+        }
+    }
+}
+
+component FormButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> primary: false;
+    callback clicked();
+    height: 36px;
+    horizontal-stretch: 0;
+    min-width: label-text.preferred-width + (root.glyph == "" ? 24px : 44px);
+    border-radius: 2px;
+    background: root.primary ? (touch.has-hover ? Theme.primary-light : Theme.primary) : (touch.has-hover ? Theme.gray-light : Theme.gray-medium);
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        if root.glyph != "": Text {
+            text: root.glyph;
+            font-family: "fontello";
+            font-size: 14px;
+            color: root.primary ? #ffffff : Theme.dark;
+            vertical-alignment: center;
+        }
+        label-text := Text {
+            text: root.label;
+            font-size: 14px;
+            color: root.primary ? #ffffff : Theme.dark;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component RadioPair inherits Rectangle {
+    in-out property <string> choice;
+    height: 22px;
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: start;
+        RcRadio {
+            label: T.tr("Yes");
+            selected: root.choice == "yes";
+            clicked => { root.choice = "yes"; }
+        }
+        RcRadio {
+            label: T.tr("No");
+            selected: root.choice == "no";
+            clicked => { root.choice = "no"; }
+        }
+    }
+}
+
+component ChoicePair inherits Rectangle {
+    in property <string> value;
+    in property <string> first-id;
+    in property <string> first-label;
+    in property <string> second-id;
+    in property <string> second-label;
+    callback picked(string);
+    in-out property <bool> open: false;
+    height: root.open ? 104px : 40px;
+    VerticalLayout {
+        spacing: 0;
+        Rectangle {
+            height: 40px;
+            border-width: 2px;
+            border-color: Theme.gray-light;
+            border-radius: 2px;
+            background: #ffffff;
+            Text {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                text: root.value == root.second-id ? root.second-label : root.first-label;
+                font-size: 14px;
+                color: Theme.dark-medium;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open = !root.open; }
+            }
+        }
+        if root.open: Rectangle {
+            height: 64px;
+            border-width: 2px;
+            border-color: Theme.gray-light;
+            background: #ffffff;
+            VerticalLayout {
+                Rectangle {
+                    height: 32px;
+                    Text {
+                        x: 12px;
+                        height: 100%;
+                        text: root.first-label;
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.open = false;
+                            root.picked(root.first-id);
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 32px;
+                    Text {
+                        x: 12px;
+                        height: 100%;
+                        text: root.second-label;
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.open = false;
+                            root.picked(root.second-id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AgentTable inherits VerticalLayout {
+    in property <[LivechatAgentEdit]> agents;
+    callback edited(string, string, string);
+    callback remove(string);
+    alignment: start;
+    spacing: 0;
+    Rectangle {
+        height: 32px;
+        background: Theme.gray-lightest;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            Text { horizontal-stretch: 25; text: T.tr("Username"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+            Text { width: 72px; text: T.tr("Count"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+            Text { width: 72px; text: T.tr("Order"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+            Rectangle { width: 28px; }
+        }
+    }
+    if root.agents.length == 0: Rectangle {
+        height: 36px;
+        border-width: 1px;
+        border-color: Theme.gray-lightest;
+        Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: 100%;
+            text: T.tr("There_are_no_agents_added_to_this_department_yet");
+            font-size: 13px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    for agent in root.agents: Rectangle {
+        height: 40px;
+        border-width: 1px;
+        border-color: Theme.gray-lightest;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            alignment: center;
+            Text {
+                horizontal-stretch: 25;
+                text: agent.username;
+                font-size: 13px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            count-field := TrackedInput {
+                width: 64px;
+                seed: agent.count;
+                edited(value) => { root.edited(agent.id, value, order-field.text); }
+            }
+            order-field := TrackedInput {
+                width: 64px;
+                seed: agent.order;
+                edited(value) => { root.edited(agent.id, count-field.text, value); }
+            }
+            TouchArea {
+                width: 28px;
+                mouse-cursor: pointer;
+                clicked => { root.remove(agent.id); }
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "\u{e822}";
+                    font-family: "fontello";
+                    font-size: 14px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component DeptForm inherits VerticalLayout {
+    in property <string> seed-enabled;
+    in property <string> seed-name;
+    in property <string> seed-description;
+    in property <string> seed-show;
+    in property <[LivechatAgentEdit]> agents;
+    in property <[LivechatChoice]> available;
+    in property <bool> agent-flip;
+    in property <bool> saving;
+    callback save(string, string, string, string);
+    callback back();
+    callback add-agent(string);
+    callback remove-agent(string);
+    callback agent-edit(string, string, string);
+    in-out property <string> enabled-choice: root.seed-enabled;
+    in-out property <string> name-text: root.seed-name;
+    in-out property <string> description-text: root.seed-description;
+    in-out property <string> show-choice: root.seed-show;
+    alignment: start;
+    spacing: 12px;
+    Text { text: T.tr("Enabled"); font-size: 14px; color: Theme.text; }
+    RadioPair { choice <=> root.enabled-choice; }
+    Text { text: T.tr("Name"); font-size: 14px; color: Theme.text; }
+    RcInput { text <=> root.name-text; placeholder: T.tr("Name"); }
+    Text { text: T.tr("Description"); font-size: 14px; color: Theme.text; }
+    TrackedInput { area: true; text <=> root.description-text; }
+    Text { text: T.tr("Show_on_registration_page"); font-size: 14px; color: Theme.text; }
+    RadioPair { choice <=> root.show-choice; }
+    Rectangle { height: 1px; background: #e7e7e7; }
+    Text { text: T.tr("Agents"); font-size: 18px; color: Theme.dark; }
+    Text { text: T.tr("Available_agents"); font-size: 14px; font-weight: 700; color: Theme.dark; }
+    VerticalLayout {
+        alignment: start;
+        spacing: 4px;
+        for agent in root.available: Rectangle {
+            height: 26px;
+            horizontal-stretch: 0;
+            width: chip.preferred-width + 28px;
+            border-radius: 10px;
+            background: #dddddd;
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 8px;
+                spacing: 4px;
+                alignment: start;
+                Text {
+                    text: "\u{0054}";
+                    font-family: "fontello";
+                    font-size: 13px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+                chip := Text {
+                    text: agent.label;
+                    font-size: 13px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.add-agent(agent.id); }
+            }
+        }
+    }
+    Text { text: T.tr("Selected_agents"); font-size: 14px; font-weight: 700; color: Theme.dark; }
+    // Swapping the table on add or remove builds fresh inputs from the
+    // current count and order. Typing does not swap it, so a preedit stays.
+    if root.agent-flip: AgentTable {
+        agents: root.agents;
+        edited(id, count, order) => { root.agent-edit(id, count, order); }
+        remove(id) => { root.remove-agent(id); }
+    }
+    if !root.agent-flip: AgentTable {
+        agents: root.agents;
+        edited(id, count, order) => { root.agent-edit(id, count, order); }
+        remove(id) => { root.remove-agent(id); }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        FormButton {
+            glyph: "\u{2266}";
+            label: T.tr("Back");
+            clicked => { root.back(); }
+        }
+        FormButton {
+            primary: true;
+            glyph: root.saving ? "" : "\u{e8d5}";
+            label: root.saving ? T.tr("Saving") : T.tr("Save");
+            clicked => {
+                if !root.saving {
+                    root.save(root.enabled-choice, root.name-text, root.description-text, root.show-choice);
+                }
+            }
+        }
+    }
+}
+
+component FieldForm inherits VerticalLayout {
+    in property <string> seed-field;
+    in property <string> seed-label;
+    in property <string> seed-scope;
+    in property <string> seed-visibility;
+    in property <bool> locked;
+    in property <bool> saving;
+    callback save(string, string, string, string);
+    callback back();
+    in-out property <string> field-text: root.seed-field;
+    in-out property <string> label-text: root.seed-label;
+    in-out property <string> scope: root.seed-scope;
+    in-out property <string> visibility: root.seed-visibility;
+    alignment: start;
+    spacing: 12px;
+    Text { text: T.tr("Field"); font-size: 14px; color: Theme.text; }
+    RcInput {
+        text <=> root.field-text;
+        placeholder: T.tr("Field");
+        read-only: root.locked;
+    }
+    Text { text: T.tr("Label"); font-size: 14px; color: Theme.text; }
+    RcInput { text <=> root.label-text; placeholder: T.tr("Label"); }
+    Text { text: T.tr("Scope"); font-size: 14px; color: Theme.text; }
+    ChoicePair {
+        value: root.scope;
+        first-id: "visitor";
+        first-label: T.tr("Visitor");
+        second-id: "room";
+        second-label: T.tr("Room");
+        picked(id) => { root.scope = id; }
+    }
+    Text { text: T.tr("Visibility"); font-size: 14px; color: Theme.text; }
+    ChoicePair {
+        value: root.visibility;
+        first-id: "visible";
+        first-label: T.tr("Visible");
+        second-id: "hidden";
+        second-label: T.tr("Hidden");
+        picked(id) => { root.visibility = id; }
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        FormButton {
+            glyph: "\u{2266}";
+            label: T.tr("Back");
+            clicked => { root.back(); }
+        }
+        FormButton {
+            primary: true;
+            glyph: root.saving ? "" : "\u{e8d5}";
+            label: root.saving ? T.tr("Saving") : T.tr("Save");
+            clicked => {
+                if !root.saving {
+                    root.save(root.field-text, root.label-text, root.scope, root.visibility);
+                }
+            }
+        }
+    }
+}
+
+export component LivechatManagerPage inherits Rectangle {
+    in property <string> mode;
+    in property <string> title;
+    in property <bool> allowed;
+    in property <bool> loading;
+    in property <bool> saving;
+    in property <[LivechatDeptRow]> departments;
+    in property <[LivechatFieldRow]> fields;
+    in property <[LivechatAgentEdit]> agents;
+    in property <[LivechatChoice]> available;
+    in property <bool> agent-flip;
+    in property <string> dept-enabled;
+    in property <string> dept-name;
+    in property <string> dept-description;
+    in property <string> dept-show;
+    in property <string> field-name;
+    in property <string> field-label;
+    in property <string> field-scope;
+    in property <string> field-visibility;
+    in property <bool> field-locked;
+    callback open(string);
+    callback remove(string);
+    callback new();
+    callback back();
+    callback save-dept(string, string, string, string);
+    callback save-field(string, string, string, string);
+    callback add-agent(string);
+    callback remove-agent(string);
+    callback agent-edit(string, string, string);
+    background: #ffffff;
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        Rectangle {
+            height: 64px;
+            background: #ffffff;
+            drop-shadow-offset-y: 1px;
+            drop-shadow-blur: 2px;
+            drop-shadow-color: #1f232914;
+            Text {
+                x: 24px;
+                width: parent.width - 48px;
+                height: 100%;
+                text: root.title;
+                font-size: 16px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if root.allowed && root.loading: HorizontalLayout {
+            padding-left: 40px;
+            padding-top: 16px;
+            Text {
+                text: T.tr("Loading...");
+                font-size: 14px;
+                color: Theme.gray;
+            }
+        }
+        if root.allowed && !root.loading: Flickable {
+            vertical-stretch: 1;
+            content-height: body.preferred-height + 24px;
+            body := VerticalLayout {
+                x: 40px;
+                y: 20px;
+                width: parent.width - 80px;
+                spacing: 16px;
+                alignment: start;
+                if root.mode == "departments": VerticalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.gray-lightest;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { horizontal-stretch: 20; text: T.tr("Name"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 30; text: T.tr("Description"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 10; text: T.tr("Num_Agents"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 15; text: T.tr("Enabled"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 25; text: T.tr("Show_on_registration_page"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Rectangle { width: 28px; }
+                        }
+                    }
+                    for row in root.departments: Rectangle {
+                        height: 36px;
+                        background: dept-touch.has-hover ? #f7f8fa : #ffffff;
+                        border-width: 1px;
+                        border-color: Theme.gray-lightest;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            dept-touch := TouchArea {
+                                horizontal-stretch: 1;
+                                mouse-cursor: pointer;
+                                clicked => { root.open(row.id); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { horizontal-stretch: 20; text: row.name; font-size: 13px; color: Theme.link; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 30; text: row.description; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 10; text: row.agents; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 15; text: row.enabled; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 25; text: row.registration; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                            TouchArea {
+                                width: 28px;
+                                mouse-cursor: pointer;
+                                clicked => { root.remove(row.id); }
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "\u{e822}";
+                                    font-family: "fontello";
+                                    font-size: 14px;
+                                    color: Theme.dark;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        RcButton {
+                            text: T.tr("New_Department");
+                            clicked => { root.new(); }
+                        }
+                    }
+                }
+                if root.mode == "department": DeptForm {
+                    seed-enabled: root.dept-enabled;
+                    seed-name: root.dept-name;
+                    seed-description: root.dept-description;
+                    seed-show: root.dept-show;
+                    agents: root.agents;
+                    available: root.available;
+                    agent-flip: root.agent-flip;
+                    saving: root.saving;
+                    save(enabled, name, description, show) => { root.save-dept(enabled, name, description, show); }
+                    back => { root.back(); }
+                    add-agent(id) => { root.add-agent(id); }
+                    remove-agent(id) => { root.remove-agent(id); }
+                    agent-edit(id, count, order) => { root.agent-edit(id, count, order); }
+                }
+                if root.mode == "fields": VerticalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Rectangle {
+                        height: 36px;
+                        background: Theme.gray-lightest;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { horizontal-stretch: 25; text: T.tr("Field"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 25; text: T.tr("Label"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 25; text: T.tr("Scope"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Text { horizontal-stretch: 25; text: T.tr("Visibility"); font-size: 12px; font-weight: 700; color: Theme.dark; vertical-alignment: center; }
+                            Rectangle { width: 28px; }
+                        }
+                    }
+                    for row in root.fields: Rectangle {
+                        height: 36px;
+                        background: field-touch.has-hover ? #f7f8fa : #ffffff;
+                        border-width: 1px;
+                        border-color: Theme.gray-lightest;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            field-touch := TouchArea {
+                                horizontal-stretch: 1;
+                                mouse-cursor: pointer;
+                                clicked => { root.open(row.id); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { horizontal-stretch: 25; text: row.id; font-size: 13px; color: Theme.link; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 25; text: row.label; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 25; text: row.scope; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                    Text { horizontal-stretch: 25; text: row.visibility; font-size: 13px; color: Theme.dark; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                            TouchArea {
+                                width: 28px;
+                                mouse-cursor: pointer;
+                                clicked => { root.remove(row.id); }
+                                Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "\u{e822}";
+                                    font-family: "fontello";
+                                    font-size: 14px;
+                                    color: Theme.dark;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        RcButton {
+                            text: T.tr("New_Custom_Field");
+                            clicked => { root.new(); }
+                        }
+                    }
+                }
+                if root.mode == "field": FieldForm {
+                    seed-field: root.field-name;
+                    seed-label: root.field-label;
+                    seed-scope: root.field-scope;
+                    seed-visibility: root.field-visibility;
+                    locked: root.field-locked;
+                    saving: root.saving;
+                    save(field, label, scope, visibility) => { root.save-field(field, label, scope, visibility); }
+                    back => { root.back(); }
                 }
             }
         }
