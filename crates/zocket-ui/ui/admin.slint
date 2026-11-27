@@ -179,6 +179,21 @@ export struct AdminLogLine {
     text: string,
 }
 
+export struct AdminHistoryField {
+    label: string,
+    value: string,
+}
+
+export struct AdminHistoryRow {
+    id: string,
+    icon: string,
+    // "error", "success", or "pending" (`iconClass`).
+    tone: string,
+    when: string,
+    open: bool,
+    fields: [AdminHistoryField],
+}
+
 component NavRow inherits Rectangle {
     in property <AdminNavItem> data;
     callback go(string, string);
@@ -947,6 +962,9 @@ export component AdminPage inherits Rectangle {
     in property <string> mail-placeholder;
     in property <[AdminLogLine]> logs;
     in property <[AdminChoice]> int-events;
+    in property <[AdminHistoryRow]> history;
+    in property <bool> history-more;
+    in property <bool> history-busy;
     callback query-edited(string);
     callback refresh();
     callback more();
@@ -965,6 +983,7 @@ export component AdminPage inherits Rectangle {
     callback role-command(string);
     callback pick-integration(string);
     callback integration-command(string);
+    callback history-scrolled(length, length, length, length);
     callback mailer-send();
     callback copy-text(string);
     property <bool> list-page: root.page == "info" || root.page == "users" || root.page == "rooms" || root.page == "emoji" || root.page == "sounds" || root.page == "group" || root.page == "integrations";
@@ -1015,6 +1034,17 @@ export component AdminPage inherits Rectangle {
             if !root.unauthorized && root.page == "integrations": RcButton {
                 text: T.tr("New_integration");
                 clicked => { root.integration-command("new"); }
+            }
+            if !root.unauthorized && root.page == "integration" && !root.int-incoming: RcButton {
+                text: T.tr("History");
+                kind: "secondary";
+                enabled: root.int-can-delete;
+                clicked => { root.integration-command("history"); }
+            }
+            if !root.unauthorized && root.page == "integration-history": RcButton {
+                text: T.tr("clear_history");
+                kind: "secondary";
+                clicked => { root.integration-command("clear-history"); }
             }
             if !root.unauthorized && root.page == "group" && root.settings-dirty: RcButton {
                 text: T.tr("Cancel");
@@ -1618,6 +1648,129 @@ export component AdminPage inherits Rectangle {
                         text: T.tr("Save_changes");
                         enabled: root.int-can-save;
                         clicked => { root.integration-command("save"); }
+                    }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "integration-history": Flickable {
+            vertical-stretch: 1;
+            property <length> previous-y: 0px;
+            property <bool> watch-scroll: false;
+            changed content-y => {
+                if self.watch-scroll {
+                    root.history-scrolled(self.previous-y, self.content-y, self.height, self.content-height);
+                }
+                self.previous-y = self.content-y;
+                self.watch-scroll = true;
+            }
+            content-height: hist-col.preferred-height + 16px;
+            hist-col := VerticalLayout {
+                width: min(720px, parent.width);
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    height: 24px;
+                    Text { text: T.tr("Back_to_integration_detail"); font-size: 14px; color: Theme.link; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("back-detail"); } }
+                }
+                if root.history-busy && root.history.length == 0: Text {
+                    text: T.tr("Loading...");
+                    font-size: 14px;
+                    color: Theme.gray;
+                }
+                if !root.history-busy && root.history.length == 0: Text {
+                    text: T.tr("Integration_Outgoing_WebHook_No_History");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                for item in root.history: Rectangle {
+                    height: hist-body.preferred-height;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: Theme.gray-light;
+                    hist-body := VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Icon {
+                                width: 16px;
+                                height: 16px;
+                                name: item.icon;
+                                tint: item.tone == "error" ? Theme.error : (item.tone == "success" ? Theme.success : Theme.gray);
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: item.when;
+                                font-size: 14px;
+                                color: Theme.darkest;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: hist-replay.preferred-width;
+                                height: 24px;
+                                hist-replay := Text {
+                                    text: "Replay";
+                                    font-size: 14px;
+                                    color: Theme.link;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.integration-command("replay:" + item.id); }
+                                }
+                            }
+                            Rectangle {
+                                width: hist-expand.preferred-width;
+                                height: 24px;
+                                hist-expand := Text {
+                                    text: item.open ? T.tr("Collapse") : T.tr("Expand");
+                                    font-size: 14px;
+                                    color: Theme.primary;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.integration-command("toggle:" + item.id); }
+                                }
+                            }
+                        }
+                        if item.open: VerticalLayout {
+                            spacing: 6px;
+                            for field in item.fields: VerticalLayout {
+                                spacing: 2px;
+                                Text { text: field.label; font-size: 13px; color: Theme.dark; }
+                                Text {
+                                    text: field.value;
+                                    font-size: 13px;
+                                    color: Theme.darkest;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.history-busy && root.history.length > 0: Text {
+                    text: T.tr("Loading...");
+                    font-size: 14px;
+                    color: Theme.gray;
+                    horizontal-alignment: center;
+                }
+                if root.history-more: TouchArea {
+                    height: 40px;
+                    mouse-cursor: pointer;
+                    clicked => { root.integration-command("history-more"); }
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: T.tr("Load_more");
+                        font-size: 14px;
+                        color: Theme.primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
             }
