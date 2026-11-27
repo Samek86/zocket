@@ -93,6 +93,19 @@ pub fn public_json(server: &str, path: &str) -> Result<Value, Error> {
     read_json(response)
 }
 
+/// One DDP method on a socket that is not logged in. `sendConfirmationEmail`
+/// is `Meteor.call` from the login form, and it has no REST wrapper.
+pub fn call_public_method(server: &str, method: &str, params: Value) -> Result<Value, Error> {
+    let server = normalize(server)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    runtime
+        .block_on(public_method_call(&server, method, params))
+        .map_err(Error::Message)
+}
+
 pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> {
     let server = normalize(server)?;
     let response = http_client()?
@@ -253,6 +266,24 @@ impl Rc0743Session {
         spawn_session(http, auth)
     }
 
+    /// `/home?saml_idp_credentialToken=`. `{ saml, credentialToken }` on
+    /// `POST /api/v1/login`. The button that opens `/_saml/authorize` is a popup.
+    pub fn login_with_saml(server: &str, credential_token: &str) -> Result<Self, Error> {
+        let server = normalize(server)?;
+        if credential_token.is_empty() {
+            return Err(Error::Message("missing SAML credential".into()));
+        }
+        let http = http_client()?;
+        let response = http
+            .post(format!("{server}/api/v1/login"))
+            .json(&crate::saml_login_body(credential_token))
+            .send()
+            .map_err(|err| Error::Message(err.to_string()))?;
+        let body = read_json(response)?;
+        let auth = auth_from_login(&server, "", &body)?;
+        spawn_session(http, auth)
+    }
+
     /// Resume a stored session. `POST /api/v1/login` with `{resume: token}` is the
     /// 0.74.3 REST form of Meteor's resume login. The DDP thread then sends
     /// `{resume: token}` as well. An expired token is an error and is not retried.
@@ -264,7 +295,7 @@ impl Rc0743Session {
         let http = http_client()?;
         let response = http
             .post(format!("{server}/api/v1/login"))
-            .json(&json!({ "resume": token }))
+            .json(&crate::resume_login_body(token))
             .send()
             .map_err(|err| Error::Message(err.to_string()))?;
         let body = read_json(response)?;
@@ -1389,6 +1420,48 @@ fn parse_result(text: &str) -> Option<(String, Result<Value, String>)> {
         return Some((id, Err(reason)));
     }
     Some((id, Ok(value.get("result").cloned().unwrap_or(Value::Null))))
+}
+
+async fn public_method_call(server: &str, method: &str, params: Value) -> Result<Value, String> {
+    let url = ws_url(server)?;
+    let (mut socket, _) = connect_async(url).await.map_err(|err| err.to_string())?;
+    send(
+        &mut socket,
+        json!({"msg":"connect","version":"1","support":["1","pre2","pre1"]}),
+    )
+    .await?;
+    wait_connected(&mut socket).await?;
+    send(&mut socket, method_call("public-1", method, params)).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while tokio::time::Instant::now() < deadline {
+        let message = tokio::time::timeout(Duration::from_secs(30), socket.next())
+            .await
+            .map_err(|_| "method timed out".to_string())?
+            .ok_or_else(|| "ddp closed".to_string())?
+            .map_err(|err| err.to_string())?;
+        match message {
+            Message::Ping(payload) => {
+                socket
+                    .send(Message::Pong(payload))
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            Message::Text(text) => {
+                if is_ping(&text) {
+                    send(&mut socket, json!({"msg":"pong"})).await?;
+                    continue;
+                }
+                if let Some((id, result)) = parse_result(&text) {
+                    if id == "public-1" {
+                        return result;
+                    }
+                }
+            }
+            Message::Close(_) => return Err("ddp closed".into()),
+            _ => {}
+        }
+    }
+    Err("method timed out".into())
 }
 
 async fn wait_connected(socket: &mut Socket) -> Result<(), String> {
