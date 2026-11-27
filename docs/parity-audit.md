@@ -23,15 +23,9 @@ Desktop shell items (tray, taskbar badge) are included because this client repla
 | Files, markdown, emoji, previews | 19 | 2 | 1 | 0 | 22 |
 | Admin | 15 | 1 | 4 | 0 | 20 |
 | Livechat agent console | 3 | 0 | 14 | 0 | 17 |
-<<<<<<< HEAD
-| **Total** | **237** | **4** | **34** | **2** | **277** |
+| **Total** | **237** | **5** | **32** | **3** | **277** |
 
-237 of 275 in-scope rows are done (86%). 4 are partial. 34 are missing. Threads and discussions are the two `n/a` rows. A row is one user-visible control or screen, not a whole gate.
-=======
-| **Total** | **231** | **9** | **34** | **3** | **277** |
-
-231 of 274 in-scope rows are done (84%). 9 are partial. 34 are missing. Threads, discussions, and the members-card admin block are the `n/a` rows. A row is one user-visible control or screen, not a whole gate.
->>>>>>> 12de2b2 (feat: render a native KaTeX subset in messages)
+237 of 274 in-scope rows are done (86%). 5 are partial. 32 are missing. Threads, discussions, and the members-card admin block are the `n/a` rows. A row is one user-visible control or screen, not a whole gate.
 
 ## Work queue
 
