@@ -16,7 +16,11 @@ use crate::presence::{parse_user_profile, parse_users_presence, user_info_path, 
 use crate::{Auth, ChatMessage, Error, Member, Room, Session, SlashCommand, SlashMessage};
 
 enum Command {
-    Watch(String),
+    /// Visible room plus every room `RoomManager` still has open.
+    Watch {
+        visible: String,
+        open: Vec<String>,
+    },
     Method {
         id: String,
         method: String,
@@ -1014,8 +1018,11 @@ impl Session for Rc0743Session {
         self.mentioned(&room.id, crate::history::FLEX_LIST_LIMIT)
     }
 
-    fn watch(&self, room_id: &str) {
-        self.send_command(Command::Watch(room_id.to_string()));
+    fn watch(&self, visible: &str, open: &[String]) {
+        self.send_command(Command::Watch {
+            visible: visible.to_string(),
+            open: open.to_vec(),
+        });
     }
 
     fn mark_read(&self, room_id: &str) {
@@ -1083,8 +1090,10 @@ impl Session for Rc0743Session {
 
 /// Commands that arrived while the socket was down, replayed on the next connect.
 struct Resume {
-    /// Room the UI last asked to watch. Resubscribed after the socket returns.
-    watched: Option<String>,
+    /// Room on screen. Typing is subscribed for this id only.
+    visible: String,
+    /// Rooms `RoomManager` still has open. Message and delete streams stay up.
+    open: Vec<String>,
     /// True once a connection has finished login and its subscriptions.
     /// The next successful connect is a Meteor reconnect.
     online: bool,
@@ -1116,7 +1125,8 @@ async fn ddp_session(
     events: Sender<LiveEvent>,
 ) -> Result<(), String> {
     let mut resume = Resume {
-        watched: None,
+        visible: String::new(),
+        open: Vec::new(),
         online: false,
         buffered: Vec::new(),
     };
@@ -1175,7 +1185,7 @@ fn release_commands(commands: Vec<Command>) {
                     error: Some("disconnected".into()),
                 });
             }
-            Command::Watch(_) | Command::Stop => {}
+            Command::Watch { .. } | Command::Stop => {}
         }
     }
 }
@@ -1190,30 +1200,30 @@ async fn send(socket: &mut Socket, value: Value) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
-async fn subscribe_room(
+async fn sync_room_streams(
     socket: &mut Socket,
-    room_subs: &mut Vec<String>,
+    held: &mut crate::rooms_open::HeldStreams,
     next_id: &mut u32,
-    room_id: &str,
+    visible: &str,
+    open: &[String],
 ) -> Result<(), String> {
-    for id in room_subs.drain(..) {
-        send(socket, json!({"msg":"unsub","id":id})).await?;
+    let (changes, next, id) = crate::rooms_open::plan_stream_sync(held, visible, open, *next_id);
+    for change in changes {
+        match change {
+            crate::rooms_open::StreamChange::Unsub { id } => {
+                send(socket, json!({"msg":"unsub","id":id})).await?;
+            }
+            crate::rooms_open::StreamChange::Sub { id, name, event } => {
+                send(
+                    socket,
+                    json!({"msg":"sub","id":id,"name":name,"params":[event, false]}),
+                )
+                .await?;
+            }
+        }
     }
-    for (name, event) in [
-        ("stream-room-messages", room_id.to_string()),
-        ("stream-notify-room", format!("{room_id}/typing")),
-        ("stream-notify-room", format!("{room_id}/deleteMessage")),
-        ("stream-notify-room", format!("{room_id}/deleteMessageBulk")),
-    ] {
-        *next_id += 1;
-        let id = format!("room-{next_id}");
-        send(
-            socket,
-            json!({"msg":"sub","id":id,"name":name,"params":[event, false]}),
-        )
-        .await?;
-        room_subs.push(id);
-    }
+    *held = next;
+    *next_id = id;
     Ok(())
 }
 
@@ -1280,15 +1290,16 @@ async fn ddp_loop(
         json!({"msg":"sub","id":"active-users","name":"activeUsers","params":[]}),
     )
     .await?;
-    let mut room_subs: Vec<String> = Vec::new();
+    let mut held = crate::rooms_open::HeldStreams::default();
     let mut pending: HashMap<String, Sender<Result<Value, String>>> = HashMap::new();
     let mut publications: HashMap<String, Sender<PubEvent>> = HashMap::new();
     let mut next_id = 0u32;
     let mut booted = false;
     let buffered = std::mem::take(&mut resume.buffered);
     for command in &buffered {
-        if let Command::Watch(room_id) = command {
-            resume.watched = Some(room_id.clone());
+        if let Command::Watch { visible, open } = command {
+            resume.visible.clone_from(visible);
+            resume.open.clone_from(open);
         }
     }
     let mut buffered = buffered.into_iter();
@@ -1305,9 +1316,11 @@ async fn ddp_loop(
         if let Some(command) = command {
             match command {
                 Command::Stop => return Ok(()),
-                Command::Watch(room_id) => {
-                    resume.watched = Some(room_id.clone());
-                    subscribe_room(&mut socket, &mut room_subs, &mut next_id, &room_id).await?;
+                Command::Watch { visible, open } => {
+                    resume.visible.clone_from(&visible);
+                    resume.open.clone_from(&open);
+                    sync_room_streams(&mut socket, &mut held, &mut next_id, &visible, &open)
+                        .await?;
                 }
                 Command::Method {
                     id,
@@ -1338,10 +1351,10 @@ async fn ddp_loop(
         }
         if !booted {
             booted = true;
-            if room_subs.is_empty() {
-                if let Some(room_id) = resume.watched.clone() {
-                    subscribe_room(&mut socket, &mut room_subs, &mut next_id, &room_id).await?;
-                }
+            if held.rooms.is_empty() && !resume.open.is_empty() {
+                let visible = resume.visible.clone();
+                let open = resume.open.clone();
+                sync_room_streams(&mut socket, &mut held, &mut next_id, &visible, &open).await?;
             }
             // First connect leaves this false until the subscriptions are up,
             // matching `connectionWasOnline` starting true (no missed load).
@@ -1601,7 +1614,7 @@ mod tests {
         let via_rest = session.directory(&listed).expect("directory");
         assert!(via_rest.total >= 1, "directory returned nothing");
         assert!(session.room_name_exists("general").expect("roomNameExists"));
-        session.watch(&general.id);
+        session.watch(&general.id, std::slice::from_ref(&general.id));
         session.mark_read(&general.id);
         std::thread::sleep(std::time::Duration::from_millis(400));
         let _ = session.poll();

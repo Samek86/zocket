@@ -201,6 +201,7 @@ pub fn parse_surrounding(result: &Value) -> Option<SurroundingPage> {
 
 /// `RoomManager` drops `stream-room-messages` while `hasMoreNext` is true, so
 /// a live message does not land in the middle of a surrounding window.
+/// `t == "command"` is also dropped (`keep_live_message`).
 pub fn accept_stream_message(has_more_next: bool) -> bool {
     !has_more_next
 }
