@@ -2333,6 +2333,18 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "livechat-remove-department" {
+            if ok {
+                livechat_ui::remove_department(&ui, state, &id);
+            }
+            return;
+        }
+        if kind == "livechat-remove-field" {
+            if ok {
+                livechat_ui::remove_field(&ui, state, &id);
+            }
+            return;
+        }
         if kind == "livechat-return" {
             if ok {
                 livechat_ui::return_inquiry(&ui, state, &id);
@@ -2892,6 +2904,63 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_livechat_queue_offline, |ui, state, id| {
         livechat_ui::toggle_offline(&ui, state, id.as_str());
     });
+    on!(ui, state, on_livechat_manager_open, |ui, state, id| {
+        livechat_ui::catalog_open(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_livechat_manager_remove, |ui, state, id| {
+        livechat_ui::catalog_ask_remove(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_livechat_manager_new, |ui, state| {
+        livechat_ui::catalog_new(&ui, state);
+    });
+    on!(ui, state, on_livechat_manager_back, |ui, state| {
+        livechat_ui::catalog_back(&ui, state);
+    });
+    on!(
+        ui,
+        state,
+        on_livechat_dept_save,
+        |ui, state, enabled, name, description, show| {
+            livechat_ui::save_department(
+                &ui,
+                state,
+                enabled.as_str(),
+                name.as_str(),
+                description.as_str(),
+                show.as_str(),
+            );
+        }
+    );
+    on!(
+        ui,
+        state,
+        on_livechat_field_save,
+        |ui, state, field, label, scope, visibility| {
+            livechat_ui::save_field(
+                &ui,
+                state,
+                field.as_str(),
+                label.as_str(),
+                scope.as_str(),
+                visibility.as_str(),
+            );
+        }
+    );
+    on!(ui, state, on_livechat_agent_add, |ui, state, id| {
+        livechat_ui::add_catalog_agent(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_livechat_agent_remove, |ui, state, id| {
+        livechat_ui::remove_catalog_agent(&ui, state, id.as_str());
+    });
+    on!(
+        ui,
+        state,
+        on_livechat_agent_edit,
+        |ui, state, id, count, order| {
+            let _ = ui;
+            livechat_ui::edit_catalog_agent(state, id.as_str(), count.as_str(), order.as_str());
+        }
+    );
     on!(ui, state, on_past_open, |ui, state, id| {
         livechat_ui::open_past(&ui, state, id.as_str());
     });
@@ -4403,6 +4472,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     view::paint_snippet(ui, state);
     state.borrow_mut().livechat.chats = false;
     state.borrow_mut().livechat.queue = false;
+    livechat_ui::hide_catalog(ui, state);
     ui.set_livechat_chats(false);
     ui.set_livechat_queue(false);
     if state.borrow().livechat.nav {
@@ -6700,10 +6770,12 @@ fn go_home(ui: &App, state: &Shared) {
         st.typing.clear();
         st.unread_bar.clear();
         st.livechat.queue = false;
+        st.livechat.catalog.clear();
     }
     ui.set_flex_open(false);
     ui.set_room_open(false);
     ui.set_livechat_queue(false);
+    ui.set_livechat_manager("".into());
     ui.set_unread_bar("".into());
     view::sidebar(ui, state);
     view::header(ui, state);
@@ -8051,6 +8123,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_livechat_nav(false);
             ui.set_livechat_chats(false);
             ui.set_livechat_queue(false);
+            ui.set_livechat_manager("".into());
             prepare_login_language(ui, state);
         }
         "view-extended" | "view-medium" | "view-condensed" => {

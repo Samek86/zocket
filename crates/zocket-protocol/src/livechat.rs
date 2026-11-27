@@ -1,4 +1,4 @@
-//! Livechat agent console, the first slice of `packages/rocketchat-livechat` at 0.74.3.
+//! Livechat agent console from `packages/rocketchat-livechat` at 0.74.3.
 //!
 //! The sidebar template `client/views/sideNav/livechat.html` replaces the normal
 //! room list when the room type is `l` (`roomList.html` `isLivechat`). The
@@ -1176,6 +1176,444 @@ fn token_version(agent: &str, marker: &str) -> Option<String> {
     capture_after(agent, marker).map(|token| token.replace('_', "."))
 }
 
+/// One manager sidebar row that this client can open. The flex template lists
+/// every route; rows without a screen stay off the nav.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManagerLink {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+/// `livechatFlex.html` order, limited to the screens this client paints.
+pub fn manager_links() -> &'static [ManagerLink] {
+    &[
+        ManagerLink {
+            id: "current",
+            label: "Current_Chats",
+        },
+        ManagerLink {
+            id: "departments",
+            label: "Departments",
+        },
+        ManagerLink {
+            id: "fields",
+            label: "Custom_Fields",
+        },
+    ]
+}
+
+/// The sidebar item stays lit on the edit route as well as the list.
+pub fn manager_link_on(id: &str, chats: bool, page: &str) -> bool {
+    match id {
+        "current" => page.is_empty() && chats,
+        "departments" => page == "departments" || page == "department",
+        "fields" => page == "fields" || page == "field",
+        _ => false,
+    }
+}
+
+/// `{{#if}}` in the department table. Only a real boolean true is not enough:
+/// any JS truthy value is Yes.
+pub fn yes_no_key(value: Option<&Value>) -> &'static str {
+    if truthy(value) {
+        "Yes"
+    } else {
+        "No"
+    }
+}
+
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
+}
+
+/// One `livechatDepartments` row. The template does not sort; this client
+/// orders by name then `_id` because the subscription result is unordered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepartmentRow {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub agents: String,
+    pub enabled: &'static str,
+    pub registration: &'static str,
+}
+
+pub fn department_rows(docs: &[Value]) -> Vec<DepartmentRow> {
+    let mut rows: Vec<DepartmentRow> = docs
+        .iter()
+        .filter_map(|doc| {
+            let id = text(doc, "_id");
+            if id.is_empty() {
+                return None;
+            }
+            Some(DepartmentRow {
+                id,
+                name: text(doc, "name"),
+                description: text(doc, "description"),
+                agents: number_text(doc.get("numAgents")),
+                enabled: yes_no_key(doc.get("enabled")),
+                registration: yes_no_key(doc.get("showOnRegistration")),
+            })
+        })
+        .collect();
+    rows.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    rows
+}
+
+/// `livechat:departments` with no argument is the list.
+pub fn departments_list_params() -> Value {
+    json!([])
+}
+
+/// Edit passes the id. New passes null: `FlowRouter.getParam('_id')` is
+/// undefined and EJSON writes null, so the publication queries `_id: null`.
+pub fn departments_one_params(id: &str) -> Value {
+    if id.is_empty() {
+        json!([null])
+    } else {
+        json!([id])
+    }
+}
+
+pub fn department_agents_params(id: &str) -> Value {
+    json!([id])
+}
+
+pub fn agents_subscription_params() -> Value {
+    json!([])
+}
+
+pub fn remove_department_params(id: &str) -> Value {
+    json!([id])
+}
+
+/// Radios on the department form. `None` means neither button is checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepartmentForm {
+    pub id: String,
+    pub enabled: Option<bool>,
+    pub name: String,
+    pub description: String,
+    /// Missing `showOnRegistration` is Yes (`=== undefined && value === true`).
+    /// `null` and any other type check neither radio.
+    pub show_on_registration: Option<bool>,
+}
+
+/// New form's reactive value is `{ enabled: true }`. Show-on-registration is
+/// missing, and the helper checks Yes for that.
+pub fn blank_department() -> DepartmentForm {
+    department_form(&json!({ "enabled": true }))
+}
+
+pub fn department_form(doc: &Value) -> DepartmentForm {
+    DepartmentForm {
+        id: text(doc, "_id"),
+        enabled: match doc.get("enabled") {
+            Some(Value::Bool(value)) => Some(*value),
+            _ => None,
+        },
+        name: text(doc, "name"),
+        description: text(doc, "description"),
+        show_on_registration: match doc.get("showOnRegistration") {
+            None => Some(true),
+            Some(Value::Bool(value)) => Some(*value),
+            Some(_) => None,
+        },
+    }
+}
+
+pub fn radio_choice(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "",
+    }
+}
+
+pub fn choice_enabled(choice: &str) -> Option<bool> {
+    match choice {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Enabled is checked before the name, and both toasts return before Saving.
+pub fn department_error(enabled: Option<bool>, name: &str) -> Option<&'static str> {
+    if enabled.is_none() {
+        return Some("Please_select_enabled_yes_or_no");
+    }
+    if name.trim().is_empty() {
+        return Some("Please_fill_a_name");
+    }
+    None
+}
+
+/// Arguments of `livechat:saveDepartment`. Name and description are trimmed.
+/// `count` and `order` stay the input strings (`.val()`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DepartmentSave {
+    pub id: String,
+    pub enabled: bool,
+    pub name: String,
+    pub description: String,
+    pub show_on_registration: bool,
+    pub agents: Vec<Value>,
+}
+
+pub fn department_params(save: &DepartmentSave) -> Value {
+    json!([
+        save.id,
+        {
+            "enabled": save.enabled,
+            "name": save.name.trim(),
+            "description": save.description.trim(),
+            "showOnRegistration": save.show_on_registration,
+        },
+        save.agents,
+    ])
+}
+
+/// A department-agent document with `count` and `order` as input strings.
+pub fn agent_record(doc: &Value) -> Value {
+    let mut obj = doc.as_object().cloned().unwrap_or_default();
+    let count = number_text(doc.get("count"));
+    let order = number_text(doc.get("order"));
+    obj.insert("count".into(), Value::String(count));
+    obj.insert("order".into(), Value::String(order));
+    Value::Object(obj)
+}
+
+/// `click .available-agents li`: `agentId` becomes the user id and `_id` is
+/// removed. Count and order inputs start empty.
+pub fn added_agent(user: &Value) -> Value {
+    let mut obj = user.as_object().cloned().unwrap_or_default();
+    if let Some(id) = obj.remove("_id") {
+        obj.insert("agentId".into(), id);
+    }
+    obj.insert("count".into(), Value::String(String::new()));
+    obj.insert("order".into(), Value::String(String::new()));
+    Value::Object(obj)
+}
+
+fn sort_agents(agents: &mut [Value]) {
+    agents.sort_by(|left, right| {
+        text(left, "username")
+            .cmp(&text(right, "username"))
+            .then(text(left, "agentId").cmp(&text(right, "agentId")))
+    });
+}
+
+/// `selectedAgents`: username order. Rows without an agent id or username
+/// cannot be saved (`agentId` and `username` are required strings).
+pub fn selected_agents(docs: &[Value]) -> Vec<Value> {
+    let mut rows: Vec<Value> = docs
+        .iter()
+        .filter(|doc| !text(doc, "agentId").is_empty() && !text(doc, "username").is_empty())
+        .map(agent_record)
+        .collect();
+    sort_agents(&mut rows);
+    rows
+}
+
+/// One `AgentUsers` row still available. Sorted by username, like the cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentChoice {
+    pub id: String,
+    pub username: String,
+}
+
+pub fn available_agents(users: &[Value], selected: &[Value]) -> Vec<AgentChoice> {
+    let mut rows: Vec<AgentChoice> = users
+        .iter()
+        .filter_map(|user| {
+            let username = text(user, "username");
+            let id = text(user, "_id");
+            if username.is_empty() || id.is_empty() {
+                return None;
+            }
+            if selected
+                .iter()
+                .any(|agent| text(agent, "username") == username)
+            {
+                return None;
+            }
+            Some(AgentChoice { id, username })
+        })
+        .collect();
+    rows.sort_by(|left, right| {
+        left.username
+            .cmp(&right.username)
+            .then(left.id.cmp(&right.id))
+    });
+    rows
+}
+
+pub fn with_agent(agents: &[Value], user: &Value) -> Vec<Value> {
+    let mut next = agents.to_vec();
+    let username = text(user, "username");
+    if username.is_empty() || text(user, "_id").is_empty() {
+        return next;
+    }
+    if next.iter().any(|agent| text(agent, "username") == username) {
+        return next;
+    }
+    next.push(added_agent(user));
+    sort_agents(&mut next);
+    next
+}
+
+/// The trash icon removes that agent. New rows have no `_id`, so this matches
+/// `agentId` (the click target) rather than `_id === undefined`.
+pub fn without_agent(agents: &[Value], agent_id: &str) -> Vec<Value> {
+    agents
+        .iter()
+        .filter(|agent| text(agent, "agentId") != agent_id)
+        .cloned()
+        .collect()
+}
+
+pub fn write_agent_inputs(agents: &mut [Value], agent_id: &str, count: &str, order: &str) {
+    let Some(agent) = agents
+        .iter_mut()
+        .find(|agent| text(agent, "agentId") == agent_id)
+    else {
+        return;
+    };
+    let Some(obj) = agent.as_object_mut() else {
+        return;
+    };
+    obj.insert("count".into(), Value::String(count.to_string()));
+    obj.insert("order".into(), Value::String(order.to_string()));
+}
+
+/// One `livechatCustomFields` row. The Field column is `_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomFieldRow {
+    pub id: String,
+    pub label: String,
+    pub scope: String,
+    pub visibility: String,
+}
+
+pub fn custom_field_rows(docs: &[Value]) -> Vec<CustomFieldRow> {
+    let mut rows: Vec<CustomFieldRow> = docs
+        .iter()
+        .filter_map(|doc| {
+            let id = text(doc, "_id");
+            if id.is_empty() {
+                return None;
+            }
+            Some(CustomFieldRow {
+                id,
+                label: text(doc, "label"),
+                scope: text(doc, "scope"),
+                visibility: text(doc, "visibility"),
+            })
+        })
+        .collect();
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    rows
+}
+
+pub fn custom_fields_list_params() -> Value {
+    json!([])
+}
+
+/// Same null-for-new rule as departments. `s.trim(null)` is empty, so a new
+/// form's subscription returns every custom field and `findOne` misses.
+pub fn custom_fields_one_params(id: &str) -> Value {
+    if id.is_empty() {
+        json!([null])
+    } else {
+        json!([id])
+    }
+}
+
+pub fn remove_custom_field_params(id: &str) -> Value {
+    json!([id])
+}
+
+/// The form. A new field is `{}`: scope and visibility fall through to the
+/// first `<option>` (visitor, visible) because neither `selected` is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomFieldForm {
+    pub id: String,
+    pub field: String,
+    pub label: String,
+    pub scope: String,
+    pub visibility: String,
+    pub locked: bool,
+}
+
+pub fn custom_field_form(doc: &Value) -> CustomFieldForm {
+    let id = text(doc, "_id");
+    let scope = match text(doc, "scope").as_str() {
+        "room" => "room",
+        _ => "visitor",
+    };
+    let visibility = match text(doc, "visibility").as_str() {
+        "hidden" => "hidden",
+        _ => "visible",
+    };
+    CustomFieldForm {
+        field: id.clone(),
+        locked: !id.is_empty(),
+        id,
+        label: text(doc, "label"),
+        scope: scope.to_string(),
+        visibility: visibility.to_string(),
+    }
+}
+
+/// `/^[0-9a-zA-Z-_]+$/`. The hyphen is literal: `A-Z` consumes the range, so
+/// letters, digits, `-`, and `_` pass. The check runs on the raw input.
+pub fn custom_field_name_ok(field: &str) -> bool {
+    !field.is_empty()
+        && field
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+pub fn custom_field_error(field: &str, label: &str) -> Option<&'static str> {
+    if !custom_field_name_ok(field) {
+        return Some("error-invalid-custom-field-name");
+    }
+    if label.trim().is_empty() {
+        return Some("Please_fill_a_label");
+    }
+    None
+}
+
+/// Arguments of `livechat:saveCustomField`. Label and field are not trimmed.
+/// Scope and visibility are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomFieldSave {
+    pub id: String,
+    pub field: String,
+    pub label: String,
+    pub scope: String,
+    pub visibility: String,
+}
+
+pub fn custom_field_params(save: &CustomFieldSave) -> Value {
+    json!([
+        save.id,
+        {
+            "field": save.field,
+            "label": save.label,
+            "scope": save.scope.trim(),
+            "visibility": save.visibility.trim(),
+        }
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1789,5 +2227,275 @@ mod tests {
         assert!(past_chats(&docs, "now", "").is_empty());
         assert_eq!(visitor_history_params("ROOM"), json!([{"rid": "ROOM"}]));
         assert_eq!(room_visitor_id(&docs[0]), "vis");
+    }
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use super::{
+        added_agent, agent_record, agents_subscription_params, available_agents, blank_department,
+        choice_enabled, custom_field_error, custom_field_form, custom_field_name_ok,
+        custom_field_params, custom_field_rows, custom_fields_list_params,
+        custom_fields_one_params, department_agents_params, department_error, department_form,
+        department_params, department_rows, departments_list_params, departments_one_params,
+        manager_link_on, manager_links, radio_choice, remove_custom_field_params,
+        remove_department_params, selected_agents, with_agent, without_agent, write_agent_inputs,
+        CustomFieldSave, DepartmentSave,
+    };
+    use crate::ddp::method_call;
+    use serde_json::json;
+
+    #[test]
+    fn manager_nav_lists_the_screens_this_client_opens() {
+        let ids: Vec<&str> = manager_links().iter().map(|link| link.id).collect();
+        assert_eq!(ids, ["current", "departments", "fields"]);
+        assert!(manager_link_on("current", true, ""));
+        assert!(!manager_link_on("current", true, "departments"));
+        assert!(manager_link_on("departments", false, "department"));
+        assert!(manager_link_on("fields", false, "field"));
+        assert!(!manager_link_on("fields", false, "departments"));
+    }
+
+    #[test]
+    fn department_list_and_form_follow_the_template() {
+        let rows = department_rows(&[
+            json!({"_id": "b", "name": "billing", "description": "Bills", "numAgents": 2, "enabled": false, "showOnRegistration": true}),
+            json!({"_id": "s", "name": "Sales", "numAgents": 0, "enabled": true}),
+            json!({"name": "skip"}),
+        ]);
+        assert_eq!(rows[0].id, "s");
+        assert_eq!(rows[0].agents, "0");
+        assert_eq!(rows[0].enabled, "Yes");
+        assert_eq!(rows[0].registration, "No");
+        assert_eq!(rows[0].description, "");
+        assert_eq!(rows[1].name, "billing");
+        assert_eq!(rows[1].agents, "2");
+        assert_eq!(rows[1].enabled, "No");
+        assert_eq!(rows[1].registration, "Yes");
+
+        let blank = blank_department();
+        assert_eq!(blank.enabled, Some(true));
+        assert_eq!(blank.show_on_registration, Some(true));
+        assert_eq!(radio_choice(blank.enabled), "yes");
+        assert_eq!(blank.id, "");
+
+        let loaded = department_form(&json!({
+            "_id": "s",
+            "name": "Sales",
+            "description": "Floor",
+            "enabled": false,
+            "showOnRegistration": null,
+        }));
+        assert_eq!(loaded.enabled, Some(false));
+        assert_eq!(loaded.show_on_registration, None);
+        assert_eq!(radio_choice(loaded.show_on_registration), "");
+        assert_eq!(department_form(&json!({"enabled": "yes"})).enabled, None);
+
+        assert_eq!(
+            department_error(None, "Sales"),
+            Some("Please_select_enabled_yes_or_no")
+        );
+        assert_eq!(
+            department_error(Some(true), "  "),
+            Some("Please_fill_a_name")
+        );
+        assert_eq!(department_error(Some(false), "Sales"), None);
+        assert_eq!(choice_enabled("yes"), Some(true));
+        assert_eq!(choice_enabled(""), None);
+
+        let ada = json!({"_id": "a1", "username": "ada", "name": "Ada"});
+        let bea = json!({"_id": "b1", "username": "bea"});
+        assert_eq!(
+            added_agent(&ada),
+            json!({"agentId": "a1", "username": "ada", "name": "Ada", "count": "", "order": ""})
+        );
+        let record = agent_record(&json!({
+            "_id": "link",
+            "agentId": "b1",
+            "username": "bea",
+            "count": 2,
+            "order": 1,
+            "departmentId": "s",
+        }));
+        assert_eq!(record["count"], "2");
+        assert_eq!(record["order"], "1");
+        assert_eq!(record["_id"], "link");
+
+        let selected = selected_agents(&[record.clone(), added_agent(&ada)]);
+        assert_eq!(
+            selected
+                .iter()
+                .map(|agent| agent["username"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["ada", "bea"]
+        );
+        let open = available_agents(&[ada.clone(), bea.clone(), json!({"_id": "c"})], &selected);
+        assert_eq!(open.len(), 0);
+        let open = available_agents(
+            &[
+                json!({"_id": "c1", "username": "cam"}),
+                ada.clone(),
+                json!({"_id": "d1", "username": "dee"}),
+            ],
+            &selected,
+        );
+        assert_eq!(
+            open.iter()
+                .map(|agent| agent.username.as_str())
+                .collect::<Vec<_>>(),
+            ["cam", "dee"]
+        );
+
+        let added = with_agent(&selected, &json!({"_id": "c1", "username": "cam"}));
+        assert_eq!(added.len(), 3);
+        assert_eq!(with_agent(&added, &ada).len(), 3);
+        let removed = without_agent(&added, "a1");
+        assert_eq!(removed.len(), 2);
+        assert!(removed.iter().all(|agent| agent["agentId"] != "a1"));
+        let mut editable = removed.clone();
+        write_agent_inputs(&mut editable, "c1", "4", "0");
+        assert_eq!(
+            editable
+                .iter()
+                .find(|agent| agent["agentId"] == "c1")
+                .unwrap()["count"],
+            "4"
+        );
+
+        let save = DepartmentSave {
+            id: String::new(),
+            enabled: true,
+            name: "  Sales  ".into(),
+            description: "  Floor ".into(),
+            show_on_registration: true,
+            agents: editable,
+        };
+        assert_eq!(
+            method_call("1", "livechat:saveDepartment", department_params(&save))["params"][1]
+                ["name"],
+            "Sales"
+        );
+        assert_eq!(department_params(&save)[1]["description"], "Floor");
+        assert_eq!(department_params(&save)[0], "");
+        assert_eq!(department_params(&save)[1]["showOnRegistration"], true);
+        let sent = &department_params(&save)[2];
+        let cam = sent
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["agentId"] == "c1")
+            .unwrap();
+        assert_eq!(cam["count"], "4");
+        assert_eq!(cam["order"], "0");
+
+        let edit = DepartmentSave {
+            id: "s".into(),
+            enabled: false,
+            name: "Sales".into(),
+            description: String::new(),
+            show_on_registration: false,
+            agents: Vec::new(),
+        };
+        assert_eq!(
+            method_call("2", "livechat:saveDepartment", department_params(&edit))["method"],
+            "livechat:saveDepartment"
+        );
+        assert_eq!(department_params(&edit)[0], "s");
+        assert_eq!(
+            method_call(
+                "3",
+                "livechat:removeDepartment",
+                remove_department_params("s")
+            )["params"],
+            json!(["s"])
+        );
+        assert_eq!(departments_list_params(), json!([]));
+        assert_eq!(departments_one_params(""), json!([null]));
+        assert_eq!(departments_one_params("s"), json!(["s"]));
+        assert_eq!(department_agents_params("s"), json!(["s"]));
+        assert_eq!(agents_subscription_params(), json!([]));
+    }
+
+    #[test]
+    fn custom_field_list_and_form_follow_the_template() {
+        let rows = custom_field_rows(&[
+            json!({"_id": "topic", "label": "Topic", "scope": "room", "visibility": "hidden"}),
+            json!({"_id": "city", "label": "City", "scope": "visitor", "visibility": "visible"}),
+            json!({"label": "skip"}),
+        ]);
+        assert_eq!(rows[0].id, "city");
+        assert_eq!(rows[1].scope, "room");
+        assert_eq!(rows[1].visibility, "hidden");
+
+        let blank = custom_field_form(&json!({}));
+        assert_eq!(blank.scope, "visitor");
+        assert_eq!(blank.visibility, "visible");
+        assert!(!blank.locked);
+        assert_eq!(blank.field, "");
+        let loaded = custom_field_form(&json!({
+            "_id": "topic",
+            "label": "Topic",
+            "scope": "room",
+            "visibility": "hidden",
+        }));
+        assert!(loaded.locked);
+        assert_eq!(loaded.field, "topic");
+        assert_eq!(loaded.scope, "room");
+        assert_eq!(
+            custom_field_form(&json!({"_id": "x", "scope": "other", "visibility": "nope"})).scope,
+            "visitor"
+        );
+
+        assert!(custom_field_name_ok("a-b_1"));
+        assert!(custom_field_name_ok("-"));
+        assert!(!custom_field_name_ok(""));
+        assert!(!custom_field_name_ok("a b"));
+        assert!(!custom_field_name_ok("café"));
+        assert!(!custom_field_name_ok("a.b"));
+        assert_eq!(
+            custom_field_error("a b", "Label"),
+            Some("error-invalid-custom-field-name")
+        );
+        assert_eq!(
+            custom_field_error("city", "  "),
+            Some("Please_fill_a_label")
+        );
+        assert_eq!(custom_field_error("city", " City "), None);
+
+        let save = CustomFieldSave {
+            id: String::new(),
+            field: "city".into(),
+            label: " City ".into(),
+            scope: " visitor ".into(),
+            visibility: " visible ".into(),
+        };
+        let params = custom_field_params(&save);
+        assert_eq!(params[0], "");
+        assert_eq!(params[1]["field"], "city");
+        assert_eq!(params[1]["label"], " City ");
+        assert_eq!(params[1]["scope"], "visitor");
+        assert_eq!(params[1]["visibility"], "visible");
+        let edit = CustomFieldSave {
+            id: "topic".into(),
+            field: "topic".into(),
+            label: "Topic".into(),
+            scope: "room".into(),
+            visibility: "hidden".into(),
+        };
+        assert_eq!(
+            method_call("1", "livechat:saveCustomField", custom_field_params(&edit))["params"][0],
+            "topic"
+        );
+        assert_eq!(
+            method_call(
+                "2",
+                "livechat:removeCustomField",
+                remove_custom_field_params("topic")
+            )["params"],
+            json!(["topic"])
+        );
+        assert_eq!(custom_fields_list_params(), json!([]));
+        assert_eq!(custom_fields_one_params(""), json!([null]));
+        assert_eq!(custom_fields_one_params("topic"), json!(["topic"]));
     }
 }
