@@ -11,6 +11,7 @@
 mod action_link;
 mod admin;
 mod admin_pages;
+mod apps_admin;
 mod audio;
 mod audio_assets;
 mod client;
@@ -26,6 +27,7 @@ mod group;
 mod highlight;
 mod history;
 mod host;
+mod import_admin;
 mod livechat;
 mod location;
 mod logout;
@@ -80,10 +82,28 @@ pub use admin_pages::{
     PermissionCell, PermissionRole, PermissionRow, SettingChange, SettingDraft, SettingEditor,
     INTEGRATION_HISTORY_PAGE, OUTGOING_EVENTS,
 };
+pub use apps_admin::{
+    api_url, app_row, apply_saved, as_latest_list, changed_app_settings, compiler_note, curl_line,
+    enabled_status, highest_version, install_api_path, install_body, installed_id, log_args,
+    manage_app, marketplace_categories_url, marketplace_download_url, marketplace_list_url,
+    marketplace_versions_url, methods_label, morph_settings, name_matches, semver_gt,
+    set_setting_bool, set_setting_choice, set_setting_text, show_download, sort_apps, status_body,
+    status_label_key, support_is_email, tag_installed, wrap_installed, zip_file, AppRow,
+    MARKETPLACE_VERSION, PAGE_ERROR,
+};
 pub use conference::{
     advance_jitsi_timeout, bbb_call_params, bbb_is_live, bbb_join_url, can_manage_call,
     jitsi_timeout_params, jitsi_url, read_jitsi_timeout, set_jitsi_timeout, set_streaming_call,
     show_bbb, show_jitsi,
+};
+pub use import_admin::{
+    binary_string, download_import_body, file_size_note, format_error, history_count,
+    history_has_counters, history_has_errors, history_status_key, import_progress_params,
+    import_toast_key, importer, importers, message_error_bits, prepare_route, progress_counts,
+    progress_for_key, progress_label_key, progress_route, read_file_data, rest_error_code,
+    restart_import_params, selection_data_params, selection_input, setup_importer_params,
+    shown_user, start_import_params, uncheck_ids, upload_import_body, user_label, FileData,
+    FileSizeNote, Importer, PrepareRoute, ProgressRoute,
 };
 pub use members::{
     direct_error_opens_profile, member_click, member_offset, member_page, show_members_list,
@@ -101,7 +121,7 @@ pub use audio_assets::{
     DesktopPermission, ListedSound, SoundChange, SoundFile,
 };
 
-pub use client::Rc0743Session;
+pub use client::{fetch_public_json, Rc0743Session};
 pub use cloud::{
     cloud_connect_params, cloud_connected, cloud_login_url, cloud_page, cloud_pane, cloud_status,
     cloud_update_email_params, CloudPane, CloudStatus,

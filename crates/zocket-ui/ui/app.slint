@@ -15,9 +15,10 @@ import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint"
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
+import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
 import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -3075,6 +3076,8 @@ export component App inherits Window {
     callback admin-history-scrolled(length, length, length, length);
     callback admin-mailer-send();
     callback admin-copy-text(string);
+    callback admin-extra-command(string);
+    callback admin-extra-edited(string, string);
     in property <bool> livechat-nav: false;
     in property <bool> livechat-chats: false;
     in property <bool> livechat-allowed: false;
@@ -4053,6 +4056,8 @@ export component App inherits Window {
             history-scrolled(previous, y, visible, content) => { root.admin-history-scrolled(previous, y, visible, content); }
             mailer-send => { root.admin-mailer-send(); }
             copy-text(text) => { root.admin-copy-text(text); }
+            extra-command(command) => { root.admin-extra-command(command); }
+            extra-edited(id, value) => { root.admin-extra-edited(id, value); }
         }
         if root.screen == "admin" && root.admin-panel != "" && root.admin-panel != "room" && root.admin-panel != "emoji-info" && root.admin-panel != "emoji-add" && root.admin-panel != "emoji-edit" && root.admin-panel != "sound-info" && root.admin-panel != "sound-add" && root.admin-panel != "sound-edit": AdminUserFlex {
             x: parent.width - Theme.flex-width;
