@@ -10,14 +10,15 @@ use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
     admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_collapsed,
-    attachment_media, can_hide_preview, composer_actions, edit_fields, embed_enabled,
-    header_actions, image_box, info_model, initial_draft, livechat_room_title, livechat_rows,
-    livechat_sidebar_label, livechat_status, livechat_visitor_status, local_spotlight,
-    merge_spotlight, message_point, message_previews, pdf_canvas_link, resolve_prune, room_facts,
-    setting_groups, share_available, shared_place, user_role_options, video_message_visible,
-    AdminActionPerms, AgentGate, Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind,
-    PruneError, PruneFields, PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts,
-    RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    attachment_media, attachment_video_url, can_hide_preview, composer_actions, edit_fields,
+    embed_enabled, frame_box, grain_icon_box, header_actions, image_box, info_model, initial_draft,
+    livechat_room_title, livechat_rows, livechat_sidebar_label, livechat_status,
+    livechat_visitor_status, local_spotlight, merge_spotlight, message_point, message_previews,
+    pdf_canvas_link, poster_key, resolve_prune, room_facts, setting_groups, share_available,
+    shared_place, user_role_options, video_box, video_message_visible, AdminActionPerms, AgentGate,
+    Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind, PruneError, PruneFields,
+    PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy,
+    Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
@@ -1428,8 +1429,48 @@ fn push_attachment(
                     ..Default::default()
                 }
             }
-            MediaKind::File | MediaKind::Video => {
-                pdf_page(ctx, message, attachment, file_index, nest, &link).unwrap_or(Attachment {
+            MediaKind::Video if paint == crate::gallery::ImagePaint::Collapsed => Attachment {
+                kind: "file".into(),
+                title: title.into(),
+                description: media.description.into(),
+                file_index,
+                nest,
+                link: link.into(),
+                collapsed: chevron,
+                ..Default::default()
+            },
+            MediaKind::Video => {
+                let source = attachment_video_url(attachment);
+                let poster = st
+                    .images
+                    .get(&poster_key(&source))
+                    .and_then(|image| image.clone());
+                let (pixel_w, pixel_h) = poster
+                    .as_ref()
+                    .map(|image| {
+                        let size = image.size();
+                        (size.width, size.height)
+                    })
+                    .unwrap_or((0, 0));
+                let (width, height) =
+                    video_box(pixel_w, pixel_h, column, flags.message_view_mode == 2);
+                Attachment {
+                    kind: "video".into(),
+                    title: title.into(),
+                    text: "0:00".into(),
+                    description: media.description.into(),
+                    image: poster.unwrap_or_default(),
+                    image_width: width,
+                    image_height: height,
+                    file_index,
+                    nest,
+                    link: link.into(),
+                    collapsed: chevron,
+                    ..Default::default()
+                }
+            }
+            MediaKind::File => pdf_page(ctx, message, attachment, file_index, nest, &link)
+                .unwrap_or(Attachment {
                     kind: "file".into(),
                     title: title.into(),
                     description: media.description.into(),
@@ -1438,8 +1479,7 @@ fn push_attachment(
                     link: link.into(),
                     collapsed: chevron,
                     ..Default::default()
-                })
-            }
+                }),
         };
         out.push(row);
         return;
@@ -1582,47 +1622,101 @@ fn link_previews(
 ) -> Vec<LinkPreview> {
     let policy = embed_policy(st, flags);
     let can_hide = viewer_can_hide(st, message);
+    let compact = flags.message_view_mode == 2;
     message_previews(&message.raw, &policy)
         .into_iter()
         .map(|preview| {
             let kind = zocket_protocol::row_kind(&preview);
-            let play = if kind == "audio" {
-                format!("u:{}:{}", message.id, preview.index)
-            } else {
-                String::new()
+            let play = match kind {
+                "audio" => format!("u:{}:{}", message.id, preview.index),
+                "video" => format!("v:{}:{}", message.id, preview.index),
+                _ => String::new(),
             };
             let cached = st
                 .images
                 .get(&preview.image)
                 .and_then(|image| image.clone());
-            let show_slot = !preview.image.is_empty()
-                && !preview.collapsed
-                && !preview.click_to_load
-                && (cached.is_some() || preview.kind == PreviewKind::Image);
-            let (width, height) = if show_slot {
-                let (pixel_w, pixel_h) = cached
-                    .as_ref()
-                    .map(|image| {
-                        let size = image.size();
-                        (size.width, size.height)
-                    })
-                    .unwrap_or((0, 0));
-                image_box(pixel_w, pixel_h, preview.image_cap, column.max(1.0))
+            let poster = if preview.kind == PreviewKind::Video {
+                st.images
+                    .get(&poster_key(&preview.player))
+                    .and_then(|image| image.clone())
             } else {
-                (0.0, 0.0)
+                None
+            };
+            let (image, width, height, frame_w, frame_h) = match preview.kind {
+                PreviewKind::Video => {
+                    let (pixel_w, pixel_h) = poster
+                        .as_ref()
+                        .map(|image| {
+                            let size = image.size();
+                            (size.width, size.height)
+                        })
+                        .unwrap_or((0, 0));
+                    let (width, height) = video_box(pixel_w, pixel_h, column, compact);
+                    (poster.unwrap_or_default(), width, height, 0.0, 0.0)
+                }
+                PreviewKind::Frame => {
+                    let (width, height) = if preview.frame_src.is_empty() {
+                        (0.0, 0.0)
+                    } else {
+                        frame_box(preview.frame_w, preview.frame_h, column, compact)
+                    };
+                    (slint::Image::default(), 0.0, 0.0, width, height)
+                }
+                PreviewKind::Sandstorm => {
+                    let (pixel_w, pixel_h) = cached
+                        .as_ref()
+                        .map(|image| {
+                            let size = image.size();
+                            (size.width, size.height)
+                        })
+                        .unwrap_or((0, 0));
+                    let (width, height) = if preview.image.is_empty() {
+                        (0.0, 0.0)
+                    } else {
+                        grain_icon_box(pixel_w, pixel_h)
+                    };
+                    (cached.unwrap_or_default(), width, height, 0.0, 0.0)
+                }
+                _ => {
+                    let show_slot = !preview.image.is_empty()
+                        && !preview.collapsed
+                        && !preview.click_to_load
+                        && (cached.is_some() || preview.kind == PreviewKind::Image);
+                    let (width, height) = if show_slot {
+                        let (pixel_w, pixel_h) = cached
+                            .as_ref()
+                            .map(|image| {
+                                let size = image.size();
+                                (size.width, size.height)
+                            })
+                            .unwrap_or((0, 0));
+                        image_box(pixel_w, pixel_h, preview.image_cap, column.max(1.0))
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    (cached.unwrap_or_default(), width, height, 0.0, 0.0)
+                }
             };
             LinkPreview {
                 index: preview.index as i32,
                 url: preview.url.into(),
                 site: preview.site.into(),
+                site_href: preview.site_href.into(),
                 title: preview.title.into(),
+                title_href: preview.title_href.into(),
+                author: preview.author.into(),
+                author_href: preview.author_href.into(),
                 description: preview.description.into(),
-                image: cached.unwrap_or_default(),
+                image,
                 image_width: width,
                 image_height: height,
                 kind: kind.into(),
+                collapsed: preview.collapsed,
                 can_hide,
                 play: play.into(),
+                frame_width: frame_w,
+                frame_height: frame_h,
             }
         })
         .collect()

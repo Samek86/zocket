@@ -352,6 +352,11 @@ pub fn attachment_media(attachment: &Value) -> Option<Media> {
     })
 }
 
+/// `<source src>` of `<video class="inline-video">`. Empty when `video_url` is absent.
+pub fn attachment_video_url(attachment: &Value) -> String {
+    text(attachment, "video_url")
+}
+
 /// `messageAttachment.js` `collapsed()`. A missing field and JSON `null` are
 /// both `null` in that helper, so the chevron starts open. This is not
 /// `mediaCollapsed`: `collapseMediaByDefault` does not move the chevron.
@@ -924,6 +929,8 @@ mod tests {
             "title_link": "/file-upload/id/clip.webm"
         });
         assert_eq!(attachment_media(&video).unwrap().kind, MediaKind::Video);
+        assert_eq!(attachment_video_url(&video), "/file-upload/id/clip.webm");
+        assert!(attachment_video_url(&file).is_empty());
         assert!(attachment_media(&json!({"author_name": "ada", "text": "hi"})).is_none());
     }
 

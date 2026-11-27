@@ -116,22 +116,88 @@ export struct MsgLine {
     h: length,
 }
 
-// One `message.urls` preview (`oembedUrlWidget` / the image widget).
+// One `message.urls` preview (`oembedUrlWidget` and the other base widgets).
 export struct LinkPreview {
     index: int,
     url: string,
     site: string,
+    // Frame provider URL, or the video host link (`oembedVideoWidget` `url()`).
+    site-href: string,
     title: string,
+    // `oembedUrl`. Empty unless the frame template shows the title link.
+    title-href: string,
+    author: string,
+    author-href: string,
     description: string,
     image: image,
     image-width: length,
     image-height: length,
-    // "card" | "image" | "audio" | "collapsed" | "click"
+    // "card" | "image" | "audio" | "collapsed" | "click" | "video" | "frame" | "grain"
     kind: string,
-    // The hide X. The author (when editing is allowed) or `edit-message`.
+    // Video and frame keep `kind` while this hides the player or iframe.
+    collapsed: bool,
+    // The hide X on a URL card. The author (when editing is allowed) or `edit-message`.
     can-hide: bool,
-    // `u:<message>:<index>` while this row is an audio player. Empty otherwise.
+    // `u:` audio or `v:` video, `<message>:<index>`. Empty otherwise.
     play: string,
+    // Display size of the `oembedHtml` iframe. Zero hides the box.
+    frame-width: length,
+    frame-height: length,
+}
+
+// `<video controls class="inline-video">`. The box is at most 480×270
+// (150px tall in compact). Play, the track, and a poster frame.
+component InlineVideo inherits Rectangle {
+    in property <length> box-width;
+    in property <length> box-height;
+    in property <image> frame;
+    in property <bool> playing;
+    in property <float> progress;
+    callback play();
+    width: root.box-width;
+    height: root.box-height;
+    background: #000000;
+    clip: true;
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.frame;
+        image-fit: contain;
+        image-rendering: smooth;
+    }
+    Rectangle {
+        y: parent.height - 28px;
+        width: 100%;
+        height: 28px;
+        background: #00000099;
+        TouchArea {
+            width: 28px;
+            mouse-cursor: pointer;
+            clicked => { root.play(); }
+            Icon {
+                x: 6px;
+                y: 6px;
+                width: 16px;
+                height: 16px;
+                name: root.playing ? "pause" : "play";
+                tint: #ffffff;
+            }
+        }
+        Rectangle {
+            x: 32px;
+            y: 12px;
+            width: parent.width - 44px;
+            height: 4px;
+            border-radius: 2px;
+            background: #ffffff44;
+            Rectangle {
+                width: parent.width * root.progress;
+                height: 4px;
+                border-radius: 2px;
+                background: #ffffff;
+            }
+        }
+    }
 }
 
 export struct Attachment {
@@ -536,6 +602,14 @@ component AttachmentView inherits Rectangle {
                 }
             }
         }
+        if root.data.kind == "video": InlineVideo {
+            box-width: root.data.image-width;
+            box-height: root.data.image-height;
+            frame: root.data.image;
+            playing: root.playing;
+            progress: root.progress;
+            play => { root.play(); }
+        }
         if root.data.kind == "audio": Rectangle {
             height: 36px;
             border-radius: 4px;
@@ -653,12 +727,13 @@ component LinkPreviewView inherits Rectangle {
     in property <LinkPreview> data;
     in property <bool> playing: false;
     in property <float> progress: 0;
-    // "open" | "hide" | "expand" | "load" | "play"
+    // "open" | "hide" | "expand" | "load" | "play" | "switch" | "site" | "title" | "author" | "frame" | "offer"
     callback act(string);
     property <bool> collapsed: root.data.kind == "collapsed";
     property <bool> click: root.data.kind == "click";
     property <bool> picture: root.data.kind == "image";
     property <bool> audio: root.data.kind == "audio";
+    property <bool> legacy: root.data.kind == "card" || root.data.kind == "image" || root.data.kind == "audio" || root.data.kind == "click";
     vertical-stretch: 0;
     height: 4px + card.preferred-height;
 
@@ -700,7 +775,178 @@ component LinkPreviewView inherits Rectangle {
                     }
                 }
             }
-            if !root.collapsed: Rectangle {
+            if root.data.kind == "video": Rectangle {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    width: 100%;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 2px;
+                    alignment: start;
+                    if root.data.site != "": Text {
+                        text: root.data.site;
+                        font-size: 14px;
+                        color: Theme.link;
+                        overflow: elide;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("site"); }
+                        }
+                    }
+                    if root.data.title != "": Text {
+                        text: root.data.title;
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        TouchArea {
+                            width: 16px;
+                            height: 16px;
+                            mouse-cursor: pointer;
+                            clicked => { root.act("switch"); }
+                            Text {
+                                width: 16px;
+                                height: 16px;
+                                text: root.data.collapsed ? ">" : "\u{e851}";
+                                font-family: "fontello";
+                                font-size: 12px;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    if !root.data.collapsed: InlineVideo {
+                        box-width: root.data.image-width;
+                        box-height: root.data.image-height;
+                        frame: root.data.image;
+                        playing: root.playing;
+                        progress: root.progress;
+                        play => { root.act("play"); }
+                    }
+                }
+            }
+            if root.data.kind == "frame": Rectangle {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    width: 100%;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 2px;
+                    alignment: start;
+                    if root.data.site != "": Text {
+                        text: root.data.site;
+                        font-size: 14px;
+                        color: #9e9ea6;
+                        overflow: elide;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("site"); }
+                        }
+                    }
+                    if root.data.author != "": Text {
+                        text: root.data.author;
+                        font-size: 14px;
+                        color: Theme.link;
+                        overflow: elide;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("author"); }
+                        }
+                    }
+                    if root.data.title != "": Text {
+                        text: root.data.title;
+                        font-size: 14px;
+                        color: Theme.link;
+                        wrap: word-wrap;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("title"); }
+                        }
+                    }
+                    TouchArea {
+                        width: 16px;
+                        height: 16px;
+                        mouse-cursor: pointer;
+                        clicked => { root.act("switch"); }
+                        Text {
+                            width: 16px;
+                            height: 16px;
+                            text: root.data.collapsed ? ">" : "\u{e851}";
+                            font-family: "fontello";
+                            font-size: 12px;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if !root.data.collapsed && root.data.description != "": Text {
+                        text: root.data.description;
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    if !root.data.collapsed && root.data.frame-height > 0px: Rectangle {
+                        width: root.data.frame-width;
+                        height: root.data.frame-height;
+                        background: #111111;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("frame"); }
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "▶";
+                                font-size: 28px;
+                                color: #ffffff;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+            if root.data.kind == "grain": Rectangle {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    width: 100%;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 4px;
+                    alignment: start;
+                    Rectangle {
+                        height: 28px;
+                        border-width: 1px;
+                        border-color: #cccccc;
+                        border-radius: 2px;
+                        background: #f7f8fa;
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: root.data.title;
+                            font-size: 14px;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act("offer"); }
+                        }
+                    }
+                    if root.data.image-height > 0px: Image {
+                        width: root.data.image-width;
+                        height: root.data.image-height;
+                        source: root.data.image;
+                        image-fit: contain;
+                    }
+                }
+            }
+            if root.legacy: Rectangle {
                 horizontal-stretch: 1;
                 VerticalLayout {
                     width: 100%;
@@ -792,7 +1038,7 @@ component LinkPreviewView inherits Rectangle {
                 }
             }
         }
-        if !root.collapsed && root.data.can-hide: TouchArea {
+        if root.legacy && root.data.can-hide: TouchArea {
             x: parent.width - 20px;
             y: 6px;
             width: 16px;

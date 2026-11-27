@@ -148,43 +148,75 @@ pub fn tick(ui: &App, state: &Shared) {
 
 pub fn toggle(ui: &App, state: &Shared, id: String, index: i32) {
     let key = format!("{id}:{index}");
-    let link = state
+    let found = state
         .borrow()
         .messages
         .iter()
         .find(|m| m.id == id)
         .and_then(|m| {
             let attachment = m.raw.pointer(&format!("/attachments/{index}"))?;
-            attachment
+            let audio = attachment
                 .get("audio_url")
-                .or_else(|| attachment.get("title_link"))
                 .and_then(|v| v.as_str())
-                .map(str::to_string)
+                .unwrap_or("");
+            let video = attachment
+                .get("video_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let title = attachment
+                .get("title_link")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !audio.is_empty() {
+                Some((audio.to_string(), false))
+            } else if !video.is_empty() {
+                Some((video.to_string(), true))
+            } else if !title.is_empty() {
+                Some((title.to_string(), false))
+            } else {
+                None
+            }
         });
-    play_link(ui, state, key, link);
+    let (link, video) = match found {
+        Some((link, video)) => (Some(link), video),
+        None => (None, false),
+    };
+    play_link(ui, state, key, link, video);
 }
 
-/// `oembedAudioWidget` `<audio controls src="{{url}}">`.
+/// `oembedAudioWidget` `<audio controls src="{{url}}">` and
+/// `oembedVideoWidget` `<video controls class="inline-video">`.
 pub fn toggle_preview(ui: &App, state: &Shared, id: String, index: i32) {
-    let key = format!("u:{id}:{index}");
-    let link = {
+    let found = {
         let st = state.borrow();
         st.messages
             .iter()
             .chain(st.flex_messages.iter())
             .find(|message| message.id == id)
             .and_then(|message| {
-                message
-                    .raw
-                    .pointer(&format!("/urls/{index}/url"))
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
+                let item = message.raw.pointer(&format!("/urls/{index}"))?;
+                if let Some((player, _)) = zocket_protocol::video_player(item) {
+                    Some((player, true))
+                } else {
+                    item.get("url")
+                        .and_then(|value| value.as_str())
+                        .map(|url| (url.to_string(), false))
+                }
             })
     };
-    play_link(ui, state, key, link);
+    let (link, video) = match found {
+        Some((link, video)) => (Some(link), video),
+        None => (None, false),
+    };
+    let key = if video {
+        format!("v:{id}:{index}")
+    } else {
+        format!("u:{id}:{index}")
+    };
+    play_link(ui, state, key, link, video);
 }
 
-fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>) {
+fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video: bool) {
     if ui.get_playing_id() == key {
         stop_playback(ui, state);
         return;
@@ -197,32 +229,67 @@ fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>) {
         return;
     };
     background(
-        move || -> Result<(String, PathBuf, Child, f32), String> {
-            let (_kind, bytes) = session.get_bytes(&link).map_err(|err| err.to_string())?;
+        move || -> Result<StartedPlay, String> {
+            let bytes = if video {
+                session.fetch_media(&link).map_err(|err| err.to_string())?
+            } else {
+                session
+                    .get_bytes(&link)
+                    .map(|(_kind, bytes)| bytes)
+                    .map_err(|err| err.to_string())?
+            };
             let name = link.rsplit('/').next().unwrap_or("audio");
             let path =
                 std::env::temp_dir().join(format!("zocket-play-{}", name.replace("%20", " ")));
             std::fs::write(&path, &bytes).map_err(|err| err.to_string())?;
+            let poster = if video { poster_png(&path) } else { None };
             let secs = wav_duration_ms(&bytes)
                 .map(|ms| ms as f32 / 1000.0)
                 .unwrap_or(0.0);
             let child = spawn_player(&path)?;
-            Ok((key, path, child, secs))
+            Ok(StartedPlay {
+                key,
+                path,
+                child,
+                secs,
+                poster,
+                link,
+            })
         },
         |ui, state, result| match result {
-            Ok((key, path, child, secs)) => {
+            Ok(started) => {
                 let mut st = state.borrow_mut();
-                st.play_child = Some(child);
-                st.play_path = path.display().to_string();
+                st.play_child = Some(started.child);
+                st.play_path = started.path.display().to_string();
                 st.play_started = Some(Instant::now());
-                st.play_secs = probe_seconds(&path).unwrap_or(secs);
+                st.play_secs = probe_seconds(&started.path).unwrap_or(started.secs);
+                let showed = started.poster.is_some();
+                if let Some(png) = started.poster.as_deref().and_then(poster_image) {
+                    st.images
+                        .insert(zocket_protocol::poster_key(&started.link), Some(png));
+                }
                 drop(st);
-                ui.set_playing_id(key.into());
+                if showed {
+                    crate::view::messages(ui, state);
+                    if ui.get_flex_open() {
+                        crate::view::flex(ui, state);
+                    }
+                }
+                ui.set_playing_id(started.key.into());
                 ui.set_play_progress(0.0);
             }
             Err(err) => notice(ui, err),
         },
     );
+}
+
+struct StartedPlay {
+    key: String,
+    path: PathBuf,
+    child: Child,
+    secs: f32,
+    poster: Option<Vec<u8>>,
+    link: String,
 }
 
 pub(crate) fn stop_playback(ui: &App, state: &Shared) {
@@ -303,6 +370,40 @@ fn spawn_player(path: &PathBuf) -> Result<Child, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|err| err.to_string())
+}
+
+/// First frame of a video, scaled to the `.inline-video` max width.
+fn poster_png(path: &PathBuf) -> Option<Vec<u8>> {
+    let output = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-ss", "0", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=480:-2",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() < 32 {
+        return None;
+    }
+    Some(output.stdout)
+}
+
+fn poster_image(png: &[u8]) -> Option<slint::Image> {
+    let image = image::load_from_memory(png).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 || width > 2000 || height > 2000 {
+        return None;
+    }
+    let pixels = slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), width, height);
+    Some(slint::Image::from_rgba8(pixels))
 }
 
 fn probe_seconds(path: &PathBuf) -> Option<f32> {
