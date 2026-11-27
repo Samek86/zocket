@@ -4,7 +4,7 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Avatar, AvatarData, InputFocus, RcButton, RcInput, RcRadio } from "widgets.slint";
+import { Avatar, AvatarData, InputFocus, RcButton, RcInput, RcRadio, RcSwitch } from "widgets.slint";
 import "../fonts/fontello.ttf";
 
 export struct LivechatNavItem {
@@ -961,17 +961,51 @@ export struct LivechatSuggestRow {
     status: string,
 }
 
+export struct LivechatAppearanceSeed {
+    title: string,
+    color: string,
+    show-email: string,
+    offline-form: string,
+    unavailable: string,
+    offline-message: string,
+    offline-success: string,
+    offline-title: string,
+    offline-color: string,
+    email: string,
+    finished: string,
+    registration: string,
+    name-field: string,
+    email-field: string,
+    registration-message: string,
+}
+
+export struct LivechatDay {
+    key: string,
+    name: string,
+    open: bool,
+    start: string,
+    finish: string,
+}
+
+export struct LivechatNotice {
+    before: string,
+    bold: string,
+    after: string,
+}
+
 // A field whose text stays here. Rust does not write it back, so a Japanese
 // preedit is not replaced. Enter during a preedit stays with the IME.
 component TrackedInput inherits Rectangle {
     in property <bool> read-only: false;
     in property <bool> area: false;
+    in property <length> area-height: 132px;
     // Initial text only. A later change of `seed` does not rewrite `text`,
     // so a Japanese preedit in this field is kept.
     in property <string> seed;
     in-out property <string> text: root.seed;
     callback edited(string);
-    height: root.area ? 132px : 24px;
+    callback blurred();
+    height: root.area ? root.area-height : 24px;
     border-width: root.area ? 2px : 1px;
     border-color: field.has-focus ? Theme.primary : Theme.gray-light;
     border-radius: 2px;
@@ -1004,6 +1038,7 @@ component TrackedInput inherits Rectangle {
                 root.tracked = false;
                 InputFocus.field(false);
                 InputFocus.composing = false;
+                root.blurred();
             }
         }
         key-pressed(event) => {
@@ -1931,6 +1966,556 @@ component PersonTable inherits VerticalLayout {
     }
 }
 
+component TrueFalse inherits Rectangle {
+    in-out property <string> choice;
+    callback picked(string);
+    height: 22px;
+    HorizontalLayout {
+        spacing: 16px;
+        alignment: start;
+        RcRadio {
+            label: T.tr("True");
+            selected: root.choice == "true";
+            clicked => {
+                root.choice = "true";
+                root.picked("true");
+            }
+        }
+        RcRadio {
+            label: T.tr("False");
+            selected: root.choice != "true";
+            clicked => {
+                root.choice = "false";
+                root.picked("false");
+            }
+        }
+    }
+}
+
+component BoolSwitch inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> choice;
+    spacing: 8px;
+    alignment: start;
+    RcSwitch {
+        checked: root.choice == "true";
+        toggled(on) => { root.choice = on ? "true" : "false"; }
+    }
+    Text {
+        text: root.label;
+        font-size: 14px;
+        color: Theme.dark;
+        vertical-alignment: center;
+    }
+}
+
+component FieldBlock inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    alignment: start;
+    Text { text: root.label; font-size: 14px; color: Theme.text; }
+    @children
+}
+
+component TimeField inherits Rectangle {
+    in property <string> seed;
+    in property <string> day;
+    in property <string> field;
+    callback judge(string, string, string) -> int;
+    property <string> accepted: root.seed;
+    width: 120px;
+    height: 24px;
+    clock := TrackedInput {
+        seed: root.seed;
+        edited(value) => {
+            let verdict = root.judge(root.day, root.field, value);
+            if verdict < 0 {
+                clock.text = root.accepted;
+            }
+            if verdict > 0 {
+                root.accepted = value;
+            }
+        }
+        blurred => {
+            if clock.text != root.accepted {
+                clock.text = root.accepted;
+            }
+        }
+    }
+}
+
+component DayTick inherits Rectangle {
+    in property <string> label;
+    in property <bool> seed-open;
+    in property <string> key;
+    callback changed(string, bool);
+    property <bool> open: root.seed-open;
+    height: 24px;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: 4px;
+            border-width: 1px;
+            border-color: Theme.gray;
+            background: #ffffff;
+            if root.open: Rectangle {
+                x: 3px;
+                y: 3px;
+                width: 10px;
+                height: 10px;
+                background: Theme.primary;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.open = !root.open;
+            root.changed(root.key, root.open);
+        }
+    }
+}
+
+component SampleLine inherits VerticalLayout {
+    in property <string> who;
+    in property <string> when;
+    in property <string> body;
+    spacing: 0;
+    alignment: start;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Text { text: root.who; font-size: 12px; font-weight: 700; color: #008ce3; }
+        Text { text: root.when; font-size: 11px; color: #aaaaaa; vertical-alignment: center; }
+    }
+    Text { text: root.body; font-size: 13px; color: #444444; wrap: word-wrap; }
+}
+
+component AppearanceBody inherits HorizontalLayout {
+    in property <LivechatAppearanceSeed> seed;
+    in property <bool> saving;
+    in property <string> preview-time;
+    pure callback hex(string) -> color;
+    callback send(string);
+    spacing: 24px;
+    alignment: start;
+    pure function esc(value: string) -> string {
+        return value.replace-all("\\", "\\\\").replace-all("\n", "\\n");
+    }
+    pure function pack(action: string) -> string {
+        return esc(action) + "\n" + esc(root.title) + "\n" + esc(root.color) + "\n" + esc(root.show-email) + "\n" + esc(root.offline-form) + "\n" + esc(root.unavailable) + "\n" + esc(root.offline-message) + "\n" + esc(root.offline-success) + "\n" + esc(root.offline-title) + "\n" + esc(root.offline-color) + "\n" + esc(root.email) + "\n" + esc(root.finished) + "\n" + esc(root.registration) + "\n" + esc(root.name-field) + "\n" + esc(root.email-field) + "\n" + esc(root.registration-message);
+    }
+    in-out property <string> title: root.seed.title;
+    in-out property <string> color: root.seed.color;
+    in-out property <string> show-email: root.seed.show-email;
+    in-out property <string> offline-form: root.seed.offline-form;
+    in-out property <string> unavailable: root.seed.unavailable;
+    in-out property <string> offline-message: root.seed.offline-message;
+    in-out property <string> offline-success: root.seed.offline-success;
+    in-out property <string> offline-title: root.seed.offline-title;
+    in-out property <string> offline-color: root.seed.offline-color;
+    in-out property <string> email: root.seed.email;
+    in-out property <string> finished: root.seed.finished;
+    in-out property <string> registration: root.seed.registration;
+    in-out property <string> name-field: root.seed.name-field;
+    in-out property <string> email-field: root.seed.email-field;
+    in-out property <string> registration-message: root.seed.registration-message;
+    property <string> preview-mode: "opened";
+    property <bool> menu-open: false;
+    property <bool> offline-preview: root.preview-mode == "opened-offline" || root.preview-mode == "offline-unavailable" || root.preview-mode == "offline-success" || root.preview-mode == "closed-offline";
+    property <bool> button-only: root.preview-mode == "closed" || root.preview-mode == "closed-offline";
+    property <color> tone: root.hex(root.offline-preview ? root.offline-color : root.color);
+    property <color> online-swatch: root.hex(root.color);
+    property <color> offline-swatch: root.hex(root.offline-color);
+    settings := VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 14px;
+        alignment: start;
+        Text { text: T.tr("Settings"); font-size: 18px; font-weight: 700; color: Theme.dark; }
+        Text { text: T.tr("Livechat_online"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+        FieldBlock {
+            label: T.tr("Title");
+            TrackedInput { text <=> root.title; }
+        }
+        FieldBlock {
+            label: T.tr("Title_bar_color");
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                TrackedInput { horizontal-stretch: 1; text <=> root.color; }
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-width: 1px;
+                    border-color: #cccccc;
+                    background: root.online-swatch.alpha > 0 ? root.online-swatch : #ffffff;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            alignment: start;
+            Text { text: T.tr("Show_agent_email"); font-size: 14px; color: Theme.text; }
+            TrueFalse { choice <=> root.show-email; }
+        }
+        Text { text: T.tr("Livechat_offline"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+        VerticalLayout {
+            spacing: 4px;
+            alignment: start;
+            Text { text: T.tr("Display_offline_form"); font-size: 14px; color: Theme.text; }
+            TrueFalse { choice <=> root.offline-form; }
+        }
+        FieldBlock {
+            label: T.tr("Offline_form_unavailable_message");
+            TrackedInput { area: true; area-height: 72px; text <=> root.unavailable; }
+        }
+        FieldBlock {
+            label: T.tr("Offline_message");
+            TrackedInput { area: true; area-height: 72px; text <=> root.offline-message; }
+        }
+        FieldBlock {
+            label: T.tr("Title_offline");
+            TrackedInput { text <=> root.offline-title; }
+        }
+        FieldBlock {
+            label: T.tr("Title_bar_color_offline");
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: center;
+                TrackedInput { horizontal-stretch: 1; text <=> root.offline-color; }
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-width: 1px;
+                    border-color: #cccccc;
+                    background: root.offline-swatch.alpha > 0 ? root.offline-swatch : #ffffff;
+                }
+            }
+        }
+        FieldBlock {
+            label: T.tr("Email_address_to_send_offline_messages");
+            TrackedInput { text <=> root.email; }
+        }
+        FieldBlock {
+            label: T.tr("Offline_success_message");
+            TrackedInput { area: true; area-height: 72px; text <=> root.offline-success; }
+        }
+        Text { text: T.tr("Livechat_registration_form"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+        BoolSwitch { label: T.tr("Enabled"); choice <=> root.registration; }
+        BoolSwitch { label: T.tr("Show_name_field"); choice <=> root.name-field; }
+        BoolSwitch { label: T.tr("Show_email_field"); choice <=> root.email-field; }
+        FieldBlock {
+            label: T.tr("Livechat_Registration_form_message");
+            TrackedInput { area: true; area-height: 72px; text <=> root.registration-message; }
+        }
+        Text { text: T.tr("Conversation_finished"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+        FieldBlock {
+            label: T.tr("Conversation_finished_message");
+            TrackedInput { area: true; area-height: 72px; text <=> root.finished; }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            FormButton {
+                glyph: "\u{e876}";
+                label: T.tr("Reset");
+                clicked => { root.send(root.pack("reset")); }
+            }
+            FormButton {
+                primary: true;
+                glyph: "\u{e8d5}";
+                label: T.tr("Save");
+                clicked => {
+                    if !root.saving {
+                        root.send(root.pack("save"));
+                    }
+                }
+            }
+        }
+    }
+    preview := VerticalLayout {
+        width: 360px;
+        spacing: 8px;
+        alignment: start;
+        Text { text: T.tr("Preview"); font-size: 18px; font-weight: 700; color: Theme.dark; }
+        Rectangle {
+            height: 36px;
+            border-width: 1px;
+            border-color: Theme.gray-light;
+            border-radius: 2px;
+            background: #ffffff;
+            Text {
+                x: 12px;
+                width: parent.width - 36px;
+                height: 100%;
+                text: root.preview-mode == "opened" ? T.tr("Chat_window") : root.preview-mode == "closed" ? T.tr("Chat_button") : root.preview-mode == "opened-offline" ? T.tr("Offline_form") : root.preview-mode == "offline-unavailable" ? T.tr("Offline_unavailable") : root.preview-mode == "offline-success" ? T.tr("Success_message") : T.tr("Chat_button");
+                font-size: 14px;
+                color: Theme.dark;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                x: parent.width - 24px;
+                width: 16px;
+                height: 100%;
+                text: "\u{e851}";
+                font-family: "fontello";
+                font-size: 12px;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.menu-open = !root.menu-open; }
+            }
+        }
+        if root.menu-open: VerticalLayout {
+            spacing: 0;
+            alignment: start;
+            Text { text: T.tr("Online"); font-size: 12px; font-weight: 700; color: Theme.gray; height: 18px; }
+            Rectangle {
+                height: 24px;
+                Text { x: 8px; text: T.tr("Chat_window"); font-size: 14px; color: Theme.link; vertical-alignment: center; height: 100%; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.preview-mode = "opened"; root.menu-open = false; } }
+            }
+            Rectangle {
+                height: 24px;
+                Text { x: 8px; text: T.tr("Chat_button"); font-size: 14px; color: Theme.link; vertical-alignment: center; height: 100%; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.preview-mode = "closed"; root.menu-open = false; } }
+            }
+            Text { text: T.tr("Offline"); font-size: 12px; font-weight: 700; color: Theme.gray; height: 18px; }
+            Rectangle {
+                height: 24px;
+                Text { x: 8px; text: T.tr("Offline_form"); font-size: 14px; color: Theme.link; vertical-alignment: center; height: 100%; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.preview-mode = "opened-offline"; root.menu-open = false; } }
+            }
+            Rectangle {
+                height: 24px;
+                Text { x: 8px; text: T.tr("Offline_unavailable"); font-size: 14px; color: Theme.link; vertical-alignment: center; height: 100%; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.preview-mode = "offline-unavailable"; root.menu-open = false; } }
+            }
+            Rectangle {
+                height: 24px;
+                Text { x: 8px; text: T.tr("Success_message"); font-size: 14px; color: Theme.link; vertical-alignment: center; height: 100%; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.preview-mode = "offline-success"; root.menu-open = false; } }
+            }
+            Rectangle {
+                height: 24px;
+                Text { x: 8px; text: T.tr("Chat_button"); font-size: 14px; color: Theme.link; vertical-alignment: center; height: 100%; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.preview-mode = "closed-offline"; root.menu-open = false; } }
+            }
+        }
+        Rectangle {
+            height: root.button-only ? 36px : 320px;
+            border-width: 1px;
+            border-color: #e7e7e7;
+            background: #ffffff;
+            VerticalLayout {
+                padding: 0;
+                spacing: 0;
+                Rectangle {
+                    height: 32px;
+                    background: root.tone.alpha > 0 ? root.tone : #f2f3f5;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.offline-preview ? root.offline-title : root.title;
+                            font-size: 13px;
+                            color: root.tone.alpha > 0 ? #ffffff : Theme.dark;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if !root.button-only: Text {
+                            text: "b";
+                            font-family: "fontello";
+                            font-size: 14px;
+                            color: root.tone.alpha > 0 ? #ffffff : Theme.dark;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.preview-mode == "opened": VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    alignment: start;
+                    vertical-stretch: 1;
+                    SampleLine { who: "guest"; when: root.preview-time; body: "Hello"; }
+                    SampleLine { who: "rocketchat-agent"; when: root.preview-time; body: "Hey, what can I help you with?"; }
+                    SampleLine { who: "guest"; when: root.preview-time; body: "I'm looking for informations about your product."; }
+                    SampleLine { who: "rocketchat-agent"; when: root.preview-time; body: "Our product is open source, you can do what you want with it! =D"; }
+                    SampleLine { who: "guest"; when: root.preview-time; body: "Yay, thanks. That's awesome."; }
+                    SampleLine { who: "rocketchat-agent"; when: root.preview-time; body: "You're welcome."; }
+                }
+                if root.preview-mode == "opened": Rectangle {
+                    height: 36px;
+                    border-width: 1px;
+                    border-color: #e7e7e7;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "Type your message";
+                            font-size: 13px;
+                            color: #aaaaaa;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "\u{e89d}";
+                            font-family: "fontello";
+                            font-size: 14px;
+                            color: #7f7f7f;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.preview-mode == "opened-offline": VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    alignment: start;
+                    vertical-stretch: 1;
+                    Text { text: root.offline-message; font-size: 13px; color: #444444; wrap: word-wrap; }
+                    Rectangle { height: 28px; border-width: 1px; border-color: #e7e7e7; border-radius: 4px; Text { x: 8px; text: T.tr("Type_your_name"); font-size: 12px; color: #aaaaaa; vertical-alignment: center; height: 100%; } }
+                    Rectangle { height: 28px; border-width: 1px; border-color: #e7e7e7; border-radius: 4px; Text { x: 8px; text: T.tr("Type_your_email"); font-size: 12px; color: #aaaaaa; vertical-alignment: center; height: 100%; } }
+                    Rectangle { height: 48px; border-width: 1px; border-color: #e7e7e7; border-radius: 4px; Text { x: 8px; y: 6px; text: T.tr("Type_your_message"); font-size: 12px; color: #aaaaaa; } }
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            width: 72px;
+                            background: Theme.primary;
+                            Text { text: T.tr("Send"); font-size: 12px; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                        }
+                    }
+                }
+                if root.preview-mode == "offline-unavailable": VerticalLayout {
+                    padding: 10px;
+                    vertical-stretch: 1;
+                    Text { text: root.unavailable; font-size: 13px; color: #444444; wrap: word-wrap; }
+                }
+                if root.preview-mode == "offline-success": VerticalLayout {
+                    padding: 10px;
+                    vertical-stretch: 1;
+                    Text { text: root.offline-success; font-size: 13px; color: #444444; wrap: word-wrap; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+}
+
+component OfficeBody inherits VerticalLayout {
+    in property <string> enabled-seed;
+    in property <[LivechatDay]> days;
+    in property <bool> saving;
+    callback act(string, string, string) -> int;
+    spacing: 16px;
+    alignment: start;
+    in-out property <string> enabled: root.enabled-seed;
+    Text { text: T.tr("Office_hours_enabled"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+    TrueFalse {
+        choice <=> root.enabled;
+        picked(value) => { root.act("enabled", value, ""); }
+    }
+    Text { text: T.tr("Open_days_of_the_week"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+    VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        for day in root.days: DayTick {
+            key: day.key;
+            label: day.name;
+            seed-open: day.open;
+            changed(key, open) => { root.act("open", key, open ? "true" : "false"); }
+        }
+    }
+    Text { text: T.tr("Hours"); font-size: 16px; font-weight: 700; color: Theme.dark; }
+    for day in root.days: VerticalLayout {
+        spacing: 4px;
+        alignment: start;
+        Text { text: day.name; font-size: 14px; font-weight: 700; color: Theme.dark; }
+        HorizontalLayout {
+            spacing: 24px;
+            alignment: start;
+            VerticalLayout {
+                spacing: 4px;
+                width: 120px;
+                Text { text: T.tr("Open"); font-size: 13px; color: Theme.text; }
+                TimeField {
+                    seed: day.start;
+                    day: day.key;
+                    field: "start";
+                    judge(key, field, value) => { return root.act(field, key, value); }
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                width: 120px;
+                Text { text: T.tr("Close"); font-size: 13px; color: Theme.text; }
+                TimeField {
+                    seed: day.finish;
+                    day: day.key;
+                    field: "finish";
+                    judge(key, field, value) => { return root.act(field, key, value); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        FormButton {
+            primary: true;
+            glyph: "\u{e8d5}";
+            label: T.tr("Save");
+            clicked => {
+                if !root.saving {
+                    root.act("save", "", "");
+                }
+            }
+        }
+    }
+}
+
+component InstallationBody inherits VerticalLayout {
+    in property <string> script;
+    in property <LivechatNotice> notice;
+    callback copy(string);
+    spacing: 12px;
+    alignment: start;
+    Text {
+        text: root.notice.before + root.notice.bold + root.notice.after;
+        font-size: 14px;
+        color: Theme.dark;
+        wrap: word-wrap;
+    }
+    VerticalLayout {
+        spacing: 8px;
+        alignment: end;
+        width: 100%;
+        max-width: 750px;
+        TrackedInput {
+            area: true;
+            area-height: 200px;
+            read-only: true;
+            seed: root.script;
+        }
+        FormButton {
+            glyph: "\u{e824}";
+            label: T.tr("Copy_to_clipboard");
+            clicked => { root.copy(root.script); }
+        }
+    }
+}
+
 export component LivechatManagerPage inherits Rectangle {
     in property <string> mode;
     in property <string> title;
@@ -1971,6 +2556,17 @@ export component LivechatManagerPage inherits Rectangle {
     in property <bool> mgr-flip;
     in property <string> agt-seed;
     in property <bool> agt-flip;
+    in property <bool> form-flip;
+    in property <LivechatAppearanceSeed> appearance-seed;
+    in property <[LivechatDay]> days;
+    in property <string> office-enabled;
+    in property <string> script;
+    in property <LivechatNotice> notice;
+    in property <string> preview-time;
+    pure callback hex(string) -> color;
+    callback appearance(string);
+    callback office(string, string, string) -> int;
+    callback copy-script(string);
     callback open(string);
     callback remove(string);
     callback new();
@@ -2309,6 +2905,37 @@ export component LivechatManagerPage inherits Rectangle {
                         people: root.role-agents;
                         remove(id) => { root.remove(id); }
                     }
+                }
+                if root.mode == "appearance" && root.form-flip: AppearanceBody {
+                    seed: root.appearance-seed;
+                    saving: root.saving;
+                    preview-time: root.preview-time;
+                    hex(value) => { return root.hex(value); }
+                    send(payload) => { root.appearance(payload); }
+                }
+                if root.mode == "appearance" && !root.form-flip: AppearanceBody {
+                    seed: root.appearance-seed;
+                    saving: root.saving;
+                    preview-time: root.preview-time;
+                    hex(value) => { return root.hex(value); }
+                    send(payload) => { root.appearance(payload); }
+                }
+                if root.mode == "office" && root.form-flip: OfficeBody {
+                    enabled-seed: root.office-enabled;
+                    days: root.days;
+                    saving: root.saving;
+                    act(action, key, value) => { return root.office(action, key, value); }
+                }
+                if root.mode == "office" && !root.form-flip: OfficeBody {
+                    enabled-seed: root.office-enabled;
+                    days: root.days;
+                    saving: root.saving;
+                    act(action, key, value) => { return root.office(action, key, value); }
+                }
+                if root.mode == "installation": InstallationBody {
+                    script: root.script;
+                    notice: root.notice;
+                    copy(text) => { root.copy-script(text); }
                 }
             }
         }
