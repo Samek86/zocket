@@ -138,12 +138,19 @@ pub use host::{
     validate_server, AddedHost, HostFailure, InfoRequest,
 };
 pub use livechat::{
-    apply_agent_status, change_status_params, header_icon as livechat_header_icon,
-    next_agent_status, room_title as livechat_room_title, rows as livechat_rows,
-    section_visible as livechat_section_visible, sidebar_label as livechat_sidebar_label,
-    status_after_failure as livechat_status_after_failure, status_of as livechat_status,
-    toggle_hint_key as livechat_toggle_hint, toggle_icon as livechat_toggle_icon,
-    visitor_status as livechat_visitor_status, AgentGate, CHANGE_STATUS as LIVECHAT_CHANGE_STATUS,
+    agent_label, apply_agent_status, can_see_buttons, change_status_params, close_comment_error,
+    close_room_params, current_chats, custom_rows, edit_seed, enabled_departments, forward_agents,
+    guest_pool, has_subscription, header_icon as livechat_header_icon, manager_visible, moment_ms,
+    navigation_pages, next_agent_status, next_chat_limit, options_menu, parse_user_agent,
+    remove_room_params, return_inquiry_params, room_facebook, room_sms, room_tags,
+    room_title as livechat_room_title, room_topic, rooms_params, rows as livechat_rows,
+    save_info_params, section_visible as livechat_section_visible, sends_messages, show_options,
+    sidebar_label as livechat_sidebar_label, status_after_failure as livechat_status_after_failure,
+    status_key, status_of as livechat_status, toggle_hint_key as livechat_toggle_hint,
+    toggle_icon as livechat_toggle_icon, transfer_params, visitor_face, visitor_params,
+    visitor_status as livechat_visitor_status, AgentGate, ChatRow, CustomRow, EditSeed, NavPage,
+    OptionsItem, ParsedAgent, RoomFilter, VisitorFace, VisitorMail,
+    CHANGE_STATUS as LIVECHAT_CHANGE_STATUS, CHAT_PAGE,
 };
 pub use location::{
     location_params, maps_link, message_point, preview_map, share_available, shared_place,
