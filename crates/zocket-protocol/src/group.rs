@@ -219,6 +219,20 @@ pub struct HeaderContext {
     pub allow_snippets: bool,
     /// `AutoTranslate_Enabled` and the `auto-translate` permission.
     pub allow_autotranslate: bool,
+    /// `Jitsi_Enabled`. Channels also need `jitsi_channels`.
+    pub jitsi: bool,
+    /// `Jitsi_Enable_Channels`.
+    pub jitsi_channels: bool,
+    /// `bigbluebutton_Enabled`.
+    pub bbb: bool,
+    /// `bigbluebutton_enable_d` / `_p` / `_c`.
+    pub bbb_direct: bool,
+    pub bbb_private: bool,
+    pub bbb_channel: bool,
+    /// `streamingOptions.type == "call"`. The button's order becomes -1.
+    pub bbb_live: bool,
+    /// Broadcast room without `view-broadcast-member-list`.
+    pub hide_members: bool,
 }
 
 /// `RocketChat.TabBar` buttons in `order`, filtered by room type and permission.
@@ -234,7 +248,12 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
         ("channel-settings", "Room_Info", "info-circled", true),
         ("rocket-search", "Search_Messages", "magnifier", true),
         ("user-info", "User_Info", "user", direct),
-        ("members-list", "Members_List", "team", !direct),
+        (
+            "members-list",
+            "Members_List",
+            "team",
+            !direct && !context.hide_members,
+        ),
         (
             "addUsers",
             "Add_users",
@@ -258,6 +277,26 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
         ("mail-messages", "Mail_Messages", "mail", context.can_mail),
         ("pinned-messages", "Pinned_Messages", "pin", true),
         ("otr", "OTR", "key", direct && context.otr_enabled),
+        // Jitsi is order 12. BBB is 15, or -1 while a call is live (inserted below).
+        (
+            "video",
+            "Video Chat",
+            "video",
+            crate::conference::show_jitsi(kind, context.jitsi, context.jitsi_channels),
+        ),
+        (
+            "bbb_video",
+            "BBB Video Chat",
+            "video",
+            !context.bbb_live
+                && crate::conference::show_bbb(
+                    kind,
+                    context.bbb,
+                    context.bbb_direct,
+                    context.bbb_private,
+                    context.bbb_channel,
+                ),
+        ),
         (
             "autotranslate",
             "Auto_Translate",
@@ -294,6 +333,25 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
             icon: "trash",
             in_more: false,
         });
+    }
+    if context.bbb_live
+        && crate::conference::show_bbb(
+            kind,
+            context.bbb,
+            context.bbb_direct,
+            context.bbb_private,
+            context.bbb_channel,
+        )
+    {
+        actions.insert(
+            0,
+            HeaderAction {
+                id: "bbb_video",
+                title: "BBB Video Chat",
+                icon: "video",
+                in_more: false,
+            },
+        );
     }
     for (index, action) in actions.iter_mut().enumerate() {
         action.in_more = index >= 4;
@@ -825,6 +883,57 @@ mod tests {
         assert!(direct
             .windows(2)
             .any(|pair| pair == ["autotranslate", "snippeted-messages"]));
+    }
+
+    #[test]
+    fn jitsi_and_bbb_follow_tab_order() {
+        let mut context = HeaderContext {
+            jitsi: true,
+            jitsi_channels: true,
+            bbb: true,
+            bbb_direct: true,
+            bbb_private: true,
+            bbb_channel: true,
+            ..HeaderContext::default()
+        };
+        let ids: Vec<&str> = header_actions("c", &context)
+            .iter()
+            .map(|action| action.id)
+            .collect();
+        let video = ids.iter().position(|id| *id == "video").unwrap();
+        let bbb = ids.iter().position(|id| *id == "bbb_video").unwrap();
+        let pinned = ids.iter().position(|id| *id == "pinned-messages").unwrap();
+        assert!(pinned < video && video < bbb);
+        assert!(
+            header_actions("c", &context)
+                .iter()
+                .find(|action| action.id == "video")
+                .unwrap()
+                .in_more
+        );
+        assert!(header_actions("d", &context)
+            .iter()
+            .any(|action| action.id == "video"));
+        context.jitsi_channels = false;
+        assert!(!header_actions("c", &context)
+            .iter()
+            .any(|action| action.id == "video"));
+        assert!(header_actions("p", &context)
+            .iter()
+            .any(|action| action.id == "video"));
+        context.bbb_channel = false;
+        assert!(!header_actions("c", &context)
+            .iter()
+            .any(|action| action.id == "bbb_video"));
+        context.bbb_channel = true;
+        context.bbb_live = true;
+        let live = header_actions("c", &context);
+        assert_eq!(live[0].id, "bbb_video");
+        assert!(!live[0].in_more);
+        context.hide_members = true;
+        assert!(!header_actions("c", &context)
+            .iter()
+            .any(|action| action.id == "members-list"));
     }
 
     fn base_menu(kind: &str) -> RoomMenuRoom {

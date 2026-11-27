@@ -291,6 +291,8 @@ export struct HeaderAction {
     id: string,
     icon: string,
     title: string,
+    // "" | "attention" (Jitsi timeout still open) | "live" (BBB call dot)
+    tone: string,
 }
 
 export struct RoomHeaderData {
@@ -422,7 +424,15 @@ export component RoomHeader inherits Rectangle {
             width: 23px;
             height: 18px;
             name: item.icon;
-            tint: root.active == item.id ? Theme.primary : Theme.text;
+            tint: root.active == item.id ? Theme.primary : (item.tone == "attention" ? #f5455c : Theme.text);
+        }
+        if item.tone == "live": Rectangle {
+            x: 14px;
+            y: 12px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: #f5455c;
         }
     }
     if root.has-more: TouchArea {
@@ -1058,7 +1068,7 @@ component LinkPreviewView inherits Rectangle {
 // `.load-more` > `.loading-animation` on the mentions, starred, and pinned
 // lists. Three 10px dots, 2px margin, 1.4s bounce. Delays are -0.32s,
 // -0.16s, and 0. The flex tab paints them in the primary font color.
-component LoadingDots inherits Rectangle {
+export component LoadingDots inherits Rectangle {
     width: 100%;
     height: 40px;
     property <float> ms: animation-tick() / 1ms;

@@ -10,15 +10,16 @@ use slint::{ComponentHandle, SharedString};
 use zocket_protocol::{
     admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
     admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_collapsed,
-    attachment_media, attachment_video_url, can_hide_preview, composer_actions, edit_fields,
-    embed_enabled, frame_box, grain_icon_box, header_actions, image_box, info_model, initial_draft,
-    livechat_room_title, livechat_rows, livechat_sidebar_label, livechat_status,
-    livechat_visitor_status, local_spotlight, merge_spotlight, message_point, message_previews,
-    pdf_canvas_link, poster_key, resolve_prune, room_facts, setting_groups, share_available,
-    shared_place, show_save_action, user_role_options, video_box, video_message_visible,
-    AdminActionPerms, AgentGate, Clock, EditFields, EmbedPolicy, InfoLine, MediaKind, PreviewKind,
-    PruneError, PruneFields, PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts,
-    RoomPerms, RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    attachment_media, attachment_video_url, bbb_is_live, can_hide_preview, can_manage_call,
+    composer_actions, edit_fields, embed_enabled, frame_box, grain_icon_box, header_actions,
+    image_box, info_model, initial_draft, jitsi_call_open, livechat_room_title, livechat_rows,
+    livechat_sidebar_label, livechat_status, livechat_visitor_status, local_spotlight, member_page,
+    merge_spotlight, message_point, message_previews, pdf_canvas_link, poster_key, resolve_prune,
+    room_facts, setting_groups, share_available, shared_place, show_members_list, show_save_action,
+    user_role_options, video_box, video_message_visible, AdminActionPerms, AgentGate, Clock,
+    EditFields, EmbedPolicy, InfoLine, MediaKind, MemberQuery, PreviewKind, PruneError,
+    PruneFields, PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms,
+    RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
@@ -582,6 +583,9 @@ pub fn header(ui: &App, state: &Shared) {
         ui.set_otr_phase(crate::otr::phase(&st).into());
     }
     let actions = room_header_actions(&st, room);
+    let now = Utc::now().timestamp_millis();
+    let attention = jitsi_call_open(room.room.get("jitsiTimeout"), now);
+    let call_live = bbb_is_live(&room.room);
     let bar: Vec<HeaderAction> = actions
         .iter()
         .filter(|action| !action.in_more)
@@ -589,6 +593,7 @@ pub fn header(ui: &App, state: &Shared) {
             id: action.id.into(),
             icon: action.icon.into(),
             title: t(lang, action.title).into(),
+            tone: header_tone(action.id, attention, call_live).into(),
         })
         .collect();
     ui.set_header_more(actions.iter().any(|action| action.in_more));
@@ -1900,6 +1905,8 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
         "otr" => ("OTR", "key"),
         "mail-messages" => ("Mail_Messages", "mail"),
         "clean-history" => ("Prune_Messages", "trash"),
+        "video" => ("Video Chat", "video"),
+        "bbb_video" => ("BBB Video Chat", "video"),
         _ => ("Room_Info", "info-circled"),
     }
 }
@@ -2118,6 +2125,7 @@ fn flex_kind(id: &str) -> &'static str {
         "visitor-info" => "visitor",
         "mail-messages" => "mail",
         "clean-history" => "prune",
+        "video" | "bbb_video" => "conference",
         _ => "note",
     }
 }
@@ -2242,6 +2250,7 @@ pub fn flex(ui: &App, state: &Shared) {
     drop(st);
     match id.as_str() {
         "members-list" => paint_members(ui, state),
+        "video" | "bbb_video" => paint_conference(ui, state),
         "addUsers" => paint_invite(ui, state),
         "uploaded-files-list" => paint_files(ui, state),
         "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages"
@@ -2707,6 +2716,16 @@ pub struct RoomEditSession {
 
 /// Header buttons for the open room. Add users follows `addUsersToRoom`,
 /// which is stricter than the single `HeaderContext` flag.
+fn header_tone(id: &str, attention: bool, call_live: bool) -> &'static str {
+    if id == "video" && attention {
+        "attention"
+    } else if id == "bbb_video" && call_live {
+        "live"
+    } else {
+        ""
+    }
+}
+
 fn room_header_actions(st: &crate::State, room: &Room) -> Vec<zocket_protocol::HeaderAction> {
     let mut context = st.header_context();
     let in_room = room
@@ -2715,6 +2734,16 @@ fn room_header_actions(st: &crate::State, room: &Room) -> Vec<zocket_protocol::H
         .and_then(|value| value.as_str())
         .is_some();
     context.can_add_users = zocket_protocol::can_add_users(&room.kind, in_room, &room_perms(st));
+    context.bbb_live = bbb_is_live(&room.room);
+    let broadcast = room
+        .room
+        .get("broadcast")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let uid = text(&st.me, "/_id");
+    let roles = st.room_roles.get(&uid).cloned().unwrap_or_default();
+    context.hide_members =
+        !show_members_list(broadcast, st.can("view-broadcast-member-list"), &roles);
     header_actions(&room.kind, &context)
 }
 
@@ -3209,37 +3238,36 @@ pub fn begin_room_edit(ui: &App, state: &Shared) {
 fn paint_members(ui: &App, state: &Shared) {
     let st = state.borrow();
     let lang = st.lang.as_str();
-    let real = real_names(&st);
-    let query = st.flex_query.to_lowercase();
-    let mut rows: Vec<&Value> = st.flex_members.iter().collect();
-    if !query.is_empty() {
-        rows.retain(|user| {
-            text(user, "/username").to_lowercase().contains(&query)
-                || text(user, "/name").to_lowercase().contains(&query)
-        });
+    let loading = st.flex_loading;
+    ui.set_flex_loading(loading);
+    if loading {
+        ui.set_flex_counter("".into());
+        ui.set_members_more(false);
+        ui.set_flex_members(model(Vec::new()));
+        return;
     }
-    rows.sort_by(|a, b| {
-        let left = if real {
-            text(a, "/name")
-        } else {
-            text(a, "/username")
-        };
-        let right = if real {
-            text(b, "/name")
-        } else {
-            text(b, "/username")
-        };
-        left.to_lowercase().cmp(&right.to_lowercase())
+    let ignored = st
+        .room()
+        .map(|room| crate::strings(room.sub.get("ignored")))
+        .unwrap_or_default();
+    let ignored: std::collections::HashSet<String> = ignored.into_iter().collect();
+    let page = member_page(&MemberQuery {
+        records: &st.flex_members,
+        filter: &st.flex_query,
+        real_names: real_names(&st),
+        presence: &st.presence,
+        offsets: &st.presence_offset,
+        viewer_offset: viewer_offset(&st),
+        ignored: &ignored,
+        limit: st.member_limit,
     });
-    let showing = rows.len();
-    let online = st.flex_members.len();
     ui.set_flex_counter(
         tf(
             lang,
             "Showing_online_users",
             &[
-                ("total_showing", &showing.to_string()),
-                ("online", &online.to_string()),
+                ("total_showing", &page.showing.to_string()),
+                ("online", &page.online.to_string()),
                 ("total", &st.flex_member_total.to_string()),
             ],
         )
@@ -3247,28 +3275,98 @@ fn paint_members(ui: &App, state: &Shared) {
         .replace("</b>", "")
         .into(),
     );
+    ui.set_members_more(page.has_more);
+    let ignored_label = format!("({})", t(lang, "Ignored"));
     ui.set_flex_members(model(
-        rows.into_iter()
-            .map(|user| {
-                let username = text(user, "/username");
-                let name = text(user, "/name");
-                let display = if real && !name.is_empty() {
-                    name
+        page.rows
+            .into_iter()
+            .map(|row| {
+                let ignored = if row.ignored {
+                    ignored_label.clone()
                 } else {
-                    username.clone()
+                    String::new()
                 };
-                // `getUsersOfRoom` drops `status`. The 0.74.3 list joins the
-                // `activeUsers` map and treats anyone missing from it as offline.
-                let status = zocket_protocol::presence_status(&st.presence, &username);
                 MemberRow {
-                    name: display.into(),
-                    username: username.clone().into(),
-                    status: status.into(),
-                    avatar: avatar_for(&st, &username),
+                    name: row.display.into(),
+                    username: row.username.clone().into(),
+                    status: row.status.into(),
+                    avatar: avatar_for(&st, &row.username),
+                    ignored: ignored.into(),
+                    offset: row.offset.into(),
                 }
             })
             .collect(),
     ));
+}
+
+fn viewer_offset(st: &crate::State) -> Option<f64> {
+    let value = st.me.get("utcOffset")?;
+    value
+        .as_f64()
+        .or_else(|| value.as_i64().map(|hours| hours as f64))
+}
+
+fn paint_conference(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.as_str();
+    if st.flex == "bbb_video" {
+        let (primary, secondary, body) = bbb_chrome(&st, lang);
+        ui.set_conference_heading("".into());
+        ui.set_conference_body(body.into());
+        ui.set_conference_primary(primary.into());
+        ui.set_conference_secondary(secondary.into());
+        return;
+    }
+    if st.flex == "video" && st.jitsi_started {
+        let heading = t(lang, "Video_Conference");
+        let body = if st.setting_bool("Jitsi_Open_New_Window", false) {
+            t(lang, "Opened_in_a_new_window")
+        } else {
+            zocket_protocol::jitsi_url(
+                st.setting_bool("Jitsi_SSL", true),
+                &st.setting_str("Jitsi_Domain", "meet.jit.si"),
+                &st.setting_str("Jitsi_URL_Room_Prefix", "RocketChat"),
+                &st.setting_str("uniqueID", ""),
+                &st.selected,
+            )
+        };
+        ui.set_conference_heading(heading.into());
+        ui.set_conference_body(body.into());
+        ui.set_conference_primary("".into());
+        ui.set_conference_secondary("".into());
+        return;
+    }
+    ui.set_conference_heading("".into());
+    ui.set_conference_body("".into());
+    ui.set_conference_primary("".into());
+    ui.set_conference_secondary("".into());
+}
+
+/// BBB flex tab: Start, Join, and End. Direct rooms can always start.
+fn bbb_chrome(st: &crate::State, _lang: &str) -> (String, String, String) {
+    let Some(room) = st.room() else {
+        return (String::new(), String::new(), String::new());
+    };
+    let uid = text(&st.me, "/_id");
+    let roles = st.room_roles.get(&uid).cloned().unwrap_or_default();
+    let manage = can_manage_call(&room.kind, st.can("call-management"), &roles);
+    let live = bbb_is_live(&room.room);
+    if live {
+        let end = if manage {
+            "End Meeting".to_string()
+        } else {
+            String::new()
+        };
+        ("Join Meeting".into(), end, String::new())
+    } else if manage {
+        ("Start Meeting".into(), String::new(), String::new())
+    } else {
+        (
+            String::new(),
+            String::new(),
+            "You have no permission to start a call".into(),
+        )
+    }
 }
 
 /// One control from 0.74.3 `userActions.js`, before the flex tab slices the
@@ -3321,6 +3419,92 @@ fn action(
         label_key,
         alert,
     }
+}
+
+fn actions_for(st: &crate::State, username: &str, user_id: &str) -> Vec<UserActionSpec> {
+    let me = st.my_username();
+    let known_dm = st
+        .rooms
+        .iter()
+        .any(|room| room.kind == "d" && text(&room.sub, "/name") == username);
+    let room_roles = st.room_roles.get(user_id).cloned().unwrap_or_default();
+    let (room_kind, room_name, blocker, muted, ignored) = st
+        .room()
+        .map(|room| {
+            (
+                room.kind.clone(),
+                text(&room.sub, "/name"),
+                room.sub
+                    .get("blocker")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+                crate::strings(room.room.get("muted")),
+                crate::strings(room.sub.get("ignored")),
+            )
+        })
+        .unwrap_or_default();
+    user_actions(&UserActionCtx {
+        username,
+        me: &me,
+        room_kind: &room_kind,
+        room_name: &room_name,
+        direct_actions: !room_kind.is_empty() && room_kind != "d",
+        blocker,
+        owner: room_roles.iter().any(|role| role == "owner"),
+        leader: room_roles.iter().any(|role| role == "leader"),
+        moderator: room_roles.iter().any(|role| role == "moderator"),
+        ignored: ignored.iter().any(|id| id == user_id),
+        muted: muted.iter().any(|name| name == username),
+        can_create_dm: st.can("create-d"),
+        known_dm,
+        can_set_owner: st.can("set-owner"),
+        can_set_leader: st.can("set-leader"),
+        can_set_moderator: st.can("set-moderator"),
+        can_mute: st.can("mute-user"),
+        can_remove: st.can("remove-user"),
+    })
+}
+
+/// The members-list kebab (`click .js-action`). The same `getActions` rows
+/// as the user card, without leaving the list.
+pub fn open_member_menu(ui: &App, state: &Shared, username: String, x: f32, y: f32) {
+    let user_id = {
+        let st = state.borrow();
+        st.flex_members
+            .iter()
+            .find(|user| text(user, "/username") == username)
+            .map(|user| text(user, "/_id"))
+            .unwrap_or_default()
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.flex_user = username.clone();
+        st.menu_user_id = user_id.clone();
+    }
+    let specs = {
+        let st = state.borrow();
+        actions_for(&st, &username, &user_id)
+    };
+    if specs.is_empty() {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    let items: Vec<PopItem> = specs
+        .iter()
+        .map(|spec| {
+            let mut row = item("item", spec.id, t(&lang, spec.label_key), spec.icon, false);
+            if spec.alert {
+                row.tint = slint::Color::from_rgb_u8(0xf5, 0x45, 0x5c);
+            }
+            row
+        })
+        .collect();
+    state.borrow_mut().popover = "member".into();
+    ui.set_popover_items(model(items));
+    ui.set_popover_x(x);
+    ui.set_popover_y(y);
+    ui.set_popover_right(false);
+    ui.set_popover_open(true);
 }
 
 pub fn user_actions(ctx: &UserActionCtx<'_>) -> Vec<UserActionSpec> {
@@ -3457,48 +3641,8 @@ fn paint_user(ui: &App, state: &Shared) {
             }
         }
     }
-    let me = st.my_username();
-    let known_dm = st
-        .rooms
-        .iter()
-        .any(|room| room.kind == "d" && text(&room.sub, "/name") == shown);
-    let room_roles = st.room_roles.get(&profile.id).cloned().unwrap_or_default();
-    let (room_kind, room_name, blocker, muted, ignored) = st
-        .room()
-        .map(|room| {
-            (
-                room.kind.clone(),
-                text(&room.sub, "/name"),
-                room.sub
-                    .get("blocker")
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false),
-                crate::strings(room.room.get("muted")),
-                crate::strings(room.sub.get("ignored")),
-            )
-        })
-        .unwrap_or_default();
-    let direct_actions = !room_kind.is_empty() && room_kind != "d";
-    let actions = user_actions(&UserActionCtx {
-        username: &shown,
-        me: &me,
-        room_kind: &room_kind,
-        room_name: &room_name,
-        direct_actions,
-        blocker,
-        owner: room_roles.iter().any(|role| role == "owner"),
-        leader: room_roles.iter().any(|role| role == "leader"),
-        moderator: room_roles.iter().any(|role| role == "moderator"),
-        ignored: ignored.iter().any(|id| id == &profile.id),
-        muted: muted.iter().any(|name| name == &shown),
-        can_create_dm: st.can("create-d"),
-        known_dm,
-        can_set_owner: st.can("set-owner"),
-        can_set_leader: st.can("set-leader"),
-        can_set_moderator: st.can("set-moderator"),
-        can_mute: st.can("mute-user"),
-        can_remove: st.can("remove-user"),
-    });
+    let actions = actions_for(&st, &shown, &profile.id);
+    let direct_actions = st.room().is_some_and(|room| room.kind != "d");
     let name = if profile.name.is_empty() {
         shown.clone()
     } else {
