@@ -6777,6 +6777,21 @@ pub fn fetch_avatars(state: &Shared) {
                 keys.insert(username);
             }
         }
+        for doc in st
+            .livechat
+            .role_managers
+            .iter()
+            .chain(st.livechat.role_agents.iter())
+            .chain(st.livechat.suggests.iter())
+        {
+            let username = doc
+                .get("username")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if !username.is_empty() {
+                keys.insert(username.to_string());
+            }
+        }
         for hit in &st.spotlight {
             if hit.kind == "d" {
                 if !hit.name.is_empty() {
@@ -6840,6 +6855,9 @@ pub fn fetch_avatars(state: &Shared) {
                 "directory" => directory(ui, state),
                 "create" => create_form(ui, state),
                 _ => {}
+            }
+            if state.borrow().livechat.catalog == "users" {
+                crate::livechat_ui::paint_catalog(ui, state);
             }
         },
     );

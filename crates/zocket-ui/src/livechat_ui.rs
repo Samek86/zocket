@@ -1,34 +1,39 @@
-//! Livechat manager sidebar, current chats, departments, custom fields, and
-//! the visitor-info flex tab.
+//! Livechat manager sidebar, current chats, departments, custom fields,
+//! triggers, users, and the visitor-info flex tab.
 //!
 //! The options item is `AccountBox` Livechat (`ui.js`). Current chats is
-//! `livechatCurrentChats`. Departments and custom fields are the manager
-//! pages `livechatDepartments` and `livechatCustomFields`. Visitor info is
-//! `tabbar/visitorInfo` with edit, close, forward, and navigation.
+//! `livechatCurrentChats`. Departments, custom fields, triggers, and users are
+//! the manager pages. Visitor info is `tabbar/visitorInfo` with edit, close,
+//! forward, and navigation.
 
 use chrono::TimeZone;
 use serde_json::{json, Value};
 use zocket_protocol::{
-    agent_label, agents_subscription_params, available_agents, blank_department, can_see_buttons,
+    add_agent_params, add_manager_params, agent_label, agents_subscription_params,
+    apply_trigger_part, available_agents, blank_department, blank_trigger, can_see_buttons,
     choice_enabled, close_comment_error, close_room_params, current_chats, custom_field_error,
     custom_field_form, custom_field_params, custom_field_rows, custom_fields_list_params,
     custom_fields_one_params, custom_rows, department_agents_params, department_error,
     department_form, department_params, department_rows, departments_list_params,
     departments_one_params, edit_seed, enabled_departments, forward_agents, guest_pool,
-    has_subscription, manager_link_on, manager_links, manager_visible, navigation_pages,
-    next_chat_limit, past_chats, past_title, queue_departments, queue_page_allowed, radio_choice,
-    remove_custom_field_params, remove_department_params, remove_room_params,
-    return_inquiry_params, room_facebook, room_sms, room_tags, room_topic, room_visitor_id,
-    rooms_params, save_info_params, selected_agents, sends_messages, show_options, status_key,
-    transfer_params, visitor_face, visitor_history_params, visitor_params, with_agent,
-    without_agent, write_agent_inputs, CustomFieldSave, DepartmentSave, EditSeed, OptionsItem,
-    Rc0743Session, Room, RoomFilter, Session, CHAT_PAGE,
+    has_subscription, livechat_people, manager_link_on, manager_links, manager_visible,
+    managers_params, navigation_pages, next_chat_limit, past_chats, past_title, queue_departments,
+    queue_page_allowed, queue_sender_disabled, radio_choice, remove_agent_params,
+    remove_custom_field_params, remove_department_params, remove_manager_params,
+    remove_room_params, remove_trigger_params, return_inquiry_params, role_exceptions,
+    room_facebook, room_sms, room_tags, room_topic, room_visitor_id, rooms_params,
+    save_info_params, selected_agents, sends_messages, show_options, status_key, transfer_params,
+    trigger_form, trigger_params, trigger_rows, triggers_list_params, triggers_one_params,
+    user_suggests, username_error, visitor_face, visitor_history_params, visitor_params,
+    with_agent, without_agent, write_agent_inputs, CustomFieldSave, DepartmentSave, EditSeed,
+    OptionsItem, Rc0743Session, Room, RoomFilter, Session, TriggerForm, TriggerSave, CHAT_PAGE,
 };
 
 use crate::i18n::{self, t};
 use crate::{
-    background, notice, open_room, session, show_modal, view, App, LivechatAgentEdit,
-    LivechatChatRow, LivechatChoice, LivechatDeptRow, LivechatFieldRow, LivechatNavItem,
+    background, notice, open_room, session, show_modal, view, App, LivechatAction,
+    LivechatAgentEdit, LivechatChatRow, LivechatChoice, LivechatCondition, LivechatDeptRow,
+    LivechatFieldRow, LivechatNavItem, LivechatPersonRow, LivechatSuggestRow, LivechatTriggerRow,
     PastChatRow, QueueLine, Shared, VisitorData, VisitorLine, VisitorPage,
 };
 
@@ -74,7 +79,7 @@ pub struct LivechatState {
     pub offline: Vec<String>,
     pub history: Vec<Value>,
     pub history_gen: u64,
-    /// "" | "departments" | "department" | "fields" | "field"
+    /// "" | "departments" | "department" | "fields" | "field" | "triggers" | "trigger" | "users"
     pub catalog: String,
     pub catalog_allowed: bool,
     pub catalog_loading: bool,
@@ -98,6 +103,20 @@ pub struct LivechatState {
     pub field_scope: String,
     pub field_visibility: String,
     pub field_locked: bool,
+    pub trigger_docs: Vec<Value>,
+    pub trigger_form: TriggerForm,
+    pub queue_sender_off: bool,
+    pub role_managers: Vec<Value>,
+    pub role_agents: Vec<Value>,
+    pub suggests: Vec<Value>,
+    pub suggest_kind: String,
+    pub suggest_ready: bool,
+    pub suggest_index: i32,
+    pub suggest_gen: u64,
+    pub manager_saving: bool,
+    pub agent_saving: bool,
+    pub mgr_flip: bool,
+    pub agt_flip: bool,
     /// The next paint may copy the form seeds. Later paints leave the fields
     /// alone so a Japanese preedit is not replaced.
     pub seed_form: bool,
@@ -164,6 +183,20 @@ impl Default for LivechatState {
             field_scope: String::new(),
             field_visibility: String::new(),
             field_locked: false,
+            trigger_docs: Vec::new(),
+            trigger_form: blank_trigger(),
+            queue_sender_off: false,
+            role_managers: Vec::new(),
+            role_agents: Vec::new(),
+            suggests: Vec::new(),
+            suggest_kind: String::new(),
+            suggest_ready: false,
+            suggest_index: 0,
+            suggest_gen: 0,
+            manager_saving: false,
+            agent_saving: false,
+            mgr_flip: false,
+            agt_flip: false,
             seed_form: false,
         }
     }
@@ -606,7 +639,9 @@ pub fn open_past(ui: &App, state: &Shared, id: &str) {
 pub fn go(ui: &App, state: &Shared, id: &str) {
     match id {
         "current" => open_chats(ui, state),
+        "users" => open_users(ui, state),
         "departments" => open_departments(ui, state),
+        "triggers" => open_triggers(ui, state),
         "fields" => open_fields(ui, state),
         _ => {}
     }
@@ -649,6 +684,32 @@ pub fn open_fields(ui: &App, state: &Shared) {
     show_catalog(ui, state);
     if allowed {
         load_fields(ui, state);
+    }
+}
+
+pub fn open_triggers(ui: &App, state: &Shared) {
+    let allowed = begin_catalog(state, "triggers");
+    show_catalog(ui, state);
+    if allowed {
+        load_triggers(ui, state);
+    }
+}
+
+pub fn open_users(ui: &App, state: &Shared) {
+    let allowed = begin_catalog(state, "users");
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.suggests.clear();
+        st.livechat.suggest_kind.clear();
+        st.livechat.suggest_ready = false;
+        st.livechat.suggest_index = 0;
+        st.livechat.suggest_gen = st.livechat.suggest_gen.wrapping_add(1);
+    }
+    reset_user_field(ui, state, "manager");
+    reset_user_field(ui, state, "agent");
+    show_catalog(ui, state);
+    if allowed {
+        load_users(ui, state);
     }
 }
 
@@ -909,6 +970,7 @@ pub fn catalog_open(ui: &App, state: &Shared, id: &str) {
     match state.borrow().livechat.catalog.as_str() {
         "departments" => open_department_form(ui, state, id),
         "fields" => open_field_form(ui, state, id),
+        "triggers" => open_trigger_form(ui, state, id),
         _ => {}
     }
 }
@@ -917,6 +979,7 @@ pub fn catalog_new(ui: &App, state: &Shared) {
     match state.borrow().livechat.catalog.as_str() {
         "departments" | "department" => open_department_form(ui, state, ""),
         "fields" | "field" => open_field_form(ui, state, ""),
+        "triggers" | "trigger" => open_trigger_form(ui, state, ""),
         _ => {}
     }
 }
@@ -925,6 +988,7 @@ pub fn catalog_back(ui: &App, state: &Shared) {
     match state.borrow().livechat.catalog.as_str() {
         "department" => open_departments(ui, state),
         "field" => open_fields(ui, state),
+        "trigger" => open_triggers(ui, state),
         _ => {}
     }
 }
@@ -933,6 +997,8 @@ pub fn catalog_ask_remove(ui: &App, state: &Shared, id: &str) {
     match state.borrow().livechat.catalog.as_str() {
         "departments" => ask_remove_department(ui, state, id),
         "fields" => ask_remove_field(ui, state, id),
+        "triggers" => ask_remove_trigger(ui, state, id),
+        "users" => ask_remove_user(ui, state, id),
         _ => {}
     }
 }
@@ -1183,6 +1249,581 @@ pub fn save_field(
     );
 }
 
+pub fn open_trigger_form(ui: &App, state: &Shared, id: &str) {
+    let allowed = begin_catalog(state, "trigger");
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.route_id = id.to_string();
+        st.livechat.form_id.clear();
+        st.livechat.trigger_form = blank_trigger();
+        st.livechat.queue_sender_off =
+            queue_sender_disabled(&st.setting_str("Livechat_Routing_Method", ""));
+        st.livechat.seed_form = true;
+    }
+    show_catalog(ui, state);
+    if !allowed {
+        return;
+    }
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let id = id.to_string();
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || TriggerLoad {
+            gen,
+            id: id.clone(),
+            page: session
+                .subscribe("livechat:triggers", triggers_one_params(&id))
+                .map_err(|err| err.to_string()),
+        },
+        on_trigger,
+    );
+}
+
+struct TriggerLoad {
+    gen: u64,
+    id: String,
+    page: Result<Vec<Value>, String>,
+}
+
+fn on_trigger(ui: &App, state: &Shared, loaded: TriggerLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "trigger"
+    {
+        return;
+    }
+    match loaded.page {
+        Ok(docs) => {
+            let doc = docs.iter().find(|doc| text(doc, "_id") == loaded.id);
+            let mut form = doc.map(trigger_form).unwrap_or_else(blank_trigger);
+            // Edit always sends the route id, even when the document is missing.
+            form.id = loaded.id;
+            let mut st = state.borrow_mut();
+            st.livechat.form_id = form.id.clone();
+            st.livechat.trigger_form = form;
+            st.livechat.catalog_loading = false;
+            st.livechat.seed_form = true;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.catalog_loading = false;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+fn load_triggers(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || CatalogLoad {
+            gen,
+            page: session
+                .subscribe("livechat:triggers", triggers_list_params())
+                .map_err(|err| err.to_string()),
+        },
+        on_triggers,
+    );
+}
+
+fn on_triggers(ui: &App, state: &Shared, loaded: CatalogLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "triggers"
+    {
+        return;
+    }
+    match loaded.page {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.livechat.trigger_docs = docs;
+            st.livechat.catalog_loading = false;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.catalog_loading = false;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn ask_remove_trigger(ui: &App, state: &Shared, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "livechat-remove-trigger",
+        &t(&lang, "Are_you_sure"),
+        "",
+        &t(&lang, "Yes"),
+        &t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("livechat-remove-trigger".into(), id.to_string()));
+}
+
+pub fn remove_trigger(_ui: &App, state: &Shared, id: &str) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let id = id.to_string();
+    background(
+        move || {
+            session
+                .call("livechat:removeTrigger", remove_trigger_params(&id))
+                .map(|_| id)
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok(id) => {
+                state.borrow_mut().livechat.trigger_docs.retain(|doc| {
+                    doc.get("_id").and_then(|value| value.as_str()) != Some(id.as_str())
+                });
+                let lang = state.borrow().lang.clone();
+                notice(
+                    ui,
+                    format!("{} {}", t(&lang, "Removed"), t(&lang, "Trigger_removed")),
+                );
+                if state.borrow().livechat.catalog == "triggers" {
+                    paint_catalog(ui, state);
+                }
+            }
+            Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+        },
+    );
+}
+
+pub fn edit_trigger_part(state: &Shared, kind: &str, index: i32, field: &str, value: &str) {
+    let mut st = state.borrow_mut();
+    if st.livechat.catalog != "trigger" {
+        return;
+    }
+    let disabled = st.livechat.queue_sender_off;
+    apply_trigger_part(
+        &mut st.livechat.trigger_form,
+        kind,
+        index,
+        field,
+        value,
+        disabled,
+    );
+}
+
+pub fn save_trigger(
+    ui: &App,
+    state: &Shared,
+    enabled: &str,
+    run_once: &str,
+    name: &str,
+    description: &str,
+) {
+    if state.borrow().livechat.catalog_saving {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let save = {
+        let st = state.borrow();
+        TriggerSave {
+            id: st.livechat.route_id.clone(),
+            name: name.to_string(),
+            description: description.to_string(),
+            enabled: enabled == "yes",
+            run_once: run_once == "yes",
+            conditions: st.livechat.trigger_form.conditions.clone(),
+            actions: st.livechat.trigger_form.actions.clone(),
+        }
+    };
+    state.borrow_mut().livechat.catalog_saving = true;
+    paint_catalog(ui, state);
+    background(
+        move || {
+            session
+                .call("livechat:saveTrigger", trigger_params(&save))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| {
+            state.borrow_mut().livechat.catalog_saving = false;
+            match result {
+                Ok(_) => {
+                    let lang = state.borrow().lang.clone();
+                    notice(ui, t(&lang, "Saved"));
+                    open_triggers(ui, state);
+                }
+                Err(err) => {
+                    notice(ui, t(&state.borrow().lang, &err));
+                    paint_catalog(ui, state);
+                }
+            }
+        },
+    );
+}
+
+struct UserLoad {
+    gen: u64,
+    page: Result<(Vec<Value>, Vec<Value>), String>,
+}
+
+fn load_users(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        state.borrow_mut().livechat.catalog_loading = false;
+        paint_catalog(ui, state);
+        return;
+    };
+    let gen = state.borrow().livechat.catalog_gen;
+    background(
+        move || UserLoad {
+            gen,
+            page: fetch_users(&session),
+        },
+        on_users,
+    );
+}
+
+fn fetch_users(session: &Rc0743Session) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let managers = session
+        .subscribe("livechat:managers", managers_params())
+        .map_err(|err| err.to_string())?;
+    let agents = session
+        .subscribe("livechat:agents", agents_subscription_params())
+        .map_err(|err| err.to_string())?;
+    Ok((managers, agents))
+}
+
+fn on_users(ui: &App, state: &Shared, loaded: UserLoad) {
+    if state.borrow().livechat.catalog_gen != loaded.gen
+        || state.borrow().livechat.catalog != "users"
+    {
+        return;
+    }
+    match loaded.page {
+        Ok((managers, agents)) => {
+            let mut st = state.borrow_mut();
+            st.livechat.role_managers = managers;
+            st.livechat.role_agents = agents;
+            st.livechat.catalog_loading = false;
+        }
+        Err(err) => {
+            state.borrow_mut().livechat.catalog_loading = false;
+            notice(ui, t(&state.borrow().lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn ask_remove_user(ui: &App, state: &Shared, id: &str) {
+    if role_of(id).is_none() {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    show_modal(
+        ui,
+        state,
+        "livechat-remove-user",
+        &t(&lang, "Are_you_sure"),
+        "",
+        &t(&lang, "Yes"),
+        &t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("livechat-remove-user".into(), id.to_string()));
+}
+
+pub fn remove_user(_ui: &App, state: &Shared, id: &str) {
+    let Some((role, username)) = role_of(id) else {
+        return;
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    let role = role.to_string();
+    let username = username.to_string();
+    background(
+        move || {
+            let params = if role == "manager" {
+                remove_manager_params(&username)
+            } else {
+                remove_agent_params(&username)
+            };
+            let method = if role == "manager" {
+                "livechat:removeManager"
+            } else {
+                "livechat:removeAgent"
+            };
+            session
+                .call(method, params)
+                .map(|_| (role, username))
+                .map_err(|err| err.to_string())
+        },
+        |ui, state, result| match result {
+            Ok((role, username)) => {
+                {
+                    let mut st = state.borrow_mut();
+                    let docs = if role == "manager" {
+                        &mut st.livechat.role_managers
+                    } else {
+                        &mut st.livechat.role_agents
+                    };
+                    docs.retain(|doc| text(doc, "username") != username);
+                }
+                let lang = state.borrow().lang.clone();
+                let removed = if role == "manager" {
+                    "Manager_removed"
+                } else {
+                    "Agent_removed"
+                };
+                notice(ui, format!("{} {}", t(&lang, "Removed"), t(&lang, removed)));
+                if state.borrow().livechat.catalog == "users" {
+                    paint_catalog(ui, state);
+                }
+            }
+            Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+        },
+    );
+}
+
+fn role_of(id: &str) -> Option<(&str, &str)> {
+    let (role, username) = id.split_once(':')?;
+    if role == "manager" || role == "agent" {
+        Some((role, username))
+    } else {
+        None
+    }
+}
+
+pub fn add_user(ui: &App, state: &Shared, role: &str, username: &str) {
+    if role != "manager" && role != "agent" {
+        return;
+    }
+    let busy = {
+        let st = state.borrow();
+        if role == "manager" {
+            st.livechat.manager_saving
+        } else {
+            st.livechat.agent_saving
+        }
+    };
+    if busy {
+        return;
+    }
+    if let Some(key) = username_error(username) {
+        notice(ui, t(&state.borrow().lang, key));
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    if role == "manager" {
+        state.borrow_mut().livechat.manager_saving = true;
+    } else {
+        state.borrow_mut().livechat.agent_saving = true;
+    }
+    paint_catalog(ui, state);
+    let role = role.to_string();
+    let username = username.to_string();
+    background(
+        move || {
+            let params = if role == "manager" {
+                add_manager_params(&username)
+            } else {
+                add_agent_params(&username)
+            };
+            let method = if role == "manager" {
+                "livechat:addManager"
+            } else {
+                "livechat:addAgent"
+            };
+            match session.call(method, params) {
+                Ok(_) => Ok(role),
+                Err(err) => Err((role, err.to_string())),
+            }
+        },
+        |ui, state, result| match result {
+            Ok(role) => {
+                finish_user_save(state, &role);
+                let lang = state.borrow().lang.clone();
+                let added = if role == "manager" {
+                    "Manager_added"
+                } else {
+                    "Agent_added"
+                };
+                notice(ui, t(&lang, added));
+                reset_user_field(ui, state, &role);
+                clear_suggests(ui, state);
+                if state.borrow().livechat.catalog == "users" {
+                    load_users(ui, state);
+                }
+            }
+            Err((role, err)) => {
+                finish_user_save(state, &role);
+                notice(ui, t(&state.borrow().lang, &err));
+                paint_catalog(ui, state);
+            }
+        },
+    );
+}
+
+fn finish_user_save(state: &Shared, role: &str) {
+    if role == "manager" {
+        state.borrow_mut().livechat.manager_saving = false;
+    } else {
+        state.borrow_mut().livechat.agent_saving = false;
+    }
+}
+
+fn reset_user_field(ui: &App, state: &Shared, role: &str) {
+    let mut st = state.borrow_mut();
+    if role == "manager" {
+        st.livechat.mgr_flip = !st.livechat.mgr_flip;
+        ui.set_livechat_mgr_seed("".into());
+        ui.set_livechat_mgr_flip(st.livechat.mgr_flip);
+    } else if role == "agent" {
+        st.livechat.agt_flip = !st.livechat.agt_flip;
+        ui.set_livechat_agt_seed("".into());
+        ui.set_livechat_agt_flip(st.livechat.agt_flip);
+    }
+}
+
+pub fn query_user(ui: &App, state: &Shared, role: &str, term: &str) {
+    if role != "manager" && role != "agent" {
+        return;
+    }
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.livechat.suggest_gen = st.livechat.suggest_gen.wrapping_add(1);
+        st.livechat.suggests.clear();
+        st.livechat.suggest_ready = false;
+        st.livechat.suggest_index = 0;
+        if term.is_empty() {
+            st.livechat.suggest_kind.clear();
+        } else {
+            st.livechat.suggest_kind = role.to_string();
+        }
+        st.livechat.suggest_gen
+    };
+    if term.is_empty() {
+        paint_catalog(ui, state);
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let exceptions = {
+        let st = state.borrow();
+        let docs = if role == "manager" {
+            &st.livechat.role_managers
+        } else {
+            &st.livechat.role_agents
+        };
+        role_exceptions(docs)
+    };
+    let role = role.to_string();
+    let term = term.to_string();
+    paint_catalog(ui, state);
+    background(
+        move || UserSuggestLoad {
+            gen,
+            role,
+            users: session
+                .user_autocomplete(&term, &exceptions)
+                .map_err(|err| err.to_string()),
+        },
+        on_suggests,
+    );
+}
+
+struct UserSuggestLoad {
+    gen: u64,
+    role: String,
+    users: Result<Vec<Value>, String>,
+}
+
+fn on_suggests(ui: &App, state: &Shared, loaded: UserSuggestLoad) {
+    if state.borrow().livechat.suggest_gen != loaded.gen
+        || state.borrow().livechat.suggest_kind != loaded.role
+    {
+        return;
+    }
+    match loaded.users {
+        Ok(users) => {
+            let mut st = state.borrow_mut();
+            st.livechat.suggests = users;
+            st.livechat.suggest_ready = true;
+            st.livechat.suggest_index = 0;
+        }
+        Err(err) => {
+            let mut st = state.borrow_mut();
+            st.livechat.suggests.clear();
+            st.livechat.suggest_ready = false;
+            notice(ui, t(&st.lang, &err));
+        }
+    }
+    paint_catalog(ui, state);
+}
+
+pub fn pick_user(ui: &App, state: &Shared, username: &str) {
+    let role = state.borrow().livechat.suggest_kind.clone();
+    if username.is_empty() || (role != "manager" && role != "agent") {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        if role == "manager" {
+            st.livechat.mgr_flip = !st.livechat.mgr_flip;
+            ui.set_livechat_mgr_seed(username.into());
+            ui.set_livechat_mgr_flip(st.livechat.mgr_flip);
+        } else {
+            st.livechat.agt_flip = !st.livechat.agt_flip;
+            ui.set_livechat_agt_seed(username.into());
+            ui.set_livechat_agt_flip(st.livechat.agt_flip);
+        }
+    }
+    clear_suggests(ui, state);
+}
+
+pub fn move_suggest(ui: &App, state: &Shared, delta: i32) {
+    let len = user_suggests(&state.borrow().livechat.suggests).len() as i32;
+    if len == 0 {
+        return;
+    }
+    let mut index = state.borrow().livechat.suggest_index + delta;
+    if index < 0 {
+        index = len - 1;
+    } else if index >= len {
+        index = 0;
+    }
+    state.borrow_mut().livechat.suggest_index = index;
+    ui.set_livechat_suggest_index(index);
+}
+
+pub fn clear_suggests(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.suggests.clear();
+        st.livechat.suggest_kind.clear();
+        st.livechat.suggest_ready = false;
+        st.livechat.suggest_index = 0;
+        st.livechat.suggest_gen = st.livechat.suggest_gen.wrapping_add(1);
+    }
+    if state.borrow().livechat.catalog == "users" {
+        paint_catalog(ui, state);
+    }
+}
+
 fn catalog_title(page: &str, route_id: &str) -> &'static str {
     match page {
         "departments" => "Departments",
@@ -1191,6 +1832,10 @@ fn catalog_title(page: &str, route_id: &str) -> &'static str {
         "fields" => "Custom_Fields",
         "field" if route_id.is_empty() => "New_Custom_Field",
         "field" => "Edit_Custom_Field",
+        "triggers" => "Triggers",
+        "trigger" if route_id.is_empty() => "New_Trigger",
+        "trigger" => "Edit_Trigger",
+        "users" => "Livechat_Users",
         _ => "",
     }
 }
@@ -1248,6 +1893,35 @@ pub fn paint_catalog(ui: &App, state: &Shared) {
         .collect::<Vec<_>>();
     ui.set_livechat_available_agents(crate::model(available));
     ui.set_livechat_field_locked(st.livechat.field_locked);
+    let trigger_rows = trigger_rows(&st.livechat.trigger_docs)
+        .into_iter()
+        .map(|row| LivechatTriggerRow {
+            id: row.id.into(),
+            name: row.name.into(),
+            description: row.description.into(),
+            enabled: t(&lang, row.enabled).into(),
+        })
+        .collect::<Vec<_>>();
+    ui.set_livechat_trigger_rows(crate::model(trigger_rows));
+    let managers = people_rows(&st, &st.livechat.role_managers);
+    let agents = people_rows(&st, &st.livechat.role_agents);
+    ui.set_livechat_role_managers(crate::model(managers));
+    ui.set_livechat_role_agents(crate::model(agents));
+    let suggests = user_suggests(&st.livechat.suggests)
+        .into_iter()
+        .map(|row| LivechatSuggestRow {
+            username: row.username.into(),
+            name: row.name.into(),
+            status: row.status.into(),
+        })
+        .collect::<Vec<_>>();
+    ui.set_livechat_suggests(crate::model(suggests));
+    ui.set_livechat_suggest_kind(st.livechat.suggest_kind.clone().into());
+    ui.set_livechat_suggest_ready(st.livechat.suggest_ready);
+    ui.set_livechat_suggest_index(st.livechat.suggest_index);
+    ui.set_livechat_user_manager_saving(st.livechat.manager_saving);
+    ui.set_livechat_agent_saving(st.livechat.agent_saving);
+    ui.set_livechat_queue_disabled(st.livechat.queue_sender_off);
     if st.livechat.seed_form {
         ui.set_livechat_dept_enabled(st.livechat.dept_enabled.clone().into());
         ui.set_livechat_dept_name(st.livechat.dept_name.clone().into());
@@ -1257,9 +1931,59 @@ pub fn paint_catalog(ui: &App, state: &Shared) {
         ui.set_livechat_field_label(st.livechat.field_label.clone().into());
         ui.set_livechat_field_scope(st.livechat.field_scope.clone().into());
         ui.set_livechat_field_visibility(st.livechat.field_visibility.clone().into());
+        ui.set_livechat_trigger_enabled(radio_choice(st.livechat.trigger_form.enabled).into());
+        ui.set_livechat_trigger_run(st.livechat.trigger_form.run_once.clone().into());
+        ui.set_livechat_trigger_name(st.livechat.trigger_form.name.clone().into());
+        ui.set_livechat_trigger_description(st.livechat.trigger_form.description.clone().into());
+        let conditions = st
+            .livechat
+            .trigger_form
+            .conditions
+            .iter()
+            .map(|part| LivechatCondition {
+                name: part.name.clone().into(),
+                value: part.visible_value().into(),
+            })
+            .collect::<Vec<_>>();
+        ui.set_livechat_conditions(crate::model(conditions));
+        let actions = st
+            .livechat
+            .trigger_form
+            .actions
+            .iter()
+            .map(|part| LivechatAction {
+                sender: part.sender.clone().into(),
+                agent_name: part.agent_name.clone().into(),
+                message: part.message.clone().into(),
+            })
+            .collect::<Vec<_>>();
+        ui.set_livechat_actions(crate::model(actions));
     }
+    let users_page = st.livechat.catalog == "users";
     drop(st);
     state.borrow_mut().livechat.seed_form = false;
+    if users_page {
+        view::fetch_avatars(state);
+    }
+}
+
+fn people_rows(st: &crate::State, docs: &[Value]) -> Vec<LivechatPersonRow> {
+    livechat_people(docs)
+        .into_iter()
+        .map(|person| LivechatPersonRow {
+            id: person.id.into(),
+            username: person.username.clone().into(),
+            name: person.name.into(),
+            email: person.email.into(),
+            status: person.status.into(),
+            avatar: crate::avatar::data(
+                &person.username,
+                st.avatars
+                    .get(&person.username)
+                    .and_then(|image| image.as_ref()),
+            ),
+        })
+        .collect()
 }
 
 pub fn apply_filter(
