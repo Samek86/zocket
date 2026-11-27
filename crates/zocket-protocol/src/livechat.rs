@@ -86,6 +86,12 @@ pub struct AgentGate {
     pub can_view: bool,
     /// `user.statusLivechat`.
     pub status: String,
+    /// Role `livechat-manager` (`hasRole`, not a permission).
+    pub manager: bool,
+    /// `Livechat_Routing_Method`. The queue link needs `Least_Amount`.
+    pub routing: String,
+    /// `Livechat_show_queue_list_link`.
+    pub show_queue_link: bool,
 }
 
 /// `room.v.status`, or `offline` when the visitor has none (`sidebarItemIcon`).
@@ -136,29 +142,53 @@ pub fn header_icon() -> &'static str {
     "livechat"
 }
 
-/// Flex buttons whose group includes `live` and whose panel this client already
-/// opens. `TabBar.size` is 4, so these four stay on the bar.
+/// Sidebar id of the queue link (`pathSection="livechat-queue"`).
+pub const QUEUE_ROW: &str = "livechat-queue";
+
+/// `showQueueLink`: routing is `Least_Amount`, and the user is a
+/// `livechat-manager` or an available agent while the list setting is on.
+pub fn queue_link_visible(routing: &str, manager: bool, status: &str, show_link: bool) -> bool {
+    routing == "Least_Amount" && queue_page_allowed(manager, status, show_link)
+}
+
+/// `livechatQueue` `hasPermission`. The route does not re-check routing.
+pub fn queue_page_allowed(manager: bool, status: &str, show_link: bool) -> bool {
+    manager || (status == "available" && show_link)
+}
+
+/// Flex buttons whose group includes `live`. `TabBar.size` is 4.
 ///
-/// `visitor-info` is order 0 (`ui.js`). Files, starred, and notifications are
-/// the `live` groups this client already opens. `addGroup('message-search')`
-/// does not match the `rocket-search` button, so search is not on a livechat
-/// room. Past chats (`visitor-history`, order 11), knowledge base
-/// (`external-search`, order 10), and video stay off the bar.
+/// `visitor-info` is order 0. Files and starred are order 3. Notifications
+/// are order 100. `addGroup('message-search')` does not match `rocket-search`,
+/// so search is not on a livechat room. Knowledge base (`external-search`,
+/// order 10) and video stay off. Past chats (`visitor-history`, order 11)
+/// is the next button this client opens, so it sits in the kebab. The four
+/// on the bar stay visitor info, files, starred, and notifications.
 pub fn room_header_actions() -> Vec<HeaderAction> {
     let specs = [
-        ("visitor-info", "Visitor_Info", "info-circled"),
-        ("uploaded-files-list", "Room_uploaded_file_list", "clip"),
-        ("starred-messages", "Starred_Messages", "star"),
-        ("push-notifications", "Notifications_Preferences", "bell"),
+        ("visitor-info", "Visitor_Info", "info-circled", false),
+        (
+            "uploaded-files-list",
+            "Room_uploaded_file_list",
+            "clip",
+            false,
+        ),
+        ("starred-messages", "Starred_Messages", "star", false),
+        (
+            "push-notifications",
+            "Notifications_Preferences",
+            "bell",
+            false,
+        ),
+        ("visitor-history", "Past_Chats", "chat", true),
     ];
     specs
         .iter()
-        .enumerate()
-        .map(|(index, (id, title, icon))| HeaderAction {
+        .map(|(id, title, icon, in_more)| HeaderAction {
             id,
             title,
             icon,
-            in_more: index >= 4,
+            in_more: *in_more,
         })
         .collect()
 }
@@ -208,6 +238,25 @@ fn push_section(
         count: 0,
         toggle: toggle.to_string(),
     });
+    // The link is the first row of the open-livechat list, before the rooms.
+    // The name is the literal `Queue` from the template, not an i18n key.
+    if queue_link_visible(
+        &gate.routing,
+        gate.manager,
+        &gate.status,
+        gate.show_queue_link,
+    ) {
+        rows.push(SideEntry {
+            section: false,
+            id: QUEUE_ROW.to_string(),
+            label: "Queue".to_string(),
+            kind: "queue".to_string(),
+            unread: 0,
+            alert: false,
+            count: 0,
+            toggle: String::new(),
+        });
+    }
     let mut open = open_rooms(rooms, filter, options);
     open.sort_by(|left, right| {
         sort_key(left)
@@ -389,6 +438,189 @@ pub fn status_key(open: bool) -> &'static str {
         "Opened"
     } else {
         "Closed"
+    }
+}
+
+/// One enabled department on the queue page, with the agents that survive
+/// the offline checkbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueDepartment {
+    pub id: String,
+    pub name: String,
+    pub show_offline: bool,
+    pub agents: Vec<QueueAgent>,
+}
+
+/// One `livechatQueueUser` row. `count` and `order` are the raw fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueAgent {
+    pub username: String,
+    pub count: String,
+    pub order: String,
+}
+
+/// Enabled departments (`enabled: true`), name order, each with its queue
+/// users sorted by `count`, `order`, then `username`.
+///
+/// A user is listed when that department's checkbox is on, or when both
+/// collections match: a `users` document whose `status` is not `offline`
+/// (a missing status still matches `$ne`), and an `agentUsers` document
+/// with `statusLivechat == "available"`.
+pub fn queue_departments(
+    departments: &[Value],
+    queue_users: &[Value],
+    meteor_users: &[Value],
+    agents: &[Value],
+    show_offline: &[String],
+) -> Vec<QueueDepartment> {
+    let mut rows: Vec<QueueDepartment> = departments
+        .iter()
+        .filter(|doc| doc.get("enabled").and_then(|value| value.as_bool()) == Some(true))
+        .map(|doc| {
+            let id = text(doc, "_id");
+            let offline = show_offline.iter().any(|item| item == &id);
+            QueueDepartment {
+                id,
+                name: text(doc, "name"),
+                show_offline: offline,
+                agents: Vec::new(),
+            }
+        })
+        .collect();
+    rows.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+    for row in &mut rows {
+        let mut agents_in = queue_users
+            .iter()
+            .filter(|doc| text(doc, "departmentId") == row.id)
+            .map(|doc| {
+                let agent_id = text(doc, "agentId");
+                let shown = row.show_offline
+                    || (meteor_not_offline(meteor_users, &agent_id)
+                        && agent_available(agents, &agent_id));
+                (doc, shown)
+            })
+            .filter(|(_, shown)| *shown)
+            .map(|(doc, _)| doc)
+            .collect::<Vec<_>>();
+        agents_in.sort_by(|left, right| {
+            number_key(left, "count")
+                .cmp(&number_key(right, "count"))
+                .then(number_key(left, "order").cmp(&number_key(right, "order")))
+                .then(text(left, "username").cmp(&text(right, "username")))
+                .then(text(left, "_id").cmp(&text(right, "_id")))
+        });
+        row.agents = agents_in
+            .into_iter()
+            .map(|doc| QueueAgent {
+                username: text(doc, "username"),
+                count: number_text(doc.get("count")),
+                order: number_text(doc.get("order")),
+            })
+            .collect();
+    }
+    rows
+}
+
+/// `Meteor.users.findOne({ _id, status: { $ne: 'offline' } })`.
+fn meteor_not_offline(users: &[Value], id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    users.iter().any(|user| {
+        text(user, "_id") == id
+            && user.get("status").and_then(|value| value.as_str()) != Some("offline")
+    })
+}
+
+/// `AgentUsers.findOne({ _id, statusLivechat: 'available' })`.
+fn agent_available(agents: &[Value], id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    agents
+        .iter()
+        .any(|agent| text(agent, "_id") == id && text(agent, "statusLivechat") == "available")
+}
+
+/// Missing and non-numeric values sort first, the same side as Mongo nulls
+/// in an ascending sort.
+fn number_key(doc: &Value, key: &str) -> Option<i64> {
+    match doc.get(key) {
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|value| value as i64)),
+        Some(Value::String(text)) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+fn number_text(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Number(number)) => {
+            if let Some(whole) = number.as_i64() {
+                whole.to_string()
+            } else if let Some(float) = number.as_f64() {
+                if float.fract() == 0.0 {
+                    format!("{}", float as i64)
+                } else {
+                    format!("{float}")
+                }
+            } else {
+                String::new()
+            }
+        }
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+/// `livechat:visitorHistory` argument `{ rid }`.
+pub fn visitor_history_params(room_id: &str) -> Value {
+    json!([{ "rid": room_id }])
+}
+
+/// `room.v._id` for the history query.
+pub fn room_visitor_id(room: &Value) -> String {
+    room.pointer("/v/_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// One earlier room of the same visitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastChat {
+    pub id: String,
+    pub ts_ms: Option<i64>,
+    pub label: String,
+}
+
+/// `visitorHistory` `previousChats`: other rooms of this visitor, newest `ts`
+/// first. A missing `ts` sorts last.
+pub fn past_chats(docs: &[Value], room_id: &str, visitor_id: &str) -> Vec<PastChat> {
+    if visitor_id.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<PastChat> = docs
+        .iter()
+        .filter(|doc| text(doc, "_id") != room_id)
+        .filter(|doc| room_visitor_id(doc) == visitor_id)
+        .map(|doc| PastChat {
+            id: text(doc, "_id"),
+            ts_ms: field_ms(doc.get("ts")),
+            label: text(doc, "label"),
+        })
+        .collect();
+    rows.sort_by(|left, right| right.ts_ms.cmp(&left.ts_ms).then(left.id.cmp(&right.id)));
+    rows
+}
+
+/// `moment(ts).format('L LTS')`, plus ` - ${label}` when `label` is set.
+pub fn past_title(stamp: &str, label: &str) -> String {
+    if label.is_empty() {
+        stamp.to_string()
+    } else {
+        format!("{stamp} - {label}")
     }
 }
 
@@ -951,11 +1183,13 @@ mod tests {
         close_comment_error, close_room_params, current_chats, custom_rows, edit_seed,
         enabled_departments, forward_agents, guest_pool, has_subscription, header_icon,
         manager_visible, moment_ms, navigation_pages, next_agent_status, next_chat_limit,
-        options_menu, parse_user_agent, remove_room_params, return_inquiry_params, room_facebook,
-        room_sms, room_tags, room_title, room_topic, rooms_params, rows, save_info_params,
-        section_visible, sends_messages, show_options, sidebar_label, status_after_failure,
-        status_key, status_of, toggle_hint_key, toggle_icon, transfer_params, visitor_face,
-        visitor_status, AgentGate, RoomFilter, CHANGE_STATUS,
+        options_menu, parse_user_agent, past_chats, past_title, queue_departments,
+        queue_link_visible, queue_page_allowed, remove_room_params, return_inquiry_params,
+        room_facebook, room_sms, room_tags, room_title, room_topic, room_visitor_id, rooms_params,
+        rows, save_info_params, section_visible, sends_messages, show_options, sidebar_label,
+        status_after_failure, status_key, status_of, toggle_hint_key, toggle_icon, transfer_params,
+        visitor_face, visitor_history_params, visitor_status, AgentGate, RoomFilter, CHANGE_STATUS,
+        QUEUE_ROW,
     };
     use crate::ddp::method_call;
     use crate::group::{header_actions, SidebarOptions};
@@ -988,6 +1222,9 @@ mod tests {
             enabled: true,
             can_view: true,
             status: status.into(),
+            manager: false,
+            routing: String::new(),
+            show_queue_link: false,
         }
     }
 
@@ -1067,6 +1304,9 @@ mod tests {
             enabled: false,
             can_view: true,
             status: "available".into(),
+            manager: true,
+            routing: "Least_Amount".into(),
+            show_queue_link: true,
         };
         let hidden = rows(&rooms, "", &SidebarOptions::default(), &hidden_gate);
         assert_eq!(
@@ -1178,13 +1418,16 @@ mod tests {
                 "visitor-info",
                 "uploaded-files-list",
                 "starred-messages",
-                "push-notifications"
+                "push-notifications",
+                "visitor-history"
             ]
         );
-        assert!(actions.iter().all(|action| !action.in_more));
+        assert!(actions[..4].iter().all(|action| !action.in_more));
+        assert!(actions[4].in_more);
+        assert_eq!(actions[4].title, "Past_Chats");
+        assert_eq!(actions[4].icon, "chat");
         assert!(!ids.contains(&"members-list"));
         assert!(!ids.contains(&"mentions"));
-        assert!(!ids.contains(&"visitor-history"));
         assert!(!ids.contains(&"external-search"));
     }
 
@@ -1423,5 +1666,128 @@ mod tests {
         assert_eq!(pages[0].title, "Pricing");
         assert_eq!(pages[1].title, "");
         assert_eq!(pages[1].href, "https://example.test/a");
+    }
+
+    #[test]
+    fn queue_link_and_past_chats_follow_the_templates() {
+        assert!(!queue_link_visible("Guest_Pool", true, "available", true));
+        assert!(!queue_link_visible("External", true, "available", true));
+        assert!(queue_link_visible(
+            "Least_Amount",
+            true,
+            "not-available",
+            false
+        ));
+        assert!(!queue_link_visible(
+            "Least_Amount",
+            false,
+            "not-available",
+            true
+        ));
+        assert!(queue_link_visible("Least_Amount", false, "available", true));
+        assert!(!queue_link_visible(
+            "Least_Amount",
+            false,
+            "available",
+            false
+        ));
+        assert!(queue_page_allowed(true, "not-available", false));
+        assert!(!queue_page_allowed(false, "not-available", true));
+
+        let mut shown = gate("available");
+        shown.manager = true;
+        shown.routing = "Least_Amount".into();
+        let rooms = vec![room("l1", "l", "visitor"), room("c1", "c", "general")];
+        let entries = rows(&rooms, "", &SidebarOptions::default(), &shown);
+        assert_eq!(
+            labels(&entries),
+            ["Livechat", "Queue", "visitor", "Channels", "general"]
+        );
+        assert_eq!(entries[1].kind, "queue");
+        assert_eq!(entries[1].id, QUEUE_ROW);
+        assert!(entries[1].unread == 0);
+
+        let hidden = rows(&rooms, "", &SidebarOptions::default(), &gate("available"));
+        assert!(!labels(&hidden).contains(&"Queue"));
+
+        let departments = vec![
+            json!({"_id": "d2", "name": "billing", "enabled": true}),
+            json!({"_id": "d1", "name": "Sales", "enabled": true}),
+            json!({"_id": "d3", "name": "off", "enabled": false}),
+            json!({"_id": "d4", "name": "text", "enabled": "true"}),
+        ];
+        let queue_users = vec![
+            json!({"_id": "q1", "departmentId": "d2", "agentId": "a1", "username": "bea", "count": 2, "order": 1}),
+            json!({"_id": "q2", "departmentId": "d2", "agentId": "a2", "username": "ada", "count": 1, "order": 2}),
+            json!({"_id": "q3", "departmentId": "d2", "agentId": "a3", "username": "cam", "count": 1, "order": 1}),
+            json!({"_id": "q4", "departmentId": "d2", "agentId": "a4", "username": "dee", "count": 0, "order": 1}),
+            json!({"_id": "q5", "departmentId": "d1", "agentId": "a9", "username": "zoe", "count": 4, "order": 1}),
+        ];
+        let meteor = vec![
+            json!({"_id": "a1", "status": "online"}),
+            json!({"_id": "a2", "status": "away"}),
+            json!({"_id": "a3", "status": "offline"}),
+            json!({"_id": "a4"}),
+        ];
+        let agents = vec![
+            json!({"_id": "a1", "statusLivechat": "available"}),
+            json!({"_id": "a2", "statusLivechat": "not-available"}),
+            json!({"_id": "a3", "statusLivechat": "available"}),
+            json!({"_id": "a4", "statusLivechat": "available"}),
+        ];
+        let tables = queue_departments(&departments, &queue_users, &meteor, &agents, &[]);
+        assert_eq!(
+            tables
+                .iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Sales", "billing"]
+        );
+        assert!(tables[0].agents.is_empty());
+        let names: Vec<&str> = tables[1]
+            .agents
+            .iter()
+            .map(|agent| agent.username.as_str())
+            .collect();
+        // cam is offline. ada is away but not available. dee has no status,
+        // which still matches `$ne: 'offline'`, and is available. bea is both.
+        assert_eq!(names, ["dee", "bea"]);
+        assert_eq!(tables[1].agents[1].count, "2");
+        assert_eq!(tables[1].agents[1].order, "1");
+
+        let open = queue_departments(&departments, &queue_users, &meteor, &agents, &["d2".into()]);
+        let names: Vec<&str> = open[1]
+            .agents
+            .iter()
+            .map(|agent| agent.username.as_str())
+            .collect();
+        assert_eq!(names, ["dee", "cam", "ada", "bea"]);
+        assert!(open[1].show_offline);
+
+        let docs = vec![
+            json!({"_id": "now", "ts": {"$date": 30}, "label": "billing", "v": {"_id": "vis"}}),
+            json!({"_id": "old", "ts": {"$date": 10}, "v": {"_id": "vis"}}),
+            json!({"_id": "other", "ts": {"$date": 99}, "v": {"_id": "nope"}}),
+            json!({"_id": "blank", "v": {"_id": "vis"}}),
+        ];
+        let chats = past_chats(&docs, "now", "vis");
+        assert_eq!(
+            chats
+                .iter()
+                .map(|chat| chat.id.as_str())
+                .collect::<Vec<_>>(),
+            ["old", "blank"]
+        );
+        assert_eq!(
+            past_title("01/02/2018 1:02:03 PM", "billing"),
+            "01/02/2018 1:02:03 PM - billing"
+        );
+        assert_eq!(
+            past_title("01/02/2018 1:02:03 PM", ""),
+            "01/02/2018 1:02:03 PM"
+        );
+        assert!(past_chats(&docs, "now", "").is_empty());
+        assert_eq!(visitor_history_params("ROOM"), json!([{"rid": "ROOM"}]));
+        assert_eq!(room_visitor_id(&docs[0]), "vis");
     }
 }

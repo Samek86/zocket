@@ -287,6 +287,9 @@ fn paint_groups(ui: &App, state: &Shared) {
         enabled: st.setting_bool("Livechat_enabled", false),
         can_view: st.can("view-l-room"),
         status: livechat_status(&st.me),
+        manager: crate::livechat_ui::has_role(&st, "livechat-manager"),
+        routing: st.setting_str("Livechat_Routing_Method", "Least_Amount"),
+        show_queue_link: st.setting_bool("Livechat_show_queue_list_link", false),
     };
     let special_names = st.setting_bool("UI_Allow_room_names_with_special_chars", false);
     let entries = livechat_rows(&st.rooms, "", &options, &gate);
@@ -355,11 +358,15 @@ fn paint_groups(ui: &App, state: &Shared) {
                 first: false,
                 id: entry.id.clone().into(),
                 label: label.into(),
-                kind: entry.kind.into(),
+                kind: entry.kind.clone().into(),
                 unread: if hidden { 0 } else { entry.unread },
                 mentions: if hidden { 0 } else { mentions },
                 alert: entry.alert,
-                selected: entry.id == st.selected,
+                selected: if entry.kind == "queue" {
+                    st.livechat.queue
+                } else {
+                    entry.id == st.selected
+                },
                 status: status.into(),
                 avatar: avatar_for(&st, &key),
                 last_message: last.into(),
@@ -1889,6 +1896,7 @@ pub fn typing(ui: &App, state: &Shared) {
 fn flex_meta(id: &str) -> (&'static str, &'static str) {
     match id {
         "visitor-info" => ("Visitor_Info", "info-circled"),
+        "visitor-history" => ("Past_Chats", "chat"),
         "channel-settings" => ("Room_Info", "info-circled"),
         "rocket-search" => ("Search_Messages", "magnifier"),
         "members-list" => ("Members_List", "team"),
@@ -2123,6 +2131,7 @@ fn flex_kind(id: &str) -> &'static str {
         "otr" => "otr",
         "user-info" => "user",
         "visitor-info" => "visitor",
+        "visitor-history" => "history",
         "mail-messages" => "mail",
         "clean-history" => "prune",
         "video" | "bbb_video" => "conference",
@@ -2257,6 +2266,7 @@ pub fn flex(ui: &App, state: &Shared) {
         | "rocket-search" => {
             paint_flex_messages(ui, state);
         }
+        "visitor-history" => crate::livechat_ui::paint_history(ui, state),
         _ => {}
     }
     ui.set_flex_open(true);

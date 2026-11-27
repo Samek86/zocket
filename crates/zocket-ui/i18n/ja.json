@@ -932,5 +932,13 @@
  "Started_At": "で開始",
  "Visitor_Info": "ビジター情報",
  "Would_you_like_to_return_the_inquiry": "お問い合わせを返信しますか?",
- "or": "または"
+ "or": "または",
+ "Agent": "エージェント",
+ "Count": "カウント",
+ "Department": "部門",
+ "Livechat_Queue": "ライブチャットキュー",
+ "Nobody_available": "誰も利用できません",
+ "Order": "注文",
+ "Past_Chats": "過去のチャット",
+ "show_offline_users": "オフラインユーザーを表示する"
 }

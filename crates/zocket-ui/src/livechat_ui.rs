@@ -9,19 +9,21 @@ use serde_json::{json, Value};
 use zocket_protocol::{
     agent_label, can_see_buttons, close_comment_error, close_room_params, current_chats,
     custom_rows, edit_seed, enabled_departments, forward_agents, guest_pool, has_subscription,
-    manager_visible, navigation_pages, next_chat_limit, remove_room_params, return_inquiry_params,
-    room_facebook, room_sms, room_tags, room_topic, rooms_params, save_info_params, sends_messages,
-    show_options, status_key, transfer_params, visitor_face, visitor_params, EditSeed, OptionsItem,
-    Rc0743Session, Room, RoomFilter, Session, CHAT_PAGE,
+    manager_visible, navigation_pages, next_chat_limit, past_chats, past_title, queue_departments,
+    queue_page_allowed, remove_room_params, return_inquiry_params, room_facebook, room_sms,
+    room_tags, room_topic, room_visitor_id, rooms_params, save_info_params, sends_messages,
+    show_options, status_key, transfer_params, visitor_face, visitor_history_params,
+    visitor_params, EditSeed, OptionsItem, Rc0743Session, Room, RoomFilter, Session, CHAT_PAGE,
 };
 
 use crate::i18n::{self, t};
 use crate::{
     background, notice, open_room, session, show_modal, view, App, LivechatChatRow, LivechatChoice,
-    LivechatNavItem, Shared, VisitorData, VisitorLine, VisitorPage,
+    LivechatNavItem, PastChatRow, QueueLine, Shared, VisitorData, VisitorLine, VisitorPage,
 };
 
 type DocPage = Result<(Vec<Value>, Vec<Value>), String>;
+type QueueDocs = Result<(Vec<Value>, Vec<Value>, Vec<Value>), String>;
 
 struct PageLoad {
     gen: u64,
@@ -52,6 +54,15 @@ pub struct LivechatState {
     pub visitor_gen: u64,
     pub edit_gen: i32,
     pub seed: EditSeed,
+    pub queue: bool,
+    pub queue_allowed: bool,
+    pub queue_gen: u64,
+    pub queue_departments: Vec<Value>,
+    pub queue_users: Vec<Value>,
+    pub queue_agents: Vec<Value>,
+    pub offline: Vec<String>,
+    pub history: Vec<Value>,
+    pub history_gen: u64,
 }
 
 impl Default for LivechatState {
@@ -85,6 +96,15 @@ impl Default for LivechatState {
                 topic: String::new(),
                 tags: String::new(),
             },
+            queue: false,
+            queue_allowed: false,
+            queue_gen: 0,
+            queue_departments: Vec::new(),
+            queue_users: Vec::new(),
+            queue_agents: Vec::new(),
+            offline: Vec::new(),
+            history: Vec::new(),
+            history_gen: 0,
         }
     }
 }
@@ -192,6 +212,7 @@ pub fn open_chats(ui: &App, state: &Shared) {
         let mut st = state.borrow_mut();
         st.livechat.nav = true;
         st.livechat.chats = true;
+        st.livechat.queue = false;
         st.livechat.allowed = st.can("view-livechat-manager");
         st.livechat.can_remove = st.can("remove-closed-livechat-rooms");
         st.livechat.limit = CHAT_PAGE;
@@ -203,9 +224,311 @@ pub fn open_chats(ui: &App, state: &Shared) {
     }
     ui.set_screen("main".into());
     ui.set_flex_open(false);
+    ui.set_livechat_queue(false);
     paint_nav(ui, state);
     paint_chats(ui, state);
     load_chats(ui, state);
+}
+
+/// `/livechat-queue`. The room sidebar stays; the manager nav does not.
+pub fn open_queue(ui: &App, state: &Shared) {
+    let allowed = {
+        let st = state.borrow();
+        queue_page_allowed(
+            has_role(&st, "livechat-manager"),
+            &zocket_protocol::livechat_status(&st.me),
+            st.setting_bool("Livechat_show_queue_list_link", false),
+        )
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.livechat.nav = false;
+        st.livechat.chats = false;
+        st.livechat.queue = true;
+        st.livechat.queue_allowed = allowed;
+        st.livechat.queue_gen = st.livechat.queue_gen.wrapping_add(1);
+        st.flex.clear();
+        st.selected.clear();
+        st.messages.clear();
+        st.typing.clear();
+    }
+    ui.set_screen("main".into());
+    ui.set_livechat_nav(false);
+    ui.set_livechat_chats(false);
+    ui.set_room_open(false);
+    ui.set_flex_open(false);
+    view::sidebar(ui, state);
+    paint_queue(ui, state);
+    if allowed {
+        load_queue(state);
+    }
+}
+
+pub fn toggle_offline(ui: &App, state: &Shared, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        if let Some(index) = st.livechat.offline.iter().position(|item| item == id) {
+            st.livechat.offline.remove(index);
+        } else {
+            st.livechat.offline.push(id.to_string());
+        }
+    }
+    paint_queue(ui, state);
+}
+
+/// The page permission follows the agent switch. The link does too, via the sidebar.
+pub fn sync_queue(ui: &App, state: &Shared) {
+    if !state.borrow().livechat.queue {
+        return;
+    }
+    let allowed = {
+        let st = state.borrow();
+        queue_page_allowed(
+            has_role(&st, "livechat-manager"),
+            &zocket_protocol::livechat_status(&st.me),
+            st.setting_bool("Livechat_show_queue_list_link", false),
+        )
+    };
+    let was = state.borrow().livechat.queue_allowed;
+    state.borrow_mut().livechat.queue_allowed = allowed;
+    paint_queue(ui, state);
+    if allowed && !was {
+        load_queue(state);
+    }
+}
+
+pub fn paint_queue(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    ui.set_livechat_queue(st.livechat.queue);
+    ui.set_livechat_queue_allowed(st.livechat.queue_allowed);
+    if !st.livechat.queue || !st.livechat.queue_allowed {
+        ui.set_livechat_queue_lines(crate::model(Vec::<QueueLine>::new()));
+        return;
+    }
+    let users = meteor_users(&st);
+    let agents = agents_with_me(&st.livechat.queue_agents, &st.me);
+    let tables = queue_departments(
+        &st.livechat.queue_departments,
+        &st.livechat.queue_users,
+        &users,
+        &agents,
+        &st.livechat.offline,
+    );
+    let mut lines = Vec::new();
+    for table in tables {
+        lines.push(QueueLine {
+            kind: "dept".into(),
+            id: table.id.into(),
+            name: table.name.into(),
+            count: "".into(),
+            order: "".into(),
+            offline: table.show_offline,
+        });
+        lines.push(QueueLine {
+            kind: "head".into(),
+            id: "".into(),
+            name: "".into(),
+            count: "".into(),
+            order: "".into(),
+            offline: false,
+        });
+        if table.agents.is_empty() {
+            lines.push(QueueLine {
+                kind: "empty".into(),
+                id: "".into(),
+                name: "".into(),
+                count: "".into(),
+                order: "".into(),
+                offline: false,
+            });
+        } else {
+            for agent in table.agents {
+                lines.push(QueueLine {
+                    kind: "agent".into(),
+                    id: "".into(),
+                    name: agent.username.into(),
+                    count: agent.count.into(),
+                    order: agent.order.into(),
+                    offline: false,
+                });
+            }
+        }
+    }
+    ui.set_livechat_queue_lines(crate::model(lines));
+}
+
+fn meteor_users(st: &crate::State) -> Vec<Value> {
+    let mut users = Vec::new();
+    let my_id = text(&st.me, "_id");
+    if !my_id.is_empty() {
+        let mut status = text(&st.me, "status");
+        if let Some(name) = st.me.get("username").and_then(|value| value.as_str()) {
+            if let Some(live) = st.presence.get(name) {
+                status = live.clone();
+            }
+        }
+        users.push(json!({ "_id": my_id, "status": status }));
+    }
+    for (id, name) in &st.presence_ids {
+        if users.iter().any(|user| text(user, "_id") == *id) {
+            continue;
+        }
+        if let Some(status) = st.presence.get(name) {
+            users.push(json!({ "_id": id, "status": status }));
+        }
+    }
+    users
+}
+
+fn agents_with_me(agents: &[Value], me: &Value) -> Vec<Value> {
+    let my_id = text(me, "_id");
+    let status = text(me, "statusLivechat");
+    agents
+        .iter()
+        .map(|agent| {
+            if text(agent, "_id") == my_id && !my_id.is_empty() {
+                let mut copy = agent.clone();
+                if let Some(obj) = copy.as_object_mut() {
+                    obj.insert("statusLivechat".into(), json!(status));
+                }
+                copy
+            } else {
+                agent.clone()
+            }
+        })
+        .collect()
+}
+
+fn load_queue(state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = state.borrow().livechat.queue_gen;
+    background(
+        move || QueueLoad {
+            gen,
+            page: fetch_queue(&session),
+        },
+        on_queue,
+    );
+}
+
+struct QueueLoad {
+    gen: u64,
+    page: QueueDocs,
+}
+
+fn on_queue(ui: &App, state: &Shared, loaded: QueueLoad) {
+    if state.borrow().livechat.queue_gen != loaded.gen {
+        return;
+    }
+    match loaded.page {
+        Ok((departments, users, agents)) => {
+            let mut st = state.borrow_mut();
+            st.livechat.queue_departments = departments;
+            st.livechat.queue_users = users;
+            st.livechat.queue_agents = agents;
+        }
+        Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+    }
+    paint_queue(ui, state);
+}
+
+fn fetch_queue(session: &Rc0743Session) -> QueueDocs {
+    let departments = session
+        .subscribe("livechat:departments", json!([]))
+        .map_err(|err| err.to_string())?;
+    let users = session
+        .subscribe("livechat:queue", json!([]))
+        .map_err(|err| err.to_string())?;
+    let agents = session
+        .subscribe("livechat:agents", json!([]))
+        .map_err(|err| err.to_string())?;
+    Ok((departments, users, agents))
+}
+
+pub fn load_history(ui: &App, state: &Shared) {
+    let (room_id, gen) = {
+        let mut st = state.borrow_mut();
+        let room_id = st.room().map(|room| room.id.clone()).unwrap_or_default();
+        st.livechat.history_gen = st.livechat.history_gen.wrapping_add(1);
+        st.livechat.history.clear();
+        (room_id, st.livechat.history_gen)
+    };
+    paint_history(ui, state);
+    if room_id.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || HistoryLoad {
+            gen,
+            page: session
+                .subscribe("livechat:visitorHistory", visitor_history_params(&room_id))
+                .map_err(|err| err.to_string()),
+        },
+        on_history,
+    );
+}
+
+struct HistoryLoad {
+    gen: u64,
+    page: Result<Vec<Value>, String>,
+}
+
+fn on_history(ui: &App, state: &Shared, loaded: HistoryLoad) {
+    let stale = {
+        let st = state.borrow();
+        st.livechat.history_gen != loaded.gen || st.flex != "visitor-history"
+    };
+    if stale {
+        return;
+    }
+    match loaded.page {
+        Ok(docs) => state.borrow_mut().livechat.history = docs,
+        Err(err) => notice(ui, t(&state.borrow().lang, &err)),
+    }
+    paint_history(ui, state);
+}
+
+pub fn paint_history(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let lang = st.lang.clone();
+    let now = chrono::Local::now().timestamp_millis();
+    let (room_id, visitor) = st
+        .room()
+        .map(|room| (room.id.clone(), room_visitor_id(&room.room)))
+        .unwrap_or_default();
+    let rows = past_chats(&st.livechat.history, &room_id, &visitor)
+        .into_iter()
+        .map(|chat| {
+            let ms = chat.ts_ms.unwrap_or(now);
+            PastChatRow {
+                id: chat.id.into(),
+                title: past_title(&stamp(&lang, ms), &chat.label).into(),
+            }
+        })
+        .collect::<Vec<_>>();
+    ui.set_past_chats(crate::model(rows));
+}
+
+pub fn open_past(ui: &App, state: &Shared, id: &str) {
+    let doc = state
+        .borrow()
+        .livechat
+        .history
+        .iter()
+        .find(|doc| doc.get("_id").and_then(|value| value.as_str()) == Some(id))
+        .cloned();
+    if let Some(doc) = doc {
+        adopt_chat(state, &doc);
+    }
+    open_room(ui, state, id.to_string());
 }
 
 pub fn go(ui: &App, state: &Shared, id: &str) {
@@ -1064,10 +1387,12 @@ fn go_home(ui: &App, state: &Shared) {
         st.flex.clear();
         st.livechat.mode.clear();
         st.livechat.chats = false;
+        st.livechat.queue = false;
     }
     ui.set_room_open(false);
     ui.set_flex_open(false);
     ui.set_livechat_chats(false);
+    ui.set_livechat_queue(false);
     paint_nav(ui, state);
 }
 
