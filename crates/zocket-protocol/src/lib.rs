@@ -230,7 +230,10 @@ pub use upload::{
     upload_mime, Media, MediaKind, Transfer, UploadBlock, UploadPolicy, UploadSpec, CANCELLED,
     DEFAULT_WHITELIST, PDF_CANVAS_DPI, PDF_CANVAS_SCALE,
 };
-pub use video::{composer_actions, video_message_visible, ComposerEntry};
+pub use video::{
+    composer_actions, file_name as video_file_name, is_webm, place_dialog, video_message_visible,
+    ComposerEntry, DialogFrame, RecordClick, Take, VideoChrome, MIME as VIDEO_MIME,
+};
 
 use std::fmt;
 

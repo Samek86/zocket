@@ -373,7 +373,7 @@ fn spawn_player(path: &PathBuf) -> Result<Child, String> {
 }
 
 /// First frame of a video, scaled to the `.inline-video` max width.
-fn poster_png(path: &PathBuf) -> Option<Vec<u8>> {
+pub(crate) fn poster_png(path: &PathBuf) -> Option<Vec<u8>> {
     let output = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-ss", "0", "-i"])
         .arg(path)
