@@ -33,6 +33,14 @@ pub enum LiveEvent {
     Logged(crate::emoji::LoggedNotice),
     /// `stream-notify-all`: `updateCustomSound`, `deleteCustomSound`.
     CustomSound(crate::audio_assets::SoundChange),
+    /// Meteor.Streamer `importers` event `progress`.
+    ImportProgress(Value),
+    /// Meteor.Streamer `apps`. `event` is `app/statusUpdate` and the like.
+    /// `payload` is the first stream argument (an id string or an object).
+    AppStream {
+        event: String,
+        payload: Value,
+    },
     Disconnected(String),
     /// The socket was online, dropped, and connected again.
     /// `RoomManager` then calls `loadMissedMessages` for each open room.
@@ -87,6 +95,19 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
     }
     if collection == "stream-notify-all" {
         return crate::audio_assets::sound_change(event, args?).map(LiveEvent::CustomSound);
+    }
+    if collection == "stream-importers" && event == "progress" {
+        return Some(LiveEvent::ImportProgress(args?.first()?.clone()));
+    }
+    if collection == "stream-apps" {
+        let payload = args
+            .and_then(|items| items.first())
+            .cloned()
+            .unwrap_or(Value::Null);
+        return Some(LiveEvent::AppStream {
+            event: event.to_string(),
+            payload,
+        });
     }
     if collection == "stream-notify-room" {
         let (room, kind) = event.split_once('/')?;
@@ -969,8 +990,24 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         let sound = r#"{"msg":"changed","collection":"stream-notify-all","fields":{"eventName":"updateCustomSound","args":[{"soundData":{"_id":"morning","name":"Morning","extension":"mp3"}}]}}"#;
+        let progress = r#"{"msg":"changed","collection":"stream-importers","fields":{"eventName":"progress","args":[{"key":"slack","step":"importer_importing_users","count":{"completed":1,"total":4}}]}}"#;
+        let status = r#"{"msg":"changed","collection":"stream-apps","fields":{"eventName":"app/statusUpdate","args":[{"appId":"abc","status":"manually_enabled"}]}}"#;
         match parse_frame(sound) {
             Some(LiveEvent::CustomSound(change)) => assert_eq!(change.id(), "morning"),
+            other => panic!("unexpected {other:?}"),
+        }
+        match parse_frame(progress) {
+            Some(LiveEvent::ImportProgress(body)) => {
+                assert_eq!(body["key"], "slack");
+                assert_eq!(body["count"]["completed"], 1);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match parse_frame(status) {
+            Some(LiveEvent::AppStream { event, payload }) => {
+                assert_eq!(event, "app/statusUpdate");
+                assert_eq!(payload["appId"], "abc");
+            }
             other => panic!("unexpected {other:?}"),
         }
     }
