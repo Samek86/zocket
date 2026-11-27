@@ -21,6 +21,7 @@ mod katex;
 mod livechat_ui;
 mod location;
 mod markdown;
+mod meet;
 mod memory;
 mod offscreen;
 mod otr;
@@ -84,6 +85,8 @@ pub struct State {
     pub rooms: Vec<Room>,
     /// Username → `online` / `away` / `busy` / `offline` from `activeUsers`.
     pub presence: HashMap<String, String>,
+    /// `utcOffset` while that user is in `RoomManager.onlineUsers`.
+    pub presence_offset: HashMap<String, f64>,
     /// Meteor user id → username, so a `changed` frame can find the name.
     pub presence_ids: HashMap<String, String>,
     pub prefs: Map<String, Value>,
@@ -141,6 +144,14 @@ pub struct State {
     pub flex_messages: Vec<ChatMessage>,
     pub flex_members: Vec<Value>,
     pub flex_member_total: i64,
+    /// `membersList` `usersLimit`. Starts at 100. Show more adds 100.
+    pub member_limit: usize,
+    /// User id for the members-list row menu, when the profile is not loaded.
+    pub menu_user_id: String,
+    /// Bumps when the Jitsi timeout loop should stop.
+    pub jitsi_gen: u64,
+    /// The confirm dialog was accepted and `jitsi:updateTimeout` is running.
+    pub jitsi_started: bool,
     pub flex_files: Vec<Value>,
     /// Username the user-info tab is showing.
     pub flex_user: String,
@@ -596,6 +607,7 @@ impl State {
             commands: Vec::new(),
             rooms: Vec::new(),
             presence: HashMap::new(),
+            presence_offset: HashMap::new(),
             presence_ids: HashMap::new(),
             prefs: Map::new(),
             pref_edits: Map::new(),
@@ -630,6 +642,10 @@ impl State {
             flex_messages: Vec::new(),
             flex_members: Vec::new(),
             flex_member_total: 0,
+            member_limit: zocket_protocol::MEMBER_PAGE,
+            menu_user_id: String::new(),
+            jitsi_gen: 0,
+            jitsi_started: false,
             flex_files: Vec::new(),
             flex_user: String::new(),
             flex_profile: None,
@@ -837,6 +853,14 @@ impl State {
             allow_snippets: self.setting_bool("Message_AllowSnippeting", false),
             allow_autotranslate: self.setting_bool("AutoTranslate_Enabled", false)
                 && self.can("auto-translate"),
+            jitsi: self.setting_bool("Jitsi_Enabled", false),
+            jitsi_channels: self.setting_bool("Jitsi_Enable_Channels", false),
+            bbb: self.setting_bool("bigbluebutton_Enabled", false),
+            bbb_direct: self.setting_bool("bigbluebutton_enable_d", true),
+            bbb_private: self.setting_bool("bigbluebutton_enable_p", true),
+            bbb_channel: self.setting_bool("bigbluebutton_enable_c", false),
+            bbb_live: false,
+            hide_members: false,
         }
     }
 
@@ -863,6 +887,7 @@ impl State {
         self.commands.clear();
         self.rooms.clear();
         self.presence.clear();
+        self.presence_offset.clear();
         self.presence_ids.clear();
         self.prefs.clear();
         self.pref_edits.clear();
@@ -898,6 +923,10 @@ impl State {
         self.flex_messages.clear();
         self.flex_members.clear();
         self.flex_member_total = 0;
+        self.member_limit = zocket_protocol::MEMBER_PAGE;
+        self.menu_user_id.clear();
+        self.jitsi_gen = self.jitsi_gen.wrapping_add(1);
+        self.jitsi_started = false;
         self.flex_files.clear();
         self.flex_user.clear();
         self.flex_profile = None;
@@ -1840,7 +1869,17 @@ fn wire(ui: &App, state: &Shared) {
         open_message_user(&ui, state, id.to_string());
     });
     on!(ui, state, on_member_user, |ui, state, username| {
-        show_user_info(&ui, state, username.to_string());
+        open_person_click(&ui, state, username.to_string());
+    });
+    on!(ui, state, on_member_menu, |ui, state, username, x, y| {
+        view::open_member_menu(&ui, state, username.to_string(), x, y);
+    });
+    on!(ui, state, on_show_more, |ui, state| {
+        state.borrow_mut().member_limit += zocket_protocol::MEMBER_PAGE;
+        view::flex(&ui, state);
+    });
+    on!(ui, state, on_conference_act, |ui, state, which| {
+        meet::bbb_act(&ui, state, which.as_str());
     });
     on!(ui, state, on_direct_message, |ui, state| {
         let username = state.borrow().flex_user.clone();
@@ -2207,6 +2246,14 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "jitsi-start" {
+            if ok {
+                meet::accept(&ui, state);
+            } else {
+                meet::cancel(&ui, state);
+            }
+            return;
+        }
         if kind == "otr-info" {
             return;
         }
@@ -2430,6 +2477,9 @@ fn wire(ui: &App, state: &Shared) {
         {
             let mut st = state.borrow_mut();
             st.flex_show_all = !st.flex_show_all;
+            if st.flex == "members-list" {
+                st.flex_loading = true;
+            }
         }
         view::flex(&ui, state);
         reload_flex(&ui, state);
@@ -3073,6 +3123,18 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Katex_Dollar_Syntax",
     "Katex_Parenthesis_Syntax",
     "Webdav_Integration_Enabled",
+    "UI_Click_Direct_Message",
+    "Jitsi_Enabled",
+    "Jitsi_Domain",
+    "Jitsi_URL_Room_Prefix",
+    "Jitsi_SSL",
+    "Jitsi_Open_New_Window",
+    "Jitsi_Enable_Channels",
+    "uniqueID",
+    "bigbluebutton_Enabled",
+    "bigbluebutton_enable_d",
+    "bigbluebutton_enable_p",
+    "bigbluebutton_enable_c",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -4156,6 +4218,12 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         });
         st.unread_bar = bar.unwrap_or_default();
     }
+    if switched && state.borrow().flex == "video" {
+        let mut st = state.borrow_mut();
+        st.jitsi_gen = st.jitsi_gen.wrapping_add(1);
+        st.jitsi_started = false;
+        st.flex.clear();
+    }
     if switched && state.borrow().flex == "mail-messages" {
         let gen = state.borrow().mail.gen.wrapping_add(1);
         state.borrow_mut().mail = view::MailView {
@@ -4197,6 +4265,15 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     // again from the first page (`autorun` on `this.data.rid`).
     let reset_list = switched && zocket_protocol::flex_list_pages(&state.borrow().flex);
     let reset_visitor = switched && state.borrow().flex == "visitor-info";
+    let reset_members = switched && state.borrow().flex == "members-list";
+    if reset_members {
+        let mut st = state.borrow_mut();
+        st.member_limit = zocket_protocol::MEMBER_PAGE;
+        st.flex_members.clear();
+        st.flex_member_total = 0;
+        st.flex_loaded = false;
+        st.flex_loading = true;
+    }
     if reset_list {
         let mut st = state.borrow_mut();
         let id = st.flex.clone();
@@ -4209,7 +4286,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     } else {
         view::flex(ui, state);
     }
-    if reset_search || reset_list || reset_visitor {
+    if reset_search || reset_list || reset_visitor || reset_members {
         reload_flex(ui, state);
     }
     let Some(session) = session(state) else {
@@ -5545,10 +5622,14 @@ fn dispatch_user_action(state: &Shared, action: &str) {
         (
             st.selected.clone(),
             st.flex_user.clone(),
-            st.flex_profile
-                .as_ref()
-                .map(|profile| profile.id.clone())
-                .unwrap_or_default(),
+            if st.flex == "members-list" && !st.menu_user_id.is_empty() {
+                st.menu_user_id.clone()
+            } else {
+                st.flex_profile
+                    .as_ref()
+                    .map(|profile| profile.id.clone())
+                    .unwrap_or_default()
+            },
         )
     };
     if rid.is_empty() || username.is_empty() {
@@ -5717,7 +5798,44 @@ fn open_message_user(ui: &App, state: &Shared, id: String) {
     let Some(username) = username.filter(|name| !name.is_empty()) else {
         return;
     };
-    show_user_info(ui, state, username);
+    open_person_click(ui, state, username);
+}
+
+/// `openProfileTabOrOpenDM`. The setting defaults off, so a click opens the
+/// user card. On, it calls `createDirectMessage` and opens that room.
+fn open_person_click(ui: &App, state: &Shared, username: String) {
+    if username.is_empty() {
+        return;
+    }
+    let direct = state
+        .borrow()
+        .setting_bool("UI_Click_Direct_Message", false);
+    if zocket_protocol::member_click(direct) == zocket_protocol::MemberClick::Profile {
+        show_user_info(ui, state, username);
+        return;
+    }
+    let Some(session) = session(state) else {
+        show_user_info(ui, state, username);
+        return;
+    };
+    background(
+        move || {
+            let result = session
+                .create_direct_message(&username)
+                .map_err(|err| err.to_string());
+            (username, result)
+        },
+        |ui, state, (username, result)| match result {
+            Ok(rid) => open_room(ui, state, rid),
+            Err(err) => {
+                if zocket_protocol::direct_error_opens_profile(&err) {
+                    show_user_info(ui, state, username);
+                } else {
+                    notice(ui, err);
+                }
+            }
+        },
+    );
 }
 
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
@@ -5728,6 +5846,10 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
     {
         let mut st = state.borrow_mut();
         if st.flex == id {
+            if id == "video" {
+                st.jitsi_gen = st.jitsi_gen.wrapping_add(1);
+                st.jitsi_started = false;
+            }
             st.flex.clear();
             st.flex_user.clear();
             st.flex_profile = None;
@@ -5736,8 +5858,12 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex = id.clone();
             st.flex_user.clear();
             st.flex_profile = None;
+            st.menu_user_id.clear();
             st.flex_query.clear();
             st.flex_show_all = false;
+            if id == "video" {
+                st.jitsi_started = false;
+            }
             if id == "rocket-search" {
                 st.search_all = None;
                 st.search_global = false;
@@ -5750,6 +5876,10 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex_member_total = 0;
             st.flex_files.clear();
             st.begin_flex_list(&id);
+            if id == "members-list" {
+                st.member_limit = zocket_protocol::MEMBER_PAGE;
+                st.flex_loading = true;
+            }
         }
         if st.flex != "channel-settings" {
             st.room_edit = None;
@@ -5793,6 +5923,9 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
     }
     view::flex(ui, state);
     reload_flex(ui, state);
+    if state.borrow().flex == "video" {
+        meet::ask(ui, state);
+    }
 }
 
 fn reload_flex(ui: &App, state: &Shared) {
@@ -5823,9 +5956,13 @@ fn reload_flex(ui: &App, state: &Shared) {
     let gen = st.flex_gen;
     let paging = zocket_protocol::flex_list_pages(&flex);
     let searching = flex == "rocket-search" && !query.trim().is_empty();
+    let members = flex == "members-list";
     drop(st);
-    if paging || searching {
+    if paging || searching || members {
         state.borrow_mut().flex_loading = true;
+    }
+    if members {
+        view::flex(ui, state);
     }
     if searching {
         view::paint_flex_messages(ui, state);
@@ -7462,6 +7599,10 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         return;
     }
     let kind = state.borrow().popover.clone();
+    if kind == "member" {
+        user_info_action(ui, state, id);
+        return;
+    }
     if let Some(room_id) = kind.strip_prefix("room:") {
         let room_id = room_id.to_string();
         run_room_menu(ui, state, &room_id, &id);
@@ -8363,10 +8504,14 @@ fn run_action_link(ui: &App, state: &Shared, id: String, link_id: String) {
         (method, timeout)
     };
     let now = chrono::Utc::now().timestamp_millis();
-    if zocket_protocol::client_action(&method_id, timeout.as_ref(), now)
-        == zocket_protocol::ClientAction::CallEnded
-    {
-        notice(ui, "Call Already Ended");
+    match zocket_protocol::client_action(&method_id, timeout.as_ref(), now) {
+        zocket_protocol::ClientAction::CallEnded => notice(ui, "Call Already Ended"),
+        zocket_protocol::ClientAction::OpenVideo => {
+            if state.borrow().flex != "video" {
+                open_flex(ui, state, "video".into());
+            }
+        }
+        zocket_protocol::ClientAction::ServerOnly => {}
     }
     background(
         move || {
@@ -10323,7 +10468,7 @@ fn save_alerts(_ui: &App, state: &Shared) {
     );
 }
 
-fn close_flex_tab(ui: &App, state: &Shared) {
+pub(crate) fn close_flex_tab(ui: &App, state: &Shared) {
     close_room_forms(ui, state);
     let mut st = state.borrow_mut();
     st.flex.clear();
@@ -10983,9 +11128,11 @@ fn poll(ui: &App, state: &Shared) {
                 let mine = st.my_username();
                 let mut ids = std::mem::take(&mut st.presence_ids);
                 let mut presence = std::mem::take(&mut st.presence);
-                zocket_protocol::apply_presence(&mut ids, &mut presence, &update);
+                let mut offsets = std::mem::take(&mut st.presence_offset);
+                zocket_protocol::apply_presence(&mut ids, &mut presence, &mut offsets, &update);
                 st.presence_ids = ids;
                 st.presence = presence;
+                st.presence_offset = offsets;
                 let name = st.presence_ids.get(&update.id).cloned().unwrap_or_default();
                 if !name.is_empty() && name == mine {
                     let status = st

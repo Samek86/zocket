@@ -14,6 +14,7 @@ mod admin_pages;
 mod audio;
 mod audio_assets;
 mod client;
+mod conference;
 mod custom_sound;
 mod ddp;
 mod directory;
@@ -27,6 +28,7 @@ mod host;
 mod livechat;
 mod location;
 mod logout;
+mod members;
 mod notify;
 mod oembed;
 mod otr;
@@ -48,7 +50,8 @@ mod video;
 mod webdav;
 
 pub use action_link::{
-    action_link_params, action_links, client_action, jitsi_call_open, ActionLink, ClientAction,
+    action_link_params, action_links, client_action, jitsi_call_open, jitsi_timeout_ms, ActionLink,
+    ClientAction,
 };
 pub use admin::{
     admin_room_choice, admin_room_delete_permission, admin_room_facts, admin_room_lines,
@@ -73,6 +76,15 @@ pub use admin_pages::{
     IncomingDraft, IntegrationHistory, IntegrationSummary, LogLine, OutgoingDraft, OutgoingEvent,
     PermissionCell, PermissionRole, PermissionRow, SettingChange, SettingDraft, SettingEditor,
     INTEGRATION_HISTORY_PAGE, OUTGOING_EVENTS,
+};
+pub use conference::{
+    advance_jitsi_timeout, bbb_call_params, bbb_is_live, bbb_join_url, can_manage_call,
+    jitsi_timeout_params, jitsi_url, read_jitsi_timeout, set_jitsi_timeout, set_streaming_call,
+    show_bbb, show_jitsi,
+};
+pub use members::{
+    direct_error_opens_profile, member_click, member_offset, member_page, show_members_list,
+    ListedMember, MemberClick, MemberPage, MemberQuery, MEMBER_PAGE,
 };
 
 pub use audio::{

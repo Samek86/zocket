@@ -20,13 +20,18 @@ use serde_json::Value;
 use crate::ddp::ts_string;
 
 /// One `users` collection frame from the `activeUsers` publication.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PresenceUpdate {
     pub id: String,
     pub username: String,
+    /// Empty when the frame did not repeat `status`. The caller keeps the
+    /// status it already stored.
     pub status: String,
     /// `removed`: the user left `findUsersNotOffline` and is offline.
     pub removed: bool,
+    /// `utcOffset` when the frame includes it. `None` with `offset_set` is null.
+    pub utc_offset: Option<f64>,
+    pub offset_set: bool,
 }
 
 /// A `users.info` document, the fields the 0.74.3 user-info tab reads.
@@ -76,8 +81,8 @@ pub fn read_status(value: &Value) -> Option<String> {
 }
 
 /// `added` / `changed` / `removed` for collection `users`. Other frames are
-/// not presence. A `changed` that does not repeat `status` is ignored: the
-/// caller keeps the status it already stored for that id.
+/// not presence. A `changed` that repeats neither `status` nor `utcOffset`
+/// is ignored. An offset-only change keeps the status the caller stored.
 pub fn parse_users_presence(text: &str) -> Option<PresenceUpdate> {
     let value: Value = serde_json::from_str(text).ok()?;
     if value.get("collection").and_then(|v| v.as_str()) != Some("users") {
@@ -93,10 +98,16 @@ pub fn parse_users_presence(text: &str) -> Option<PresenceUpdate> {
             username: String::new(),
             status: "offline".into(),
             removed: true,
+            utc_offset: None,
+            offset_set: false,
         }),
         "added" | "changed" => {
             let fields = value.get("fields")?;
-            let status = read_status(fields)?;
+            let status = read_status(fields).unwrap_or_default();
+            let offset_set = fields.get("utcOffset").is_some();
+            if status.is_empty() && !offset_set {
+                return None;
+            }
             let username = fields
                 .get("username")
                 .and_then(|v| v.as_str())
@@ -107,6 +118,8 @@ pub fn parse_users_presence(text: &str) -> Option<PresenceUpdate> {
                 username,
                 status,
                 removed: false,
+                utc_offset: fields.get("utcOffset").and_then(json_f64),
+                offset_set,
             })
         }
         _ => None,
@@ -116,14 +129,19 @@ pub fn parse_users_presence(text: &str) -> Option<PresenceUpdate> {
 /// Fold one publication frame into the username → status map. `ids` remembers
 /// which username a Meteor id belongs to, because `changed` and `removed`
 /// often omit the username. Anyone still missing from `by_name` is offline.
+///
+/// `offsets` is `RoomManager.onlineUsers` `utcOffset`. Offline users are
+/// deleted from that map, so their offset is dropped too.
 pub fn apply_presence(
     ids: &mut HashMap<String, String>,
     by_name: &mut HashMap<String, String>,
+    offsets: &mut HashMap<String, f64>,
     update: &PresenceUpdate,
 ) {
     if update.removed {
         if let Some(name) = ids.get(&update.id) {
             by_name.insert(name.clone(), "offline".into());
+            offsets.remove(name);
         }
         return;
     }
@@ -135,7 +153,24 @@ pub fn apply_presence(
     } else {
         return;
     };
-    by_name.insert(name, update.status.clone());
+    if !update.status.is_empty() {
+        by_name.insert(name.clone(), update.status.clone());
+    }
+    let status = by_name.get(&name).map(String::as_str).unwrap_or("offline");
+    if status == "offline" {
+        offsets.remove(&name);
+        return;
+    }
+    if update.offset_set {
+        match update.utc_offset {
+            Some(hours) => {
+                offsets.insert(name, hours);
+            }
+            None => {
+                offsets.remove(&name);
+            }
+        }
+    }
 }
 
 /// Sidebar default: a username the publication has not mentioned is offline.
@@ -247,19 +282,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn apply_all(frames: &[&str]) -> HashMap<String, String> {
+    fn apply_all(frames: &[&str]) -> (HashMap<String, String>, HashMap<String, f64>) {
         let mut ids = HashMap::new();
         let mut by_name = HashMap::new();
+        let mut offsets = HashMap::new();
         for frame in frames {
             let update = parse_users_presence(frame).expect("presence frame");
-            apply_presence(&mut ids, &mut by_name, &update);
+            apply_presence(&mut ids, &mut by_name, &mut offsets, &update);
         }
-        by_name
+        (by_name, offsets)
     }
 
     #[test]
     fn active_users_starts_offline_and_updates_live() {
-        let initial = apply_all(&[
+        let (initial, offsets) = apply_all(&[
             r#"{"msg":"added","collection":"users","id":"id-alice","fields":{"username":"alice","name":"Alice","status":"online","utcOffset":9}}"#,
             r#"{"msg":"added","collection":"users","id":"id-bob","fields":{"username":"bob","name":"Bob","status":"away"}}"#,
         ]);
@@ -267,8 +303,10 @@ mod tests {
         assert_eq!(presence_status(&initial, "bob"), "away");
         assert_eq!(presence_status(&initial, "carol"), "offline");
         assert_ne!(presence_status(&initial, "bob"), "offline");
+        assert_eq!(offsets.get("alice").copied(), Some(9.0));
+        assert!(!offsets.contains_key("bob"));
 
-        let live = apply_all(&[
+        let (live, _) = apply_all(&[
             r#"{"msg":"added","collection":"users","id":"id-alice","fields":{"username":"alice","name":"Alice","status":"online"}}"#,
             r#"{"msg":"changed","collection":"users","id":"id-alice","fields":{"status":"busy"}}"#,
             r#"{"msg":"added","collection":"users","id":"id-carol","fields":{"username":"carol","status":"online"}}"#,
@@ -283,17 +321,18 @@ mod tests {
     fn changed_without_a_username_uses_the_id_from_added() {
         let mut ids = HashMap::new();
         let mut by_name = HashMap::new();
+        let mut offsets = HashMap::new();
         let added = parse_users_presence(
             r#"{"msg":"added","collection":"users","id":"id-bob","fields":{"username":"bob","status":"offline"}}"#,
         )
         .unwrap();
-        apply_presence(&mut ids, &mut by_name, &added);
+        apply_presence(&mut ids, &mut by_name, &mut offsets, &added);
         assert_eq!(presence_status(&by_name, "bob"), "offline");
         let changed = parse_users_presence(
             r#"{"msg":"changed","collection":"users","id":"id-bob","fields":{"status":"away"}}"#,
         )
         .unwrap();
-        apply_presence(&mut ids, &mut by_name, &changed);
+        apply_presence(&mut ids, &mut by_name, &mut offsets, &changed);
         assert_eq!(by_name.get("bob").map(String::as_str), Some("away"));
         assert_ne!(by_name.get("bob").map(String::as_str), Some("offline"));
     }
@@ -338,14 +377,32 @@ mod tests {
     }
 
     #[test]
-    fn streams_and_offset_only_changes_are_not_status() {
+    fn streams_are_not_presence_and_offset_only_keeps_status() {
         assert!(parse_users_presence(
             r#"{"msg":"changed","collection":"stream-notify-user","id":"x","fields":{"eventName":"uid/rooms-changed","args":[]}}"#
         )
         .is_none());
-        assert!(parse_users_presence(
-            r#"{"msg":"changed","collection":"users","id":"id-alice","fields":{"utcOffset":9}}"#
+        let mut ids = HashMap::new();
+        let mut by_name = HashMap::new();
+        let mut offsets = HashMap::new();
+        let added = parse_users_presence(
+            r#"{"msg":"added","collection":"users","id":"id-alice","fields":{"username":"alice","status":"online"}}"#,
         )
-        .is_none());
+        .unwrap();
+        apply_presence(&mut ids, &mut by_name, &mut offsets, &added);
+        let shifted = parse_users_presence(
+            r#"{"msg":"changed","collection":"users","id":"id-alice","fields":{"utcOffset":9}}"#,
+        )
+        .unwrap();
+        assert!(shifted.status.is_empty());
+        apply_presence(&mut ids, &mut by_name, &mut offsets, &shifted);
+        assert_eq!(presence_status(&by_name, "alice"), "online");
+        assert_eq!(offsets.get("alice").copied(), Some(9.0));
+        let removed =
+            parse_users_presence(r#"{"msg":"removed","collection":"users","id":"id-alice"}"#)
+                .unwrap();
+        apply_presence(&mut ids, &mut by_name, &mut offsets, &removed);
+        assert_eq!(presence_status(&by_name, "alice"), "offline");
+        assert!(!offsets.contains_key("alice"));
     }
 }
