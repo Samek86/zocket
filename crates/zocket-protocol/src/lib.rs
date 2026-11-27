@@ -14,6 +14,7 @@ mod admin_pages;
 mod audio;
 mod audio_assets;
 mod client;
+mod cloud;
 mod conference;
 mod custom_sound;
 mod ddp;
@@ -30,6 +31,7 @@ mod location;
 mod logout;
 mod members;
 mod notify;
+mod oauth_app;
 mod oembed;
 mod otr;
 mod presence;
@@ -100,6 +102,10 @@ pub use audio_assets::{
 };
 
 pub use client::Rc0743Session;
+pub use cloud::{
+    cloud_connect_params, cloud_connected, cloud_login_url, cloud_page, cloud_pane, cloud_status,
+    cloud_update_email_params, CloudPane, CloudStatus,
+};
 pub use custom_sound::{
     admin_sound_list, custom_sound_asset_path, custom_sounds_params, delete_custom_sound_params,
     prepare_sound, sound_for_upload, sound_random, upload_custom_sound_params, AdminSound,
@@ -193,6 +199,11 @@ pub use notify::{
     play_audio, session_unread, should_play_new_room, strip_tags, subscription_change, tray_menu,
     tray_summary, tray_tooltip, window_title, AudioNotice, CloseAction, DesktopNotice, DesktopPlan,
     NotificationCall, SessionUnread, SubscriptionChange, TrayMark, TraySummary, UnreadRoom,
+};
+pub use oauth_app::{
+    add_oauth_app_params, blank_oauth_app, delete_oauth_app_params, oauth_app_form,
+    oauth_app_payload, oauth_app_rows, oauth_endpoints, update_oauth_app_params, OAuthAppForm,
+    OAuthAppRow,
 };
 pub use oembed::{
     apply_collapse, apply_download_images, can_hide_preview, collapse_update,

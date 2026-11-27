@@ -41,6 +41,17 @@ export global AdminForm {
     in-out property <string> mail-body;
     in-out property <string> mail-query;
     in-out property <bool> mail-dry;
+    // OAuth application form. Paint does not write these.
+    in-out property <string> oauth-name;
+    in-out property <string> oauth-redirect;
+    in-out property <bool> oauth-active: true;
+    in-out property <string> oauth-client-id;
+    in-out property <string> oauth-client-secret;
+    in-out property <string> oauth-auth-url;
+    in-out property <string> oauth-token-url;
+    // Cloud connect. Seeded when `cloud:checkRegisterStatus` returns.
+    in-out property <string> cloud-email;
+    in-out property <string> cloud-token;
 }
 
 export struct AdminNavItem {
@@ -986,7 +997,8 @@ export component AdminPage inherits Rectangle {
     callback history-scrolled(length, length, length, length);
     callback mailer-send();
     callback copy-text(string);
-    property <bool> list-page: root.page == "info" || root.page == "users" || root.page == "rooms" || root.page == "emoji" || root.page == "sounds" || root.page == "group" || root.page == "integrations";
+    property <bool> list-page: root.page == "info" || root.page == "users" || root.page == "rooms" || root.page == "emoji" || root.page == "sounds" || root.page == "group" || root.page == "integrations" || root.page == "oauth-apps";
+    property <bool> cloud-page: root.page == "cloud" || root.page == "cloud-register" || root.page == "cloud-connect" || root.page == "cloud-linked" || root.page == "cloud-login";
     background: #ffffff;
 
     VerticalLayout {
@@ -1034,6 +1046,10 @@ export component AdminPage inherits Rectangle {
             if !root.unauthorized && root.page == "integrations": RcButton {
                 text: T.tr("New_integration");
                 clicked => { root.integration-command("new"); }
+            }
+            if !root.unauthorized && root.page == "oauth-apps": RcButton {
+                text: T.tr("New_Application");
+                clicked => { root.integration-command("oauth-new"); }
             }
             if !root.unauthorized && root.page == "integration" && !root.int-incoming: RcButton {
                 text: T.tr("History");
@@ -1257,6 +1273,13 @@ export component AdminPage inherits Rectangle {
                 if root.page == "integrations" && root.integrations.length == 0 && !root.loading: Text {
                     height: 36px;
                     text: T.tr("There_are_no_integrations");
+                    font-size: 14px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+                if root.page == "oauth-apps" && root.integrations.length == 0 && !root.loading: Text {
+                    height: 36px;
+                    text: T.tr("There_are_no_applications");
                     font-size: 14px;
                     color: Theme.gray;
                     vertical-alignment: center;
@@ -1831,6 +1854,182 @@ export component AdminPage inherits Rectangle {
                     text: T.tr("New_logs");
                     kind: "secondary";
                     clicked => { root.refresh(); }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "oauth-app": Flickable {
+            vertical-stretch: 1;
+            content-height: oauth-form.preferred-height + 24px;
+            oauth-form := VerticalLayout {
+                width: min(640px, parent.width);
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    height: 24px;
+                    Text { text: T.tr("Back_to_applications"); font-size: 14px; color: Theme.link; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("oauth-back"); } }
+                }
+                Text { text: T.tr("Active"); font-size: 14px; color: Theme.dark; }
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 16px;
+                    RcRadio {
+                        label: T.tr("True");
+                        selected: AdminForm.oauth-active;
+                        clicked => { AdminForm.oauth-active = true; }
+                    }
+                    RcRadio {
+                        label: T.tr("False");
+                        selected: !AdminForm.oauth-active;
+                        clicked => { AdminForm.oauth-active = false; }
+                    }
+                }
+                Text { text: T.tr("Application_Name"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.oauth-name; }
+                Text {
+                    text: T.tr("Give_the_application_a_name_This_will_be_seen_by_your_users");
+                    font-size: 12px;
+                    color: Theme.gray;
+                    wrap: word-wrap;
+                }
+                Text { text: T.tr("Redirect_URI"); font-size: 14px; color: Theme.dark; }
+                RcInput { text <=> AdminForm.oauth-redirect; }
+                Text {
+                    text: T.tr("After_OAuth2_authentication_users_will_be_redirected_to_this_URL");
+                    font-size: 12px;
+                    color: Theme.gray;
+                    wrap: word-wrap;
+                }
+                if AdminForm.oauth-client-id != "": Text { text: T.tr("Client_ID"); font-size: 14px; color: Theme.dark; }
+                if AdminForm.oauth-client-id != "": RcInput { read-only: true; text <=> AdminForm.oauth-client-id; }
+                if AdminForm.oauth-client-id != "": RcButton {
+                    text: T.tr("COPY_TO_CLIPBOARD");
+                    kind: "secondary";
+                    clicked => { root.copy-text(AdminForm.oauth-client-id); }
+                }
+                if AdminForm.oauth-client-id != "": Text { text: T.tr("Client_Secret"); font-size: 14px; color: Theme.dark; }
+                if AdminForm.oauth-client-id != "": RcInput { read-only: true; text <=> AdminForm.oauth-client-secret; }
+                if AdminForm.oauth-client-id != "": RcButton {
+                    text: T.tr("COPY_TO_CLIPBOARD");
+                    kind: "secondary";
+                    clicked => { root.copy-text(AdminForm.oauth-client-secret); }
+                }
+                if AdminForm.oauth-client-id != "": Text { text: T.tr("Authorization_URL"); font-size: 14px; color: Theme.dark; }
+                if AdminForm.oauth-client-id != "": RcInput { read-only: true; text <=> AdminForm.oauth-auth-url; }
+                if AdminForm.oauth-client-id != "": RcButton {
+                    text: T.tr("COPY_TO_CLIPBOARD");
+                    kind: "secondary";
+                    clicked => { root.copy-text(AdminForm.oauth-auth-url); }
+                }
+                if AdminForm.oauth-client-id != "": Text { text: T.tr("Access_Token_URL"); font-size: 14px; color: Theme.dark; }
+                if AdminForm.oauth-client-id != "": RcInput { read-only: true; text <=> AdminForm.oauth-token-url; }
+                if AdminForm.oauth-client-id != "": RcButton {
+                    text: T.tr("COPY_TO_CLIPBOARD");
+                    kind: "secondary";
+                    clicked => { root.copy-text(AdminForm.oauth-token-url); }
+                }
+                HorizontalLayout {
+                    height: 40px;
+                    spacing: 8px;
+                    if AdminForm.oauth-client-id != "": RcButton {
+                        text: T.tr("Delete");
+                        kind: "danger";
+                        clicked => { root.integration-command("oauth-delete"); }
+                    }
+                    RcButton {
+                        text: T.tr("Save_changes");
+                        clicked => { root.integration-command("oauth-save"); }
+                    }
+                }
+            }
+        }
+        if !root.unauthorized && root.cloud-page: Flickable {
+            vertical-stretch: 1;
+            content-height: cloud-form.preferred-height + 24px;
+            cloud-form := VerticalLayout {
+                width: min(640px, parent.width);
+                spacing: 8px;
+                alignment: start;
+                if root.loading: Text {
+                    height: 36px;
+                    text: T.tr("Loading...");
+                    font-size: 14px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+                if !root.loading: Text {
+                    text: T.tr("Cloud_what_is_it");
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.darkest;
+                }
+                if !root.loading: Text {
+                    text: T.tr("Cloud_what_is_it_description");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                if !root.loading && root.page == "cloud-register": Text {
+                    text: T.tr("Cloud_registration_required");
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.darkest;
+                }
+                if !root.loading && root.page == "cloud-register": Text {
+                    text: T.tr("Cloud_registration_required_description");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                if !root.loading && root.page == "cloud-register": Rectangle {
+                    height: 24px;
+                    Text {
+                        text: T.tr("Cloud_registration_requried_link_text");
+                        font-size: 14px;
+                        color: Theme.link;
+                        wrap: word-wrap;
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("cloud-wizard"); } }
+                }
+                if !root.loading && root.page == "cloud-linked": Text {
+                    text: T.tr("Cloud_workspace_connected_plus_account");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                if !root.loading && root.page == "cloud-login": Text {
+                    text: T.tr("Cloud_workspace_connected_without_account");
+                    font-size: 14px;
+                    color: Theme.dark;
+                    wrap: word-wrap;
+                }
+                if !root.loading && root.page == "cloud-login": RcButton {
+                    text: T.tr("Cloud_login_to_cloud");
+                    clicked => { root.integration-command("cloud-login"); }
+                }
+                if !root.loading && root.page == "cloud-connect": Text { text: "Email"; font-size: 14px; color: Theme.dark; }
+                if !root.loading && root.page == "cloud-connect": RcInput { text <=> AdminForm.cloud-email; }
+                if !root.loading && root.page == "cloud-connect": Text {
+                    text: T.tr("Cloud_address_to_send_registration_to");
+                    font-size: 12px;
+                    color: Theme.gray;
+                    wrap: word-wrap;
+                }
+                if !root.loading && root.page == "cloud-connect": RcButton {
+                    text: T.tr("Cloud_update_email");
+                    clicked => { root.integration-command("cloud-email"); }
+                }
+                if !root.loading && root.page == "cloud-connect": Text { text: T.tr("Token"); font-size: 14px; color: Theme.dark; }
+                if !root.loading && root.page == "cloud-connect": RcInput { text <=> AdminForm.cloud-token; }
+                if !root.loading && root.page == "cloud-connect": Text {
+                    text: T.tr("Cloud_manually_input_token");
+                    font-size: 12px;
+                    color: Theme.gray;
+                    wrap: word-wrap;
+                }
+                if !root.loading && root.page == "cloud-connect": RcButton {
+                    text: T.tr("Connect");
+                    clicked => { root.integration-command("cloud-connect"); }
                 }
             }
         }

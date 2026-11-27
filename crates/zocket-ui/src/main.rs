@@ -479,6 +479,16 @@ pub struct AdminView {
     pub room_choice: String,
     pub room_owner: String,
     pub room_owner_gen: u64,
+    /// `oauthApps` documents. The form text stays in `AdminForm`.
+    pub oauth_apps: Vec<Value>,
+    pub oauth_apps_ready: bool,
+    pub oauth_apps_gen: u64,
+    /// Empty on the new-application form.
+    pub oauth_app_id: String,
+    /// Last `cloud:checkRegisterStatus` result.
+    pub cloud: Value,
+    pub cloud_ready: bool,
+    pub cloud_gen: u64,
 }
 
 /// Directory page (`directory.js`): kind, sort and the latest `browseChannels` page.
@@ -591,6 +601,13 @@ impl AdminView {
             room_choice: String::new(),
             room_owner: String::new(),
             room_owner_gen: 0,
+            oauth_apps: Vec::new(),
+            oauth_apps_ready: false,
+            oauth_apps_gen: 0,
+            oauth_app_id: String::new(),
+            cloud: Value::Null,
+            cloud_ready: false,
+            cloud_gen: 0,
         }
     }
 }
@@ -2363,6 +2380,19 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "oauth-app-delete" {
+            if ok && !id.is_empty() {
+                admin_method(
+                    &ui,
+                    state,
+                    "deleteOAuthApp",
+                    zocket_protocol::delete_oauth_app_params(&id),
+                    "oauth-app-delete",
+                    &id,
+                );
+            }
+            return;
+        }
         if kind == "oauth-add" {
             if ok {
                 let name = code.trim().to_string();
@@ -3033,7 +3063,11 @@ fn wire(ui: &App, state: &Shared) {
         admin_role_command(&ui, state, command.to_string());
     });
     on!(ui, state, on_admin_pick_integration, |ui, state, id| {
-        open_admin_integration(&ui, state, id.to_string());
+        if state.borrow().admin.page == "oauth-apps" {
+            open_oauth_app(&ui, state, id.to_string());
+        } else {
+            open_admin_integration(&ui, state, id.to_string());
+        }
     });
     on!(
         ui,
@@ -12823,6 +12857,11 @@ fn open_admin(ui: &App, state: &Shared) {
         st.admin.integrations.clear();
         st.admin.integrations_ready = false;
         st.admin.integration_id.clear();
+        st.admin.oauth_apps.clear();
+        st.admin.oauth_apps_ready = false;
+        st.admin.oauth_app_id.clear();
+        st.admin.cloud = Value::Null;
+        st.admin.cloud_ready = false;
         st.admin.logs.clear();
         st.admin.logs_ready = false;
         st.admin.role_users.clear();
@@ -12948,6 +12987,21 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 st.admin.panel.clear();
                 Some("mailer")
             }
+            "page" if id == "oauth-apps" => {
+                st.admin.page = "oauth-apps".into();
+                st.admin.panel.clear();
+                st.admin.oauth_app_id.clear();
+                st.admin.oauth_apps.clear();
+                st.admin.oauth_apps_ready = false;
+                Some("oauth-apps")
+            }
+            "page" if id == "cloud" => {
+                st.admin.page = "cloud".into();
+                st.admin.panel.clear();
+                st.admin.cloud = Value::Null;
+                st.admin.cloud_ready = false;
+                Some("cloud")
+            }
             "page" => {
                 st.admin.page = id;
                 st.admin.panel.clear();
@@ -12980,6 +13034,8 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
         }
         Some("integrations") => load_admin_integrations(state),
         Some("logs") => load_admin_logs(state),
+        Some("oauth-apps") => load_admin_oauth_apps(state),
+        Some("cloud") => load_admin_cloud(state, true),
         _ => {}
     }
 }
@@ -13912,6 +13968,221 @@ fn finish_admin_integrations(ui: &App, state: &Shared, loaded: (u64, Result<Vec<
     }
 }
 
+fn load_admin_oauth_apps(state: &Shared) {
+    if !state.borrow().can("manage-oauth-apps") {
+        return;
+    }
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.admin.oauth_apps_gen = st.admin.oauth_apps_gen.wrapping_add(1);
+        st.admin.oauth_apps_gen
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .subscribe("oauthApps", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_oauth_apps,
+    );
+}
+
+fn finish_admin_oauth_apps(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, String>)) {
+    if state.borrow().admin.oauth_apps_gen != loaded.0 {
+        return;
+    }
+    match loaded.1 {
+        Ok(docs) => {
+            let mut st = state.borrow_mut();
+            st.admin.oauth_apps = docs;
+            st.admin.oauth_apps_ready = true;
+        }
+        Err(err) => {
+            state.borrow_mut().admin.oauth_apps_ready = true;
+            notice(ui, err);
+        }
+    }
+    view::admin(ui, state);
+}
+
+fn load_admin_cloud(state: &Shared, initial: bool) {
+    if !state.borrow().can("manage-cloud") {
+        return;
+    }
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.admin.cloud_gen = st.admin.cloud_gen.wrapping_add(1);
+        if initial {
+            st.admin.cloud_ready = false;
+        }
+        st.admin.cloud_gen
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            (
+                gen,
+                session
+                    .call("cloud:checkRegisterStatus", json!([]))
+                    .map_err(|err| err.to_string()),
+            )
+        },
+        finish_admin_cloud,
+    );
+}
+
+fn finish_admin_cloud(ui: &App, state: &Shared, loaded: (u64, Result<Value, String>)) {
+    if state.borrow().admin.cloud_gen != loaded.0 {
+        return;
+    }
+    let email = match loaded.1 {
+        Ok(value) => {
+            let email = zocket_protocol::cloud_status(&value)
+                .map(|status| status.email)
+                .unwrap_or_default();
+            let page = zocket_protocol::cloud_status(&value)
+                .map(|status| zocket_protocol::cloud_pane(&status))
+                .map(zocket_protocol::cloud_page);
+            let mut st = state.borrow_mut();
+            st.admin.cloud = value;
+            st.admin.cloud_ready = true;
+            if st.admin.page == "cloud" || st.admin.page.starts_with("cloud-") {
+                if let Some(page) = page {
+                    st.admin.page = page.into();
+                }
+            }
+            email
+        }
+        Err(err) => {
+            state.borrow_mut().admin.cloud_ready = true;
+            notice(ui, err);
+            view::admin(ui, state);
+            return;
+        }
+    };
+    // A late status must not replace text while an IME preedit is open.
+    if state.borrow().admin.page.starts_with("cloud")
+        && !ui.global::<crate::InputFocus>().get_composing()
+    {
+        seed_cloud_form(ui, &email);
+    }
+    view::admin(ui, state);
+}
+
+fn seed_cloud_form(ui: &App, email: &str) {
+    let form = ui.global::<crate::AdminForm>();
+    form.set_cloud_email(email.into());
+    form.set_cloud_token(String::new().into());
+}
+
+fn open_new_oauth_app(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.admin.page = "oauth-app".into();
+        st.admin.oauth_app_id.clear();
+    }
+    seed_oauth_form(ui, state, &zocket_protocol::blank_oauth_app());
+    view::admin(ui, state);
+}
+
+fn open_oauth_app(ui: &App, state: &Shared, id: String) {
+    let doc = state
+        .borrow()
+        .admin
+        .oauth_apps
+        .iter()
+        .find(|doc| json_str(doc, "_id") == id)
+        .cloned();
+    let Some(doc) = doc else {
+        return;
+    };
+    let Some(form) = zocket_protocol::oauth_app_form(&doc) else {
+        return;
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.admin.page = "oauth-app".into();
+        st.admin.oauth_app_id = id;
+    }
+    seed_oauth_form(ui, state, &form);
+    view::admin(ui, state);
+}
+
+fn seed_oauth_form(ui: &App, state: &Shared, form: &zocket_protocol::OAuthAppForm) {
+    let (auth, token) = zocket_protocol::oauth_endpoints(&state.borrow().server);
+    let fields = ui.global::<crate::AdminForm>();
+    fields.set_oauth_name(form.name.clone().into());
+    fields.set_oauth_redirect(form.redirect_uri.clone().into());
+    fields.set_oauth_active(form.active);
+    fields.set_oauth_client_id(form.client_id.clone().into());
+    fields.set_oauth_client_secret(form.client_secret.clone().into());
+    fields.set_oauth_auth_url(auth.into());
+    fields.set_oauth_token_url(token.into());
+}
+
+fn save_oauth_app(ui: &App, state: &Shared) {
+    let fields = ui.global::<crate::AdminForm>();
+    let name = fields.get_oauth_name().to_string();
+    let redirect = fields.get_oauth_redirect().to_string();
+    let active = fields.get_oauth_active();
+    let payload = match zocket_protocol::oauth_app_payload(&name, &redirect, active) {
+        Ok(payload) => payload,
+        Err(key) => {
+            notice(ui, i18n::t(&state.borrow().lang, key));
+            return;
+        }
+    };
+    let id = state.borrow().admin.oauth_app_id.clone();
+    if id.is_empty() {
+        admin_method(
+            ui,
+            state,
+            "addOAuthApp",
+            zocket_protocol::add_oauth_app_params(&payload),
+            "oauth-app",
+            "add",
+        );
+    } else {
+        admin_method(
+            ui,
+            state,
+            "updateOAuthApp",
+            zocket_protocol::update_oauth_app_params(&id, &payload),
+            "oauth-app",
+            "update",
+        );
+    }
+}
+
+fn confirm_delete_oauth_app(ui: &App, state: &Shared) {
+    let lang = state.borrow().lang.clone();
+    let id = state.borrow().admin.oauth_app_id.clone();
+    if id.is_empty() {
+        return;
+    }
+    show_modal(
+        ui,
+        state,
+        "oauth-app-delete",
+        &i18n::t(&lang, "Are_you_sure"),
+        &i18n::t(&lang, "You_will_not_be_able_to_recover"),
+        &i18n::t(&lang, "Yes_delete_it"),
+        &i18n::t(&lang, "Cancel"),
+        true,
+        false,
+        "",
+    );
+    state.borrow_mut().confirm = Some(("oauth-app-delete".into(), id));
+}
+
 fn load_admin_logs(state: &Shared) {
     if !state.borrow().can("view-logs") {
         return;
@@ -13953,6 +14224,50 @@ fn finish_admin_logs(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, 
 
 fn admin_integration_command(ui: &App, state: &Shared, command: String) {
     match command.as_str() {
+        "oauth-new" => open_new_oauth_app(ui, state),
+        "oauth-back" => {
+            state.borrow_mut().admin.page = "oauth-apps".into();
+            view::admin(ui, state);
+        }
+        "oauth-save" => save_oauth_app(ui, state),
+        "oauth-delete" => confirm_delete_oauth_app(ui, state),
+        "cloud-email" => {
+            let email = ui
+                .global::<crate::AdminForm>()
+                .get_cloud_email()
+                .to_string();
+            admin_method(
+                ui,
+                state,
+                "cloud:updateEmail",
+                zocket_protocol::cloud_update_email_params(&email),
+                "cloud-email",
+                "",
+            );
+        }
+        "cloud-connect" => {
+            let token = ui
+                .global::<crate::AdminForm>()
+                .get_cloud_token()
+                .to_string();
+            admin_method(
+                ui,
+                state,
+                "cloud:connectWorkspace",
+                zocket_protocol::cloud_connect_params(&token),
+                "cloud-connect",
+                "",
+            );
+        }
+        "cloud-login" => admin_method(
+            ui,
+            state,
+            "cloud:getOAuthAuthorizationUrl",
+            json!([]),
+            "cloud-login",
+            "",
+        ),
+        "cloud-wizard" => admin_go(ui, state, "group".into(), "Setup_Wizard".into()),
         "back" => {
             state.borrow_mut().admin.page = "integrations".into();
             view::admin(ui, state);
@@ -15622,6 +15937,11 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 | "role-user"
                 | "integration"
                 | "integration-delete"
+                | "oauth-app"
+                | "oauth-app-delete"
+                | "cloud-email"
+                | "cloud-connect"
+                | "cloud-login"
                 | "mailer"
                 | "setting-action"
                 | "oauth"
@@ -15902,6 +16222,57 @@ fn finish_admin_write(ui: &App, state: &Shared, wrote: AdminWrote) {
                 state.borrow_mut().admin.integrations_ready = false;
                 state.borrow_mut().admin.integrations_gen += 1;
                 load_admin_integrations(state);
+            }
+            "oauth-app" => {
+                let added = wrote.detail == "add";
+                notice(
+                    ui,
+                    i18n::t(
+                        &lang,
+                        if added {
+                            "Application_added"
+                        } else {
+                            "Application_updated"
+                        },
+                    ),
+                );
+                if added {
+                    if let Some(parsed) = zocket_protocol::oauth_app_form(value) {
+                        {
+                            let mut st = state.borrow_mut();
+                            st.admin.oauth_app_id = parsed.id.clone();
+                            st.admin.page = "oauth-app".into();
+                        }
+                        seed_oauth_form(ui, state, &parsed);
+                    }
+                }
+                load_admin_oauth_apps(state);
+            }
+            "oauth-app-delete" => {
+                notice(ui, i18n::t(&lang, "Your_entry_has_been_deleted"));
+                {
+                    let mut st = state.borrow_mut();
+                    st.admin.page = "oauth-apps".into();
+                    st.admin.oauth_app_id.clear();
+                }
+                load_admin_oauth_apps(state);
+            }
+            "cloud-email" => {
+                notice(ui, i18n::t(&lang, "Saved"));
+                load_admin_cloud(state, false);
+            }
+            "cloud-connect" => {
+                if zocket_protocol::cloud_connected(value) {
+                    notice(ui, i18n::t(&lang, "Connected"));
+                } else {
+                    notice(ui, "Invalid token");
+                }
+                load_admin_cloud(state, false);
+            }
+            "cloud-login" => {
+                if let Some(url) = zocket_protocol::cloud_login_url(value) {
+                    let _ = opener::open(url);
+                }
             }
             "history-clear" => {
                 notice(ui, i18n::t(&lang, "Integration_History_Cleared"));
