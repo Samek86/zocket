@@ -16,7 +16,7 @@ import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileD
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
 import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
-import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice } from "livechat.slint";
+import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, KnowledgePanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice, LivechatMetric, LivechatPoint, LivechatPageRow, LivechatPair } from "livechat.slint";
 
 export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow }
 
@@ -2348,6 +2348,8 @@ component FlexPanel inherits Rectangle {
     callback visitor-link(string);
     in property <[PastChatRow]> past-chats;
     callback past-open(string);
+    in property <[PastChatRow]> knowledge;
+    callback knowledge-pick(string);
     callback direct-message();
     callback user-action(string);
     callback view-all();
@@ -2401,6 +2403,14 @@ component FlexPanel inherits Rectangle {
             height: 100%;
             rows: root.past-chats;
             open(id) => { root.past-open(id); }
+        }
+        if root.kind == "knowledge": KnowledgePanel {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            rows: root.knowledge;
+            pick(id) => { root.knowledge-pick(id); }
         }
         if root.kind == "user": UserInfoPanel {
             x: 0px;
@@ -3104,6 +3114,8 @@ export component App inherits Window {
     callback visitor-link(string);
     in property <[PastChatRow]> past-chats;
     callback past-open(string);
+    in property <[PastChatRow]> knowledge;
+    callback knowledge-pick(string);
     in property <bool> livechat-queue: false;
     in property <bool> livechat-queue-allowed: false;
     in property <[QueueLine]> livechat-queue-lines;
@@ -3174,6 +3186,43 @@ export component App inherits Window {
     callback livechat-appearance(string);
     callback livechat-office(string, string, string) -> int;
     callback livechat-copy(string);
+    callback livechat-desk(string, string, string, string);
+    in property <string> livechat-hook-url;
+    in property <string> livechat-hook-token;
+    in property <bool> livechat-hook-close;
+    in property <bool> livechat-hook-offline;
+    in property <bool> livechat-hook-visitor;
+    in property <bool> livechat-hook-agent;
+    in property <bool> livechat-hook-test;
+    in property <bool> livechat-fb-on;
+    in property <bool> livechat-fb-token;
+    in property <bool> livechat-fb-busy;
+    in property <[LivechatPageRow]> livechat-fb-pages;
+    in property <string> livechat-an-group;
+    in property <string> livechat-an-chart;
+    in property <string> livechat-an-chart-label;
+    in property <[LivechatChoice]> livechat-an-charts;
+    in property <string> livechat-an-from;
+    in property <string> livechat-an-to;
+    in property <string> livechat-an-from-l;
+    in property <string> livechat-an-to-l;
+    in property <string> livechat-an-range;
+    in property <bool> livechat-an-prev;
+    in property <bool> livechat-an-next;
+    in property <[LivechatMetric]> livechat-metrics;
+    in property <[LivechatPoint]> livechat-points;
+    in property <string> livechat-head-left;
+    in property <string> livechat-head-right;
+    in property <[LivechatPair]> livechat-table;
+    in property <[LivechatMetric]> livechat-mon-cards;
+    in property <[LivechatMetric]> livechat-mon-chats;
+    in property <[LivechatMetric]> livechat-mon-status;
+    in property <[LivechatPair]> livechat-mon-agents;
+    in property <bool> livechat-mon-depts;
+    in property <[LivechatPair]> livechat-mon-departments;
+    in property <[LivechatMetric]> livechat-mon-timings;
+    in property <[LivechatPoint]> livechat-mon-reaction;
+    in property <[LivechatPoint]> livechat-mon-duration;
     in property <bool> admin-room-show-name;
     in property <string> admin-room-name;
     in property <bool> admin-room-name-edit;
@@ -3816,6 +3865,8 @@ export component App inherits Window {
             visitor-link(url) => { root.visitor-link(url); }
             past-chats: root.past-chats;
             past-open(id) => { root.past-open(id); }
+            knowledge: root.knowledge;
+            knowledge-pick(id) => { root.knowledge-pick(id); }
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
@@ -4000,6 +4051,43 @@ export component App inherits Window {
             appearance(payload) => { root.livechat-appearance(payload); }
             office(action, key, value) => { return root.livechat-office(action, key, value); }
             copy-script(text) => { root.livechat-copy(text); }
+            hook-url: root.livechat-hook-url;
+            hook-token: root.livechat-hook-token;
+            hook-close: root.livechat-hook-close;
+            hook-offline: root.livechat-hook-offline;
+            hook-visitor: root.livechat-hook-visitor;
+            hook-agent: root.livechat-hook-agent;
+            hook-test: root.livechat-hook-test;
+            fb-on: root.livechat-fb-on;
+            fb-token: root.livechat-fb-token;
+            fb-busy: root.livechat-fb-busy;
+            fb-pages: root.livechat-fb-pages;
+            an-group: root.livechat-an-group;
+            an-chart: root.livechat-an-chart;
+            an-chart-label: root.livechat-an-chart-label;
+            an-charts: root.livechat-an-charts;
+            an-from: root.livechat-an-from;
+            an-to: root.livechat-an-to;
+            an-from-l: root.livechat-an-from-l;
+            an-to-l: root.livechat-an-to-l;
+            an-range: root.livechat-an-range;
+            an-prev: root.livechat-an-prev;
+            an-next: root.livechat-an-next;
+            metrics: root.livechat-metrics;
+            points: root.livechat-points;
+            head-left: root.livechat-head-left;
+            head-right: root.livechat-head-right;
+            table: root.livechat-table;
+            mon-cards: root.livechat-mon-cards;
+            mon-chats: root.livechat-mon-chats;
+            mon-status: root.livechat-mon-status;
+            mon-agents: root.livechat-mon-agents;
+            mon-depts: root.livechat-mon-depts;
+            mon-departments: root.livechat-mon-departments;
+            mon-timings: root.livechat-mon-timings;
+            mon-reaction: root.livechat-mon-reaction;
+            mon-duration: root.livechat-mon-duration;
+            desk(action, a, b, c) => { root.livechat-desk(action, a, b, c); }
         }
 
         if root.screen == "admin": AdminPage {

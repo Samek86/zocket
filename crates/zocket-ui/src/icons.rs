@@ -127,9 +127,10 @@ mod tests {
 
     #[test]
     fn sprite_has_every_0743_symbol() {
-        // 121 <symbol> elements, two ids (`sort`, `team`) defined twice.
+        // 122 <symbol> elements, two ids (`sort`, `team`) defined twice.
         // toggle-on and toggle-off are the fontello agent-status glyphs.
-        assert_eq!(ICONS.len(), 119);
+        // lightbulb is the fontello knowledge-base glyph.
+        assert_eq!(ICONS.len(), 120);
         for (name, layers, _) in ICONS {
             assert!(*layers > 0, "icon {name} has no painted path");
         }
