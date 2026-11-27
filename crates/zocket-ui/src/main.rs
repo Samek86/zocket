@@ -1842,7 +1842,9 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_open_room, |ui, state, id| {
         let id = id.to_string();
-        if ui.get_searching() && state.borrow().spotlight.iter().any(|hit| hit.key() == id) {
+        if id == zocket_protocol::QUEUE_ROW {
+            livechat_ui::open_queue(&ui, state);
+        } else if ui.get_searching() && state.borrow().spotlight.iter().any(|hit| hit.key() == id) {
             activate_spotlight(&ui, state, id);
         } else {
             open_room(&ui, state, id);
@@ -2882,6 +2884,12 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_livechat_remove, |ui, state, id| {
         livechat_ui::ask_remove(&ui, state, id.as_str());
     });
+    on!(ui, state, on_livechat_queue_offline, |ui, state, id| {
+        livechat_ui::toggle_offline(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_past_open, |ui, state, id| {
+        livechat_ui::open_past(&ui, state, id.as_str());
+    });
     on!(ui, state, on_visitor_action, |ui, state, id| {
         livechat_ui::visitor_action(&ui, state, id.as_str());
     });
@@ -3135,6 +3143,9 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "bigbluebutton_enable_d",
     "bigbluebutton_enable_p",
     "bigbluebutton_enable_c",
+    "Livechat_enabled",
+    "Livechat_Routing_Method",
+    "Livechat_show_queue_list_link",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -4250,7 +4261,9 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     view::messages(ui, state);
     view::paint_snippet(ui, state);
     state.borrow_mut().livechat.chats = false;
+    state.borrow_mut().livechat.queue = false;
     ui.set_livechat_chats(false);
+    ui.set_livechat_queue(false);
     if state.borrow().livechat.nav {
         livechat_ui::paint_nav(ui, state);
     }
@@ -4264,7 +4277,11 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     // The flex tab's `rid` changed, so mentions, starred, and pinned subscribe
     // again from the first page (`autorun` on `this.data.rid`).
     let reset_list = switched && zocket_protocol::flex_list_pages(&state.borrow().flex);
-    let reset_visitor = switched && state.borrow().flex == "visitor-info";
+    let reset_visitor = switched
+        && matches!(
+            state.borrow().flex.as_str(),
+            "visitor-info" | "visitor-history"
+        );
     let reset_members = switched && state.borrow().flex == "members-list";
     if reset_members {
         let mut st = state.borrow_mut();
@@ -5933,6 +5950,10 @@ fn reload_flex(ui: &App, state: &Shared) {
         livechat_ui::load_visitor(ui, state);
         return;
     }
+    if state.borrow().flex == "visitor-history" {
+        livechat_ui::load_history(ui, state);
+        return;
+    }
     let Some(session) = session(state) else {
         state.borrow_mut().flex_loading = false;
         return;
@@ -6355,6 +6376,7 @@ fn toggle_livechat_status(ui: &App, state: &Shared) {
         zocket_protocol::apply_agent_status(&mut st.me, next);
     }
     view::sidebar(ui, state);
+    livechat_ui::sync_queue(ui, state);
     let Some(session) = session(state) else {
         return;
     };
@@ -6386,6 +6408,7 @@ fn on_livechat_status(ui: &App, state: &Shared, result: (String, String, Option<
         zocket_protocol::apply_agent_status(&mut st.me, &restored);
     }
     view::sidebar(ui, state);
+    livechat_ui::sync_queue(ui, state);
     show_error_modal(ui, state, &text);
 }
 
@@ -6402,9 +6425,11 @@ fn go_home(ui: &App, state: &Shared) {
         st.messages.clear();
         st.typing.clear();
         st.unread_bar.clear();
+        st.livechat.queue = false;
     }
     ui.set_flex_open(false);
     ui.set_room_open(false);
+    ui.set_livechat_queue(false);
     ui.set_unread_bar("".into());
     view::sidebar(ui, state);
     view::header(ui, state);
@@ -7750,6 +7775,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_flex_open(false);
             ui.set_livechat_nav(false);
             ui.set_livechat_chats(false);
+            ui.set_livechat_queue(false);
             prepare_login_language(ui, state);
         }
         "view-extended" | "view-medium" | "view-condensed" => {
@@ -11360,6 +11386,9 @@ fn poll(ui: &App, state: &Shared) {
     if presence_dirty {
         sidebar_dirty = true;
         view::header(ui, state);
+        if state.borrow().livechat.queue {
+            livechat_ui::paint_queue(ui, state);
+        }
         let flex = state.borrow().flex.clone();
         if flex == "members-list" || flex == "user-info" {
             view::flex(ui, state);
