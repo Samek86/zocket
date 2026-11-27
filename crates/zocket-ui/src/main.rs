@@ -289,6 +289,29 @@ pub struct State {
     /// `VRecDialog`. The camera processes live in here while the card is open.
     pub vrec: Option<vrec::Live>,
     pub livechat: livechat_ui::LivechatState,
+    /// `webdavAccounts` for this user. Refreshed after login and after add or remove.
+    pub webdav_accounts: Vec<zocket_protocol::WebdavAccount>,
+    pub webdav_accounts_gen: u64,
+    pub webdav_list_gen: u64,
+    /// Selected id on the Integrations page. Remove sends this id.
+    pub webdav_selected: String,
+    pub webdav_picker: Option<WebdavPicker>,
+    pub webdav_save: Option<WebdavSave>,
+}
+
+/// `webdavFilePicker` for one account. `gen` on `State` drops a late listing.
+pub struct WebdavPicker {
+    pub account_id: String,
+    pub label: String,
+    pub folder: String,
+    pub nodes: Vec<zocket_protocol::WebdavNode>,
+    pub loading: bool,
+}
+
+/// Save to WebDAV: the file URL and the name sent to `uploadFileToWebdav`.
+pub struct WebdavSave {
+    pub name: String,
+    pub url: String,
 }
 
 /// Snippet page (`snippetPage`). `gen` drops a late publication.
@@ -720,6 +743,12 @@ impl State {
             location: None,
             vrec: None,
             livechat: livechat_ui::LivechatState::default(),
+            webdav_accounts: Vec::new(),
+            webdav_accounts_gen: 0,
+            webdav_list_gen: 0,
+            webdav_selected: String::new(),
+            webdav_picker: None,
+            webdav_save: None,
         }
     }
 
@@ -910,6 +939,12 @@ impl State {
         self.translate_draft.clear();
         self.snippet = None;
         self.snippet_gen = self.snippet_gen.wrapping_add(1);
+        self.webdav_accounts.clear();
+        self.webdav_accounts_gen = self.webdav_accounts_gen.wrapping_add(1);
+        self.webdav_list_gen = self.webdav_list_gen.wrapping_add(1);
+        self.webdav_selected.clear();
+        self.webdav_picker = None;
+        self.webdav_save = None;
         self.confirm = None;
         self.emoji_for.clear();
         self.emoji_query.clear();
@@ -1425,6 +1460,13 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     && !composing
                 {
                     vrec::discard(&ui, &shared);
+                    return EventResult::PreventDefault;
+                }
+                if webdav_dialog_open(&ui)
+                    && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+                    && !composing
+                {
+                    close_webdav_dialogs(&ui, &shared);
                     return EventResult::PreventDefault;
                 }
                 if ui.get_lightbox_open() {
@@ -1943,6 +1985,31 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_vrec_cancel, |ui, state| {
         vrec::discard(&ui, state);
+    });
+    on!(ui, state, on_webdav_add_submit, |ui, state| {
+        submit_webdav_account(&ui, state);
+    });
+    on!(ui, state, on_webdav_add_close, |ui, state| {
+        close_webdav_add(&ui, state);
+    });
+    on!(ui, state, on_webdav_picker_open_row, |ui, state, id| {
+        open_webdav_row(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_webdav_picker_close, |ui, state| {
+        close_webdav_picker(&ui, state);
+    });
+    on!(ui, state, on_webdav_save_pick, |ui, state, id| {
+        save_webdav_pick(&ui, state, id.to_string());
+    });
+    on!(ui, state, on_webdav_save_close, |ui, state| {
+        close_webdav_save(&ui, state);
+    });
+    on!(ui, state, on_webdav_account_pick, |ui, state, id| {
+        state.borrow_mut().webdav_selected = id.to_string();
+        view::webdav_accounts(&ui, state);
+    });
+    on!(ui, state, on_webdav_account_remove, |ui, state| {
+        remove_webdav_account(&ui, state);
     });
     on!(ui, state, on_upload_stop, |ui, state, id| {
         upload::stop(&ui, state, id);
@@ -3005,6 +3072,7 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Katex_Enabled",
     "Katex_Dollar_Syntax",
     "Katex_Parenthesis_Syntax",
+    "Webdav_Integration_Enabled",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -3877,6 +3945,7 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
     view::fetch_avatars(state);
     view::fetch_custom_emoji(state);
     load_audio_assets(state);
+    refresh_webdav_accounts(state);
     {
         let server = state.borrow().server.clone();
         let permission = stored_desktop_permission(&state.borrow().hosts, &server);
@@ -7478,6 +7547,12 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         let next = !state.borrow().pref_bool(key, default);
         save_pref(state, key, json!(next));
     };
+    if id.starts_with("webdav-upload-") {
+        open_webdav_picker(ui, state, &id);
+        view::tools(ui, state);
+        view::sidebar(ui, state);
+        return;
+    }
     match id.as_str() {
         "account" => open_account(ui, state, "preferences".into()),
         "logout" => {
@@ -7520,6 +7595,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_reply_open(false);
             ui.set_receipt_open(false);
             ui.set_snippet_open(false);
+            close_webdav_dialogs(ui, state);
             ui.set_popover_open(false);
             ui.set_emoji_open(false);
             ui.set_modal_open(false);
@@ -7556,6 +7632,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         "computer" => upload::pick(ui, state),
         "video-message" => vrec::toggle(ui, state),
         "share-location" => location::open(ui, state),
+        "add-webdav" => open_webdav_add(ui, state),
         "administration" => open_admin(ui, state),
         "livechat" => livechat_ui::open_nav(ui, state),
         _ => {}
@@ -7636,7 +7713,460 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         "delete" => ask_delete(ui, state, &id),
         "snippet" => ask_snippet(ui, state, &id),
         "translate" => toggle_translation(ui, state, &id),
+        "webdav" => open_webdav_save(ui, state, &message),
         other => message_call(state, other, id),
+    }
+}
+
+fn webdav_dialog_open(ui: &App) -> bool {
+    ui.get_webdav_add_open() || ui.get_webdav_picker_open() || ui.get_webdav_save_open()
+}
+
+fn close_webdav_dialogs(ui: &App, state: &Shared) {
+    close_webdav_add(ui, state);
+    close_webdav_picker(ui, state);
+    close_webdav_save(ui, state);
+}
+
+fn close_webdav_add(ui: &App, _state: &Shared) {
+    ui.set_webdav_add_open(false);
+    ui.set_webdav_busy(false);
+    ui.set_webdav_name("".into());
+    ui.set_webdav_url("".into());
+    ui.set_webdav_user("".into());
+    ui.set_webdav_pass("".into());
+    ui.set_webdav_url_error("".into());
+    ui.set_webdav_user_error("".into());
+    ui.set_webdav_pass_error("".into());
+}
+
+fn close_webdav_picker(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        st.webdav_list_gen = st.webdav_list_gen.wrapping_add(1);
+        st.webdav_picker = None;
+    }
+    ui.set_webdav_picker_open(false);
+}
+
+fn close_webdav_save(ui: &App, state: &Shared) {
+    state.borrow_mut().webdav_save = None;
+    ui.set_webdav_save_open(false);
+}
+
+fn refresh_webdav_accounts(state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.webdav_accounts_gen = st.webdav_accounts_gen.wrapping_add(1);
+        st.webdav_accounts_gen
+    };
+    background(
+        move || {
+            let docs = session
+                .subscribe("webdavAccounts", json!([]))
+                .unwrap_or_default();
+            (gen, docs)
+        },
+        finish_webdav_accounts,
+    );
+}
+
+fn finish_webdav_accounts(ui: &App, state: &Shared, loaded: (u64, Vec<Value>)) {
+    if state.borrow().webdav_accounts_gen != loaded.0 {
+        return;
+    }
+    let accounts: Vec<_> = loaded
+        .1
+        .iter()
+        .filter_map(zocket_protocol::webdav_account)
+        .collect();
+    {
+        let mut st = state.borrow_mut();
+        if !accounts
+            .iter()
+            .any(|account| account.id == st.webdav_selected)
+        {
+            st.webdav_selected.clear();
+        }
+        st.webdav_accounts = accounts;
+    }
+    view::webdav_accounts(ui, state);
+    view::tools(ui, state);
+}
+
+fn open_webdav_add(ui: &App, _state: &Shared) {
+    ui.set_webdav_name("".into());
+    ui.set_webdav_url("".into());
+    ui.set_webdav_user("".into());
+    ui.set_webdav_pass("".into());
+    ui.set_webdav_url_error("".into());
+    ui.set_webdav_user_error("".into());
+    ui.set_webdav_pass_error("".into());
+    ui.set_webdav_busy(false);
+    ui.set_webdav_add_open(true);
+}
+
+fn submit_webdav_account(ui: &App, state: &Shared) {
+    if ui.get_webdav_busy() {
+        return;
+    }
+    let draft = zocket_protocol::AccountDraft {
+        name: ui.get_webdav_name().to_string(),
+        server_url: ui.get_webdav_url().to_string(),
+        username: ui.get_webdav_user().to_string(),
+        pass: ui.get_webdav_pass().to_string(),
+    };
+    let gaps = zocket_protocol::account_gaps(&draft);
+    let lang = state.borrow().lang.clone();
+    let required = i18n::t(&lang, "Field_required");
+    ui.set_webdav_url_error(
+        if gaps.server_url {
+            required.clone()
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    ui.set_webdav_user_error(
+        if gaps.username {
+            required.clone()
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    ui.set_webdav_pass_error(if gaps.pass { required } else { String::new() }.into());
+    if gaps.any() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    ui.set_webdav_busy(true);
+    background(
+        move || {
+            session
+                .call(
+                    "addWebdavAccount",
+                    zocket_protocol::add_account_params(&draft),
+                )
+                .map_err(|err| err.to_string())
+        },
+        finish_webdav_add,
+    );
+}
+
+fn finish_webdav_add(ui: &App, state: &Shared, result: Result<Value, String>) {
+    ui.set_webdav_busy(false);
+    let lang = state.borrow().lang.clone();
+    match result {
+        Ok(value) => match zocket_protocol::read_add(&value) {
+            Ok(key) => {
+                notice(ui, i18n::t(&lang, &key));
+                close_webdav_add(ui, state);
+                refresh_webdav_accounts(state);
+            }
+            Err(key) => notice(ui, i18n::t(&lang, &key)),
+        },
+        Err(err) => notice(ui, i18n::t(&lang, &err)),
+    }
+}
+
+fn open_webdav_picker(ui: &App, state: &Shared, menu_id: &str) {
+    let account = {
+        let st = state.borrow();
+        zocket_protocol::account_for_menu(&st.webdav_accounts, menu_id).cloned()
+    };
+    let Some(account) = account else {
+        return;
+    };
+    state.borrow_mut().webdav_picker = Some(WebdavPicker {
+        account_id: account.id.clone(),
+        label: account.label(),
+        folder: "/".into(),
+        nodes: Vec::new(),
+        loading: true,
+    });
+    load_webdav_folder(ui, state, account.id, "/".into(), true);
+}
+
+fn load_webdav_folder(
+    ui: &App,
+    state: &Shared,
+    account_id: String,
+    folder: String,
+    close_on_error: bool,
+) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.webdav_list_gen = st.webdav_list_gen.wrapping_add(1);
+        if let Some(picker) = st.webdav_picker.as_mut() {
+            picker.folder.clone_from(&folder);
+            picker.nodes.clear();
+            picker.loading = true;
+        }
+        st.webdav_list_gen
+    };
+    view::webdav_picker(ui, state);
+    background(
+        move || {
+            let result = session
+                .call(
+                    "getWebdavFileList",
+                    zocket_protocol::list_params(&account_id, &folder),
+                )
+                .map_err(|err| err.to_string());
+            (gen, close_on_error, result)
+        },
+        finish_webdav_list,
+    );
+}
+
+fn finish_webdav_list(ui: &App, state: &Shared, loaded: (u64, bool, Result<Value, String>)) {
+    let (gen, close_on_error, result) = loaded;
+    let current = {
+        let st = state.borrow();
+        (st.webdav_list_gen, st.webdav_picker.is_some())
+    };
+    if current.0 != gen || !current.1 {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    match result {
+        Ok(value) => match zocket_protocol::read_list(&value) {
+            Ok(nodes) => {
+                if let Some(picker) = state.borrow_mut().webdav_picker.as_mut() {
+                    picker.nodes = nodes;
+                    picker.loading = false;
+                }
+                view::webdav_picker(ui, state);
+            }
+            Err(message) => fail_webdav_list(ui, state, &lang, &message, close_on_error),
+        },
+        Err(err) => fail_webdav_list(ui, state, &lang, &err, close_on_error),
+    }
+}
+
+fn fail_webdav_list(ui: &App, state: &Shared, lang: &str, message: &str, close_on_error: bool) {
+    if close_on_error {
+        close_webdav_picker(ui, state);
+    } else {
+        let open = {
+            let mut st = state.borrow_mut();
+            if let Some(picker) = st.webdav_picker.as_mut() {
+                picker.loading = false;
+                true
+            } else {
+                false
+            }
+        };
+        if open {
+            view::webdav_picker(ui, state);
+        }
+    }
+    notice(ui, i18n::t(lang, message));
+}
+
+fn open_webdav_row(ui: &App, state: &Shared, id: String) {
+    if id == "back" {
+        let (account, folder) = {
+            let st = state.borrow();
+            let Some(picker) = &st.webdav_picker else {
+                return;
+            };
+            (picker.account_id.clone(), picker.folder.clone())
+        };
+        load_webdav_folder(
+            ui,
+            state,
+            account,
+            zocket_protocol::parent_folder(&folder),
+            false,
+        );
+        return;
+    }
+    let Ok(index) = id.parse::<usize>() else {
+        return;
+    };
+    let (account_id, node) = {
+        let st = state.borrow();
+        let Some(picker) = &st.webdav_picker else {
+            return;
+        };
+        let Some(node) = picker.nodes.get(index).cloned() else {
+            return;
+        };
+        (picker.account_id.clone(), node)
+    };
+    if node.node_type == "directory" {
+        let filename = if node.filename.is_empty() {
+            node.basename
+        } else {
+            node.filename
+        };
+        load_webdav_folder(ui, state, account_id, filename, true);
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.webdav_list_gen = st.webdav_list_gen.wrapping_add(1);
+        if let Some(picker) = st.webdav_picker.as_mut() {
+            picker.loading = true;
+        }
+        st.webdav_list_gen
+    };
+    view::webdav_picker(ui, state);
+    let name = if node.basename.is_empty() {
+        "file".to_string()
+    } else {
+        node.basename.clone()
+    };
+    let mime = zocket_protocol::listed_mime(&node.mime, &name);
+    let raw = node.raw;
+    background(
+        move || {
+            let result = session
+                .call(
+                    "getFileFromWebdav",
+                    zocket_protocol::get_file_params(&account_id, &raw),
+                )
+                .map_err(|err| err.to_string());
+            (gen, name, mime, result)
+        },
+        finish_webdav_file,
+    );
+}
+
+fn finish_webdav_file(
+    ui: &App,
+    state: &Shared,
+    loaded: (u64, String, String, Result<Value, String>),
+) {
+    let (gen, name, mime, result) = loaded;
+    if state.borrow().webdav_list_gen != gen {
+        return;
+    }
+    let lang = state.borrow().lang.clone();
+    let bytes = result
+        .ok()
+        .and_then(|value| zocket_protocol::read_file_bytes(&value));
+    let Some(bytes) = bytes else {
+        close_webdav_picker(ui, state);
+        notice(ui, i18n::t(&lang, "Failed_to_get_webdav_file"));
+        return;
+    };
+    close_webdav_picker(ui, state);
+    upload::enqueue(
+        ui,
+        state,
+        vec![upload::Picked {
+            name,
+            mime,
+            bytes,
+            poster: Vec::new(),
+        }],
+    );
+}
+
+fn open_webdav_save(ui: &App, state: &Shared, message: &zocket_protocol::ChatMessage) {
+    let lang = state.borrow().lang.clone();
+    let Some(target) = zocket_protocol::save_target(&message.raw) else {
+        notice(ui, i18n::t(&lang, "FileUpload_Error"));
+        return;
+    };
+    let server = state.borrow().server.clone();
+    let url = zocket_protocol::absolute_url(&server, &target.link);
+    if !zocket_protocol::same_server(&server, &url) {
+        notice(ui, i18n::t(&lang, "FileUpload_Error"));
+        return;
+    }
+    state.borrow_mut().webdav_save = Some(WebdavSave {
+        name: target.name,
+        url,
+    });
+    view::webdav_accounts(ui, state);
+    ui.set_webdav_save_open(true);
+}
+
+fn save_webdav_pick(ui: &App, state: &Shared, account_id: String) {
+    let save = state.borrow_mut().webdav_save.take();
+    ui.set_webdav_save_open(false);
+    let Some(save) = save else {
+        return;
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            let server = session.auth().server.clone();
+            if !zocket_protocol::same_server(&server, &save.url) {
+                return Err("FileUpload_Error".into());
+            }
+            let bytes = session
+                .get_bytes(&save.url)
+                .map(|(_, bytes)| bytes)
+                .map_err(|err| err.to_string())?;
+            session
+                .call(
+                    "uploadFileToWebdav",
+                    zocket_protocol::upload_file_params(&account_id, &bytes, &save.name),
+                )
+                .map_err(|err| err.to_string())
+        },
+        finish_webdav_save,
+    );
+}
+
+fn finish_webdav_save(ui: &App, state: &Shared, result: Result<Value, String>) {
+    let lang = state.borrow().lang.clone();
+    match result {
+        Ok(value) => match zocket_protocol::read_upload(&value) {
+            Ok(()) => notice(ui, i18n::t(&lang, "File_uploaded")),
+            Err(key) => notice(ui, i18n::t(&lang, &key)),
+        },
+        Err(err) => notice(ui, i18n::t(&lang, &err)),
+    }
+}
+
+fn remove_webdav_account(_ui: &App, state: &Shared) {
+    let id = state.borrow().webdav_selected.clone();
+    if id.is_empty() {
+        return;
+    }
+    let Some(session) = session(state) else {
+        return;
+    };
+    background(
+        move || {
+            session
+                .call(
+                    "removeWebdavAccount",
+                    zocket_protocol::remove_account_params(&id),
+                )
+                .map_err(|err| err.to_string())
+        },
+        finish_webdav_remove,
+    );
+}
+
+fn finish_webdav_remove(ui: &App, state: &Shared, result: Result<Value, String>) {
+    let lang = state.borrow().lang.clone();
+    match result {
+        Ok(_) => {
+            notice(ui, i18n::t(&lang, "webdav-account-removed"));
+            refresh_webdav_accounts(state);
+        }
+        Err(err) => notice(ui, i18n::t(&lang, &err)),
     }
 }
 
@@ -9623,6 +10153,18 @@ fn open_account(ui: &App, state: &Shared, page: String) {
         "preferences" => view::preferences(ui, state),
         "profile" => view::profile(ui, state),
         "security" => load_security(ui, state),
+        "integrations" => {
+            if !state
+                .borrow()
+                .setting_bool("Webdav_Integration_Enabled", false)
+            {
+                ui.set_account_page("preferences".into());
+                view::preferences(ui, state);
+                return;
+            }
+            view::webdav_accounts(ui, state);
+            refresh_webdav_accounts(state);
+        }
         "tokens" => {
             let Some(session) = session(state) else {
                 return;
@@ -9805,6 +10347,7 @@ fn maybe_hide_flex(ui: &App, state: &Shared) {
         || ui.get_location_open()
         || ui.get_vrec_open()
         || ui.get_receipt_open()
+        || webdav_dialog_open(ui)
         || ui.get_about_open()
         || ui.get_drop_over()
     {

@@ -999,3 +999,342 @@ export component ReceiptDialog inherits Rectangle {
         }
     }
 }
+
+export struct WebdavAccountRow {
+    id: string,
+    label: string,
+}
+
+export struct WebdavFileRow {
+    id: string,
+    icon: string,
+    extension: string,
+    name: string,
+    detail: string,
+}
+
+// `addWebdavAccount`: name, server, username, password. No modal footer.
+// Enter submits the form. The button reads Please wait… while the call runs.
+export component WebdavAddDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> name-placeholder;
+    in property <string> url-placeholder;
+    in property <string> user-placeholder;
+    in property <string> pass-placeholder;
+    in property <string> button-label;
+    in property <bool> busy;
+    in-out property <string> account-name;
+    in-out property <string> server-url;
+    in-out property <string> username;
+    in-out property <string> pass;
+    in-out property <string> url-error;
+    in-out property <string> user-error;
+    in-out property <string> pass-error;
+    callback submit();
+    callback close();
+    background: #0000007f;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        x: (root.width - 440px) / 2;
+        y: (root.height - self.height) / 2;
+        width: 440px;
+        height: body.preferred-height;
+        background: #ffffff;
+        border-radius: 2px;
+        TouchArea {}
+        body := VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                height: 52px;
+                Text {
+                    text: root.title;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                TouchArea {
+                    width: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.close(); }
+                    Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+                }
+            }
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 16px;
+                spacing: 8px;
+                name-field := RcInput {
+                    text <=> root.account-name;
+                    placeholder: root.name-placeholder;
+                    submit-on-enter: true;
+                    submitted(_) => { root.submit(); }
+                    init => { self.focus-field(); }
+                }
+                RcInput {
+                    text <=> root.server-url;
+                    placeholder: root.url-placeholder;
+                    submit-on-enter: true;
+                    submitted(_) => { root.submit(); }
+                    edited(_) => { root.url-error = ""; }
+                }
+                if root.url-error != "": Text {
+                    text: root.url-error;
+                    font-size: 12px;
+                    color: Theme.error;
+                }
+                RcInput {
+                    text <=> root.username;
+                    placeholder: root.user-placeholder;
+                    submit-on-enter: true;
+                    submitted(_) => { root.submit(); }
+                    edited(_) => { root.user-error = ""; }
+                }
+                if root.user-error != "": Text {
+                    text: root.user-error;
+                    font-size: 12px;
+                    color: Theme.error;
+                }
+                RcInput {
+                    text <=> root.pass;
+                    placeholder: root.pass-placeholder;
+                    secret: true;
+                    submit-on-enter: true;
+                    submitted(_) => { root.submit(); }
+                    edited(_) => { root.pass-error = ""; }
+                }
+                if root.pass-error != "": Text {
+                    text: root.pass-error;
+                    font-size: 12px;
+                    color: Theme.error;
+                }
+            }
+            Rectangle {
+                height: 60px;
+                background: Theme.gray-lightest;
+                HorizontalLayout {
+                    padding: 12px;
+                    alignment: end;
+                    RcButton {
+                        width: max(64px, self.min-width);
+                        text: root.button-label;
+                        kind: "primary";
+                        enabled: !root.busy;
+                        clicked => { root.submit(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// `webdavFilePicker`: back, then each node. A directory lists that folder.
+component WebdavFileLine inherits Rectangle {
+    in property <string> icon;
+    in property <string> extension;
+    in property <string> name;
+    in property <string> detail;
+    callback clicked();
+    height: 52px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        alignment: start;
+        Rectangle {
+            width: 36px;
+            height: 36px;
+            Icon {
+                y: 8px;
+                width: 36px;
+                height: 20px;
+                name: root.icon;
+                tint: Theme.dark;
+            }
+            if root.extension != "": Text {
+                y: 24px;
+                width: 36px;
+                text: root.extension;
+                font-size: 9px;
+                color: Theme.dark-medium;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.name;
+                font-size: 14px;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                font-size: 12px;
+                color: Theme.text-light;
+                overflow: elide;
+            }
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component WebdavPickerDialog inherits Rectangle {
+    in property <string> title;
+    in property <bool> show-back;
+    in property <bool> loading;
+    in property <string> loading-label;
+    in property <[WebdavFileRow]> rows;
+    callback open(string);
+    callback close();
+    background: #0000007f;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        x: (root.width - 480px) / 2;
+        y: (root.height - self.height) / 2;
+        width: 480px;
+        height: body.preferred-height;
+        background: #ffffff;
+        border-radius: 2px;
+        TouchArea {}
+        body := VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                height: 52px;
+                Text {
+                    text: root.title;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                TouchArea {
+                    width: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.close(); }
+                    Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+                }
+            }
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 12px;
+                if root.show-back: WebdavFileLine {
+                    icon: "go-back";
+                    name: "";
+                    detail: "";
+                    clicked => { root.open("back"); }
+                }
+                if root.loading: Text {
+                    height: 80px;
+                    text: root.loading-label;
+                    font-size: 14px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if !root.loading: ListView {
+                    height: min(320px, max(52px, root.rows.length * 52px));
+                    for row in root.rows: WebdavFileLine {
+                        icon: row.icon;
+                        extension: row.extension;
+                        name: row.name;
+                        detail: row.detail;
+                        clicked => { root.open(row.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// `selectWebdavAccount`: one row per account. Cancel closes without uploading.
+export component WebdavSaveDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> cancel-label;
+    in property <[WebdavAccountRow]> rows;
+    callback pick(string);
+    callback close();
+    background: #0000007f;
+    TouchArea { clicked => { root.close(); } }
+    Rectangle {
+        x: (root.width - 440px) / 2;
+        y: (root.height - self.height) / 2;
+        width: 440px;
+        height: body.preferred-height;
+        background: #ffffff;
+        border-radius: 2px;
+        TouchArea {}
+        body := VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                height: 52px;
+                Text {
+                    text: root.title;
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                TouchArea {
+                    width: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.close(); }
+                    Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+                }
+            }
+            ListView {
+                height: min(320px, max(52px, root.rows.length * 40px));
+                for row in root.rows: Rectangle {
+                    height: 40px;
+                    Text {
+                        x: 16px;
+                        width: parent.width - 32px;
+                        height: 100%;
+                        text: row.label;
+                        font-size: 14px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick(row.id); }
+                    }
+                }
+            }
+            Rectangle {
+                height: 60px;
+                background: Theme.gray-lightest;
+                HorizontalLayout {
+                    padding: 12px;
+                    alignment: end;
+                    TouchArea {
+                        width: cancel.preferred-width + 24px;
+                        mouse-cursor: pointer;
+                        clicked => { root.close(); }
+                        cancel := Text {
+                            text: root.cancel-label;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

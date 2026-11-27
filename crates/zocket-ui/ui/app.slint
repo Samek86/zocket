@@ -6,18 +6,18 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
-import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow } from "account.slint";
+import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
 import { LivechatNav, CurrentChatsPage, VisitorPanel, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, WebdavAccountRow, WebdavFileRow }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2465,6 +2465,7 @@ export component App inherits Window {
     // "login", "main", "account", "directory", "create", "add-server", "admin"
     in-out property <string> screen: "login";
     in-out property <string> account-page: "preferences";
+    in property <bool> account-webdav: false;
 
     in property <[ServerEntry]> servers;
     in property <string> slot0;
@@ -2632,6 +2633,31 @@ export component App inherits Window {
     in property <bool> location-has-image: false;
     in property <image> location-image;
     callback location-result(bool);
+    in-out property <bool> webdav-add-open: false;
+    in-out property <string> webdav-name;
+    in-out property <string> webdav-url;
+    in-out property <string> webdav-user;
+    in-out property <string> webdav-pass;
+    in-out property <string> webdav-url-error;
+    in-out property <string> webdav-user-error;
+    in-out property <string> webdav-pass-error;
+    in property <bool> webdav-busy: false;
+    callback webdav-add-submit();
+    callback webdav-add-close();
+    in property <bool> webdav-picker-open: false;
+    in property <string> webdav-picker-title;
+    in property <bool> webdav-picker-back: false;
+    in property <bool> webdav-picker-loading: false;
+    in property <[WebdavFileRow]> webdav-picker-rows;
+    callback webdav-picker-open-row(string);
+    callback webdav-picker-close();
+    in property <bool> webdav-save-open: false;
+    in property <[WebdavAccountRow]> webdav-accounts;
+    in property <string> webdav-selected;
+    callback webdav-save-pick(string);
+    callback webdav-save-close();
+    callback webdav-account-pick(string);
+    callback webdav-account-remove();
     in-out property <bool> vrec-open: false;
     in property <length> vrec-x;
     in property <length> vrec-y;
@@ -3264,6 +3290,7 @@ export component App inherits Window {
             x: 0;
             height: parent.height;
             page: root.account-page;
+            webdav: root.account-webdav;
             go(page) => { root.account-go(page); }
             close => { root.account-close(); }
         }
@@ -3926,6 +3953,15 @@ export component App inherits Window {
             submit => { root.create-submit(); }
         }
 
+        if root.screen == "account" && root.account-page == "integrations": IntegrationsPage {
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            accounts: root.webdav-accounts;
+            selected: root.webdav-selected;
+            pick(id) => { root.webdav-account-pick(id); }
+            remove => { root.webdav-account-remove(); }
+        }
         if root.screen == "account" && root.account-page == "tokens": TokensPage {
             x: Theme.sidebar-width;
             width: parent.width - Theme.sidebar-width;
@@ -4030,6 +4066,49 @@ export component App inherits Window {
         record => { root.vrec-record(); }
         accept => { root.vrec-ok(); }
         cancel => { root.vrec-cancel(); }
+    }
+
+    if root.webdav-add-open: WebdavAddDialog {
+        width: root.width;
+        height: root.height;
+        title: T.tr("Webdav_add_new_account");
+        name-placeholder: T.tr("Name_optional");
+        url-placeholder: T.tr("Webdav_Server_URL");
+        user-placeholder: T.tr("Username");
+        pass-placeholder: T.tr("Password");
+        button-label: root.webdav-busy ? T.tr("Please_wait") + "..." : T.tr("Webdav_add_new_account");
+        busy: root.webdav-busy;
+        account-name <=> root.webdav-name;
+        server-url <=> root.webdav-url;
+        username <=> root.webdav-user;
+        pass <=> root.webdav-pass;
+        url-error <=> root.webdav-url-error;
+        user-error <=> root.webdav-user-error;
+        pass-error <=> root.webdav-pass-error;
+        submit => { root.webdav-add-submit(); }
+        close => { root.webdav-add-close(); }
+    }
+
+    if root.webdav-picker-open: WebdavPickerDialog {
+        width: root.width;
+        height: root.height;
+        title: root.webdav-picker-title;
+        show-back: root.webdav-picker-back;
+        loading: root.webdav-picker-loading;
+        loading-label: T.tr("Loading...");
+        rows: root.webdav-picker-rows;
+        open(id) => { root.webdav-picker-open-row(id); }
+        close => { root.webdav-picker-close(); }
+    }
+
+    if root.webdav-save-open: WebdavSaveDialog {
+        width: root.width;
+        height: root.height;
+        title: T.tr("Save_To_Webdav");
+        cancel-label: T.tr("Cancel");
+        rows: root.webdav-accounts;
+        pick(id) => { root.webdav-save-pick(id); }
+        close => { root.webdav-save-close(); }
     }
 
     if root.location-open: LocationDialog {
