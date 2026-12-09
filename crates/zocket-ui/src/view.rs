@@ -1919,6 +1919,11 @@ fn math_glyphs(scene: Option<&crate::katex::Scene>) -> Vec<MathGlyph> {
                     italic: glyph.italic,
                     bold: glyph.bold,
                     family: glyph.family.as_str().into(),
+                    custom_color: glyph.color.is_some(),
+                    color: glyph.color.map_or(slint::Color::default(), |rgb| {
+                        slint::Color::from_rgb_u8(rgb.0, rgb.1, rgb.2)
+                    }),
+                    href: glyph.href.as_str().into(),
                 })
                 .collect()
         })
@@ -1938,6 +1943,10 @@ fn math_rules(scene: Option<&crate::katex::Scene>) -> Vec<MathRule> {
                     w: rule.w,
                     h: rule.h,
                     kind: i32::from(rule.kind),
+                    custom_color: rule.color.is_some(),
+                    color: rule.color.map_or(slint::Color::default(), |rgb| {
+                        slint::Color::from_rgb_u8(rgb.0, rgb.1, rgb.2)
+                    }),
                 })
                 .collect()
         })
