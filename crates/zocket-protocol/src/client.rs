@@ -1397,6 +1397,7 @@ async fn ddp_loop(
         ("notify-user", format!("{user}/notification")),
         ("audio-user", format!("{user}/audioNotification")),
         ("otr-user", format!("{user}/otr")),
+        ("webrtc-user", format!("{user}/webrtc")),
     ] {
         send(
             &mut socket,
