@@ -22,7 +22,8 @@
 //! `?resumeToken=` (`client/startup/loginViaQuery.js`) posts `{ resume }`.
 //! `/home?saml_idp_credentialToken=` (`client/routes/router.js`) posts
 //! `{ saml: true, credentialToken }`. The SAML and CAS buttons, and the OAuth
-//! buttons, are `login_services`. Iframe login stays an embedded page.
+//! buttons, are `login_services`. Iframe `tryLogin` is `iframe_login`: the API
+//! token can log in, and the embedded page cannot.
 
 use std::sync::OnceLock;
 
