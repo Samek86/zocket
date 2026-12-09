@@ -1,11 +1,12 @@
 //! Livechat manager sidebar, current chats, departments, custom fields,
-//! triggers, users, office hours, appearance, installation, and the
-//! visitor-info flex tab.
+//! triggers, users, office hours, appearance, installation, the dashboard,
+//! and the visitor-info flex tab.
 //!
 //! The options item is `AccountBox` Livechat (`ui.js`). Current chats is
 //! `livechatCurrentChats`. Departments, custom fields, triggers, users,
-//! office hours, appearance, and installation are the manager pages. Visitor
-//! info is `tabbar/visitorInfo` with edit, close, forward, and navigation.
+//! office hours, appearance, installation, and the dashboard are the manager
+//! pages. The dashboard is not a sidebar row. Visitor info is
+//! `tabbar/visitorInfo` with edit, close, forward, and navigation.
 
 use chrono::{Datelike, TimeZone, Timelike};
 use slint::ComponentHandle;
@@ -17,6 +18,7 @@ use zocket_protocol::{
     blank_trigger, bool_seed, can_see_buttons, choice_enabled, close_comment_error,
     close_room_params, current_chats, custom_field_error, custom_field_form, custom_field_params,
     custom_field_rows, custom_fields_list_params, custom_fields_one_params, custom_rows,
+    dashboard_heading,
     department_agents_params, department_error, department_form, department_params,
     department_rows, departments_list_params, departments_one_params, edit_seed,
     enabled_departments, forward_agents, guest_pool, has_subscription, install_notice,
@@ -90,7 +92,7 @@ pub struct LivechatState {
     pub history: Vec<Value>,
     pub history_gen: u64,
     /// "" | "departments" | "department" | "fields" | "field" | "triggers" |
-    /// "trigger" | "users" | "appearance" | "office" | "installation"
+    /// "trigger" | "users" | "appearance" | "office" | "installation" | "dashboard"
     pub catalog: String,
     pub catalog_allowed: bool,
     pub catalog_loading: bool,
@@ -745,8 +747,17 @@ pub fn go(ui: &App, state: &Shared, id: &str) {
         "facebook" => open_facebook(ui, state),
         "analytics" => open_analytics(ui, state),
         "monitor" => open_monitor(ui, state),
+        "dashboard" => open_dashboard(ui, state),
         _ => {}
     }
+}
+
+/// `livechatDashboard`. No publication. The body is the heading when
+/// `view-livechat-manager` is granted, and blank otherwise.
+pub fn open_dashboard(ui: &App, state: &Shared) {
+    begin_catalog(state, "dashboard");
+    state.borrow_mut().livechat.catalog_loading = false;
+    show_catalog(ui, state);
 }
 
 fn begin_catalog(state: &Shared, page: &str) -> bool {
@@ -2331,6 +2342,7 @@ fn catalog_title(page: &str, route_id: &str) -> &'static str {
         "facebook" => "Facebook Messenger",
         "analytics" => "Analytics",
         "monitor" => "Real_Time_Monitoring",
+        "dashboard" => "Livechat_Dashboard",
         _ => "",
     }
 }
@@ -2344,6 +2356,12 @@ pub fn paint_catalog(ui: &App, state: &Shared) {
     ui.set_livechat_manager_loading(st.livechat.catalog_loading);
     ui.set_livechat_manager_saving(st.livechat.catalog_saving);
     ui.set_livechat_manager_title(t(&lang, catalog_title(&page, &st.livechat.route_id)).into());
+    let heading = if page == "dashboard" {
+        dashboard_heading(st.livechat.catalog_allowed).unwrap_or("")
+    } else {
+        ""
+    };
+    ui.set_livechat_dashboard_heading(heading.into());
     ui.set_livechat_agent_flip(st.livechat.agent_flip);
     let dept_rows = department_rows(&st.livechat.dept_docs)
         .into_iter()

@@ -184,7 +184,7 @@ pub use livechat::{
     add_agent_params, add_manager_params, added_agent, agent_record, agents_subscription_params,
     apply_trigger_part, available_agents, blank_department, blank_trigger, choice_enabled,
     custom_field_error, custom_field_form, custom_field_name_ok, custom_field_params,
-    custom_field_rows, custom_fields_list_params, custom_fields_one_params,
+    custom_field_rows, custom_fields_list_params, custom_fields_one_params, dashboard_heading,
     department_agents_params, department_error, department_form, department_params,
     department_rows, departments_list_params, departments_one_params, livechat_people,
     manager_link_on, manager_links, managers_params, queue_sender_disabled, radio_choice,
