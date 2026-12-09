@@ -28,6 +28,7 @@ mod group;
 mod highlight;
 mod history;
 mod host;
+mod iframe_login;
 mod import_admin;
 mod livechat;
 mod livechat_desk;
@@ -126,7 +127,7 @@ pub use audio_assets::{
     DesktopPermission, ListedSound, SoundChange, SoundFile,
 };
 
-pub use client::{fetch_public_json, Rc0743Session};
+pub use client::{fetch_public_json, run_iframe_login, IframeRun, Rc0743Session};
 pub use cloud::{
     cloud_connect_params, cloud_connected, cloud_login_url, cloud_page, cloud_pane, cloud_status,
     cloud_update_email_params, CloudPane, CloudStatus,
@@ -181,6 +182,11 @@ pub use history::{
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,
     validate_server, AddedHost, HostFailure, InfoRequest,
+};
+pub use iframe_login::{
+    api_endpoint, call_iframe_api, classify_api_body, electron_page_url,
+    iframe_settings_from_public, iframe_settings_path, login_body, should_try_login,
+    try_login_ready, IframeApiOutcome, IframeMoment, IframeSettings,
 };
 pub use livechat::{
     add_agent_params, add_manager_params, added_agent, agent_record, agents_subscription_params,
