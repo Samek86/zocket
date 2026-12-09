@@ -2457,6 +2457,12 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "livechat-facebook-disable" {
+            if ok {
+                livechat_ui::disable_facebook(&ui, state);
+            }
+            return;
+        }
         if kind == "integration-delete" {
             if ok {
                 let incoming = state.borrow().admin.integration_incoming;
@@ -3146,6 +3152,19 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_livechat_copy, |ui, state, text| {
         livechat_ui::copy_install_script(&ui, state, text.as_str());
+    });
+    on!(ui, state, on_livechat_desk, |ui, state, action, a, b, c| {
+        livechat_ui::desk(
+            &ui,
+            state,
+            action.as_str(),
+            a.as_str(),
+            b.as_str(),
+            c.as_str(),
+        );
+    });
+    on!(ui, state, on_knowledge_pick, |ui, state, id| {
+        livechat_ui::pick_knowledge(&ui, state, id.as_str());
     });
     {
         let weak = ui.as_weak();
@@ -4695,7 +4714,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     let reset_visitor = switched
         && matches!(
             state.borrow().flex.as_str(),
-            "visitor-info" | "visitor-history"
+            "visitor-info" | "visitor-history" | "external-search"
         );
     let reset_members = switched && state.borrow().flex == "members-list";
     if reset_members {
@@ -6499,6 +6518,10 @@ fn reload_flex(ui: &App, state: &Shared) {
     }
     if state.borrow().flex == "visitor-history" {
         livechat_ui::load_history(ui, state);
+        return;
+    }
+    if state.borrow().flex == "external-search" {
+        livechat_ui::load_knowledge(ui, state);
         return;
     }
     let Some(session) = session(state) else {

@@ -29,6 +29,7 @@ mod history;
 mod host;
 mod import_admin;
 mod livechat;
+mod livechat_desk;
 mod location;
 mod logout;
 mod members;
@@ -200,6 +201,18 @@ pub use livechat::{
     office_rows, office_subscription_params, parse_appearance_message, public_setting_value,
     rtrim_slashes, save_office_hours_params, save_setting_params, seed_bool, utc_to_local,
     AppearanceValues, OfficeDay, APPEARANCE_IDS, OFFICE_SAVE_ORDER,
+};
+pub use livechat_desk::{
+    agent_table, analytics_agent_params, analytics_chart_params, analytics_groups,
+    analytics_overview_params,
+    chart_by_value, chart_points, composer_notice, custom_range, day_window, default_range,
+    external_notes, external_params, facebook_pages, facebook_params, facebook_state, facebook_step,
+    format_l, format_range_day, group_by_value, hour_labels, monitor_params, monitor_snapshot,
+    overview_metrics, preset_range, seconds_clock, shift_range, show_next, show_prev,
+    subscribe_succeeded, test_disabled_edited, test_disabled_saved, timings_overview,
+    webhook_from_docs, webhook_save_params, AnalyticsGroup, ChartChoice,
+    DateFault, DateRange, ExternalNote, FacebookPage, FacebookStep, Metric, MonitorSnap, Now,
+    Point, WebhookForm, CHART_COLORS, WEBHOOK_DOCS,
 };
 pub use livechat::{
     agent_label, apply_agent_status, can_see_buttons, change_status_params, close_comment_error,
