@@ -20,6 +20,7 @@ mod i18n_catalog;
 mod icons;
 mod katex;
 mod kept;
+mod live;
 mod livechat_ui;
 mod location;
 mod markdown;
@@ -156,6 +157,8 @@ pub struct State {
     pub jitsi_gen: u64,
     /// The confirm dialog was accepted and `jitsi:updateTimeout` is running.
     pub jitsi_started: bool,
+    /// Livestream flex tab. Field text stays on `LiveForm`.
+    pub live: live::LiveView,
     pub flex_files: Vec<Value>,
     /// Username the user-info tab is showing.
     pub flex_user: String,
@@ -744,6 +747,7 @@ impl State {
             menu_user_id: String::new(),
             jitsi_gen: 0,
             jitsi_started: false,
+            live: live::LiveView::default(),
             flex_files: Vec::new(),
             flex_user: String::new(),
             flex_profile: None,
@@ -958,6 +962,8 @@ impl State {
             bbb_private: self.setting_bool("bigbluebutton_enable_p", true),
             bbb_channel: self.setting_bool("bigbluebutton_enable_c", false),
             bbb_live: false,
+            livestream: self.setting_bool("Livestream_enabled", false),
+            livestream_live: false,
             hide_members: false,
         }
     }
@@ -1026,6 +1032,7 @@ impl State {
         self.menu_user_id.clear();
         self.jitsi_gen = self.jitsi_gen.wrapping_add(1);
         self.jitsi_started = false;
+        self.live = live::LiveView::default();
         self.flex_files.clear();
         self.flex_user.clear();
         self.flex_profile = None;
@@ -1982,6 +1989,50 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_conference_act, |ui, state, which| {
         meet::bbb_act(&ui, state, which.as_str());
     });
+    on!(ui, state, on_announcement_clicked, |ui, state| {
+        live::open_announcement(&ui, state);
+    });
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<LiveForm>().on_play(move || {
+            let Some(_ui) = weak.upgrade() else { return };
+            live::play(&shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<LiveForm>().on_begin_edit(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            live::begin_edit(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<LiveForm>().on_cancel(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            live::cancel(&ui, &shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<LiveForm>().on_clear(move || {
+            let Some(_ui) = weak.upgrade() else { return };
+            live::clear(&shared);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<LiveForm>()
+            .on_save(move |message, source, audio| {
+                let Some(_ui) = weak.upgrade() else { return };
+                live::save(&shared, message.to_string(), source.to_string(), audio);
+            });
+    }
     on!(ui, state, on_direct_message, |ui, state| {
         let username = state.borrow().flex_user.clone();
         state.borrow_mut().flex.clear();
@@ -2353,6 +2404,9 @@ fn wire(ui: &App, state: &Shared) {
             } else {
                 meet::cancel(&ui, state);
             }
+            return;
+        }
+        if kind == "announcement" {
             return;
         }
         if kind == "otr-info" {
@@ -6446,6 +6500,10 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             st.flex_show_all = false;
             if id == "video" {
                 st.jitsi_started = false;
+            }
+            if id == "livestream" {
+                st.live.editing = false;
+                st.live.reseed = true;
             }
             if id == "rocket-search" {
                 st.search_all = None;

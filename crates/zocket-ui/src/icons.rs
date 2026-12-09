@@ -116,6 +116,7 @@ mod tests {
 
     const SOURCES: &[&str] = &[
         include_str!("../ui/app.slint"),
+        include_str!("../ui/livestream.slint"),
         include_str!("../ui/account.slint"),
         include_str!("../ui/room.slint"),
         include_str!("../ui/sidebar.slint"),
