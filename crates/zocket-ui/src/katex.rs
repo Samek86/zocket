@@ -324,8 +324,12 @@ mod tests {
             .iter()
             .find(|glyph| glyph.tag == TAG_DEN && glyph.source == 'b')
             .unwrap();
-        assert!(above.y + above.size <= bar.y + 1.0);
-        assert!(below.y >= bar.y);
+        // The drawn em box hangs below the baseline. The math baseline stays
+        // on the correct side of the bar.
+        let num_base = above.y + above.size * 0.78;
+        let den_base = below.y + below.size * 0.78;
+        assert!(num_base < bar.y + 1.0, "numerator baseline {num_base} bar {}", bar.y);
+        assert!(den_base > bar.y, "denominator baseline {den_base} bar {}", bar.y);
 
         let scripts = scene("x_i^2");
         assert!(scripts.sup_above && scripts.sub_below && scripts.scripts >= 1);
@@ -499,7 +503,9 @@ mod tests {
 
     #[test]
     fn tall_radicals_and_delimiters_are_not_one_scaled_glyph() {
-        let root = scene(r"\sqrt{\frac{a}{b}}");
+        // A single fraction is shorter than 1.2em under KaTeX 0.9 metrics, so
+        // the surd stays one glyph. A nested fraction is tall enough to grow a stem.
+        let root = scene(r"\sqrt{\frac{\frac{a}{b}}{\frac{c}{d}}}");
         let radical = root
             .glyphs
             .iter()
@@ -526,21 +532,37 @@ mod tests {
         );
 
         let fenced = scene(r"\left(\frac{a}{b}\right)");
-        let hooks: Vec<_> = fenced
+        let parens: Vec<_> = fenced
+            .glyphs
+            .iter()
+            .filter(|glyph| glyph.text == "(" || glyph.text == ")")
+            .collect();
+        assert_eq!(parens.len(), 2, "a fraction fits a Size2 parenthesis");
+        let size2 = crate::katex_metrics::glyph(crate::katex_metrics::MathFont::Size2, '(')
+            .expect("size2 paren");
+        let span = (size2.height + size2.depth) * 14.0;
+        assert!(
+            (parens[0].size - span).abs() < 0.05,
+            "Size2 span {span}, drawn {}",
+            parens[0].size
+        );
+
+        let stacked = scene(r"\left(\rule{0.1em}{3.2em}\right)");
+        let hooks: Vec<_> = stacked
             .glyphs
             .iter()
             .filter(|glyph| glyph.text.chars().any(|ch| ('\u{239B}'..='\u{23AD}').contains(&ch)))
             .collect();
         assert!(
             hooks.len() >= 4,
-            "tall parentheses stack pieces, got {}",
+            "a rule taller than Size4 stacks pieces, got {}",
             hooks.len()
         );
         let piece = hooks[0].size;
         assert!(
-            piece + 4.0 < fenced.height,
+            piece + 4.0 < stacked.height,
             "a piece {piece} is not scaled to the delimiter {}",
-            fenced.height
+            stacked.height
         );
 
         let big = scene(r"\Bigl(x\Bigr)");
@@ -563,84 +585,123 @@ mod tests {
                 left.push(*name);
             }
         }
-        assert_eq!(
-            left,
-            vec![
-                "AA",
-                "Colonapprox",
-                "Coloneq",
-                "Coloneqq",
-                "Colonsim",
-                "DOTSB",
-                "DOTSI",
-                "DOTSX",
-                "Eqcolon",
-                "Eqqcolon",
-                "KaTeX",
-                "LaTeX",
-                "TeX",
-                "TextOrMath",
-                "aa",
-                "approxcolon",
-                "approxcoloncolon",
-                "begingroup",
-                "bgroup",
-                "colonapprox",
-                "coloncolon",
-                "coloncolonapprox",
-                "coloncolonequals",
-                "coloncolonminus",
-                "coloncolonsim",
-                "coloneq",
-                "coloneqq",
-                "colonequals",
-                "colonminus",
-                "colonsim",
-                "dblcolon",
-                "egroup",
-                "endgroup",
-                "eqcolon",
-                "eqqcolon",
-                "equalscolon",
-                "equalscoloncolon",
-                "hskip",
-                "hspace",
-                "kern",
-                "liminf",
-                "limsup",
-                "lq",
-                "mathchoice",
-                "middle",
-                "minuscolon",
-                "minuscoloncolon",
-                "mkern",
-                "mskip",
-                "notni",
-                "ordinarycolon",
-                "overset",
-                "raisebox",
-                "ratio",
-                "relax",
-                "rq",
-                "rule",
-                "simcolon",
-                "simcoloncolon",
-                "underset",
-                "varDelta",
-                "varGamma",
-                "varLambda",
-                "varOmega",
-                "varPhi",
-                "varPi",
-                "varPsi",
-                "varSigma",
-                "varTheta",
-                "varUpsilon",
-                "varXi",
-                "vcentcolon",
-                "verb",
-            ]
+        assert!(
+            left.is_empty(),
+            "commands KaTeX 0.9 draws still come back as source: {left:?}"
         );
+    }
+
+    #[test]
+    fn katex_0_9_font_metrics_fix_widths_and_positions() {
+        use crate::katex_metrics::{glyph, MathFont, TEXT_EM};
+
+        let math_x = glyph(MathFont::MathItalic, 'x').expect("math italic x");
+        assert!(
+            (math_x.width - 0.57153).abs() < 1e-4,
+            "locked KaTeX 0.9 Math-Italic x width {}",
+            math_x.width
+        );
+        let drawn = scene("x");
+        assert!((drawn.width - 2.0 - math_x.width * TEXT_EM).abs() < 0.05);
+
+        let size1 = glyph(MathFont::Size1, '(').expect("size1 paren");
+        assert!((size1.height + size1.depth - 1.20001).abs() < 1e-4);
+
+        let plus = glyph(MathFont::Main, '+').unwrap();
+        let digit = glyph(MathFont::Main, '1').unwrap();
+        let spaced = scene("x+1");
+        let mu = 4.0 / 18.0 * TEXT_EM;
+        let expect = math_x.width * TEXT_EM + mu + plus.width * TEXT_EM + mu + digit.width * TEXT_EM + 2.0;
+        assert!(
+            (spaced.width - expect).abs() < 0.08,
+            "x+1 width {} expected {expect}",
+            spaced.width
+        );
+
+        let tight = scene(r"\scriptstyle x+1");
+        let script = TEXT_EM * 0.7;
+        let tight_expect =
+            math_x.width * script + plus.width * script + digit.width * script + 2.0;
+        assert!(
+            (tight.width - tight_expect).abs() < 0.1,
+            "script x+1 drops the bin space: {} vs {tight_expect}",
+            tight.width
+        );
+
+        let kerned = scene(r"a\kern{1em}b");
+        let a = kerned
+            .glyphs
+            .iter()
+            .find(|item| item.source == 'a')
+            .unwrap();
+        let b = kerned
+            .glyphs
+            .iter()
+            .find(|item| item.source == 'b')
+            .unwrap();
+        let aw = glyph(MathFont::MathItalic, 'a').unwrap().width * TEXT_EM;
+        assert!((b.x - a.x - aw - TEXT_EM).abs() < 0.08);
+
+        let logo = scene(r"\TeX");
+        let tee = logo.glyphs.iter().find(|item| item.text == "T").expect("T");
+        let eee = logo.glyphs.iter().find(|item| item.text == "E").expect("E");
+        let drop = 0.5 * 0.431 * TEXT_EM;
+        assert!(
+            (eee.y - tee.y - drop).abs() < 0.2,
+            "E is lowered half an ex: {} vs {}",
+            eee.y,
+            tee.y
+        );
+        assert!(eee.x > tee.x);
+
+        let upright = glyph(MathFont::Main, 'Γ').unwrap().width * TEXT_EM + 2.0;
+        let italic = glyph(MathFont::MathItalic, 'Γ').unwrap().width * TEXT_EM + 2.0;
+        assert!((scene(r"\Gamma").width - upright).abs() < 0.08);
+        assert!((scene(r"\varGamma").width - italic).abs() < 0.08);
+        assert!((upright - italic).abs() > 0.05);
+
+        let verb = scene(r"\verb|a b|");
+        let awidth = glyph(MathFont::Typewriter, 'a').unwrap().width;
+        let bwidth = glyph(MathFont::Typewriter, 'b').unwrap().width;
+        let verb_expect = (awidth + 0.525 + bwidth) * TEXT_EM + 2.0;
+        assert!(
+            (verb.width - verb_expect).abs() < 0.08,
+            "verb width {} expected {verb_expect}",
+            verb.width
+        );
+        assert!(verb.glyphs.iter().all(|item| item.text != " "));
+
+        let ruled = scene(r"\rule{1em}{1em}");
+        assert!((ruled.width - TEXT_EM - 2.0).abs() < 0.08);
+        assert!(ruled.rules.iter().any(|rule| (rule.h - TEXT_EM).abs() < 0.1));
+
+        let choice = scene(r"\mathchoice{D}{T}{S}{SS}");
+        assert!(choice.glyphs.iter().any(|item| item.source == 'T'));
+        assert!(choice.glyphs.iter().all(|item| item.source != 'D' && item.source != 'S'));
+
+        assert!(matches!(typeset(r"\relax", false), Outcome::Scene(_)));
+        let bad_middle = scene(r"\middle|");
+        assert!(bad_middle.error);
+        assert!(bad_middle.error_text.contains("\\middle"));
+        let split = scene(r"\left(a\middle|b\right)");
+        assert!(!split.error);
+        assert!(split.glyphs.iter().any(|item| item.text == "|"));
+
+        let colon = scene(r"\coloneqq");
+        assert!(colon.width > scene("=").width + 2.0);
+        let over = scene(r"\overset{a}{=}");
+        assert!(over.sup_above);
+
+        let angstrom = scene(r"\AA");
+        assert!(angstrom.error);
+        assert!(angstrom.error_text.contains("\\r"));
+        let text_ring = scene(r"\text{\aa}");
+        assert!(!text_ring.error);
+        assert!(text_ring.accents >= 1);
+
+        let japanese = scene(r"\text{式}");
+        assert!(japanese.glyphs.iter().any(|item| item.text.contains('式')));
+        assert!(japanese.glyphs.iter().all(|item| item.family.is_empty()));
     }
 
     #[test]
