@@ -52,6 +52,7 @@ mod shots;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
@@ -79,6 +80,15 @@ pub struct State {
     pub login_lang_picked: bool,
     /// Bumps on logout so a `settings.public` reply from the previous visit is ignored.
     pub login_lang_gen: u64,
+    /// `meteor.loginServiceConfiguration` rows for the server field.
+    pub services: Vec<zocket_protocol::LoginService>,
+    pub service_settings: HashMap<String, String>,
+    pub services_loaded_for: String,
+    pub services_seen: String,
+    pub services_seen_at: std::time::Instant,
+    pub services_gen: u64,
+    pub external_gen: u64,
+    pub external_cancel: Option<Arc<AtomicBool>>,
     pub session: Option<Arc<Rc0743Session>>,
     pub me: Value,
     pub settings: HashMap<String, Value>,
@@ -699,6 +709,14 @@ impl State {
             user_language: lang.clone(),
             login_lang_picked: false,
             login_lang_gen: 0,
+            services: Vec::new(),
+            service_settings: HashMap::new(),
+            services_loaded_for: String::new(),
+            services_seen: String::new(),
+            services_seen_at: std::time::Instant::now(),
+            services_gen: 0,
+            external_gen: 0,
+            external_cancel: None,
             lang,
             session: None,
             me: Value::Null,
@@ -1905,6 +1923,12 @@ fn wire(ui: &App, state: &Shared) {
         ui.set_login_mode("login".into());
         ui.set_login_error("".into());
         ui.set_login_notice("".into());
+    });
+    on!(ui, state, on_external_login, |ui, state, index| {
+        start_external_login(&ui, state, index);
+    });
+    on!(ui, state, on_external_cancel, |ui, state| {
+        cancel_external_login(&ui, state);
     });
     on!(ui, state, on_switch_language, |ui, state| {
         if ui.get_screen().as_str() == "login" {
@@ -4178,6 +4202,247 @@ fn check_for_updates(ui: &App, state: &Shared) {
 
 fn start_login(ui: &App, state: &Shared) {
     start_session(ui, state, None);
+}
+
+/// `loginServices` after the server field has sat still for a moment.
+/// The username and password fields are not rewritten.
+fn refresh_login_services(ui: &App, state: &Shared) {
+    if ui.get_screen().as_str() != "login" {
+        return;
+    }
+    let url = ui.get_server_url().to_string();
+    let now = std::time::Instant::now();
+    let gen = {
+        let mut st = state.borrow_mut();
+        if url != st.services_seen {
+            st.services_seen = url.clone();
+            st.services_seen_at = now;
+            return;
+        }
+        let http = url.starts_with("http://") || url.starts_with("https://");
+        if !http {
+            if !st.services.is_empty() || !st.services_loaded_for.is_empty() {
+                st.services.clear();
+                st.service_settings.clear();
+                st.services_loaded_for.clear();
+                drop(st);
+                show_login_services(ui, &[]);
+            }
+            return;
+        }
+        if url == st.services_loaded_for {
+            return;
+        }
+        if now.duration_since(st.services_seen_at) < std::time::Duration::from_millis(400) {
+            return;
+        }
+        st.services_gen = st.services_gen.wrapping_add(1);
+        st.services_loaded_for = url.clone();
+        st.services_gen
+    };
+    let settings_path = zocket_protocol::login_service_settings_path();
+    background(
+        move || {
+            let configurations =
+                zocket_protocol::public_json(&url, zocket_protocol::service_configurations_path())
+                    .unwrap_or(serde_json::Value::Null);
+            let settings_body = zocket_protocol::public_json(&url, &settings_path)
+                .unwrap_or(serde_json::Value::Null);
+            (
+                gen,
+                url,
+                zocket_protocol::login_services(&configurations),
+                zocket_protocol::login_service_settings(&settings_body),
+            )
+        },
+        |ui, state, (gen, url, services, settings)| {
+            if state.borrow().services_gen != gen {
+                return;
+            }
+            if ui.get_server_url().as_str() != url {
+                return;
+            }
+            show_login_services(ui, &services);
+            let mut st = state.borrow_mut();
+            st.services = services;
+            st.service_settings = settings;
+        },
+    );
+}
+
+fn show_login_services(ui: &App, services: &[zocket_protocol::LoginService]) {
+    let rows = services
+        .iter()
+        .map(|service| LoginServiceButton {
+            label: service.caption().into(),
+            background: css_color(
+                service.background(),
+                slint::Color::from_rgb_u8(0x1d, 0x74, 0xf5),
+            ),
+            foreground: css_color(
+                service.foreground(),
+                slint::Color::from_rgb_u8(0xff, 0xff, 0xff),
+            ),
+        })
+        .collect();
+    ui.set_login_services(model(rows));
+}
+
+fn css_color(text: &str, fallback: slint::Color) -> slint::Color {
+    let hex = text.trim().trim_start_matches('#');
+    let owned = if hex.len() == 3 {
+        hex.chars().flat_map(|ch| [ch, ch]).collect::<String>()
+    } else {
+        hex.to_string()
+    };
+    if owned.len() != 6 {
+        return fallback;
+    }
+    let Ok(value) = u32::from_str_radix(&owned, 16) else {
+        return fallback;
+    };
+    slint::Color::from_rgb_u8((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+enum ExternalOutcome {
+    Ready(Box<Result<Loaded, LoginMiss>>),
+    Cancelled,
+    Failed(String),
+}
+
+fn start_external_login(ui: &App, state: &Shared, index: i32) {
+    if ui.get_login_busy() {
+        return;
+    }
+    let Some(index) = usize::try_from(index).ok() else {
+        return;
+    };
+    let server = ui.get_server_url().to_string();
+    let (service, settings) = {
+        let st = state.borrow();
+        let Some(service) = st.services.get(index).cloned() else {
+            return;
+        };
+        (service, st.service_settings.clone())
+    };
+    let token = match service.login_method.as_str() {
+        "loginWithSaml" => zocket_protocol::saml_credential_token(),
+        "loginWithCas" => zocket_protocol::random_id(),
+        _ => zocket_protocol::random_secret(),
+    };
+    match zocket_protocol::start_external_login(&server, &service, &settings, &token) {
+        zocket_protocol::ExternalStart::Silent => {}
+        zocket_protocol::ExternalStart::Blocked { message } => {
+            ui.set_login_notice("".into());
+            ui.set_login_error(message.into());
+        }
+        zocket_protocol::ExternalStart::Browser { url, body } => {
+            if let Err(err) = opener::open(&url) {
+                ui.set_login_error(err.to_string().into());
+                return;
+            }
+            if let Some(flag) = state.borrow().external_cancel.clone() {
+                flag.store(true, Ordering::Relaxed);
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let gen = {
+                let mut st = state.borrow_mut();
+                st.external_gen = st.external_gen.wrapping_add(1);
+                st.external_cancel = Some(cancel.clone());
+                st.external_gen
+            };
+            ui.set_login_error("".into());
+            ui.set_login_notice("".into());
+            ui.set_login_busy(true);
+            ui.set_external_wait(true);
+            background(
+                move || (gen, poll_external_login(server, body, cancel)),
+                finish_external_login,
+            );
+        }
+    }
+}
+
+fn cancel_external_login(ui: &App, state: &Shared) {
+    if let Some(flag) = state.borrow().external_cancel.clone() {
+        flag.store(true, Ordering::Relaxed);
+    }
+    ui.set_external_wait(false);
+    ui.set_login_busy(false);
+    ui.set_login_notice("".into());
+}
+
+fn poll_external_login(
+    server: String,
+    body: serde_json::Value,
+    cancel: Arc<AtomicBool>,
+) -> ExternalOutcome {
+    let started = std::time::Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return ExternalOutcome::Cancelled;
+        }
+        let timed_out = started.elapsed() >= zocket_protocol::EXTERNAL_POLL_TIMEOUT;
+        let attempt = Rc0743Session::login_with_body(&server, body.clone());
+        let error_text = attempt.as_ref().err().map(ToString::to_string);
+        let event = zocket_protocol::poll_event(
+            cancel.load(Ordering::Relaxed),
+            timed_out,
+            match &error_text {
+                None => Ok(()),
+                Some(text) => Err(text.as_str()),
+            },
+        );
+        match zocket_protocol::poll_stop(event) {
+            zocket_protocol::PollStop::Wait => {
+                std::thread::sleep(zocket_protocol::EXTERNAL_POLL_INTERVAL);
+            }
+            zocket_protocol::PollStop::Done => {
+                return match attempt {
+                    Ok(session) => match loaded_from(session) {
+                        Ok(loaded) => ExternalOutcome::Ready(Box::new(Ok(loaded))),
+                        Err(message) => ExternalOutcome::Ready(Box::new(Err(LoginMiss {
+                            message,
+                            kind: None,
+                        }))),
+                    },
+                    Err(err) => ExternalOutcome::Failed(err.to_string()),
+                };
+            }
+            zocket_protocol::PollStop::Stopped => {
+                if event == zocket_protocol::PollEvent::Cancel {
+                    return ExternalOutcome::Cancelled;
+                }
+                let message = error_text.unwrap_or_else(|| {
+                    if event == zocket_protocol::PollEvent::Timeout {
+                        "No matching login attempt found".to_string()
+                    } else {
+                        "login failed".to_string()
+                    }
+                });
+                return ExternalOutcome::Failed(message);
+            }
+        }
+    }
+}
+
+fn finish_external_login(ui: &App, state: &Shared, result: (u64, ExternalOutcome)) {
+    let (gen, outcome) = result;
+    if state.borrow().external_gen != gen {
+        return;
+    }
+    ui.set_external_wait(false);
+    match outcome {
+        ExternalOutcome::Ready(loaded) => finish_login(ui, state, *loaded),
+        ExternalOutcome::Cancelled => {
+            ui.set_login_busy(false);
+            ui.set_login_notice("".into());
+        }
+        ExternalOutcome::Failed(message) => {
+            ui.set_login_busy(false);
+            ui.set_login_error(message.into());
+        }
+    }
 }
 
 /// One resume attempt. A rejected token returns to the login card with the
@@ -11743,6 +12008,7 @@ fn reload(ui: &App, state: &Shared) {
 }
 
 fn poll(ui: &App, state: &Shared) {
+    refresh_login_services(ui, state);
     let Some(session) = session(state) else {
         return;
     };
