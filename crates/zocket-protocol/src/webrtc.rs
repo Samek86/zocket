@@ -14,10 +14,11 @@
 //! Signaling matches `Notifications`: `notifyUsersOfRoom` writes
 //! `stream-notify-room-users`, the server fans that out to each other
 //! subscriber's `stream-notify-user`, `notifyUser` writes `stream-notify-user`,
-//! and `notifyRoom` writes `stream-notify-room` for `status`. There is no
-//! `RTCPeerConnection` in this client, so `description` and `candidate` are
-//! shaped like 0.74.3 and are not produced from an offer or an ICE agent.
-//! `broadcastStatus`'s interval is commented out, so status is not sent on a timer.
+//! and `notifyRoom` writes `stream-notify-room` for `status`. This module
+//! decides when an offer, an answer, or a candidate is required. The peer
+//! connection that produces the SDP lives in the UI crate. `description` and
+//! `candidate` keep the 0.74.3 shape. `broadcastStatus`'s interval is commented
+//! out, so status is not sent on a timer.
 
 use std::time::{Duration, Instant};
 
@@ -284,6 +285,49 @@ pub struct Outbound {
     pub params: Value,
 }
 
+/// `getPeerConnection` + `createOffer` after `onRemoteJoin`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferRequest {
+    pub room: String,
+    pub to: String,
+    /// `peerConnection.createdAt`, sent as `description.ts`.
+    pub created_at: i64,
+    /// `data.monitor === true` uses `OfferToReceiveAudio` / `OfferToReceiveVideo`.
+    pub monitor: bool,
+    pub remote_media: Option<MediaFlags>,
+    pub send_audio: bool,
+    pub send_video: bool,
+}
+
+/// `onRemoteOffer`: `setRemoteDescription` then `createAnswer`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswerRequest {
+    pub room: String,
+    pub from: String,
+    pub created_at: i64,
+    pub sdp: String,
+    pub sdp_type: String,
+}
+
+/// A remote `description` whose `type` is not `offer`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteAnswer {
+    pub room: String,
+    pub from: String,
+    pub sdp: String,
+    pub sdp_type: String,
+}
+
+/// `addIceCandidate` for a `candidate` event addressed to us.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteCandidate {
+    pub room: String,
+    pub from: String,
+    pub candidate: String,
+    pub sdp_mid: String,
+    pub sdp_m_line_index: i64,
+}
+
 /// What the room should do after a local click or an incoming event.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CallEffect {
@@ -294,6 +338,24 @@ pub enum CallEffect {
     OpenRoom(String),
     /// Screen share on Electron: neither extension is installed.
     ExtensionPrompt,
+    /// `getLocalUserMedia` succeeded and the preview should start.
+    EnsureCapture {
+        room: String,
+        audio: bool,
+        video: bool,
+    },
+    NeedOffer(OfferRequest),
+    NeedAnswer(AnswerRequest),
+    ApplyAnswer(RemoteAnswer),
+    ApplyCandidate(RemoteCandidate),
+    /// `stopPeerConnection`.
+    ClosePeer { room: String, peer: String },
+    /// `stop` / `stopAllPeerConnections` for one room.
+    StopMedia { room: String },
+    /// `audioTrack.enabled`, without a new `getUserMedia`.
+    TrackAudio { room: String, on: bool },
+    /// `videoTrack.enabled`, without a new `getUserMedia`.
+    TrackVideo { room: String, on: bool },
 }
 
 /// The accept dialog. `icon` is the fontello name 0.74.3 puts in the title.
@@ -344,6 +406,19 @@ pub fn ice_state_text(state: &str) -> (&'static str, bool) {
 }
 
 #[derive(Debug)]
+struct PeerSlot {
+    id: String,
+    /// `Date.now()` when `getPeerConnection` created this peer.
+    created_wall: i64,
+    created: Instant,
+    /// `signalingState`. `onRemoteJoin` compares it to `'checking'`, which is
+    /// never a signaling state, so a join always replaces the peer.
+    signaling: String,
+    ice: String,
+    has_stream: bool,
+}
+
+#[derive(Debug)]
 pub struct CallSession {
     self_id: String,
     room: String,
@@ -362,7 +437,10 @@ pub struct CallSession {
     media: MediaFlags,
     has_local_stream: bool,
     main_video: String,
-    peers: Vec<String>,
+    peers: Vec<PeerSlot>,
+    /// Set when ICE goes `disconnected` or `closed` and no peer remains.
+    alone_at: Option<Instant>,
+    saw_disconnect: bool,
 }
 
 impl CallSession {
@@ -386,6 +464,8 @@ impl CallSession {
             has_local_stream: false,
             main_video: "$auto".into(),
             peers: Vec::new(),
+            alone_at: None,
+            saw_disconnect: false,
         }
     }
 
@@ -463,8 +543,29 @@ impl CallSession {
         self.has_local_stream
     }
 
-    pub fn peers(&self) -> &[String] {
-        &self.peers
+    pub fn peers(&self) -> Vec<String> {
+        self.peers.iter().map(|peer| peer.id.clone()).collect()
+    }
+
+    /// `$auto`, `$self`, or a remote id. The main picture follows this.
+    pub fn main_target(&self) -> &str {
+        &self.main_video
+    }
+
+    pub fn signaling(&self, id: &str) -> &str {
+        self.peers
+            .iter()
+            .find(|peer| peer.id == id)
+            .map(|peer| peer.signaling.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn ice(&self, id: &str) -> &str {
+        self.peers
+            .iter()
+            .find(|peer| peer.id == id)
+            .map(|peer| peer.ice.as_str())
+            .unwrap_or("")
     }
 
     /// `localUrl != null` or at least one remote item.
@@ -583,9 +684,15 @@ impl CallSession {
     /// `startCall`. The callback runs after `getUserMedia`, including on error.
     pub fn start_call(&mut self, media: MediaFlags) -> Vec<CallEffect> {
         self.media = media;
-        let _captured = self.capture();
+        let fresh = !self.has_local_stream;
+        let captured = self.capture();
         self.active = true;
-        vec![self.emit_users("call", None)]
+        let mut effects = Vec::new();
+        if fresh && captured {
+            effects.push(self.ensure_capture());
+        }
+        effects.push(self.emit_users("call", None));
+        effects
     }
 
     /// The user-card Join click. `{audio, video}` is not `data.media`.
@@ -602,10 +709,16 @@ impl CallSession {
                 self.media.video = true;
             }
         }
-        let _captured = self.capture();
+        let fresh = !self.has_local_stream;
+        let captured = self.capture();
         self.remote_monitoring = input.monitor == Some(true);
         self.active = true;
-        vec![self.emit_join(&input)]
+        let mut effects = Vec::new();
+        if fresh && captured {
+            effects.push(self.ensure_capture());
+        }
+        effects.push(self.emit_join(&input));
+        effects
     }
 
     pub fn accept(&mut self, prompt: &IncomingPrompt) -> Vec<CallEffect> {
@@ -619,17 +732,26 @@ impl CallSession {
     }
 
     /// No on the accept dialog. `stop()` does not answer the call.
-    pub fn decline(&mut self) {
-        self.stop();
+    pub fn decline(&mut self) -> Vec<CallEffect> {
+        self.stop()
     }
 
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self) -> Vec<CallEffect> {
+        let room = self.room.clone();
+        let stop_media = self.active || self.has_local_stream || !self.peers.is_empty();
         self.active = false;
         self.remote_monitoring = false;
         self.has_local_stream = false;
         self.local_url = LocalUrl::Unset;
         self.peers.clear();
         self.remote_items.clear();
+        self.alone_at = None;
+        self.saw_disconnect = false;
+        if stop_media {
+            vec![CallEffect::StopMedia { room }]
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn set_audio_enabled(&mut self, enabled: bool) -> Vec<CallEffect> {
@@ -637,15 +759,13 @@ impl CallSession {
             return Vec::new();
         }
         if enabled && !self.media.audio {
-            self.has_local_stream = false;
-            self.media.audio = true;
-            let _captured = self.capture();
-            self.peers.clear();
-            self.remote_items.clear();
-            return self.join_call(JoinInput::default());
+            return self.renegotiate_media(true, self.media.video);
         }
         self.audio_enabled = enabled;
-        Vec::new()
+        vec![CallEffect::TrackAudio {
+            room: self.room.clone(),
+            on: enabled,
+        }]
     }
 
     pub fn set_video_enabled(&mut self, enabled: bool) -> Vec<CallEffect> {
@@ -653,15 +773,13 @@ impl CallSession {
             return Vec::new();
         }
         if enabled && !self.media.video {
-            self.has_local_stream = false;
-            self.media.video = true;
-            let _captured = self.capture();
-            self.peers.clear();
-            self.remote_items.clear();
-            return self.join_call(JoinInput::default());
+            return self.renegotiate_media(self.media.audio, true);
         }
         self.video_enabled = enabled;
-        Vec::new()
+        vec![CallEffect::TrackVideo {
+            room: self.room.clone(),
+            on: enabled,
+        }]
     }
 
     /// `setScreenShareEnabled`. Enabling hits the extension check and stops.
@@ -732,12 +850,99 @@ impl CallSession {
                 }
             }
         }
+        let mut effects = Vec::new();
         for id in ids {
-            if !self.peers.iter().any(|peer| peer == &id) {
-                let _ = self.on_remote_join(&json!({"from": id, "room": self.room}));
+            if !self.peers.iter().any(|peer| peer.id == id) {
+                effects.extend(self.on_remote_join(&json!({"from": id, "room": self.room})));
             }
         }
-        Vec::new()
+        effects
+    }
+
+    /// `setLocalDescription` finished. `have-local-offer` is what glare compares.
+    pub fn note_local_offer(&mut self, peer: &str) {
+        if let Some(slot) = self.peers.iter_mut().find(|slot| slot.id == peer) {
+            slot.signaling = "have-local-offer".into();
+        }
+    }
+
+    /// Answer applied, or our answer was set. `signalingState` returns to `stable`.
+    pub fn note_stable(&mut self, peer: &str) {
+        if let Some(slot) = self.peers.iter_mut().find(|slot| slot.id == peer) {
+            slot.signaling = "stable".into();
+        }
+    }
+
+    /// `iceconnectionstatechange`. `disconnected` and `closed` stop that peer.
+    pub fn note_ice(&mut self, peer: &str, state: &str, now: Instant) -> Vec<CallEffect> {
+        let Some(slot) = self.peers.iter_mut().find(|slot| slot.id == peer) else {
+            return Vec::new();
+        };
+        slot.ice = state.to_string();
+        let gone = state == "disconnected" || state == "closed";
+        self.refresh_items();
+        if !gone {
+            return Vec::new();
+        }
+        let room = self.room.clone();
+        self.peers.retain(|slot| slot.id != peer);
+        self.refresh_items();
+        self.saw_disconnect = true;
+        if self.peers.is_empty() {
+            self.alone_at = Some(now);
+        }
+        vec![CallEffect::ClosePeer {
+            room,
+            peer: peer.to_string(),
+        }]
+    }
+
+    /// `addstream` put a remote `MediaStream` on this peer.
+    pub fn note_remote_stream(&mut self, peer: &str) {
+        if let Some(slot) = self.peers.iter_mut().find(|slot| slot.id == peer) {
+            slot.has_stream = true;
+        }
+        self.refresh_items();
+    }
+
+    /// `checkPeerConnections`: drop a peer that is not connected after 5 seconds.
+    /// After `disconnected`/`closed` emptied the map, `stop()` runs 3 seconds later.
+    pub fn reap(&mut self, now: Instant) -> Vec<CallEffect> {
+        let stale: Vec<String> = self
+            .peers
+            .iter()
+            .filter(|peer| {
+                peer.ice != "connected"
+                    && peer.ice != "completed"
+                    && now.duration_since(peer.created) >= Duration::from_secs(5)
+            })
+            .map(|peer| peer.id.clone())
+            .collect();
+        let mut effects = Vec::new();
+        if !stale.is_empty() {
+            let room = self.room.clone();
+            self.peers.retain(|peer| !stale.iter().any(|id| id == &peer.id));
+            self.refresh_items();
+            for peer in stale {
+                effects.push(CallEffect::ClosePeer {
+                    room: room.clone(),
+                    peer,
+                });
+            }
+        }
+        if self.peers.is_empty() {
+            if self.saw_disconnect
+                && self.active
+                && self
+                    .alone_at
+                    .is_some_and(|at| now.duration_since(at) >= Duration::from_secs(3))
+            {
+                effects.extend(self.stop());
+            }
+        } else {
+            self.alone_at = None;
+        }
+        effects
     }
 
     fn on_remote_call(
@@ -779,11 +984,22 @@ impl CallSession {
         if from.is_empty() || from == self.self_id {
             return Vec::new();
         }
-        if !self.peers.iter().any(|peer| peer == from) {
-            self.peers.push(from.to_string());
-        }
-        // `createOffer` needs `RTCPeerConnection`. No description is sent.
-        Vec::new()
+        // `signalingState !== 'checking'` is always true: `'checking'` is an
+        // ICE state. 0.74.3 therefore replaces the peer on every join.
+        self.peers.retain(|peer| peer.id != from);
+        let (to, created_at) = self.insert_peer(from);
+        self.alone_at = None;
+        let monitor = data.get("monitor").and_then(|value| value.as_bool()) == Some(true);
+        let remote_media = data.get("media").map(|value| media_from(Some(value)));
+        vec![CallEffect::NeedOffer(OfferRequest {
+            room: self.room.clone(),
+            to,
+            created_at,
+            monitor,
+            remote_media,
+            send_audio: self.media.audio,
+            send_video: self.media.video,
+        })]
     }
 
     fn on_remote_candidate(&mut self, data: &Value) -> Vec<CallEffect> {
@@ -797,7 +1013,36 @@ impl CallSession {
         if to != self.self_id {
             return Vec::new();
         }
-        Vec::new()
+        let Some(from) = data.get("from").and_then(|value| value.as_str()) else {
+            return Vec::new();
+        };
+        if from.is_empty() {
+            return Vec::new();
+        }
+        let candidate = data
+            .pointer("/candidate/candidate")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        if candidate.is_empty() {
+            return Vec::new();
+        }
+        let sdp_mid = data
+            .pointer("/candidate/sdpMid")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        let sdp_m_line_index = data
+            .pointer("/candidate/sdpMLineIndex")
+            .and_then(|value| value.as_i64())
+            .unwrap_or(0);
+        vec![CallEffect::ApplyCandidate(RemoteCandidate {
+            room: self.room.clone(),
+            from: from.to_string(),
+            candidate,
+            sdp_mid,
+            sdp_m_line_index,
+        })]
     }
 
     fn on_remote_description(&mut self, data: &Value) -> Vec<CallEffect> {
@@ -811,13 +1056,148 @@ impl CallSession {
         if to != self.self_id {
             return Vec::new();
         }
-        Vec::new()
+        let kind = data.get("type").and_then(|value| value.as_str()).unwrap_or("");
+        if kind == "offer" {
+            return self.on_remote_offer(data);
+        }
+        self.apply_remote_answer(data)
+    }
+
+    /// `onRemoteOffer`. A local offer older than `data.ts` is replaced.
+    fn on_remote_offer(&mut self, data: &Value) -> Vec<CallEffect> {
+        let Some(from) = data.get("from").and_then(|value| value.as_str()) else {
+            return Vec::new();
+        };
+        if from.is_empty() || from == self.self_id {
+            return Vec::new();
+        }
+        let ts = data.get("ts").and_then(|value| value.as_i64()).unwrap_or(0);
+        let sdp = json_sdp(data);
+        if sdp.is_empty() {
+            return Vec::new();
+        }
+        let sdp_type = data
+            .pointer("/description/type")
+            .and_then(|value| value.as_str())
+            .unwrap_or("offer")
+            .to_string();
+        let reset = self
+            .peers
+            .iter()
+            .find(|peer| peer.id == from)
+            .map(|peer| {
+                (peer.signaling == "have-local-offer" || peer.signaling == "stable")
+                    && peer.created_wall < ts
+            })
+            .unwrap_or(true);
+        if reset {
+            self.peers.retain(|peer| peer.id != from);
+            self.insert_peer(from);
+        }
+        let created_at = {
+            let Some(slot) = self.peers.iter_mut().find(|peer| peer.id == from) else {
+                return Vec::new();
+            };
+            if slot.ice != "new" {
+                return Vec::new();
+            }
+            slot.signaling = "have-remote-offer".into();
+            slot.created_wall
+        };
+        vec![CallEffect::NeedAnswer(AnswerRequest {
+            room: self.room.clone(),
+            from: from.to_string(),
+            created_at,
+            sdp,
+            sdp_type,
+        })]
+    }
+
+    fn apply_remote_answer(&mut self, data: &Value) -> Vec<CallEffect> {
+        let Some(from) = data.get("from").and_then(|value| value.as_str()) else {
+            return Vec::new();
+        };
+        if from.is_empty() {
+            return Vec::new();
+        }
+        let sdp = json_sdp(data);
+        if sdp.is_empty() {
+            return Vec::new();
+        }
+        let sdp_type = data
+            .pointer("/description/type")
+            .and_then(|value| value.as_str())
+            .unwrap_or("answer")
+            .to_string();
+        if let Some(slot) = self.peers.iter_mut().find(|peer| peer.id == from) {
+            slot.signaling = "stable".into();
+        }
+        vec![CallEffect::ApplyAnswer(RemoteAnswer {
+            room: self.room.clone(),
+            from: from.to_string(),
+            sdp,
+            sdp_type,
+        })]
+    }
+
+    fn insert_peer(&mut self, id: &str) -> (String, i64) {
+        let created_wall = wall_ms();
+        let owned = id.to_string();
+        self.peers.push(PeerSlot {
+            id: owned.clone(),
+            created_wall,
+            created: Instant::now(),
+            signaling: "stable".into(),
+            ice: "new".into(),
+            has_stream: false,
+        });
+        (owned, created_wall)
+    }
+
+    fn refresh_items(&mut self) {
+        self.remote_items = self
+            .peers
+            .iter()
+            .filter(|peer| peer.has_stream)
+            .map(|peer| {
+                let (text, connected) = ice_state_text(&peer.ice);
+                RemoteItem {
+                    id: peer.id.clone(),
+                    state: peer.ice.clone(),
+                    state_text: text.to_string(),
+                    connected,
+                }
+            })
+            .collect();
+    }
+
+    fn ensure_capture(&self) -> CallEffect {
+        CallEffect::EnsureCapture {
+            room: self.room.clone(),
+            audio: self.media.audio,
+            video: self.media.video,
+        }
+    }
+
+    /// Enabling a track the current `media` does not have deletes the stream,
+    /// captures again, and joins. The old peers are closed first.
+    fn renegotiate_media(&mut self, audio: bool, video: bool) -> Vec<CallEffect> {
+        let room = self.room.clone();
+        self.has_local_stream = false;
+        self.media.audio = audio;
+        self.media.video = video;
+        let _captured = self.capture();
+        self.peers.clear();
+        self.remote_items.clear();
+        let mut effects = vec![CallEffect::StopMedia { room }];
+        effects.extend(self.join_call(JoinInput::default()));
+        effects
     }
 
     /// `getLocalUserMedia`. An existing stream returns immediately.
     /// Desktop capture stops at the extension check (Electron is neither
-    /// Chrome nor Firefox). A camera capture has no `MediaStream`; the
-    /// preview URL is [`LOCAL_PREVIEW`] so the panel can open.
+    /// Chrome nor Firefox). The preview URL is [`LOCAL_PREVIEW`] so the panel
+    /// opens before the first camera frame is drawn.
     fn capture(&mut self) -> bool {
         if self.has_local_stream {
             return true;
@@ -979,6 +1359,20 @@ pub struct DescriptionParts<'a> {
     pub sdp_type: &'a str,
 }
 
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn json_sdp(data: &Value) -> String {
+    data.pointer("/description/sdp")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 /// The object `sendDescription` would hand to `notifyUser`.
 pub fn description_payload(parts: &DescriptionParts<'_>) -> Value {
     json!({
@@ -989,6 +1383,25 @@ pub fn description_payload(parts: &DescriptionParts<'_>) -> Value {
         "description": {"sdp": parts.sdp, "type": parts.sdp_type},
         "from": parts.from,
         "room": parts.room,
+    })
+}
+
+/// An answer omits `media`. `onRemoteOffer` does not put it on the object.
+pub fn answer_description_payload(
+    from: &str,
+    room: &str,
+    to: &str,
+    ts: i64,
+    sdp: &str,
+    sdp_type: &str,
+) -> Value {
+    json!({
+        "to": to,
+        "type": "answer",
+        "ts": ts,
+        "description": {"sdp": sdp, "type": sdp_type},
+        "from": from,
+        "room": room,
     })
 }
 
@@ -1284,8 +1697,18 @@ mod tests {
         let _ = call.start_call(MediaFlags::video_call());
         let join = json!({"from": "peer", "room": "ROOM", "media": {"audio": true, "video": true}});
         let effects = call.on_user("join", &join, "ada", "general", "c");
-        assert!(effects.is_empty());
+        assert!(emitted(&effects).is_empty());
+        let CallEffect::NeedOffer(offer) = &effects[0] else {
+            panic!("expected an offer request");
+        };
+        assert_eq!(offer.to, "peer");
+        assert_eq!(offer.room, "ROOM");
+        assert!(!offer.monitor);
+        assert!(offer.send_video);
         assert_eq!(call.peers(), ["peer".to_string()]);
+        assert_eq!(call.signaling("peer"), "stable");
+        call.note_local_offer("peer");
+        assert_eq!(call.signaling("peer"), "have-local-offer");
         let offer = description_payload(&DescriptionParts {
             from: "me",
             room: "ROOM",
@@ -1333,7 +1756,13 @@ mod tests {
     fn mute_overlay_and_screen_share_follow_the_panel() {
         let mut call = CallSession::new("me", "ROOM");
         let _ = call.start_call(MediaFlags::video_call());
-        assert!(call.set_audio_enabled(false).is_empty());
+        assert_eq!(
+            call.set_audio_enabled(false),
+            vec![CallEffect::TrackAudio {
+                room: "ROOM".into(),
+                on: false
+            }]
+        );
         assert!(!call.audio_enabled());
         let ids: Vec<_> = call
             .chrome_buttons()
@@ -1377,6 +1806,154 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn offer_answer_and_candidate_follow_the_peer_connection() {
+        let mut call = CallSession::new("me", "ROOM");
+        let _ = call.start_call(MediaFlags::video_call());
+        let join = json!({"from": "peer", "room": "ROOM", "media": {"audio": true, "video": true}});
+        let effects = call.on_user("join", &join, "ada", "general", "c");
+        let CallEffect::NeedOffer(offer) = &effects[0] else {
+            panic!("expected an offer request");
+        };
+        let created = offer.created_at;
+        call.note_local_offer("peer");
+        let offer_body = description_payload(&DescriptionParts {
+            from: "me",
+            room: "ROOM",
+            to: "peer",
+            kind: "offer",
+            ts: created,
+            media: call.media(),
+            sdp: "v=0",
+            sdp_type: "offer",
+        });
+        let sent = user_outbound("peer", "description", &offer_body);
+        assert_eq!(sent.params[1], "description");
+        assert_eq!(offer_body["media"]["video"], true);
+        assert!(offer_body.get("monitor").is_none());
+
+        let answer = answer_description_payload("peer", "ROOM", "me", created, "v=answer", "answer");
+        assert!(answer.get("media").is_none());
+        assert_eq!(answer["type"], "answer");
+        let applied = call.on_user("description", &answer, "ada", "general", "c");
+        let CallEffect::ApplyAnswer(remote) = &applied[0] else {
+            panic!("expected an answer");
+        };
+        assert_eq!(remote.sdp, "v=answer");
+        assert_eq!(call.signaling("peer"), "stable");
+
+        let candidate = candidate_payload("peer", "ROOM", "me", "a=candidate:1", "0", 0);
+        let effects = call.on_user("candidate", &candidate, "ada", "general", "c");
+        let CallEffect::ApplyCandidate(got) = &effects[0] else {
+            panic!("expected a candidate");
+        };
+        assert_eq!(got.candidate, "a=candidate:1");
+        assert_eq!(got.sdp_mid, "0");
+        assert_eq!(got.sdp_m_line_index, 0);
+        let other = candidate_payload("peer", "ROOM", "someone", "a=candidate:2", "0", 0);
+        assert!(call
+            .on_user("candidate", &other, "ada", "general", "c")
+            .is_empty());
+    }
+
+    #[test]
+    fn an_older_offer_is_ignored_once_ice_has_left_new() {
+        let mut call = CallSession::new("me", "ROOM");
+        let _ = call.start_call(MediaFlags::audio_call());
+        let join = json!({"from": "peer", "room": "ROOM"});
+        let _ = call.on_user("join", &join, "ada", "general", "c");
+        call.note_local_offer("peer");
+        let _ = call.note_ice("peer", "checking", now());
+        assert_eq!(call.ice("peer"), "checking");
+        let stale = json!({
+            "from": "peer",
+            "to": "me",
+            "room": "ROOM",
+            "type": "offer",
+            "ts": 1,
+            "description": {"sdp": "v=0", "type": "offer"}
+        });
+        assert!(call
+            .on_user("description", &stale, "ada", "general", "c")
+            .is_empty());
+
+        let fresh = json!({
+            "from": "peer",
+            "to": "me",
+            "room": "ROOM",
+            "type": "offer",
+            "ts": 9_000_000_000_000_i64,
+            "media": {"audio": true, "video": true},
+            "description": {"sdp": "v=new", "type": "offer"}
+        });
+        let effects = call.on_user("description", &fresh, "ada", "general", "c");
+        let CallEffect::NeedAnswer(answer) = &effects[0] else {
+            panic!("expected a replacement answer");
+        };
+        assert_eq!(answer.sdp, "v=new");
+        assert_eq!(call.ice("peer"), "new");
+        assert_eq!(call.signaling("peer"), "have-remote-offer");
+    }
+
+    #[test]
+    fn a_peer_that_never_connects_is_closed_after_five_seconds() {
+        let mut call = CallSession::new("me", "ROOM");
+        let _ = call.start_call(MediaFlags::video_call());
+        let join = json!({"from": "peer", "room": "ROOM", "monitor": true, "media": {"audio": true}});
+        let effects = call.on_user("join", &join, "ada", "general", "c");
+        let CallEffect::NeedOffer(offer) = &effects[0] else {
+            panic!("expected an offer");
+        };
+        assert!(offer.monitor);
+        assert_eq!(offer.remote_media.as_ref().map(|media| media.audio), Some(true));
+        let start = now();
+        assert!(call.reap(start).is_empty());
+        let closed = call.reap(start + Duration::from_secs(5));
+        assert_eq!(
+            closed,
+            vec![CallEffect::ClosePeer {
+                room: "ROOM".into(),
+                peer: "peer".into()
+            }]
+        );
+        assert!(call.peers().is_empty());
+        call.note_remote_stream("peer");
+        assert!(call.remote_items().is_empty());
+    }
+
+    #[test]
+    fn disconnect_then_three_seconds_stops_the_call() {
+        let mut call = CallSession::new("me", "ROOM");
+        let _ = call.start_call(MediaFlags::video_call());
+        let _ = call.on_user(
+            "join",
+            &json!({"from": "peer", "room": "ROOM"}),
+            "ada",
+            "general",
+            "c",
+        );
+        call.note_remote_stream("peer");
+        let _ = call.note_ice("peer", "connected", now());
+        assert_eq!(call.remote_items().len(), 1);
+        assert!(call.remote_items()[0].connected);
+        let start = now();
+        let closed = call.note_ice("peer", "disconnected", start);
+        assert_eq!(
+            closed,
+            vec![CallEffect::ClosePeer {
+                room: "ROOM".into(),
+                peer: "peer".into()
+            }]
+        );
+        assert!(call.reap(start + Duration::from_secs(2)).is_empty());
+        let stopped = call.reap(start + Duration::from_secs(3));
+        assert!(stopped
+            .iter()
+            .any(|effect| matches!(effect, CallEffect::StopMedia { room } if room == "ROOM")));
+        assert!(!call.active());
+        assert_eq!(call.local_url(), &LocalUrl::Unset);
     }
 
     #[test]

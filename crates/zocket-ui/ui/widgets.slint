@@ -741,6 +741,8 @@ export struct CallTile {
     name: string,
     state: string,
     connected: bool,
+    has-image: bool,
+    image: image,
 }
 
 // Stop, mute, video, screen share, and the overlay toggle.
@@ -751,12 +753,17 @@ export struct CallButton {
     title: string,
 }
 
-// `videoCall.html`. The stage is black: this client has no MediaStream.
-// `overlay` is the fixed panel from `main.html` (`overlay=true`).
+// `videoCall.html`. The stage shows the remote picture, or the local
+// preview when nobody else is on the call. `overlay` is the fixed panel
+// from `main.html` (`overlay=true`).
 export component VideoCallPanel inherits Rectangle {
     in property <bool> overlay: false;
     in property <string> main-name;
+    in property <image> main-image;
+    in property <bool> main-has: false;
     in property <string> self-name;
+    in property <image> self-image;
+    in property <bool> self-has: false;
     in property <bool> self-visible;
     in property <bool> audio-on;
     in property <bool> video-on;
@@ -770,6 +777,12 @@ export component VideoCallPanel inherits Rectangle {
         Rectangle {
             height: root.overlay ? 160px : 200px;
             background: #000000;
+            if root.main-has: Image {
+                width: 100%;
+                height: 100%;
+                source: root.main-image;
+                image-fit: contain;
+            }
             Text {
                 y: parent.height - 25px;
                 width: 100%;
@@ -790,6 +803,12 @@ export component VideoCallPanel inherits Rectangle {
                 width: 93px;
                 height: 70px;
                 background: #000000;
+                if root.self-has: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.self-image;
+                    image-fit: cover;
+                }
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.act("$self"); }
@@ -828,6 +847,12 @@ export component VideoCallPanel inherits Rectangle {
                 width: 93px;
                 height: 70px;
                 background: #000000;
+                if tile.has-image: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: tile.image;
+                    image-fit: cover;
+                }
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.act(tile.id); }

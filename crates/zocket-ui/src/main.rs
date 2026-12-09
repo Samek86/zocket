@@ -40,6 +40,7 @@ mod prefs;
 mod present;
 mod qr;
 mod record;
+mod rtc;
 mod scroll;
 mod secret;
 mod shell;
@@ -1151,6 +1152,7 @@ impl State {
         self.otr.clear();
         self.calls.clear();
         self.call_prompt = None;
+        rtc::shutdown();
         self.livechat = livechat_ui::LivechatState::default();
         if let Some(mut child) = self.audio_child.take() {
             let _ = child.kill();
@@ -1501,6 +1503,7 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(ui) = weak.upgrade() {
                 poll(&ui, &poller);
+                call::tick(&ui, &poller);
                 away::tick(&ui, &poller);
                 upload::tick(&ui, &poller);
                 dropfile::sync(&ui, &poller);
@@ -1516,6 +1519,7 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     let result = ui.run();
     timer.stop();
+    rtc::shutdown();
     vrec::release(&state);
     bcast::release(&state);
     // Images and the session must go while the window still exists; on Windows a
