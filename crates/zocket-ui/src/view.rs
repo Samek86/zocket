@@ -593,6 +593,7 @@ pub fn header(ui: &App, state: &Shared) {
     let now = Utc::now().timestamp_millis();
     let attention = jitsi_call_open(room.room.get("jitsiTimeout"), now);
     let call_live = bbb_is_live(&room.room);
+    let stream_live = zocket_protocol::livestream_is_live(&room.room);
     let bar: Vec<HeaderAction> = actions
         .iter()
         .filter(|action| !action.in_more)
@@ -600,7 +601,7 @@ pub fn header(ui: &App, state: &Shared) {
             id: action.id.into(),
             icon: action.icon.into(),
             title: t(lang, action.title).into(),
-            tone: header_tone(action.id, attention, call_live).into(),
+            tone: header_tone(action.id, attention, call_live, stream_live).into(),
         })
         .collect();
     ui.set_header_more(actions.iter().any(|action| action.in_more));
@@ -1915,6 +1916,7 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
         "clean-history" => ("Prune_Messages", "trash"),
         "video" => ("Video Chat", "video"),
         "bbb_video" => ("BBB Video Chat", "video"),
+        "livestream" => ("Livestream", "podcast"),
         _ => ("Room_Info", "info-circled"),
     }
 }
@@ -2136,6 +2138,7 @@ fn flex_kind(id: &str) -> &'static str {
         "mail-messages" => "mail",
         "clean-history" => "prune",
         "video" | "bbb_video" => "conference",
+        "livestream" => "livestream",
         _ => "note",
     }
 }
@@ -2261,6 +2264,7 @@ pub fn flex(ui: &App, state: &Shared) {
     match id.as_str() {
         "members-list" => paint_members(ui, state),
         "video" | "bbb_video" => paint_conference(ui, state),
+        "livestream" => crate::live::paint(ui, state),
         "addUsers" => paint_invite(ui, state),
         "uploaded-files-list" => paint_files(ui, state),
         "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages"
@@ -2728,10 +2732,10 @@ pub struct RoomEditSession {
 
 /// Header buttons for the open room. Add users follows `addUsersToRoom`,
 /// which is stricter than the single `HeaderContext` flag.
-fn header_tone(id: &str, attention: bool, call_live: bool) -> &'static str {
+fn header_tone(id: &str, attention: bool, call_live: bool, stream_live: bool) -> &'static str {
     if id == "video" && attention {
         "attention"
-    } else if id == "bbb_video" && call_live {
+    } else if (id == "bbb_video" && call_live) || (id == "livestream" && stream_live) {
         "live"
     } else {
         ""
@@ -2747,6 +2751,7 @@ fn room_header_actions(st: &crate::State, room: &Room) -> Vec<zocket_protocol::H
         .is_some();
     context.can_add_users = zocket_protocol::can_add_users(&room.kind, in_room, &room_perms(st));
     context.bbb_live = bbb_is_live(&room.room);
+    context.livestream_live = zocket_protocol::livestream_is_live(&room.room);
     let broadcast = room
         .room
         .get("broadcast")
