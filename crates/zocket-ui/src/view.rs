@@ -622,11 +622,10 @@ pub fn header(ui: &App, state: &Shared) {
         room.kind == "l" && !zocket_protocol::sends_messages(room.room.get("open"));
     ui.set_read_only(read_only || archived || livechat_closed);
     ui.set_read_only_label(
-        if archived {
-            t(lang, "Room_archived")
-        } else {
-            t(lang, "room_is_read_only")
-        }
+        t(
+            lang,
+            zocket_protocol::composer_notice(room.kind.as_str(), room.room.get("open"), archived),
+        )
         .into(),
     );
     ui.set_unread_bar(st.unread_bar.clone().into());
@@ -1897,6 +1896,7 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
     match id {
         "visitor-info" => ("Visitor_Info", "info-circled"),
         "visitor-history" => ("Past_Chats", "chat"),
+        "external-search" => ("Knowledge_Base", "lightbulb"),
         "channel-settings" => ("Room_Info", "info-circled"),
         "rocket-search" => ("Search_Messages", "magnifier"),
         "members-list" => ("Members_List", "team"),
@@ -2132,6 +2132,7 @@ fn flex_kind(id: &str) -> &'static str {
         "user-info" => "user",
         "visitor-info" => "visitor",
         "visitor-history" => "history",
+        "external-search" => "knowledge",
         "mail-messages" => "mail",
         "clean-history" => "prune",
         "video" | "bbb_video" => "conference",
@@ -2267,6 +2268,7 @@ pub fn flex(ui: &App, state: &Shared) {
             paint_flex_messages(ui, state);
         }
         "visitor-history" => crate::livechat_ui::paint_history(ui, state),
+        "external-search" => crate::livechat_ui::paint_knowledge(ui, state),
         _ => {}
     }
     ui.set_flex_open(true);
