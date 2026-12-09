@@ -5,6 +5,7 @@ use crate::notify::{
     SubscriptionChange,
 };
 use crate::otr::{parse_otr_args, OtrEvent};
+use crate::webrtc::{parse_room_webrtc, parse_user_webrtc, WebRtcFrame};
 use crate::ChatMessage;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +25,8 @@ pub enum LiveEvent {
     Audio(AudioNotice),
     /// `stream-notify-user` `<uid>/otr`: handshake, acknowledge, deny, end.
     Otr(OtrEvent),
+    /// `stream-notify-user` `<uid>/webrtc` or `stream-notify-room` `<rid>/webrtc`.
+    WebRtc(WebRtcFrame),
     /// `stream-notify-user` `<uid>/subscriptions-changed`, including unread,
     /// alert and userMentions on the subscription document.
     Subscription(SubscriptionChange),
@@ -90,6 +93,9 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
     if collection == "stream-notify-user" && event.ends_with("/otr") {
         return Some(LiveEvent::Otr(parse_otr_args(args?)?));
     }
+    if collection == "stream-notify-user" && event.ends_with("/webrtc") {
+        return parse_user_webrtc(args?).map(LiveEvent::WebRtc);
+    }
     if collection == "stream-notify-logged" {
         return crate::emoji::logged_event(event, args?).map(LiveEvent::Logged);
     }
@@ -126,6 +132,9 @@ pub fn parse_frame(text: &str) -> Option<LiveEvent> {
                 room,
                 args.first()?,
             )?));
+        }
+        if kind == "webrtc" {
+            return parse_room_webrtc(room, args).map(LiveEvent::WebRtc);
         }
     }
     None

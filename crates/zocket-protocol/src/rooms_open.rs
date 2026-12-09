@@ -3,7 +3,8 @@
 //! `rc-maxRoomsOpen` is `parseInt(localStorage.getItem('rc-maxRoomsOpen')) || 5`.
 //! Opening a room that is already ready closes the least recently seen rooms
 //! past that cap. A room opened for the first time does not. Each open room
-//! keeps `stream-room-messages`, `deleteMessage`, and `deleteMessageBulk`.
+//! keeps `stream-room-messages`, `deleteMessage`, `deleteMessageBulk`, and
+//! `webrtc` (`WebRTCClass` listens on `stream-notify-room` for `status`).
 //! Typing stays on the room on screen (`msgTyping.js` follows `openedRoom`).
 
 use std::collections::HashSet;
@@ -210,6 +211,7 @@ pub fn plan_stream_sync(
             ("stream-room-messages", room_id.clone()),
             ("stream-notify-room", format!("{room_id}/deleteMessage")),
             ("stream-notify-room", format!("{room_id}/deleteMessageBulk")),
+            ("stream-notify-room", format!("{room_id}/webrtc")),
         ] {
             next_id = next_id.saturating_add(1);
             let id = format!("room-{next_id}");
@@ -343,10 +345,13 @@ mod tests {
     fn streams_follow_the_open_set_and_typing_follows_the_visible_room() {
         let (changes, held, next) =
             plan_stream_sync(&HeldStreams::default(), "a", &["a".into()], 0);
-        assert_eq!(next, 4);
+        assert_eq!(next, 5);
         assert_eq!(held.typing_room, "a");
         assert_eq!(held.rooms.len(), 1);
-        assert_eq!(held.rooms[0].sub_ids, ["room-1", "room-2", "room-3"]);
+        assert_eq!(
+            held.rooms[0].sub_ids,
+            ["room-1", "room-2", "room-3", "room-4"]
+        );
         assert!(changes.iter().any(|change| matches!(
             change,
             StreamChange::Sub { name: "stream-room-messages", event, .. } if event == "a"
@@ -357,12 +362,12 @@ mod tests {
         )));
 
         let (changes, held, next) = plan_stream_sync(&held, "b", &["a".into(), "b".into()], next);
-        assert_eq!(next, 8);
+        assert_eq!(next, 10);
         assert_eq!(held.rooms.len(), 2);
         assert_eq!(held.typing_room, "b");
         assert!(changes.iter().any(|change| matches!(
             change,
-            StreamChange::Unsub { id } if id == "room-4"
+            StreamChange::Unsub { id } if id == "room-5"
         )));
         assert!(changes.iter().any(|change| matches!(
             change,
