@@ -213,6 +213,51 @@ fn login_miss(kind: crate::LoginKind, err: Error) -> crate::LoginError {
     crate::login_failure(kind, err.to_string())
 }
 
+/// `tryLogin` against one server. `LoggedIn` is a session. `EmbedOnly` is the
+/// iframe page the web client would show. This client does not open that URL:
+/// `postMessage` (`try-iframe-login`, `login-with-token`) cannot return from
+/// the system browser. `jar_cookie` is an existing cookie jar header for the
+/// API host. Pass `None` when this process has no jar.
+pub enum IframeRun {
+    Skipped,
+    LoggedIn(Rc0743Session),
+    EmbedOnly { url: String },
+}
+
+pub fn run_iframe_login(
+    server: &str,
+    moment: crate::iframe_login::IframeMoment,
+    jar_cookie: Option<&str>,
+) -> IframeRun {
+    let Ok(body) = public_json(server, &crate::iframe_login::iframe_settings_path()) else {
+        return IframeRun::Skipped;
+    };
+    let settings = crate::iframe_login::iframe_settings_from_public(&body);
+    if !crate::iframe_login::should_try_login(&settings, moment) {
+        return IframeRun::Skipped;
+    }
+    let outcome = match crate::iframe_login::api_endpoint(server, &settings.api_url) {
+        Some(endpoint) => {
+            let data =
+                crate::iframe_login::call_iframe_api(&settings.api_method, &endpoint, jar_cookie);
+            crate::iframe_login::classify_api_body(&settings.page_url, data.as_ref())
+        }
+        None => crate::iframe_login::classify_api_body(&settings.page_url, None),
+    };
+    match outcome {
+        crate::iframe_login::IframeApiOutcome::Login {
+            body,
+            embed_if_rejected,
+        } => match Rc0743Session::login_with_body(server, body) {
+            Ok(session) => IframeRun::LoggedIn(session),
+            Err(_) => IframeRun::EmbedOnly {
+                url: embed_if_rejected,
+            },
+        },
+        crate::iframe_login::IframeApiOutcome::EmbedOnly { url } => IframeRun::EmbedOnly { url },
+    }
+}
+
 fn spawn_session(http: reqwest::blocking::Client, auth: Auth) -> Result<Rc0743Session, Error> {
     let (commands_tx, commands_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
