@@ -133,6 +133,14 @@ export struct RoomInfoData {
     purge-warning: string,
 }
 
+// One `loginServices` button. Colors are the inline style, or the
+// `.external-login` class color when the service document left them unset.
+export struct LoginServiceButton {
+    label: string,
+    background: color,
+    foreground: color,
+}
+
 export struct ServerEntry {
     title: string,
     initials: string,
@@ -323,14 +331,22 @@ component LoginScreen inherits Rectangle {
     in property <string> notice;
     in property <bool> busy;
     in property <bool> ask-server;
+    in property <[LoginServiceButton]> services;
+    in property <bool> external-wait: false;
     // `login/footer.html` `languageVersion`. Empty hides `.js-switch-language`.
     in property <string> language-label;
     callback submit();
     callback back();
     callback switch-language();
+    callback service-click(int);
+    callback service-cancel();
     background: Theme.dark;
     property <int> fields: root.mode == "register" ? 4 : (root.mode == "forgot" || root.mode == "verify" ? 1 : 2);
-    property <length> card-h: 20px + (root.ask-server ? 56px : 0px) + 56px * root.fields + 12px + 40px + 12px + 19px + (root.mode == "login" ? 31px : 0px) + 20px + (root.error != "" || root.notice != "" ? 28px : 0px);
+    property <int> service-count: root.services.length;
+    property <int> service-cols: root.service-count <= 1 ? 1 : (root.service-count == 2 ? 2 : 3);
+    // `loginServices` sits above the password fields, only on the login mode.
+    property <length> service-block: root.mode != "login" || root.service-count == 0 ? 0px : (Math.ceil(root.service-count / root.service-cols) * 40px + 8px + (root.external-wait ? 24px : 0px));
+    property <length> card-h: 20px + (root.ask-server ? 56px : 0px) + root.service-block + 56px * root.fields + 12px + 40px + 12px + 19px + (root.mode == "login" ? 31px : 0px) + 20px + (root.error != "" || root.notice != "" ? 28px : 0px);
     property <length> stack: 82px + 20px + root.card-h + 20px + 55px + 55px;
     property <length> top: max(0px, (root.height - root.stack) / 2);
     Image {
@@ -358,6 +374,48 @@ component LoginScreen inherits Rectangle {
                 padding-top: 8px;
                 padding-bottom: 8px;
                 RcInput { text <=> root.server; placeholder: "https://open.rocket.chat"; }
+            }
+            if root.mode == "login" && root.service-count > 0: Rectangle {
+                height: root.service-block;
+                property <length> col-w: root.service-cols <= 1 ? self.width : (self.width - 4px * (root.service-cols - 1)) / root.service-cols;
+                for button[index] in root.services: Rectangle {
+                    x: Math.mod(index, root.service-cols) * (parent.col-w + 4px);
+                    y: Math.floor(index / root.service-cols) * 40px;
+                    width: parent.col-w;
+                    height: 36px;
+                    background: button.background;
+                    border-radius: 2px;
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: 100%;
+                        text: button.label;
+                        color: button.foreground;
+                        font-size: 14px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    TouchArea {
+                        enabled: !root.busy;
+                        mouse-cursor: pointer;
+                        clicked => { root.service-click(index); }
+                    }
+                }
+                if root.external-wait: TouchArea {
+                    y: parent.height - 22px;
+                    height: 20px;
+                    width: cancel-login.preferred-width;
+                    x: (parent.width - self.width) / 2;
+                    mouse-cursor: pointer;
+                    clicked => { root.service-cancel(); }
+                    cancel-login := Text {
+                        text: T.tr("Cancel");
+                        font-size: 13.33px;
+                        color: Theme.text;
+                    }
+                }
             }
             if root.mode == "register": VerticalLayout {
                 padding-top: 8px;
@@ -2653,8 +2711,12 @@ export component App inherits Window {
     in property <string> login-error;
     in property <string> login-notice;
     in property <bool> login-busy;
+    in property <[LoginServiceButton]> login-services;
+    in property <bool> external-wait: false;
     in property <string> login-language-label;
     in property <bool> ask-server: true;
+    callback external-login(int);
+    callback external-cancel();
 
     in property <[RoomRow]> rooms;
     in property <[ToolButton]> tools;
@@ -3501,10 +3563,14 @@ export component App inherits Window {
         notice: root.login-notice;
         busy: root.login-busy;
         ask-server: root.ask-server;
+        services: root.login-services;
+        external-wait: root.external-wait;
         language-label: root.login-language-label;
         submit => { root.submit-login(); }
         back => { root.login-back(); }
         switch-language => { root.switch-language(); }
+        service-click(index) => { root.external-login(index); }
+        service-cancel => { root.external-cancel(); }
     }
 
     Rectangle {

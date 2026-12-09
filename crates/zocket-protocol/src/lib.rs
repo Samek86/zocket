@@ -32,6 +32,7 @@ mod livechat;
 mod livechat_desk;
 mod livestream;
 mod location;
+mod login_services;
 mod logout;
 mod members;
 mod notify;
@@ -241,6 +242,13 @@ pub use livestream::{
 pub use location::{
     location_params, maps_link, message_point, preview_map, share_available, shared_place,
     GeoPoint, SharedPlace,
+};
+pub use login_services::{
+    cas_login_body, cas_service_url, credential_not_ready, login_service_settings,
+    login_service_settings_path, login_services, oauth_login_body, poll_event, poll_stop,
+    random_id, random_secret, saml_authorize_url, saml_credential_token,
+    service_configurations_path, start_external_login, ExternalStart, LoginService, PollEvent,
+    PollStop, EXTERNAL_POLL_INTERVAL, EXTERNAL_POLL_TIMEOUT,
 };
 pub use logout::{
     drop_messagebox_drafts, is_messagebox_draft, load_messagebox, logout_calls, messagebox_key,
