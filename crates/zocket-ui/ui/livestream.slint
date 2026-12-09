@@ -22,11 +22,18 @@ export global LiveForm {
     in property <bool> can-edit: false;
     in property <string> unavailable;
     in property <string> source-text;
+    // `Broadcasting_enabled`. The button is inside the edit form.
+    in property <bool> broadcast-enabled: false;
+    // `js-broadcast` has the `loading` class.
+    in property <bool> broadcast-busy: false;
+    in property <bool> oauth-wait: false;
     callback play();
     callback begin-edit();
     callback cancel();
     callback clear();
     callback save(string, string, bool);
+    callback broadcast();
+    callback oauth-cancel();
 }
 
 export component LivestreamPanel inherits Rectangle {
@@ -124,6 +131,12 @@ export component LivestreamPanel inherits Rectangle {
             }
             if root.show-form: VerticalLayout {
                 spacing: 8px;
+                if LiveForm.broadcast-enabled: RcButton {
+                    text: "Broadcast my Camera";
+                    enabled: !LiveForm.broadcast-busy;
+                    horizontal-stretch: 1;
+                    clicked => { LiveForm.broadcast(); }
+                }
                 Text {
                     text: "Livestream not available message:";
                     font-size: 14px;
@@ -181,6 +194,132 @@ export component LivestreamPanel inherits Rectangle {
                         clicked => { LiveForm.save(root.message, root.source, root.audio); }
                     }
                 }
+            }
+        }
+    }
+}
+
+// `popout` + `broadcastView`. The video is 380px, muted (the preview is not
+// played back), and updates while the popout is open. Header controls show
+// only when the card is minimized (`.rc-popout--open` hides them).
+component BroadcastRecord inherits Rectangle {
+    in property <string> phase;
+    callback pressed();
+    width: 28px;
+    height: 28px;
+    property <bool> armed: root.phase == "ready" || root.phase == "broadcasting";
+    Icon {
+        x: 6px;
+        y: 6px;
+        width: 16px;
+        height: 16px;
+        name: "circle";
+        tint: root.phase == "broadcasting" ? #ff0000 : #f2f3f5;
+    }
+    TouchArea {
+        enabled: root.armed;
+        mouse-cursor: root.armed ? pointer : default;
+        clicked => { root.pressed(); }
+    }
+}
+
+export component BroadcastPopout inherits Rectangle {
+    in property <bool> minimized: false;
+    in property <string> phase: "preparing";
+    in property <string> status: "Preparing";
+    in property <bool> has-frame: false;
+    in property <image> frame;
+    callback record();
+    callback close();
+    callback minimize();
+    width: 388px;
+    height: root.minimized ? 44px : 302px;
+    background: Theme.darkest;
+    border-width: 4px;
+    border-color: Theme.darkest;
+    TouchArea {}
+    VerticalLayout {
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 8px;
+            height: 36px;
+            alignment: center;
+            Icon {
+                width: 18px;
+                height: 18px;
+                name: "podcast";
+                tint: #f2f3f5;
+            }
+            if root.minimized: BroadcastRecord {
+                phase: root.phase;
+                pressed => { root.record(); }
+            }
+            if root.minimized: Text {
+                text: root.status;
+                font-size: 15px;
+                color: #f2f3f5;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                transform-rotation: root.minimized ? 180deg : 0deg;
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    name: "angle-down";
+                    tint: #f2f3f5;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.minimize(); }
+                }
+            }
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    name: "plus";
+                    tint: #f2f3f5;
+                    transform-rotation: 45deg;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.close(); }
+                }
+            }
+        }
+        if !root.minimized: Rectangle {
+            x: 0px;
+            width: 380px;
+            height: 214px;
+            background: #000000;
+            if root.has-frame: Image {
+                width: 100%;
+                height: 100%;
+                source: root.frame;
+                image-fit: contain;
+            }
+        }
+        if !root.minimized: HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 8px;
+            height: 36px;
+            alignment: center;
+            BroadcastRecord {
+                phase: root.phase;
+                pressed => { root.record(); }
+            }
+            Text {
+                text: root.status;
+                font-size: 15px;
+                color: #f2f3f5;
+                vertical-alignment: center;
             }
         }
     }

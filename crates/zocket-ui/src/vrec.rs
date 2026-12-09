@@ -257,14 +257,16 @@ fn restart_preview(live: &mut Live) {
 }
 
 fn fresh_frame(live: &mut Live) -> Option<slint::Image> {
-    let modified = std::fs::metadata(&live.preview_path)
-        .ok()?
-        .modified()
-        .ok()?;
-    if live.seen == Some(modified) {
+    jpeg_frame(&live.preview_path, &mut live.seen)
+}
+
+/// A new JPEG at `path`. `seen` skips a file that has not been rewritten.
+pub(crate) fn jpeg_frame(path: &Path, seen: &mut Option<SystemTime>) -> Option<slint::Image> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    if *seen == Some(modified) {
         return None;
     }
-    let bytes = std::fs::read(&live.preview_path).ok()?;
+    let bytes = std::fs::read(path).ok()?;
     if bytes.len() < 32 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return None;
     }
@@ -273,7 +275,7 @@ fn fresh_frame(live: &mut Live) -> Option<slint::Image> {
     if w == 0 || h == 0 || w > 2000 || h > 2000 {
         return None;
     }
-    live.seen = Some(modified);
+    *seen = Some(modified);
     Some(slint::Image::from_rgba8(
         slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), w, h),
     ))
@@ -422,6 +424,140 @@ fn push_audio_input(cmd: &mut Command) -> bool {
     } else {
         false
     }
+}
+
+/// Camera broadcast capture (`broadcastView`: `getUserMedia` then a webm
+/// recorder). The same v4l2 / dshow / avfoundation inputs as a video message.
+/// Both tracks are required. The preview is not mirrored: the broadcast
+/// `<video>` has no `scaleX(-1)`. Webm goes to stdout so the caller can take
+/// a chunk every 100ms.
+pub(crate) struct BroadcastPump {
+    child: Option<Child>,
+    chunks: std::sync::mpsc::Receiver<Vec<u8>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BroadcastPump {
+    pub(crate) fn chunks(&self) -> &std::sync::mpsc::Receiver<Vec<u8>> {
+        &self.chunks
+    }
+
+    pub(crate) fn exited(&mut self) -> bool {
+        let Some(child) = self.child.as_mut() else {
+            return true;
+        };
+        matches!(child.try_wait(), Ok(Some(_)))
+    }
+}
+
+impl Drop for BroadcastPump {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.take() {
+            stop_child(child);
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+pub(crate) fn spawn_broadcast(preview: &Path) -> Option<BroadcastPump> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-y",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-fflags",
+        "nobuffer",
+    ]);
+    if !push_video_input(&mut cmd) || !push_audio_input(&mut cmd) {
+        return None;
+    }
+    cmd.args(broadcast_output_args(true, &preview.to_string_lossy()));
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut stdout = stdout;
+        let mut buf = [0u8; 8192];
+        loop {
+            match std::io::Read::read(&mut stdout, &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    Some(BroadcastPump {
+        child: Some(child),
+        chunks: rx,
+        reader: Some(reader),
+    })
+}
+
+pub(crate) fn stop_broadcast(mut pump: BroadcastPump) {
+    if let Some(child) = pump.child.take() {
+        stop_child(child);
+    }
+    if let Some(reader) = pump.reader.take() {
+        let _ = reader.join();
+    }
+}
+
+/// Webm on stdout (`pipe:1`) plus a JPEG preview. `-live 1` writes a stream
+/// that can be read before ffmpeg exits. Clusters are about 100ms, the
+/// `MediaRecorder` timeslice.
+pub(crate) fn broadcast_output_args(audio: bool, preview: &str) -> Vec<String> {
+    let mut args = vec![
+        "-filter_complex".into(),
+        "[0:v]split[rec][prev];[prev]scale=380:-2,fps=8[p]".into(),
+        "-map".into(),
+        "[rec]".into(),
+    ];
+    if audio {
+        args.extend(["-map".into(), "1:a".into()]);
+    }
+    args.extend([
+        "-c:v".into(),
+        "libvpx".into(),
+        "-b:v".into(),
+        "800k".into(),
+        "-deadline".into(),
+        "realtime".into(),
+        "-cpu-used".into(),
+        "5".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+    ]);
+    if audio {
+        args.extend(["-c:a".into(), "libopus".into(), "-b:a".into(), "64k".into()]);
+    } else {
+        args.push("-an".into());
+    }
+    args.extend([
+        "-f".into(),
+        "webm".into(),
+        "-live".into(),
+        "1".into(),
+        "-cluster_time_limit".into(),
+        "100".into(),
+        "pipe:1".into(),
+        "-map".into(),
+        "[p]".into(),
+        "-update".into(),
+        "1".into(),
+        "-q:v".into(),
+        "6".into(),
+        preview.into(),
+    ]);
+    args
 }
 
 /// Output side of the recording ffmpeg. The recorded map is not mirrored.
@@ -576,6 +712,63 @@ mod tests {
             Some(("Cam".into(), String::new()))
         );
         assert_eq!(parse_dshow("no devices"), None);
+    }
+
+    #[test]
+    fn the_broadcast_stream_is_webm_on_stdout_and_a_preview() {
+        let args = broadcast_output_args(true, "preview.jpg");
+        let joined = args.join(" ");
+        assert!(joined.contains("[0:v]split[rec][prev];[prev]scale=380:-2,fps=8[p]"));
+        assert!(!joined.contains("hflip"));
+        assert!(joined.contains("-map [rec]"));
+        assert!(joined.contains("-map 1:a"));
+        assert!(joined.contains("-c:v libvpx"));
+        assert!(joined.contains("-c:a libopus"));
+        assert!(joined.contains("-f webm -live 1 -cluster_time_limit 100 pipe:1"));
+        assert!(joined.contains("preview.jpg"));
+        let silent = broadcast_output_args(false, "preview.jpg").join(" ");
+        assert!(silent.contains("-an"));
+        assert!(!silent.contains("1:a"));
+
+        let dir = std::env::temp_dir().join(format!("zocket-bcast-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let preview = dir.join("preview.jpg");
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-t",
+            "0.4",
+            "-i",
+            "testsrc=size=160x120:rate=10",
+            "-f",
+            "lavfi",
+            "-t",
+            "0.4",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+        ]);
+        cmd.args(broadcast_output_args(true, &preview.to_string_lossy()));
+        let output = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .expect("ffmpeg");
+        assert!(
+            output.status.success(),
+            "ffmpeg broadcast: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(zocket_protocol::is_webm(&output.stdout));
+        assert!(output.stdout.len() > 32);
+        let jpeg = std::fs::read(&preview).unwrap();
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
