@@ -6,6 +6,7 @@ mod away;
 mod badge;
 mod bcast;
 mod brand;
+mod call;
 mod compose;
 mod copy;
 mod desktop;
@@ -291,6 +292,10 @@ pub struct State {
     pub security_busy: bool,
     /// OTR sessions keyed by direct room id. Keys stay in this process.
     pub otr: HashMap<String, zocket_protocol::OtrRoom>,
+    /// One `WebRTCClass` per room that has had a call control or a signal.
+    pub calls: HashMap<String, zocket_protocol::CallSession>,
+    /// The call the Yes/No dialog is asking about.
+    pub call_prompt: Option<zocket_protocol::IncomingPrompt>,
     pub audio_child: Option<std::process::Child>,
     pub audio_path: String,
     pub audio_started: Option<std::time::Instant>,
@@ -867,6 +872,8 @@ impl State {
             nav_silent: false,
             security_busy: false,
             otr: HashMap::new(),
+            calls: HashMap::new(),
+            call_prompt: None,
             audio_child: None,
             audio_path: String::new(),
             audio_started: None,
@@ -1140,6 +1147,8 @@ impl State {
         self.rung.clear();
         self.security_busy = false;
         self.otr.clear();
+        self.calls.clear();
+        self.call_prompt = None;
         self.livechat = livechat_ui::LivechatState::default();
         if let Some(mut child) = self.audio_child.take() {
             let _ = child.kill();
@@ -2114,6 +2123,9 @@ fn wire(ui: &App, state: &Shared) {
         ui.set_screen("main".into());
         open_person(&ui, state, username);
     });
+    on!(ui, state, on_call_act, |ui, state, id| {
+        call::act(&ui, state, &id);
+    });
     on!(ui, state, on_user_action, |ui, state, id| {
         user_info_action(&ui, state, id.to_string());
     });
@@ -2577,6 +2589,13 @@ fn wire(ui: &App, state: &Shared) {
             if ok {
                 livechat_ui::remove_user(&ui, state, &id);
             }
+            return;
+        }
+        if kind == "webrtc-accept" {
+            call::answer(&ui, state, ok);
+            return;
+        }
+        if kind == "webrtc-extension" {
             return;
         }
         if kind == "livechat-return" {
@@ -6580,6 +6599,13 @@ fn dm_peer(state: &Shared) -> String {
 }
 
 fn user_info_action(ui: &App, state: &Shared, id: String) {
+    if matches!(
+        id.as_str(),
+        "start-video" | "start-audio" | "join-video" | "join-audio"
+    ) {
+        call::user_action(ui, state, &id);
+        return;
+    }
     if id == "dm" {
         let username = state.borrow().flex_user.clone();
         state.borrow_mut().flex.clear();
@@ -12163,6 +12189,7 @@ fn poll(ui: &App, state: &Shared) {
     let mut audios = Vec::new();
     let mut subs = Vec::new();
     let mut otr_events = Vec::new();
+    let mut webrtc_frames = Vec::new();
     let mut flex_dirty = false;
     let mut drop_edit = false;
     let mut emoji_dirty = false;
@@ -12176,6 +12203,7 @@ fn poll(ui: &App, state: &Shared) {
             LiveEvent::Notification(notice) => notices.push(notice),
             LiveEvent::Audio(notice) => audios.push(notice),
             LiveEvent::Otr(event) => otr_events.push(event),
+            LiveEvent::WebRtc(frame) => webrtc_frames.push(frame),
             LiveEvent::Subscription(change) => subs.push(change),
             LiveEvent::Disconnected(_) => {}
             LiveEvent::Reconnected => reconnected = true,
@@ -12472,7 +12500,11 @@ fn poll(ui: &App, state: &Shared) {
     for event in otr_events {
         otr::on_event(ui, state, event);
     }
+    for frame in webrtc_frames {
+        call::on_frame(ui, state, frame);
+    }
     otr::tick(ui, state);
+    call::tick(ui, state);
     record::tick(ui, state);
     if refresh {
         background(
