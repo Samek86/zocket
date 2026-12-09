@@ -26,8 +26,28 @@ export struct Reaction {
 }
 
 // One inline run of a message that has a mention chip or an emojione image.
+export struct MathGlyph {
+    text: string,
+    x: length,
+    y: length,
+    size: length,
+    italic: bool,
+    bold: bool,
+    // Empty keeps the body face. Mathematical Alphanumeric runs name their face.
+    family: string,
+}
+
+export struct MathRule {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    // 0 is a bar. 1 is the red error border.
+    kind: int,
+}
+
 export struct MsgPiece {
-    // "text", "emoji", "mention"
+    // "text", "emoji", "mention", "math"
     kind: string,
     // Mention label, or the plain fallback.
     text: string,
@@ -42,6 +62,17 @@ export struct MsgPiece {
     trail: length,
     // `span.highlight-text` (`@selection-background`, lighten(#02acec, 30%)).
     highlight: bool,
+    // Native KaTeX scene. Empty unless `kind` is "math".
+    glyphs: [MathGlyph],
+    rules: [MathRule],
+    math-w: length,
+    math-h: length,
+    // Drops the run so its baseline meets the line.
+    shift: length,
+    // `katex-error` message. Empty when the scene is math.
+    error-text: string,
+    pad-x: length,
+    pad-y: length,
 }
 
 component MsgPieceView inherits Rectangle {
@@ -49,12 +80,12 @@ component MsgPieceView inherits Rectangle {
     in property <bool> system;
     // 24px matches flow::TEXT_LINE (chip is y=3, height=18). 48px is the
     // emoji-only line. Clipping keeps the pill inside this box.
-    height: piece.big ? 48px : 24px;
-    clip: true;
+    height: piece.big ? 48px : (piece.kind == "math" ? piece.shift + piece.math-h : 24px + piece.shift);
+    clip: piece.kind != "math";
     vertical-stretch: 0;
     // `indent` / `trail` are the spaces around the run. The chip itself is the
     // bold label plus 4px of padding on each side.
-    width: piece.indent + piece.trail + (piece.kind == "emoji" ? (piece.big ? 48px : 26px) : (piece.kind == "mention" ? label.preferred-width + 8px : body.preferred-width));
+    width: piece.indent + piece.trail + (piece.kind == "math" ? piece.math-w : (piece.kind == "emoji" ? (piece.big ? 48px : 26px) : (piece.kind == "mention" ? label.preferred-width + 8px : body.preferred-width)));
     if piece.kind == "emoji": Image {
         x: piece.indent + 2px;
         y: (parent.height - self.height) / 2;
@@ -68,7 +99,7 @@ component MsgPieceView inherits Rectangle {
         visible: piece.kind == "mention";
         clip: true;
         x: piece.indent;
-        y: 3px;
+        y: 3px + piece.shift;
         height: 18px;
         width: label.preferred-width + 8px;
         border-radius: 2px;
@@ -90,7 +121,7 @@ component MsgPieceView inherits Rectangle {
     // `.highlight-text`: padding 2px, radius `--border-radius` (2px).
     if piece.highlight && piece.kind == "text": Rectangle {
         x: piece.indent;
-        y: 3px;
+        y: 3px + piece.shift;
         width: max(0px, body.preferred-width);
         height: 16px;
         border-radius: 2px;
@@ -99,12 +130,59 @@ component MsgPieceView inherits Rectangle {
     body := StyledText {
         visible: piece.kind == "text";
         x: piece.indent;
-        y: 1px;
+        y: 1px + piece.shift;
         text: piece.body;
         default-color: root.system ? Theme.text-light : Theme.text;
         default-font-size: 14px;
         link-color: Theme.link;
         selectable: true;
+    }
+    if piece.kind == "math" && piece.error-text != "": Rectangle {
+        x: piece.indent;
+        y: piece.shift;
+        width: piece.math-w;
+        height: piece.math-h;
+        border-width: 1px;
+        border-color: #ff0000;
+        Text {
+            x: piece.pad-x;
+            y: piece.pad-y;
+            width: parent.width - 2 * piece.pad-x;
+            height: parent.height - 2 * piece.pad-y;
+            text: piece.error-text;
+            font-size: 14px;
+            font-weight: 700;
+            font-italic: true;
+            color: root.system ? Theme.text-light : Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    if piece.kind == "math" && piece.error-text == "": Rectangle {
+        x: piece.indent;
+        y: piece.shift;
+        width: piece.math-w;
+        height: piece.math-h;
+        for glyph in piece.glyphs: Text {
+            x: glyph.x;
+            y: glyph.y;
+            text: glyph.text;
+            font-size: glyph.size;
+            font-weight: glyph.bold ? 700 : 400;
+            font-italic: glyph.italic;
+            font-family: glyph.family == "" ? Theme.font : glyph.family;
+            color: root.system ? Theme.text-light : Theme.text;
+        }
+        for rule in piece.rules: Rectangle {
+            x: rule.x;
+            y: rule.y;
+            width: rule.w;
+            height: rule.h;
+            background: rule.kind == 0 ? (root.system ? Theme.text-light : Theme.text) : transparent;
+            border-width: rule.kind == 1 ? 1px : 0px;
+            border-color: #ff0000;
+        }
     }
 }
 
@@ -114,6 +192,8 @@ export struct MsgLine {
     // Position and height of this line inside the message body.
     y: length,
     h: length,
+    // Display math (`\[ \]` / `$$`) is centered, like `.katex-display`.
+    center: bool,
 }
 
 // One `message.urls` preview (`oembedUrlWidget` and the other base widgets).
@@ -550,7 +630,7 @@ component AttachmentView inherits Rectangle {
                 HorizontalLayout {
                     width: 100%;
                     height: parent.height;
-                    alignment: start;
+                    alignment: line.center ? center : start;
                     spacing: 0;
                     for piece in line.pieces: MsgPieceView {
                         piece: piece;
@@ -1440,7 +1520,7 @@ component MessageView inherits Rectangle {
                     HorizontalLayout {
                         width: 100%;
                         height: parent.height;
-                        alignment: start;
+                        alignment: line.center ? center : start;
                         spacing: 0;
                         for piece in line.pieces: MsgPieceView {
                             piece: piece;

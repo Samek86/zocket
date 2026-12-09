@@ -7,13 +7,13 @@
 //! stays in the text. The message body here is the raw `msg`, which is what
 //! remains after `escapeHTML` and `unescapeHTML`.
 //!
-//! Slint has no HTML renderer and the UI font has no math-italic alphabet, so
-//! this is not KaTeX's layout. A feasible expression is Unicode the font
-//! draws: Greek, the operators listed below, a linear fraction, a square
-//! root, and the superscripts ¹²³⁴. Any other script is `^( )` or `_( )`.
-//! Environments, matrices, accents, and unknown commands stay the TeX source.
-//! Markdown characters in that source are fullwidth so the formatter does not
-//! eat them. KaTeX's red `katex-error` string is not reproduced.
+//! Slint has no HTML renderer. A span KaTeX 0.9 can draw in this subset becomes
+//! a [`Scene`]: stacked fractions, raised and lowered scripts, accent marks,
+//! matrix grids, and math italic when an installed face has the Mathematical
+//! Alphanumeric block. That face is used only for those glyphs, so Japanese
+//! stays on the body fallback. A parse error KaTeX rejects is a `katex-error`
+//! box (red border, bold italic, centered). A command KaTeX draws and this
+//! client does not stays the TeX source, with markdown characters fullwidth.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Syntax {
@@ -31,39 +31,75 @@ pub fn defaults() -> Syntax {
     }
 }
 
-/// Replace math spans in one message body. Text outside a span is unchanged.
-pub fn render(text: &str, syntax: Syntax) -> String {
+/// One message split into text and typeset math.
+///
+/// `marked` is `plain` with each drawn span replaced by `\u{E000}<index>\u{E001}`
+/// so the flow layout can drop the scene in without sending it through markdown.
+pub struct Prepared {
+    pub plain: String,
+    pub marked: String,
+    pub scenes: Vec<Scene>,
+}
+
+pub fn prepare(text: &str, syntax: Syntax) -> Prepared {
     if !syntax.enabled || (!syntax.dollar && !syntax.parenthesis) {
-        return text.to_string();
+        return Prepared {
+            plain: text.to_string(),
+            marked: text.to_string(),
+            scenes: Vec::new(),
+        };
     }
-    let mut out = String::new();
+    let mut plain = String::new();
+    let mut marked = String::new();
+    let mut scenes = Vec::new();
     let mut rest = text;
     while let Some(hit) = find_latex(rest, syntax) {
-        out.push_str(&rest[..hit.outer_start]);
+        let before = &rest[..hit.outer_start];
+        plain.push_str(before);
+        marked.push_str(before);
         let raw = &rest[hit.inner_start..hit.inner_end];
-        let body = typeset(raw)
-            .filter(|drawn| !drawn.is_empty())
-            .unwrap_or_else(|| show_source(raw));
-        if hit.display {
-            while out.ends_with(' ') {
-                out.pop();
+        let (body_plain, body_marked) = match typeset(raw, hit.display) {
+            Outcome::Scene(scene) => {
+                let reading = scene.plain.clone();
+                let token = format!("\u{E000}{}\u{E001}", scenes.len());
+                scenes.push(scene);
+                (reading, token)
             }
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
+            Outcome::Source(source) => (source.clone(), source),
+        };
+        if hit.display {
+            while plain.ends_with(' ') {
+                plain.pop();
+            }
+            while marked.ends_with(' ') {
+                marked.pop();
+            }
+            if !plain.is_empty() && !plain.ends_with('\n') {
+                plain.push('\n');
+            }
+            if !marked.is_empty() && !marked.ends_with('\n') {
+                marked.push('\n');
             }
         }
-        out.push_str(&body);
+        plain.push_str(&body_plain);
+        marked.push_str(&body_marked);
         let mut after = &rest[hit.outer_end..];
         if hit.display {
             after = after.trim_start_matches(' ');
             if !after.is_empty() && !after.starts_with('\n') {
-                out.push('\n');
+                plain.push('\n');
+                marked.push('\n');
             }
         }
         rest = after;
     }
-    out.push_str(rest);
-    out
+    plain.push_str(rest);
+    marked.push_str(rest);
+    Prepared {
+        plain,
+        marked,
+        scenes,
+    }
 }
 
 struct Open {
@@ -161,412 +197,23 @@ fn find_latex(text: &str, syntax: Syntax) -> Option<Hit> {
     None
 }
 
-/// TeX this client does not lay out. Fullwidth stand-ins keep `* _ ~ \` \[ \]`
-/// from becoming markdown. The UI font has those fullwidth glyphs.
-fn show_source(latex: &str) -> String {
-    let mut out = String::new();
-    for ch in latex.chars() {
-        match ch {
-            '_' => out.push('\u{FF3F}'),
-            '*' => out.push('\u{FF0A}'),
-            '~' => out.push('\u{FF5E}'),
-            '`' => out.push('\u{FF40}'),
-            '[' => out.push('\u{FF3B}'),
-            ']' => out.push('\u{FF3D}'),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
+#[path = "katex_draw.rs"]
+mod draw;
 
-fn typeset(latex: &str) -> Option<String> {
-    let chars: Vec<char> = latex.chars().collect();
-    let mut parser = Parser { s: &chars, i: 0 };
-    let drawn = parser.sequence()?;
-    parser.skip_ws();
-    if parser.i != parser.s.len() {
-        return None;
-    }
-    Some(drawn)
-}
+pub use draw::{Outcome, Scene};
 
-struct Parser<'a> {
-    s: &'a [char],
-    i: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<char> {
-        self.s.get(self.i).copied()
-    }
-
-    fn eof(&self) -> bool {
-        self.i >= self.s.len()
-    }
-
-    fn skip_ws(&mut self) -> bool {
-        let start = self.i;
-        while self.peek().is_some_and(|ch| ch.is_whitespace()) {
-            self.i += 1;
-        }
-        self.i > start
-    }
-
-    fn sequence(&mut self) -> Option<String> {
-        let mut out = String::new();
-        loop {
-            let spaced = self.skip_ws();
-            if self.eof() || self.peek() == Some('}') {
-                break;
-            }
-            if spaced && !out.is_empty() && !out.ends_with(' ') {
-                out.push(' ');
-            }
-            out.push_str(&self.scripted()?);
-        }
-        while out.ends_with(' ') {
-            out.pop();
-        }
-        Some(out)
-    }
-
-    fn scripted(&mut self) -> Option<String> {
-        let mut base = self.atom()?;
-        loop {
-            if self.peek() == Some('\'') {
-                self.i += 1;
-                base.push('\u{2032}');
-                continue;
-            }
-            let sup = match self.peek() {
-                Some('^') => true,
-                Some('_') => false,
-                _ => break,
-            };
-            self.i += 1;
-            let exp = self.script_arg()?;
-            base = apply_script(&base, &exp, sup);
-        }
-        Some(base)
-    }
-
-    fn script_arg(&mut self) -> Option<String> {
-        self.skip_ws();
-        let exp = if self.peek() == Some('{') {
-            self.group()?
-        } else {
-            self.atom()?
-        };
-        if exp.is_empty() {
-            None
-        } else {
-            Some(exp)
-        }
-    }
-
-    fn group(&mut self) -> Option<String> {
-        self.skip_ws();
-        if self.peek() != Some('{') {
-            return None;
-        }
-        self.i += 1;
-        let inner = self.sequence()?;
-        if self.peek() != Some('}') {
-            return None;
-        }
-        self.i += 1;
-        Some(inner)
-    }
-
-    fn atom(&mut self) -> Option<String> {
-        self.skip_ws();
-        match self.peek() {
-            Some('{') => self.group(),
-            Some('\\') => self.command(),
-            Some(ch) if !matches!(ch, '}' | '^' | '_' | '&' | '%') => {
-                self.i += 1;
-                Some(ch.to_string())
-            }
-            _ => None,
-        }
-    }
-
-    fn command(&mut self) -> Option<String> {
-        if self.peek() != Some('\\') {
-            return None;
-        }
-        self.i += 1;
-        let ch = self.peek()?;
-        if !ch.is_ascii_alphabetic() {
-            self.i += 1;
-            return symbol_char(ch);
-        }
-        let start = self.i;
-        while self.peek().is_some_and(|ch| ch.is_ascii_alphabetic()) {
-            self.i += 1;
-        }
-        let name: String = self.s[start..self.i].iter().collect();
-        self.named(&name)
-    }
-
-    fn named(&mut self, name: &str) -> Option<String> {
-        match name {
-            "frac" | "dfrac" | "tfrac" => self.frac(),
-            "sqrt" => self.sqrt(),
-            "binom" => self.binom(),
-            "text" | "textrm" | "mathrm" | "operatorname" | "mathbf" | "textbf" | "textit"
-            | "mathit" => self.group(),
-            "left" | "right" => self.delimiter(),
-            "quad" => Some("  ".into()),
-            "qquad" => Some("    ".into()),
-            "begin" | "end" | "not" | "hat" | "bar" | "overline" | "vec" | "dot" | "ddot"
-            | "tilde" | "widehat" | "widetilde" => None,
-            other => command_symbol(other)
-                .map(str::to_string)
-                .or_else(|| function_name(other).map(str::to_string)),
-        }
-    }
-
-    fn frac(&mut self) -> Option<String> {
-        let num = self.group()?;
-        let den = self.group()?;
-        if num.is_empty() || den.is_empty() {
-            return None;
-        }
-        let simple =
-            |part: &str| part.chars().count() == 1 && !part.contains('/') && !part.contains('(');
-        if simple(&num) && simple(&den) {
-            Some(format!("{num}/{den}"))
-        } else {
-            Some(format!("({num})/({den})"))
-        }
-    }
-
-    fn sqrt(&mut self) -> Option<String> {
-        self.skip_ws();
-        if self.peek() == Some('[') {
-            return None;
-        }
-        let body = if self.peek() == Some('{') {
-            self.group()?
-        } else {
-            self.atom()?
-        };
-        if body.is_empty() {
-            return None;
-        }
-        if body.chars().count() == 1 {
-            Some(format!("√{body}"))
-        } else {
-            Some(format!("√({body})"))
-        }
-    }
-
-    fn binom(&mut self) -> Option<String> {
-        let n = self.group()?;
-        let k = self.group()?;
-        if n.is_empty() || k.is_empty() {
-            return None;
-        }
-        Some(format!("C({n}, {k})"))
-    }
-
-    fn delimiter(&mut self) -> Option<String> {
-        self.skip_ws();
-        match self.peek() {
-            Some('.') => {
-                self.i += 1;
-                Some(String::new())
-            }
-            Some('\\') => self.command(),
-            Some(ch) => {
-                self.i += 1;
-                Some(ch.to_string())
-            }
-            None => None,
-        }
-    }
-}
-
-fn apply_script(base: &str, exp: &str, sup: bool) -> String {
-    if sup {
-        if let Some(mapped) = superscript(exp) {
-            return format!("{base}{mapped}");
-        }
-        return format!("{base}^({exp})");
-    }
-    format!("{base}_({exp})")
-}
-
-/// Superscripts the UI font draws are only ¹²³⁴. `0` and `5`–`9` are missing,
-/// so a mixed exponent such as `10` stays `^(10)`. Subscripts have no glyphs,
-/// so they are `_( )`. Variant Greek the font lacks (`vartheta`, `varphi`,
-/// `varpi`) uses the primary letter.
-fn superscript(exp: &str) -> Option<String> {
-    let mut out = String::new();
-    for ch in exp.chars() {
-        let mapped = match ch {
-            '1' => '¹',
-            '2' => '²',
-            '3' => '³',
-            '4' => '⁴',
-            _ => return None,
-        };
-        out.push(mapped);
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
-fn symbol_char(ch: char) -> Option<String> {
-    Some(match ch {
-        '{' => "{".into(),
-        '}' => "}".into(),
-        '%' => "%".into(),
-        '$' => "$".into(),
-        '&' => "&".into(),
-        '#' => "#".into(),
-        '_' => "_".into(),
-        ',' | ':' | ';' | ' ' => " ".into(),
-        '!' => String::new(),
-        '|' => "‖".into(),
-        '\'' => "′".into(),
-        _ => return None,
-    })
-}
-
-fn command_symbol(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "alpha" => "α",
-        "beta" => "β",
-        "gamma" => "γ",
-        "delta" => "δ",
-        "epsilon" | "varepsilon" => "ε",
-        "zeta" => "ζ",
-        "eta" => "η",
-        "theta" | "vartheta" => "θ",
-        "iota" => "ι",
-        "kappa" => "κ",
-        "lambda" => "λ",
-        "mu" => "μ",
-        "nu" => "ν",
-        "xi" => "ξ",
-        "pi" | "varpi" => "π",
-        "rho" => "ρ",
-        "sigma" => "σ",
-        "varsigma" => "ς",
-        "tau" => "τ",
-        "upsilon" => "υ",
-        "phi" | "varphi" => "φ",
-        "chi" => "χ",
-        "psi" => "ψ",
-        "omega" => "ω",
-        "Gamma" => "Γ",
-        "Delta" => "Δ",
-        "Theta" => "Θ",
-        "Lambda" => "Λ",
-        "Xi" => "Ξ",
-        "Pi" => "Π",
-        "Sigma" => "Σ",
-        "Upsilon" => "Υ",
-        "Phi" => "Φ",
-        "Psi" => "Ψ",
-        "Omega" => "Ω",
-        "times" => "×",
-        "cdot" => "·",
-        "pm" => "±",
-        "mp" => "∓",
-        "div" => "÷",
-        "leq" | "le" => "≤",
-        "geq" | "ge" => "≥",
-        "neq" | "ne" => "≠",
-        "approx" => "≈",
-        "equiv" => "≡",
-        "sim" => "～",
-        "ll" => "≪",
-        "gg" => "≫",
-        "in" => "∈",
-        "notin" => "∉",
-        "subset" => "⊂",
-        "supset" => "⊃",
-        "subseteq" => "⊆",
-        "supseteq" => "⊇",
-        "rightarrow" | "to" => "→",
-        "leftarrow" => "←",
-        "leftrightarrow" => "↔",
-        "Rightarrow" => "⇒",
-        "Leftarrow" => "⇐",
-        "infty" => "∞",
-        "partial" => "∂",
-        "nabla" => "∇",
-        "sum" => "∑",
-        "prod" => "∏",
-        "int" => "∫",
-        "ldots" | "dots" => "…",
-        "cdots" => "⋯",
-        "forall" => "∀",
-        "exists" => "∃",
-        "neg" | "lnot" => "¬",
-        "land" | "wedge" => "∧",
-        "lor" | "vee" => "∨",
-        "oplus" => "⊕",
-        "otimes" => "⊗",
-        "bullet" => "•",
-        "degree" => "°",
-        "prime" => "′",
-        "hbar" => "ℏ",
-        "ell" => "ℓ",
-        "emptyset" | "varnothing" => "∅",
-        "angle" => "∠",
-        "perp" => "⊥",
-        "parallel" => "∥",
-        "cap" => "∩",
-        "cup" => "∪",
-        "langle" => "〈",
-        "rangle" => "〉",
-        "mid" | "vert" => "∣",
-        "Vert" => "‖",
-        _ => return None,
-    })
-}
-
-fn function_name(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "sin" => "sin",
-        "cos" => "cos",
-        "tan" => "tan",
-        "cot" => "cot",
-        "sec" => "sec",
-        "csc" => "csc",
-        "arcsin" => "arcsin",
-        "arccos" => "arccos",
-        "arctan" => "arctan",
-        "sinh" => "sinh",
-        "cosh" => "cosh",
-        "tanh" => "tanh",
-        "log" => "log",
-        "ln" => "ln",
-        "exp" => "exp",
-        "lim" => "lim",
-        "min" => "min",
-        "max" => "max",
-        "sup" => "sup",
-        "inf" => "inf",
-        "det" => "det",
-        "dim" => "dim",
-        "ker" => "ker",
-        "gcd" => "gcd",
-        "deg" => "deg",
-        _ => return None,
-    })
+fn typeset(latex: &str, display: bool) -> Outcome {
+    draw::typeset(latex, display)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::draw::{Glyph, TAG_ACCENT, TAG_DEN, TAG_NUM, TAG_SUB, TAG_SUP};
     use super::*;
+
+    fn render(text: &str, syntax: Syntax) -> String {
+        prepare(text, syntax).plain
+    }
 
     fn paren() -> Syntax {
         defaults()
@@ -641,12 +288,12 @@ mod tests {
         assert_eq!(render(r"\[E = mc^2\]", paren()), "E = mc²");
         assert_eq!(render(r"\(x^2\)", paren()), "x²");
         assert_eq!(render(r"\(x^4\)", paren()), "x⁴");
-        assert_eq!(render(r"\(x^{10}\)", paren()), "x^(10)");
-        assert_eq!(render(r"\(x_i\)", paren()), "x_(i)");
+        assert_eq!(render(r"\(x^{10}\)", paren()), "x¹⁰");
+        assert_eq!(render(r"\(x_i\)", paren()), "xᵢ");
         assert_eq!(render(r"\(\frac{a}{b}\)", paren()), "a/b");
-        assert_eq!(render(r"\(\frac{a+1}{b}\)", paren()), "(a+1)/(b)");
+        assert_eq!(render(r"\(\frac{a+1}{b}\)", paren()), "(a + 1)/(b)");
         assert_eq!(render(r"\(\sqrt{x}\)", paren()), "√x");
-        assert_eq!(render(r"\(\sqrt{x+1}\)", paren()), "√(x+1)");
+        assert_eq!(render(r"\(\sqrt{x+1}\)", paren()), "√(x + 1)");
         assert_eq!(render(r"\(\alpha + \beta\)", paren()), "α + β");
         assert_eq!(render(r"\(\sin x\)", paren()), "sin x");
         assert_eq!(render(r"\(f'\)", paren()), "f′");
@@ -660,23 +307,122 @@ mod tests {
     }
 
     #[test]
-    fn layout_outside_the_subset_stays_source() {
-        let matrix = render(r"\[\begin{matrix} a & b \end{matrix}\]", paren());
-        assert!(matrix.contains("begin"));
-        assert!(!matrix.contains('_'));
-        assert!(!matrix.contains('['));
-        let unknown = render(r"\(\foo_bar\)", paren());
-        assert!(unknown.contains("foo"));
-        assert!(unknown.contains('\u{FF3F}'));
-        assert!(!unknown.contains('_'));
-        assert!(render(r"\(\hat{x}\)", paren()).contains("hat"));
-        assert!(render(r"\(\sqrt[3]{x}\)", paren()).contains("sqrt"));
-        assert!(!render(r"\(\sqrt[3]{x}\)", paren()).contains('['));
+    fn layout_decisions_stack_scripts_grids_and_accents() {
+        let frac = scene(r"\frac{a+1}{b}");
+        assert!(frac.frac_bars >= 1);
+        let bar = frac.rules.iter().find(|rule| rule.kind == 0).unwrap();
+        let above = frac
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.tag == TAG_NUM)
+            .unwrap();
+        let below = frac
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.tag == TAG_DEN && glyph.source == 'b')
+            .unwrap();
+        assert!(above.y + above.size <= bar.y + 1.0);
+        assert!(below.y >= bar.y);
+
+        let scripts = scene("x_i^2");
+        assert!(scripts.sup_above && scripts.sub_below && scripts.scripts >= 1);
+        let base = glyph(&scripts, 'x');
+        let sup = scripts
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.tag == TAG_SUP)
+            .unwrap();
+        let sub = scripts
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.tag == TAG_SUB)
+            .unwrap();
+        assert!(sup.y < base.y);
+        assert!(sub.y > base.y);
+        assert!(scripts.italic_var);
+
+        let matrix = scene(r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}");
+        assert_eq!(
+            (matrix.grids, matrix.grid_rows, matrix.grid_cols),
+            (1, 2, 2)
+        );
+        let a = glyph(&matrix, 'a');
+        let b = glyph(&matrix, 'b');
+        let c = glyph(&matrix, 'c');
+        assert!((a.y - b.y).abs() < 2.0);
+        assert!(c.y > a.y + 4.0);
+        assert!(b.x > a.x + 2.0);
+
+        let hat = scene(r"\hat{x}");
+        assert_eq!(hat.accents, 1);
+        let mark = hat
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.tag == TAG_ACCENT)
+            .unwrap();
+        assert!(mark.y < glyph(&hat, 'x').y);
+
+        let root = scene(r"\sqrt[3]{x}");
+        assert!(root.glyphs.iter().any(|glyph| glyph.text.contains('√')));
+        assert!(root.glyphs.iter().any(|glyph| glyph.tag == TAG_SUP));
+
+        let japanese = scene(r"\text{式}");
+        assert!(japanese
+            .glyphs
+            .iter()
+            .any(|glyph| glyph.text.contains('式')));
+        assert!(japanese.glyphs.iter().all(|glyph| glyph.family.is_empty()));
     }
 
     #[test]
-    fn styled_output_does_not_turn_a_subscript_into_italic() {
-        let drawn = render(r"\(x_i\)", paren());
+    fn katex_error_box_matches_0_74_3_text_and_style() {
+        let inline = scene(r"\foo");
+        assert!(inline.error && inline.bold && inline.italic && inline.center_text);
+        assert_eq!(
+            (inline.pad_x, inline.pad_y, inline.margin_x),
+            (8.0, 2.0, 5.0)
+        );
+        assert!(!inline.fill_width);
+        assert!(inline.rules.iter().any(|rule| rule.kind == 1));
+        assert_eq!(
+            inline.error_text,
+            format!(
+                "KaTeX parse error: Expected 'EOF', got '\\foo' at position 1: {}",
+                underline(r"\foo")
+            )
+        );
+        let block = match typeset(r"\foo", true) {
+            Outcome::Scene(scene) => scene,
+            Outcome::Source(source) => panic!("{source}"),
+        };
+        assert!(block.fill_width && block.margin_x == 0.0 && block.display);
+
+        let missing = scene(r"\frac");
+        assert!(missing.error);
+        assert!(missing.error_text.contains("Expected group after '\\frac'"));
+        assert!(missing.error_text.contains("at end of input"));
+
+        let doubled = scene("a^b^c");
+        assert!(doubled.error_text.contains("Double superscript"));
+
+        let env = scene(r"\begin{align} a \end{align}");
+        assert!(env.error_text.contains("No such environment: align"));
+
+        match typeset(r"\mathcal{x_i}", false) {
+            Outcome::Source(source) => {
+                assert!(source.contains('\u{FF3F}'));
+                assert!(!source.contains('_'));
+            }
+            Outcome::Scene(scene) => panic!("mathcal should stay source, got {}", scene.plain),
+        }
+    }
+
+    #[test]
+    fn a_subscript_is_not_handed_to_markdown_as_italic() {
+        let prepared = prepare(r"\(x_i\)", paren());
+        assert_eq!(prepared.scenes.len(), 1);
+        assert!(prepared.scenes[0].sub_below);
+        assert!(!prepared.marked.contains('_'));
         let mentions = crate::markdown::Mentions {
             me: "",
             names: &[],
@@ -686,8 +432,82 @@ mod tests {
             emojis: true,
             at_mentions: false,
         };
-        let styled = crate::markdown::to_styled(&drawn, &mentions);
-        assert_eq!(styled, r"x\_\(i\)");
+        let styled = crate::markdown::to_styled(&prepared.marked, &mentions);
+        assert!(!styled.contains('_'));
         assert!(!styled.contains('*'));
+    }
+
+    fn scene(latex: &str) -> Scene {
+        match typeset(latex, false) {
+            Outcome::Scene(scene) => scene,
+            Outcome::Source(source) => panic!("expected a scene, got source {source}"),
+        }
+    }
+
+    fn glyph(scene: &Scene, source: char) -> &Glyph {
+        scene
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.source == source)
+            .unwrap_or_else(|| panic!("no glyph {source}"))
+    }
+
+    fn underline(text: &str) -> String {
+        text.chars().flat_map(|ch| [ch, '\u{0332}']).collect()
+    }
+
+    #[test]
+    fn the_message_row_draws_a_red_error_border() {
+        use slint::platform::software_renderer::PremultipliedRgbaColor;
+        use slint::{ComponentHandle, ModelRc, VecModel};
+
+        let prepared = prepare(
+            r"\(\foo\) \(\frac{a+1}{b}\) \(\hat{x}\) \[\begin{pmatrix} a & b \\ c & d \end{pmatrix}\]",
+            paren(),
+        );
+        let mentions = crate::markdown::Mentions {
+            me: "",
+            names: &[],
+            channels: &[],
+            use_real_name: false,
+            pattern: "",
+            emojis: false,
+            at_mentions: false,
+        };
+        let lines =
+            crate::flow::layout_math(&prepared.marked, &prepared.scenes, &mentions, 420.0, &[]);
+        let height = crate::flow::height(&lines);
+        let msg = crate::Msg {
+            plain: "math".into(),
+            flow: true,
+            flow_height: height,
+            lines: ModelRc::new(VecModel::from(crate::view::message_lines(lines, 1.0))),
+            body: slint::StyledText::from_plain_text(""),
+            ..Default::default()
+        };
+
+        let window = crate::offscreen::software_window();
+        let width = 900u32;
+        let tall = 700u32;
+        window.set_size(slint::PhysicalSize::new(width, tall));
+        let ui = crate::MessageRowProbe::new().expect("probe");
+        ui.set_m0(msg);
+        ui.show().expect("show");
+        slint::platform::update_timers_and_animations();
+        let mut buffer = vec![PremultipliedRgbaColor::default(); (width * tall) as usize];
+        for _ in 0..2 {
+            window.request_redraw();
+            ui.window().request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer, width as usize);
+            });
+        }
+        let red = buffer
+            .iter()
+            .filter(|pixel| {
+                pixel.red > 180 && pixel.green < 50 && pixel.blue < 50 && pixel.alpha > 200
+            })
+            .count();
+        assert!(red > 30, "katex-error border pixels: {red}");
     }
 }

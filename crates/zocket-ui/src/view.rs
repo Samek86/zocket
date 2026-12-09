@@ -28,10 +28,10 @@ use crate::{
     AdminHistoryField, AdminHistoryRow, AdminIntegrationRow, AdminLine, AdminLogLine, AdminNavItem,
     AdminPermCell, AdminPermRole, AdminPermRow, AdminRoleOpt, AdminRoleUser, AdminRoomRow,
     AdminSettingRow, AdminSoundRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell,
-    EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MemberRow, Msg,
-    MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm, Reaction, ReceiptRow,
-    RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenChip, TokenRow, ToolButton,
-    UserChip, UserInfoData, WebdavAccountRow, WebdavFileRow,
+    EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MathGlyph, MathRule,
+    MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm, Reaction,
+    ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenChip, TokenRow,
+    ToolButton, UserChip, UserInfoData, WebdavAccountRow, WebdavFileRow,
 };
 
 thread_local! {
@@ -805,16 +805,41 @@ fn clock_mode(flags: prefs::RenderFlags) -> i18n::ClockMode {
 }
 
 /// `renderMessage` runs KaTeX before markdown. Copy keeps `shown`, the source.
-fn katex_text(st: &crate::State, text: &str) -> String {
+fn katex_syntax(st: &crate::State) -> crate::katex::Syntax {
     let base = crate::katex::defaults();
-    crate::katex::render(
-        text,
-        crate::katex::Syntax {
-            enabled: st.setting_bool("Katex_Enabled", base.enabled),
-            dollar: st.setting_bool("Katex_Dollar_Syntax", base.dollar),
-            parenthesis: st.setting_bool("Katex_Parenthesis_Syntax", base.parenthesis),
-        },
-    )
+    crate::katex::Syntax {
+        enabled: st.setting_bool("Katex_Enabled", base.enabled),
+        dollar: st.setting_bool("Katex_Dollar_Syntax", base.dollar),
+        parenthesis: st.setting_bool("Katex_Parenthesis_Syntax", base.parenthesis),
+    }
+}
+
+/// Plain reading plus a flow when the body has a typeset math scene.
+fn laid_body(
+    st: &crate::State,
+    text: &str,
+    mentions: &markdown::Mentions,
+    column: f32,
+    highlights: &[String],
+) -> (String, Option<Vec<flow::Line>>) {
+    let prepared = crate::katex::prepare(text, katex_syntax(st));
+    if prepared.scenes.is_empty() {
+        let lines = if highlights.is_empty() {
+            flow::layout(&prepared.plain, mentions, column)
+        } else {
+            flow::layout_with(&prepared.plain, mentions, column, highlights)
+        };
+        (prepared.plain, lines)
+    } else {
+        let lines = flow::layout_math(
+            &prepared.marked,
+            &prepared.scenes,
+            mentions,
+            column,
+            highlights,
+        );
+        (prepared.plain, Some(lines))
+    }
 }
 
 fn with_ascii(flags: prefs::RenderFlags, text: &str) -> String {
@@ -1051,11 +1076,6 @@ pub fn messages(ui: &App, state: &Shared) {
         if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
-        let body_text = if system {
-            shown.clone()
-        } else {
-            katex_text(&st, &shown)
-        };
         // Broadcast rooms set `isSequential` false (`message.js`), so each row keeps
         // its avatar. That is where `js-reply-broadcast` sits.
         let sequential = !room_broadcast
@@ -1111,10 +1131,11 @@ pub fn messages(ui: &App, state: &Shared) {
             at_mentions: true,
         };
         let column = text_column(ui);
-        let flowed = rendered
-            .is_none()
-            .then(|| flow::layout_with(&body_text, &mention_ctx, column, &highlights))
-            .flatten();
+        let (body_text, flowed) = if system {
+            (shown.clone(), None)
+        } else {
+            laid_body(&st, &shown, &mention_ctx, column, &highlights)
+        };
         let flow_height = flowed
             .as_ref()
             .map(|lines| flow::height(lines))
@@ -1490,10 +1511,15 @@ fn push_attachment(
         return;
     }
     let author = text(attachment, "/author_name");
-    let quote = katex_text(st, &with_ascii(flags, &text(attachment, "/text")));
-    let link = text(attachment, "/message_link");
     let quote_width = (column - 15.0 * (nest as f32 + 1.0)).max(40.0);
-    let flowed = flow::layout(&quote, mention_ctx, quote_width);
+    let (quote, flowed) = laid_body(
+        st,
+        &with_ascii(flags, &text(attachment, "/text")),
+        mention_ctx,
+        quote_width,
+        &[],
+    );
+    let link = text(attachment, "/message_link");
     let flow_height = flowed
         .as_ref()
         .map(|lines| flow::height(lines))
@@ -1807,59 +1833,114 @@ fn broadcast_reply_of(st: &crate::State, message: &zocket_protocol::ChatMessage)
     zocket_protocol::show_broadcast_reply(broadcast, private, &message.kind, &author, me)
 }
 
-fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> {
+pub(crate) fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> {
     lines
         .into_iter()
         .map(|line| MsgLine {
             big: line.big,
             y: line.y,
             h: line.h,
+            center: line.center,
             pieces: model(
                 line.pieces
                     .into_iter()
-                    .map(|piece| MsgPiece {
-                        kind: piece.kind.into(),
-                        text: piece.text.clone().into(),
-                        body: if piece.kind == "text" {
-                            slint::StyledText::from_markdown(&piece.text)
-                                .unwrap_or_else(|_| slint::StyledText::from_plain_text(&piece.text))
-                        } else {
-                            slint::StyledText::from_plain_text("")
-                        },
-                        mention: piece.mention.into(),
-                        image: if piece.kind != "emoji" {
-                            slint::Image::default()
-                        } else if piece.custom.is_empty() {
-                            emoji::cell_image_at(
-                                piece.col,
-                                piece.row,
-                                if piece.big {
-                                    emoji::JUMBO_PX
-                                } else {
-                                    emoji::DISPLAY_PX
-                                },
-                                scale,
-                            )
-                        } else {
-                            emoji::custom_image_at(
-                                &piece.custom,
-                                if piece.big {
-                                    emoji::JUMBO_PX
-                                } else {
-                                    emoji::DISPLAY_PX
-                                },
-                                scale,
-                            )
-                        },
-                        big: piece.big,
-                        indent: piece.indent,
-                        trail: piece.trail,
-                        highlight: piece.highlight,
+                    .map(|piece| {
+                        let scene = piece.math.as_ref();
+                        MsgPiece {
+                            kind: piece.kind.into(),
+                            text: piece.text.clone().into(),
+                            body: if piece.kind == "text" {
+                                slint::StyledText::from_markdown(&piece.text).unwrap_or_else(|_| {
+                                    slint::StyledText::from_plain_text(&piece.text)
+                                })
+                            } else {
+                                slint::StyledText::from_plain_text("")
+                            },
+                            mention: piece.mention.into(),
+                            image: if piece.kind != "emoji" {
+                                slint::Image::default()
+                            } else if piece.custom.is_empty() {
+                                emoji::cell_image_at(
+                                    piece.col,
+                                    piece.row,
+                                    if piece.big {
+                                        emoji::JUMBO_PX
+                                    } else {
+                                        emoji::DISPLAY_PX
+                                    },
+                                    scale,
+                                )
+                            } else {
+                                emoji::custom_image_at(
+                                    &piece.custom,
+                                    if piece.big {
+                                        emoji::JUMBO_PX
+                                    } else {
+                                        emoji::DISPLAY_PX
+                                    },
+                                    scale,
+                                )
+                            },
+                            big: piece.big,
+                            indent: piece.indent,
+                            trail: piece.trail,
+                            highlight: piece.highlight,
+                            glyphs: model(math_glyphs(scene)),
+                            rules: model(math_rules(scene)),
+                            math_w: scene.map(|scene| scene.width).unwrap_or(0.0),
+                            math_h: scene.map(|scene| scene.height).unwrap_or(0.0),
+                            shift: piece.shift,
+                            error_text: scene
+                                .map(|scene| scene.error_text.as_str())
+                                .unwrap_or("")
+                                .into(),
+                            pad_x: scene.map(|scene| scene.pad_x).unwrap_or(0.0),
+                            pad_y: scene.map(|scene| scene.pad_y).unwrap_or(0.0),
+                        }
                     })
                     .collect(),
             ),
         })
         .collect()
+}
+
+fn math_glyphs(scene: Option<&crate::katex::Scene>) -> Vec<MathGlyph> {
+    scene
+        .map(|scene| {
+            scene
+                .glyphs
+                .iter()
+                .map(|glyph| MathGlyph {
+                    text: glyph.text.as_str().into(),
+                    x: glyph.x,
+                    y: glyph.y,
+                    size: glyph.size,
+                    italic: glyph.italic,
+                    bold: glyph.bold,
+                    family: glyph.family.as_str().into(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn math_rules(scene: Option<&crate::katex::Scene>) -> Vec<MathRule> {
+    scene
+        .map(|scene| {
+            scene
+                .rules
+                .iter()
+                .filter(|rule| rule.kind == 0)
+                .map(|rule| MathRule {
+                    x: rule.x,
+                    y: rule.y,
+                    w: rule.w,
+                    h: rule.h,
+                    kind: i32::from(rule.kind),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The message column inside `.message` (`x: 70px`, right padding 50px).
@@ -3899,15 +3980,11 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
         if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
-        let body_text = if system {
-            shown.clone()
+        let (body_text, flowed) = if system {
+            (shown.clone(), None)
         } else {
-            katex_text(st, &shown)
+            laid_body(st, &shown, &mention_ctx, column, &highlights)
         };
-        let flowed = rendered
-            .is_none()
-            .then(|| flow::layout_with(&body_text, &mention_ctx, column, &highlights))
-            .flatten();
         let flow_height = flowed
             .as_ref()
             .map(|lines| flow::height(lines))
