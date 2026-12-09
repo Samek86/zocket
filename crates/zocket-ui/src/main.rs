@@ -20,6 +20,8 @@ mod i18n;
 mod i18n_catalog;
 mod icons;
 mod katex;
+#[path = "katex_symbols.rs"]
+mod katex_symbols;
 mod kept;
 mod live;
 mod livechat_ui;
