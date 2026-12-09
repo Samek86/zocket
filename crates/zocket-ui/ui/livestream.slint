@@ -1,0 +1,187 @@
+// Livestream flex tab (`liveStreamTab`).
+// The message and source fields live here. Paint does not write them, so a
+// Japanese IME preedit is kept. Rust copies the room into the fields only
+// when `seed` changes (the tab opens, Edit is clicked, or Save / Clear lands).
+
+import { Theme } from "theme.slint";
+import { T } from "i18n.slint";
+import { Icon } from "icons.slint";
+import { RcButton, RcInput, RcSwitch } from "widgets.slint";
+
+export global LiveForm {
+    in property <int> seed: 0;
+    in property <string> seed-message;
+    in property <string> seed-source;
+    in property <bool> seed-audio: false;
+    // The ReactiveVar. The form also shows when there is no source URL.
+    in property <bool> editing: false;
+    in property <bool> has-source: false;
+    in property <bool> has-thumb: false;
+    in property <bool> thumb-ready: false;
+    in property <image> thumb;
+    in property <bool> can-edit: false;
+    in property <string> unavailable;
+    in property <string> source-text;
+    callback play();
+    callback begin-edit();
+    callback cancel();
+    callback clear();
+    callback save(string, string, bool);
+}
+
+export component LivestreamPanel inherits Rectangle {
+    in property <int> seed: LiveForm.seed;
+    in-out property <string> message;
+    in-out property <string> source;
+    in-out property <bool> audio: false;
+    function apply-seed() {
+        root.message = LiveForm.seed-message;
+        root.source = LiveForm.seed-source;
+        root.audio = LiveForm.seed-audio;
+    }
+    init => { root.apply-seed(); }
+    changed seed => { root.apply-seed(); }
+
+    property <bool> show-form: LiveForm.can-edit && (LiveForm.editing || !LiveForm.has-source);
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: column.preferred-height;
+        column := VerticalLayout {
+            width: root.width;
+            padding: 24px;
+            spacing: 12px;
+            alignment: start;
+            if LiveForm.has-source && LiveForm.has-thumb: Rectangle {
+                height: 270px;
+                background: #1f2329;
+                if LiveForm.thumb-ready: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: LiveForm.thumb;
+                    image-fit: cover;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { LiveForm.play(); }
+                    Icon {
+                        x: (parent.width - 64px) / 2;
+                        y: (parent.height - 64px) / 2;
+                        width: 64px;
+                        height: 64px;
+                        name: "play-solid";
+                        tint: #ffffff;
+                    }
+                }
+            }
+            if LiveForm.has-source && !LiveForm.has-thumb: Rectangle {
+                height: 80px;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { LiveForm.play(); }
+                    Icon {
+                        x: (parent.width - 48px) / 2;
+                        y: 16px;
+                        width: 48px;
+                        height: 48px;
+                        name: "play-solid";
+                        tint: Theme.dark;
+                    }
+                }
+            }
+            if !LiveForm.has-source: Text {
+                text: LiveForm.unavailable;
+                font-size: 14px;
+                color: Theme.dark;
+                wrap: word-wrap;
+            }
+            if LiveForm.can-edit && LiveForm.has-source && !LiveForm.editing: Rectangle {
+                height: 36px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Icon {
+                        y: 10px;
+                        width: 20px;
+                        height: 16px;
+                        name: "permalink";
+                        tint: Theme.dark;
+                    }
+                    Text {
+                        text: LiveForm.source-text;
+                        font-size: 15px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { LiveForm.begin-edit(); }
+                }
+            }
+            if root.show-form: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Livestream not available message:";
+                    font-size: 14px;
+                    color: Theme.dark;
+                }
+                RcInput {
+                    text <=> root.message;
+                    placeholder: T.tr("Livestream_not_found");
+                    submit-on-enter: true;
+                    submitted(_) => { LiveForm.save(root.message, root.source, root.audio); }
+                }
+                Text {
+                    text: "Livestream source (URL):";
+                    font-size: 14px;
+                    color: Theme.dark;
+                }
+                RcInput {
+                    text <=> root.source;
+                    placeholder: T.tr("Livestream_url");
+                    submit-on-enter: true;
+                    submitted(_) => { LiveForm.save(root.message, root.source, root.audio); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    height: 28px;
+                    RcSwitch {
+                        y: 4px;
+                        checked <=> root.audio;
+                    }
+                    Text {
+                        text: T.tr("Livestream_enable_audio_only");
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    RcButton {
+                        text: T.tr("Cancel");
+                        kind: "outline";
+                        horizontal-stretch: 1;
+                        clicked => { LiveForm.cancel(); }
+                    }
+                    RcButton {
+                        text: T.tr("Clear");
+                        kind: "secondary";
+                        horizontal-stretch: 1;
+                        clicked => { LiveForm.clear(); }
+                    }
+                    RcButton {
+                        text: T.tr("Save");
+                        horizontal-stretch: 1;
+                        clicked => { LiveForm.save(root.message, root.source, root.audio); }
+                    }
+                }
+            }
+        }
+    }
+}
