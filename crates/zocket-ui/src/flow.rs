@@ -18,6 +18,7 @@ enum Kind {
     Emoji,
     Mention,
     Break,
+    Math,
 }
 
 #[derive(Clone)]
@@ -37,6 +38,7 @@ struct Span {
     custom: String,
     /// `highlight-words`: this run is a highlight word.
     highlight: bool,
+    math: Option<crate::katex::Scene>,
 }
 
 impl Span {
@@ -55,6 +57,7 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            math: None,
         }
     }
 
@@ -79,6 +82,7 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            math: None,
         }
     }
 
@@ -97,6 +101,7 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            math: None,
         }
     }
 
@@ -115,7 +120,15 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            math: None,
         }
+    }
+
+    fn math(scene: crate::katex::Scene) -> Self {
+        let mut span = Self::brk();
+        span.kind = Kind::Math;
+        span.math = Some(scene);
+        span
     }
 }
 
@@ -159,6 +172,9 @@ pub struct Piece {
     pub trail: f32,
     /// `span.highlight-text` background.
     pub highlight: bool,
+    pub math: Option<crate::katex::Scene>,
+    /// Baseline alignment inside the line box.
+    pub shift: f32,
 }
 
 pub struct Line {
@@ -168,6 +184,8 @@ pub struct Line {
     pub y: f32,
     /// Reserved line box. The next line starts at `y + h`.
     pub h: f32,
+    /// Display math is centered in the column.
+    pub center: bool,
 }
 
 /// Body line box. The chip is 18px tall and sits 3px from the top of the line
@@ -186,6 +204,45 @@ pub fn layout(text: &str, mentions: &Mentions, width: f32) -> Option<Vec<Line>> 
     layout_with(text, mentions, width, &[])
 }
 
+/// A message that contains a typeset math scene. Display math is centered.
+/// Block errors stretch to `width`.
+pub fn layout_math(
+    marked: &str,
+    scenes: &[crate::katex::Scene],
+    mentions: &Mentions,
+    width: f32,
+    highlights: &[String],
+) -> Vec<Line> {
+    let width = width.max(40.0);
+    let scenes: Vec<crate::katex::Scene> =
+        scenes.iter().map(|scene| fit_error(scene, width)).collect();
+    let mut spans = parse_message(marked, mentions, &scenes);
+    mark_highlights(&mut spans, highlights);
+    place(wrap(&spans, width))
+}
+
+fn fit_error(scene: &crate::katex::Scene, column: f32) -> crate::katex::Scene {
+    let mut scene = scene.clone();
+    if !scene.fill_width {
+        return scene;
+    }
+    let inner = (column - scene.pad_x * 2.0 - 2.0).max(40.0);
+    let text_w = scene
+        .error_text
+        .chars()
+        .map(|ch| if (ch as u32) > 0xFF { 14.0 } else { 7.8 })
+        .sum::<f32>();
+    let lines = (text_w / inner).ceil().max(1.0);
+    scene.width = column.max(inner + scene.pad_x * 2.0 + 2.0);
+    scene.height = lines * 18.0 + scene.pad_y * 2.0 + 2.0;
+    scene.ascent = scene.height * 0.72;
+    if let Some(rule) = scene.rules.first_mut() {
+        rule.w = scene.width;
+        rule.h = scene.height;
+    }
+    scene
+}
+
 /// [`layout`], and highlight words from `rocketchat-highlight-words`.
 /// A plain message is laid out here when a highlight matches, so the word can
 /// take the selection background. Link runs are left alone: the helper puts a
@@ -196,7 +253,7 @@ pub fn layout_with(
     width: f32,
     highlights: &[String],
 ) -> Option<Vec<Line>> {
-    let mut spans = parse_message(text, mentions);
+    let mut spans = parse_message(text, mentions, &[]);
     mark_highlights(&mut spans, highlights);
     let marked = spans.iter().any(|span| span.highlight);
     if !marked
@@ -210,7 +267,7 @@ pub fn layout_with(
         Kind::Emoji => true,
         Kind::Break => true,
         Kind::Text => span.text.trim().is_empty(),
-        Kind::Mention => false,
+        Kind::Mention | Kind::Math => false,
     }) && spans.iter().any(|span| span.kind == Kind::Emoji);
     if emoji_only {
         for span in &mut spans {
@@ -253,14 +310,47 @@ fn mark_highlights(spans: &mut Vec<Span>, words: &[String]) {
 fn place(mut lines: Vec<Line>) -> Vec<Line> {
     let mut y = 0.0;
     for line in &mut lines {
-        line.h = if line.big { EMOJI_LINE } else { TEXT_LINE };
+        if line.big {
+            line.h = EMOJI_LINE;
+            for piece in &mut line.pieces {
+                piece.shift = 0.0;
+            }
+        } else {
+            let math_only =
+                !line.pieces.is_empty() && line.pieces.iter().all(|piece| piece.math.is_some());
+            let text_ascent = 15.0_f32;
+            let text_depth = 9.0_f32;
+            let mut ascent = if math_only { 0.0_f32 } else { text_ascent };
+            let mut depth = if math_only { 0.0_f32 } else { text_depth };
+            for piece in &line.pieces {
+                if let Some(scene) = &piece.math {
+                    ascent = ascent.max(scene.ascent);
+                    depth = depth.max((scene.height - scene.ascent).max(0.0_f32));
+                }
+            }
+            if math_only {
+                ascent = ascent.max(1.0_f32);
+            }
+            line.h = if math_only {
+                (ascent + depth).max(1.0_f32)
+            } else {
+                (ascent + depth).max(TEXT_LINE)
+            };
+            for piece in &mut line.pieces {
+                piece.shift = if let Some(scene) = &piece.math {
+                    ascent - scene.ascent
+                } else {
+                    ascent - text_ascent
+                };
+            }
+        }
         line.y = y;
         y += line.h;
     }
     lines
 }
 
-fn parse_message(text: &str, mentions: &Mentions) -> Vec<Span> {
+fn parse_message(text: &str, mentions: &Mentions, maths: &[crate::katex::Scene]) -> Vec<Span> {
     let mut out = Vec::new();
     let mut in_block = false;
     for (index, line) in text.split('\n').enumerate() {
@@ -291,12 +381,17 @@ fn parse_message(text: &str, mentions: &Mentions) -> Vec<Span> {
         }
         let mut mode = Mode::normal();
         mode.emoji = mentions.emojis;
-        out.extend(parse_line(line, mentions, &mode));
+        out.extend(parse_line(line, mentions, &mode, maths));
     }
     out
 }
 
-fn parse_line(line: &str, mentions: &Mentions, mode: &Mode) -> Vec<Span> {
+fn parse_line(
+    line: &str,
+    mentions: &Mentions,
+    mode: &Mode,
+    maths: &[crate::katex::Scene],
+) -> Vec<Span> {
     let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
     let mut plain = String::new();
@@ -308,6 +403,19 @@ fn parse_line(line: &str, mentions: &Mentions, mode: &Mode) -> Vec<Span> {
     };
     while i < chars.len() {
         let c = chars[i];
+        if c == '\u{E000}' {
+            if let Some(end) = chars[i + 1..].iter().position(|ch| *ch == '\u{E001}') {
+                let digits: String = chars[i + 1..i + 1 + end].iter().collect();
+                if let Ok(index) = digits.parse::<usize>() {
+                    if let Some(scene) = maths.get(index) {
+                        flush(&mut plain, &mut out);
+                        out.push(Span::math(scene.clone()));
+                        i += end + 2;
+                        continue;
+                    }
+                }
+            }
+        }
         let rest: String = chars[i..].iter().collect();
         let boundary = i == 0 || !chars[i - 1].is_alphanumeric();
         if c == '`' && !mode.code {
@@ -345,7 +453,7 @@ fn parse_line(line: &str, mentions: &Mentions, mode: &Mode) -> Vec<Span> {
                         '_' => inner_mode.italic = true,
                         _ => inner_mode.strike = true,
                     }
-                    out.extend(parse_line(&inner, mentions, &inner_mode));
+                    out.extend(parse_line(&inner, mentions, &inner_mode, maths));
                     i += end + 2;
                     continue;
                 }
@@ -361,7 +469,7 @@ fn parse_line(line: &str, mentions: &Mentions, mode: &Mode) -> Vec<Span> {
                         let mut inner_mode = mode.clone();
                         inner_mode.mentions = false;
                         inner_mode.link = Some(url.to_string());
-                        out.extend(parse_line(label, mentions, &inner_mode));
+                        out.extend(parse_line(label, mentions, &inner_mode, maths));
                         i += rest[..close + end + 1].chars().count();
                         continue;
                     }
@@ -685,10 +793,16 @@ fn finish_line(spans: &[Span]) -> Line {
             carry = indent + trail;
             continue;
         }
+        let margin = span
+            .math
+            .as_ref()
+            .map(|scene| scene.margin_x)
+            .unwrap_or(0.0);
         pieces.push(Piece {
             kind: match span.kind {
                 Kind::Emoji => "emoji",
                 Kind::Mention => "mention",
+                Kind::Math => "math",
                 _ => "text",
             },
             text: match span.kind {
@@ -700,9 +814,11 @@ fn finish_line(spans: &[Span]) -> Line {
             row: i32::from(span.row),
             big: span.big,
             custom: span.custom.clone(),
-            indent,
-            trail,
+            indent: indent + margin,
+            trail: trail + margin,
             highlight: span.highlight,
+            math: span.math.clone(),
+            shift: 0.0,
         });
     }
     if carry > 0.0 {
@@ -715,6 +831,9 @@ fn finish_line(spans: &[Span]) -> Line {
         big,
         y: 0.0,
         h: 0.0,
+        center: spans
+            .iter()
+            .any(|span| span.math.as_ref().is_some_and(|scene| scene.display)),
     }
 }
 
@@ -771,6 +890,11 @@ fn measure(span: &Span) -> f32 {
         Kind::Mention => text_width(&span.text, true, false) + 12.0,
         Kind::Text => text_width(&span.text, span.bold, span.code),
         Kind::Break => 0.0,
+        Kind::Math => span
+            .math
+            .as_ref()
+            .map(|scene| scene.width + scene.margin_x * 2.0)
+            .unwrap_or(0.0),
     }
 }
 
