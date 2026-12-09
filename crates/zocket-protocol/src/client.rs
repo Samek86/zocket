@@ -293,16 +293,23 @@ impl Rc0743Session {
     }
 
     /// `/home?saml_idp_credentialToken=`. `{ saml, credentialToken }` on
-    /// `POST /api/v1/login`. The button that opens `/_saml/authorize` is a popup.
+    /// `POST /api/v1/login`. The button that opens `/_saml/authorize` uses the
+    /// same body.
     pub fn login_with_saml(server: &str, credential_token: &str) -> Result<Self, Error> {
-        let server = normalize(server)?;
         if credential_token.is_empty() {
             return Err(Error::Message("missing SAML credential".into()));
         }
+        Self::login_with_body(server, crate::saml_login_body(credential_token))
+    }
+
+    /// `POST /api/v1/login` with a body `loginCompatibility` forwards unchanged
+    /// (no `password` field): SAML, CAS, and OAuth.
+    pub fn login_with_body(server: &str, body: Value) -> Result<Self, Error> {
+        let server = normalize(server)?;
         let http = http_client()?;
         let response = http
             .post(format!("{server}/api/v1/login"))
-            .json(&crate::saml_login_body(credential_token))
+            .json(&body)
             .send()
             .map_err(|err| Error::Message(err.to_string()))?;
         let body = read_json(response)?;
