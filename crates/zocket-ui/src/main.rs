@@ -21,6 +21,8 @@ mod i18n;
 mod i18n_catalog;
 mod icons;
 mod katex;
+#[path = "katex_metrics.rs"]
+mod katex_metrics;
 #[path = "katex_symbols.rs"]
 mod katex_symbols;
 mod kept;
