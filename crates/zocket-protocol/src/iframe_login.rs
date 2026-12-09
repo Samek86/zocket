@@ -18,9 +18,12 @@
 //! On a desktop user agent (`Electron` in `navigator.userAgent`) that URL
 //! gains `?client=electron` or `&client=electron`. `main.html` then replaces
 //! the login layout with `<iframe src="{{iframeUrl}}">`. The page talks back
-//! with `window.postMessage` (`try-iframe-login`, `login-with-token` in
-//! `iframe_client.js`). This client has no web view. The system browser cannot
-//! deliver those messages, so the page URL is recorded and not opened.
+//! with `window.postMessage` (`try-iframe-login` at `iframe_client.js:20`,
+//! `login-with-token` at `:31`). Electron 2.17.11 receives that inside the
+//! webview (`src/scripts/webview.js:77`). `rocketchat://auth` is registered
+//! (`src/main.js:20`) but `servers.js:14` drops `token` and `userId`, so the
+//! deep link does not log in. This client has no web view and does not open
+//! the page.
 //!
 //! Logout wraps `Accounts._unstoreLoginToken` and calls `tryLogin` again.
 
@@ -49,6 +52,16 @@ pub enum IframeMoment {
     Logout,
 }
 
+/// Why the full-window iframe cannot finish outside a web view.
+///
+/// `iframe_client.js:20` listens for `try-iframe-login` and `:31` for
+/// `login-with-token`. Both are `window.postMessage` from the frame to the
+/// Rocket.Chat window. Electron 2.17.11 hosts that window in a webview
+/// (`src/scripts/webview.js:77`). The `rocketchat:` protocol
+/// (`src/main.js:20`, `deepLinks.js:34`) reaches `servers.js:14`, which
+/// keeps the host and drops `token` and `userId`.
+pub const IFRAME_PAGE_BLOCK: &str = "try-iframe-login and login-with-token are window.postMessage (packages/rocketchat-iframe-login/client/iframe_client.js:20); Electron 2.17.11 receives them in the webview (src/scripts/webview.js:77), and rocketchat://auth drops the token (src/scripts/servers.js:14)";
+
 /// What the API JSON means for the login method. `EmbedOnly` is the iframe
 /// page. Nothing here is a system-browser URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +73,8 @@ pub enum IframeApiOutcome {
     },
     EmbedOnly {
         url: String,
+        /// [`IFRAME_PAGE_BLOCK`]. The page is not opened.
+        reason: &'static str,
     },
 }
 
@@ -150,7 +165,10 @@ pub fn classify_api_body(page_url: &str, data: Option<&Value>) -> IframeApiOutco
             body,
             embed_if_rejected: embed,
         },
-        None => IframeApiOutcome::EmbedOnly { url: embed },
+        None => IframeApiOutcome::EmbedOnly {
+            url: embed,
+            reason: IFRAME_PAGE_BLOCK,
+        },
     }
 }
 
@@ -256,7 +274,7 @@ mod tests {
     use super::{
         api_endpoint, call_iframe_api, classify_api_body, electron_page_url,
         iframe_settings_from_public, iframe_settings_path, login_body, should_try_login,
-        try_login_ready, IframeApiOutcome, IframeMoment, IframeSettings,
+        try_login_ready, IframeApiOutcome, IframeMoment, IframeSettings, IFRAME_PAGE_BLOCK,
     };
     use serde_json::json;
     use std::io::{Read, Write};
@@ -439,8 +457,12 @@ mod tests {
     #[test]
     fn a_missing_token_is_the_embedded_page_and_not_a_browser_handoff() {
         match classify_api_body("https://id.example/login?next=1", None) {
-            IframeApiOutcome::EmbedOnly { url } => {
+            IframeApiOutcome::EmbedOnly { url, reason } => {
                 assert_eq!(url, "https://id.example/login?next=1&client=electron");
+                assert_eq!(reason, IFRAME_PAGE_BLOCK);
+                assert!(reason.contains("iframe_client.js:20"));
+                assert!(reason.contains("webview.js:77"));
+                assert!(reason.contains("servers.js:14"));
             }
             IframeApiOutcome::Login { .. } => panic!("empty body logged in"),
         }
