@@ -5435,7 +5435,11 @@ pub fn admin(ui: &App, state: &Shared) {
         "sounds" => !st.can("manage-sounds"),
         "group" => !show_settings,
         "permissions" | "role" => !st.can("access-permissions"),
-        "integrations" | "integration" | "integration-new" | "integration-history" => {
+        "integrations"
+        | "integration"
+        | "integration-new"
+        | "integration-history"
+        | "integration-zapier" => {
             !st.can("manage-integrations") && !st.can("manage-own-integrations")
         }
         "mailer" => !st.can("access-mailer"),
@@ -5482,6 +5486,10 @@ pub fn admin(ui: &App, state: &Shared) {
         "integration-history" => (
             t(lang, "Integration_Outgoing_WebHook_History"),
             String::new(),
+        ),
+        "integration-zapier" => (
+            t(lang, "Zapier"),
+            zocket_protocol::ZAPIER_EMBED_SCRIPT.to_string(),
         ),
         "mailer" => (t(lang, "Mailer"), String::new()),
         "logs" => (t(lang, "View_Logs"), String::new()),
@@ -6451,7 +6459,8 @@ fn paint_admin_integrations(ui: &App, st: &crate::State, lang: &str) {
         ui.set_admin_int_events(model(Vec::new()));
         return;
     }
-    if page != "integrations" && !page.starts_with("integration") {
+    if page == "integration-zapier" || (page != "integrations" && !page.starts_with("integration"))
+    {
         ui.set_admin_integrations(model(Vec::new()));
         ui.set_admin_int_events(model(Vec::new()));
         return;
