@@ -381,7 +381,7 @@ fn spawn_record(webm: &Path, preview: &Path, audio: bool) -> Option<Child> {
     cmd.spawn().ok()
 }
 
-fn push_video_input(cmd: &mut Command) -> bool {
+pub(crate) fn push_video_input(cmd: &mut Command) -> bool {
     if cfg!(target_os = "linux") {
         let Some(device) = linux_video() else {
             return false;
@@ -404,7 +404,7 @@ fn push_video_input(cmd: &mut Command) -> bool {
     }
 }
 
-fn push_audio_input(cmd: &mut Command) -> bool {
+pub(crate) fn push_audio_input(cmd: &mut Command) -> bool {
     if cfg!(target_os = "linux") {
         cmd.args(["-f", "pulse", "-i", "default"]);
         true
