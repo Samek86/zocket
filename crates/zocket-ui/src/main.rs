@@ -9616,6 +9616,20 @@ fn open_message_link(ui: &App, state: &Shared, url: String) {
     }
     if let Some(link) = zocket_protocol::parse_message_link(&url) {
         jump_permalink(ui, state, link);
+        return;
+    }
+    // Markdown links and KaTeX `\href` share this callback. A permalink was
+    // already handled. Other http(s) targets open in the system browser, the
+    // same way a link preview does.
+    if url.starts_with("https://") || url.starts_with("http://") {
+        background(
+            move || opener::open(&url).map_err(|err| err.to_string()),
+            |ui, _state, result| {
+                if let Err(err) = result {
+                    notice(ui, err);
+                }
+            },
+        );
     }
 }
 

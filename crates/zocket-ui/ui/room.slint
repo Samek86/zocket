@@ -35,6 +35,11 @@ export struct MathGlyph {
     bold: bool,
     // Empty keeps the body face. Mathematical Alphanumeric runs name their face.
     family: string,
+    // `\color` / `\href`. Unset keeps the message color.
+    custom-color: bool,
+    color: color,
+    // `\href` target. Empty is not a link.
+    href: string,
 }
 
 export struct MathRule {
@@ -44,6 +49,8 @@ export struct MathRule {
     h: length,
     // 0 is a bar. 1 is the red error border.
     kind: int,
+    custom-color: bool,
+    color: color,
 }
 
 export struct MsgPiece {
@@ -78,6 +85,7 @@ export struct MsgPiece {
 component MsgPieceView inherits Rectangle {
     in property <MsgPiece> piece;
     in property <bool> system;
+    callback open-link(string);
     // 24px matches flow::TEXT_LINE (chip is y=3, height=18). 48px is the
     // emoji-only line. Clipping keeps the pill inside this box.
     height: piece.big ? 48px : (piece.kind == "math" ? piece.shift + piece.math-h : 24px + piece.shift);
@@ -164,22 +172,33 @@ component MsgPieceView inherits Rectangle {
         y: piece.shift;
         width: piece.math-w;
         height: piece.math-h;
-        for glyph in piece.glyphs: Text {
+        for glyph in piece.glyphs: TouchArea {
             x: glyph.x;
             y: glyph.y;
-            text: glyph.text;
-            font-size: glyph.size;
-            font-weight: glyph.bold ? 700 : 400;
-            font-italic: glyph.italic;
-            font-family: glyph.family == "" ? Theme.font : glyph.family;
-            color: root.system ? Theme.text-light : Theme.text;
+            width: glyph-text.preferred-width;
+            height: glyph.size;
+            enabled: glyph.href != "";
+            mouse-cursor: glyph.href != "" ? pointer : default;
+            clicked => {
+                if glyph.href != "" {
+                    root.open-link(glyph.href);
+                }
+            }
+            glyph-text := Text {
+                text: glyph.text;
+                font-size: glyph.size;
+                font-weight: glyph.bold ? 700 : 400;
+                font-italic: glyph.italic;
+                font-family: glyph.family == "" ? Theme.font : glyph.family;
+                color: glyph.custom-color ? glyph.color : (root.system ? Theme.text-light : Theme.text);
+            }
         }
         for rule in piece.rules: Rectangle {
             x: rule.x;
             y: rule.y;
             width: rule.w;
             height: rule.h;
-            background: rule.kind == 0 ? (root.system ? Theme.text-light : Theme.text) : transparent;
+            background: rule.custom-color ? rule.color : (rule.kind == 0 ? (root.system ? Theme.text-light : Theme.text) : transparent);
             border-width: rule.kind == 1 ? 1px : 0px;
             border-color: #ff0000;
         }
@@ -635,6 +654,7 @@ component AttachmentView inherits Rectangle {
                     for piece in line.pieces: MsgPieceView {
                         piece: piece;
                         system: false;
+                        open-link(url) => { root.open-link(url); }
                     }
                 }
             }
@@ -1525,6 +1545,7 @@ component MessageView inherits Rectangle {
                         for piece in line.pieces: MsgPieceView {
                             piece: piece;
                             system: root.msg.system;
+                            open-link(url) => { root.open-link(url); }
                         }
                     }
                 }

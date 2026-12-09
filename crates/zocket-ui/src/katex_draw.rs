@@ -2,6 +2,10 @@
 //!
 //! Positions are in pixels, y downward. While a box is being built, y is
 //! relative to that box's baseline. [`Scene`] shifts the ink so y is the top.
+//!
+//! Commands KaTeX 0.9 draws here include color, cancel, math alphabets,
+//! `\href`, phantoms, and horizontal braces. A tall radical keeps a fixed
+//! hook and grows a stem and vinculum. A tall delimiter stacks pieces.
 
 use std::sync::OnceLock;
 
@@ -32,6 +36,10 @@ pub struct Glyph {
     /// 0 base, 1 superscript, 2 subscript, 3 numerator, 4 denominator, 5 accent.
     #[allow(dead_code)]
     pub tag: u8,
+    /// Set by `\color` / `\textcolor`. Empty keeps the message color.
+    pub color: Option<(u8, u8, u8)>,
+    /// `\href` target. Empty is not a link.
+    pub href: String,
 }
 
 #[derive(Clone, Debug)]
@@ -40,8 +48,10 @@ pub struct Rule {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// 0 is a fraction or accent bar. 1 is the red error border.
+    /// 0 is a fraction, accent, cancel, or brace bar. 1 is the red error border.
     pub kind: u8,
+    /// Set when the bar is not the message color.
+    pub color: Option<(u8, u8, u8)>,
 }
 
 #[derive(Clone, Debug)]
@@ -137,11 +147,23 @@ impl Style {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alphabet {
+    Math,
+    Roman,
+    Script,
+    ScriptScr,
+    Fraktur,
+    Double,
+    BoldItalic,
+}
+
 #[derive(Clone, Copy)]
 struct Face {
     math_italic: bool,
     italic: bool,
     bold: bool,
+    alphabet: Alphabet,
 }
 
 impl Face {
@@ -150,6 +172,7 @@ impl Face {
             math_italic: true,
             italic: false,
             bold: false,
+            alphabet: Alphabet::Math,
         }
     }
 
@@ -158,6 +181,16 @@ impl Face {
             math_italic: false,
             italic: false,
             bold,
+            alphabet: Alphabet::Roman,
+        }
+    }
+
+    fn alphabet(alphabet: Alphabet) -> Self {
+        Self {
+            math_italic: false,
+            italic: false,
+            bold: false,
+            alphabet,
         }
     }
 }
@@ -188,6 +221,7 @@ enum AccentKind {
     Grave,
     Breve,
     Check,
+    Ring,
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +249,9 @@ enum Node {
         bold: bool,
         limits: bool,
         symbol_op: bool,
+        color: Option<(u8, u8, u8)>,
+        href: String,
+        alphabet: Alphabet,
     },
     Spaced {
         class: Class,
@@ -239,6 +276,8 @@ enum Node {
     Accent {
         kind: AccentKind,
         body: Box<Node>,
+        /// Stretchy arrowhead. `None` uses [`accent_mark`].
+        tip: Option<String>,
     },
     Grid {
         rows: Vec<Vec<Node>>,
@@ -257,12 +296,70 @@ enum Node {
     Glue(f32),
     Not(Box<Node>),
     Infix(FracKind, usize, usize),
+    Enclose {
+        kind: EncloseKind,
+        body: Box<Node>,
+    },
+    Phantom {
+        kind: PhantomKind,
+        body: Box<Node>,
+    },
+    Brace {
+        over: bool,
+        body: Box<Node>,
+    },
+    Styled {
+        style: Style,
+        body: Box<Node>,
+    },
+    Scale {
+        factor: f32,
+        body: Box<Node>,
+    },
+    BigDelim {
+        /// 1 `\big` through 4 `\Bigg`. The glyph is already the delimiter symbol.
+        size: u8,
+        class: Class,
+        glyph: String,
+    },
+    /// `\llap` / `\rlap` / `\clap`: the body keeps its ink and takes no width.
+    Overlap {
+        align: Lap,
+        body: Box<Node>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum EncloseKind {
+    Cancel,
+    BCancel,
+    XCancel,
+    Sout,
+    Fbox,
+    ColorBox(Option<(u8, u8, u8)>),
+    FColorBox(Option<(u8, u8, u8)>, Option<(u8, u8, u8)>),
+}
+
+#[derive(Clone, Copy)]
+enum PhantomKind {
+    Full,
+    H,
+    V,
+}
+
+#[derive(Clone, Copy)]
+enum Lap {
+    Left,
+    Right,
+    Center,
 }
 
 impl Node {
     fn class(&self) -> Class {
         match self {
             Node::Atom { class, .. } | Node::Spaced { class, .. } => *class,
+            Node::BigDelim { class, .. } => *class,
+            Node::Styled { body, .. } | Node::Scale { body, .. } => body.class(),
             _ => Class::Ord,
         }
     }
@@ -283,6 +380,8 @@ pub fn typeset(latex: &str, display: bool) -> Outcome {
         i: 0,
         face: Face::math(),
         stop_bracket: false,
+        color: None,
+        href: String::new(),
     };
     match parser.parse_math() {
         Ok(node) => {
@@ -345,6 +444,7 @@ fn error_scene(message: &str, display: bool) -> Scene {
             w: width,
             h: height,
             kind: 1,
+            color: None,
         }],
         display,
         error: true,
@@ -522,6 +622,10 @@ struct Parser<'a> {
     face: Face,
     /// `\sqrt[…]` treats `]` as the end of the index.
     stop_bracket: bool,
+    /// `\color` for the rest of the group. `None` is the message color.
+    color: Option<(u8, u8, u8)>,
+    /// `\href` target for the body being parsed.
+    href: String,
 }
 
 impl<'a> Parser<'a> {
@@ -545,6 +649,34 @@ impl<'a> Parser<'a> {
             self.skip();
             if self.i >= self.c.len() || self.at_stop() {
                 break;
+            }
+            if let Some(style) = self.peek_style_switch() {
+                self.consume_cmd();
+                let rest = self.atoms()?;
+                out.push(Node::Styled {
+                    style,
+                    body: Box::new(self.resolve(rest)?),
+                });
+                break;
+            }
+            if let Some(factor) = self.peek_size_switch() {
+                self.consume_cmd();
+                let rest = self.atoms()?;
+                out.push(Node::Scale {
+                    factor,
+                    body: Box::new(self.resolve(rest)?),
+                });
+                break;
+            }
+            if self.peek_cmd().as_deref() == Some("color") {
+                self.consume_cmd();
+                self.color = Some(self.color_arg("color")?);
+                continue;
+            }
+            if let Some(face) = self.peek_font_switch() {
+                self.consume_cmd();
+                self.face = face;
+                continue;
             }
             match self.atom()? {
                 Some(node) => out.push(node),
@@ -593,7 +725,11 @@ impl<'a> Parser<'a> {
 
     fn group(&mut self) -> Result<Node, Fail> {
         self.i += 1;
+        let saved_face = self.face;
+        let saved_color = self.color;
         let nodes = self.atoms()?;
+        self.face = saved_face;
+        self.color = saved_color;
         let tok = self.peek_tok();
         if self.peek() != Some('}') {
             return Err(self.fail(
@@ -667,13 +803,17 @@ impl<'a> Parser<'a> {
             return Ok(base);
         }
         let base = base.unwrap_or_else(|| Node::Row(Vec::new()));
-        if force.is_some() && !is_op(Some(&base)) {
+        let brace = matches!(base, Node::Brace { .. });
+        if force.is_some() && !is_op(Some(&base)) && !brace {
             return Err(self.fail("Limit controls must follow a math operator", 0, 0));
         }
         let default_limits = match &base {
             Node::Atom { limits, .. } => *limits,
+            Node::Brace { .. } => true,
             _ => false,
         };
+        // KaTeX always places the label of a horizontal brace as a limit.
+        let force = if brace { Some(true) } else { force };
         Ok(Some(Node::Script {
             base: Box::new(base),
             sup: sup.map(Box::new),
@@ -723,13 +863,13 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         if let Some(node) = self.builtin(&name, start, end)? {
-            return Ok(Some(node));
+            return Ok(Some(self.with_ink(node)));
         }
         if let Some(op) = named_op(&name) {
-            return Ok(Some(op_node(&name, op)));
+            return Ok(Some(self.with_ink(op_node(&name, op))));
         }
         if let Some(sym) = katex_symbols::symbol(&name) {
-            return Ok(Some(symbol_node(sym)));
+            return Ok(Some(self.with_ink(symbol_node(sym))));
         }
         if katex_symbols::known(&name) {
             return Err(Fail::Skip);
@@ -778,9 +918,90 @@ impl<'a> Parser<'a> {
             "grave" => self.accent(AccentKind::Grave)?,
             "breve" => self.accent(AccentKind::Breve)?,
             "check" => self.accent(AccentKind::Check)?,
+            "mathring" => self.accent(AccentKind::Ring)?,
+            "overlinesegment" | "overgroup" => self.accent(AccentKind::Over)?,
+            "cdots" | "dotsb" | "dotsm" | "dotsi" => {
+                text_atom("\u{22EF}".into(), Class::Ord, false)
+            }
+            "dots" | "dotsc" | "dotso" | "dotsx" => {
+                text_atom("\u{2026}".into(), Class::Ord, false)
+            }
+            "implies" => text_atom("\u{27F9}".into(), Class::Rel, false),
+            "impliedby" => text_atom("\u{27F8}".into(), Class::Rel, false),
+            "iff" => text_atom("\u{27FA}".into(), Class::Rel, false),
             "left" => self.left_right()?,
             "begin" => self.begin()?,
             "not" => self.not_overlay()?,
+            "textcolor" => self.text_color()?,
+            "blue" | "orange" | "pink" | "red" | "green" | "gray" | "purple" | "blueA"
+            | "blueB" | "blueC" | "blueD" | "blueE" | "tealA" | "tealB" | "tealC" | "tealD"
+            | "tealE" | "greenA" | "greenB" | "greenC" | "greenD" | "greenE" | "goldA"
+            | "goldB" | "goldC" | "goldD" | "goldE" | "redA" | "redB" | "redC" | "redD"
+            | "redE" | "maroonA" | "maroonB" | "maroonC" | "maroonD" | "maroonE" | "purpleA"
+            | "purpleB" | "purpleC" | "purpleD" | "purpleE" | "mintA" | "mintB" | "mintC"
+            | "grayA" | "grayB" | "grayC" | "grayD" | "grayE" | "grayF" | "grayG" | "grayH"
+            | "grayI" | "kaBlue" | "kaGreen" => self.named_color(name)?,
+            "cancel" => self.enclose(EncloseKind::Cancel, "cancel")?,
+            "bcancel" => self.enclose(EncloseKind::BCancel, "bcancel")?,
+            "xcancel" => self.enclose(EncloseKind::XCancel, "xcancel")?,
+            "sout" => self.enclose(EncloseKind::Sout, "sout")?,
+            "fbox" => self.enclose(EncloseKind::Fbox, "fbox")?,
+            "colorbox" => self.color_box(false)?,
+            "fcolorbox" => self.color_box(true)?,
+            "mathcal" => self.faced(Face::alphabet(Alphabet::Script), "mathcal")?,
+            "mathscr" => self.faced(Face::alphabet(Alphabet::ScriptScr), "mathscr")?,
+            "mathfrak" | "frak" => self.faced(Face::alphabet(Alphabet::Fraktur), name)?,
+            "mathbb" | "Bbb" => self.faced(Face::alphabet(Alphabet::Double), name)?,
+            "boldsymbol" | "bm" => self.faced(Face::alphabet(Alphabet::BoldItalic), name)?,
+            "href" => self.href_cmd()?,
+            "phantom" => self.phantom(PhantomKind::Full)?,
+            "hphantom" => self.phantom(PhantomKind::H)?,
+            "vphantom" => self.phantom(PhantomKind::V)?,
+            "overbrace" => self.horiz_brace(true)?,
+            "underbrace" => self.horiz_brace(false)?,
+            "mathord" => self.classed(Class::Ord, "mathord")?,
+            "mathbin" => self.classed(Class::Bin, "mathbin")?,
+            "mathrel" => self.classed(Class::Rel, "mathrel")?,
+            "mathopen" => self.classed(Class::Open, "mathopen")?,
+            "mathclose" => self.classed(Class::Close, "mathclose")?,
+            "mathpunct" => self.classed(Class::Punct, "mathpunct")?,
+            "mathinner" | "mathop" => self.classed(Class::Op, name)?,
+            "stackrel" => self.stackrel()?,
+            "overrightarrow" | "overleftarrow" | "overleftrightarrow" | "Overrightarrow"
+            | "overleftharpoon" | "overrightharpoon" => self.stretch_accent(name, true)?,
+            "underleftarrow" | "underrightarrow" | "underleftrightarrow" | "undergroup"
+            | "underlinesegment" | "utilde" => self.stretch_accent(name, false)?,
+            "xrightarrow" | "xleftarrow" | "xRightarrow" | "xLeftarrow" | "xleftrightarrow"
+            | "xLeftrightarrow" | "xhookleftarrow" | "xhookrightarrow" | "xmapsto"
+            | "xrightharpoondown" | "xrightharpoonup" | "xleftharpoondown" | "xleftharpoonup"
+            | "xrightleftharpoons" | "xleftrightharpoons" | "xlongequal" | "xtwoheadrightarrow"
+            | "xtwoheadleftarrow" | "xtofrom" | "xrightleftarrows" | "xrightequilibrium"
+            | "xleftequilibrium" => self.x_arrow(name)?,
+            "bmod" => self.mod_word(false, false)?,
+            "pmod" => self.mod_word(true, true)?,
+            "mod" => self.mod_word(true, false)?,
+            "pod" => self.mod_word(false, true)?,
+            "smash" => self.smash()?,
+            "mathllap" | "llap" => self.lap(Lap::Left)?,
+            "mathrlap" | "rlap" => self.lap(Lap::Right)?,
+            "mathclap" | "clap" => self.lap(Lap::Center)?,
+            "boxed" => self.enclose(EncloseKind::Fbox, "boxed")?,
+            "bigl" => self.big_delim(1, Class::Open)?,
+            "Bigl" => self.big_delim(2, Class::Open)?,
+            "biggl" => self.big_delim(3, Class::Open)?,
+            "Biggl" => self.big_delim(4, Class::Open)?,
+            "bigr" => self.big_delim(1, Class::Close)?,
+            "Bigr" => self.big_delim(2, Class::Close)?,
+            "biggr" => self.big_delim(3, Class::Close)?,
+            "Biggr" => self.big_delim(4, Class::Close)?,
+            "bigm" => self.big_delim(1, Class::Rel)?,
+            "Bigm" => self.big_delim(2, Class::Rel)?,
+            "biggm" => self.big_delim(3, Class::Rel)?,
+            "Biggm" => self.big_delim(4, Class::Rel)?,
+            "big" => self.big_delim(1, Class::Ord)?,
+            "Big" => self.big_delim(2, Class::Ord)?,
+            "bigg" => self.big_delim(3, Class::Ord)?,
+            "Bigg" => self.big_delim(4, Class::Ord)?,
             "quad" => Node::Glue(1.0),
             "qquad" => Node::Glue(2.0),
             "enspace" => Node::Glue(0.5),
@@ -813,9 +1034,13 @@ impl<'a> Parser<'a> {
         let index = if self.peek() == Some('[') {
             self.i += 1;
             let saved = self.stop_bracket;
+            let saved_face = self.face;
+            let saved_color = self.color;
             self.stop_bracket = true;
             let inner = self.atoms()?;
             self.stop_bracket = saved;
+            self.face = saved_face;
+            self.color = saved_color;
             let tok = self.peek_tok();
             if self.peek() != Some(']') {
                 return Err(self.fail(
@@ -841,6 +1066,7 @@ impl<'a> Parser<'a> {
         Ok(Node::Accent {
             kind,
             body: Box::new(body),
+            tip: None,
         })
     }
 
@@ -1376,6 +1602,9 @@ impl<'a> Parser<'a> {
             bold: self.face.bold,
             limits: false,
             symbol_op: false,
+            color: self.color,
+            href: self.href.clone(),
+            alphabet: self.face.alphabet,
         }
     }
 
@@ -1495,6 +1724,370 @@ impl<'a> Parser<'a> {
     fn fail(&self, message: &str, start: usize, end: usize) -> Fail {
         Fail::Msg(katex_error(self.c, message, start, end))
     }
+
+    fn with_ink(&self, mut node: Node) -> Node {
+        self.fill_ink(&mut node);
+        node
+    }
+
+    fn fill_ink(&self, node: &mut Node) {
+        match node {
+            Node::Atom { color, href, .. } => {
+                if color.is_none() {
+                    *color = self.color;
+                }
+                if href.is_empty() {
+                    *href = self.href.clone();
+                }
+            }
+            Node::Row(nodes) => {
+                for child in nodes {
+                    self.fill_ink(child);
+                }
+            }
+            Node::Spaced { body, .. }
+            | Node::Accent { body, .. }
+            | Node::Not(body)
+            | Node::Enclose { body, .. }
+            | Node::Phantom { body, .. }
+            | Node::Brace { body, .. }
+            | Node::Styled { body, .. }
+            | Node::Scale { body, .. }
+            | Node::Overlap { body, .. } => self.fill_ink(body),
+            Node::Sqrt { index, body } => {
+                if let Some(index) = index {
+                    self.fill_ink(index);
+                }
+                self.fill_ink(body);
+            }
+            Node::Frac { num, den, .. } => {
+                self.fill_ink(num);
+                self.fill_ink(den);
+            }
+            Node::Script { base, sup, sub, .. } => {
+                self.fill_ink(base);
+                if let Some(sup) = sup {
+                    self.fill_ink(sup);
+                }
+                if let Some(sub) = sub {
+                    self.fill_ink(sub);
+                }
+            }
+            Node::Grid { rows, .. } => {
+                for row in rows {
+                    for cell in row {
+                        self.fill_ink(cell);
+                    }
+                }
+            }
+            Node::Delim { body, .. } => self.fill_ink(body),
+            Node::Glue(_) | Node::Infix(_, _, _) | Node::BigDelim { .. } => {}
+        }
+    }
+
+    fn peek_style_switch(&self) -> Option<Style> {
+        Some(match self.peek_cmd().as_deref()? {
+            "displaystyle" => Style::Display,
+            "textstyle" => Style::Text,
+            "scriptstyle" => Style::Script,
+            "scriptscriptstyle" => Style::ScriptScript,
+            _ => return None,
+        })
+    }
+
+    fn peek_size_switch(&self) -> Option<f32> {
+        // KaTeX size multipliers against `\normalsize` (10pt design, CSS em steps).
+        Some(match self.peek_cmd().as_deref()? {
+            "tiny" | "sixptsize" => 0.5,
+            "scriptsize" => 0.7,
+            "footnotesize" => 0.8,
+            "small" => 0.9,
+            "normalsize" => 1.0,
+            "large" => 1.2,
+            "Large" => 1.44,
+            "LARGE" => 1.728,
+            "huge" => 2.074,
+            "Huge" => 2.488,
+            _ => return None,
+        })
+    }
+
+    fn peek_font_switch(&self) -> Option<Face> {
+        Some(match self.peek_cmd().as_deref()? {
+            "rm" => Face::roman(false),
+            "bf" => Face::roman(true),
+            "it" => Face {
+                math_italic: true,
+                italic: true,
+                bold: false,
+                alphabet: Alphabet::Math,
+            },
+            "sf" | "tt" => Face::roman(false),
+            _ => return None,
+        })
+    }
+
+    fn color_arg(&mut self, func: &str) -> Result<(u8, u8, u8), Fail> {
+        let raw = self.braced_text(func)?;
+        let tok_end = self.i;
+        let start = tok_end.saturating_sub(raw.chars().count() + 2);
+        match css_color(&raw) {
+            Some(rgb) => Ok(rgb),
+            None => Err(self.fail(&format!("Invalid color: '{raw}'"), start, tok_end)),
+        }
+    }
+
+    fn braced_text(&mut self, func: &str) -> Result<String, Fail> {
+        self.skip();
+        let tok = self.peek_tok();
+        if self.peek() != Some('{') {
+            return Err(self.fail(
+                &format!("Expected group after '\\{func}'"),
+                tok.start,
+                tok.end,
+            ));
+        }
+        self.i += 1;
+        let mut text = String::new();
+        let mut depth = 1i32;
+        while self.i < self.c.len() && depth > 0 {
+            let ch = self.c[self.i];
+            self.i += 1;
+            if ch == '{' {
+                depth += 1;
+                if depth > 1 {
+                    text.push(ch);
+                }
+                continue;
+            }
+            if ch == '}' {
+                depth -= 1;
+                if depth > 0 {
+                    text.push(ch);
+                }
+                continue;
+            }
+            text.push(ch);
+        }
+        if depth != 0 {
+            let tok = self.peek_tok();
+            return Err(self.fail(
+                &format!("Expected '}}', got '{}'", tok.text),
+                tok.start,
+                tok.end,
+            ));
+        }
+        Ok(text)
+    }
+
+    fn text_color(&mut self) -> Result<Node, Fail> {
+        let rgb = self.color_arg("textcolor")?;
+        self.paint_group(Some(rgb), "textcolor")
+    }
+
+    fn named_color(&mut self, name: &str) -> Result<Node, Fail> {
+        let rgb = katex_named_color(name).unwrap_or((0, 0, 0));
+        self.paint_group(Some(rgb), name)
+    }
+
+    fn paint_group(&mut self, rgb: Option<(u8, u8, u8)>, func: &str) -> Result<Node, Fail> {
+        let saved = self.color;
+        self.color = rgb;
+        let node = self.require_group(func);
+        self.color = saved;
+        node
+    }
+
+    fn enclose(&mut self, kind: EncloseKind, func: &str) -> Result<Node, Fail> {
+        let body = self.require_group(func)?;
+        Ok(Node::Enclose {
+            kind,
+            body: Box::new(body),
+        })
+    }
+
+    fn color_box(&mut self, frame: bool) -> Result<Node, Fail> {
+        let func = if frame { "fcolorbox" } else { "colorbox" };
+        let border = if frame {
+            Some(self.color_arg(func)?)
+        } else {
+            None
+        };
+        let fill = self.color_arg(func)?;
+        let body = self.require_group(func)?;
+        let kind = if frame {
+            EncloseKind::FColorBox(Some(border.unwrap_or(fill)), Some(fill))
+        } else {
+            EncloseKind::ColorBox(Some(fill))
+        };
+        Ok(Node::Enclose {
+            kind,
+            body: Box::new(body),
+        })
+    }
+
+    fn href_cmd(&mut self) -> Result<Node, Fail> {
+        let raw = self.braced_text("href")?;
+        let url = unescape_href(&raw);
+        let saved = std::mem::take(&mut self.href);
+        self.href = url;
+        let node = self.require_group("href");
+        self.href = saved;
+        node
+    }
+
+    fn phantom(&mut self, kind: PhantomKind) -> Result<Node, Fail> {
+        let func = match kind {
+            PhantomKind::Full => "phantom",
+            PhantomKind::H => "hphantom",
+            PhantomKind::V => "vphantom",
+        };
+        let body = self.require_group(func)?;
+        Ok(Node::Phantom {
+            kind,
+            body: Box::new(body),
+        })
+    }
+
+    fn horiz_brace(&mut self, over: bool) -> Result<Node, Fail> {
+        let func = if over { "overbrace" } else { "underbrace" };
+        let body = self.require_group(func)?;
+        Ok(Node::Brace {
+            over,
+            body: Box::new(body),
+        })
+    }
+
+    fn classed(&mut self, class: Class, func: &str) -> Result<Node, Fail> {
+        let body = self.require_group(func)?;
+        Ok(Node::Spaced {
+            class,
+            body: Box::new(body),
+        })
+    }
+
+    fn stackrel(&mut self) -> Result<Node, Fail> {
+        let top = self.require_group("stackrel")?;
+        let bottom = self.require_group("stackrel")?;
+        Ok(Node::Spaced {
+            class: Class::Rel,
+            body: Box::new(Node::Script {
+                base: Box::new(bottom),
+                sup: Some(Box::new(top)),
+                sub: None,
+                force: Some(true),
+                default_limits: true,
+            }),
+        })
+    }
+
+    fn stretch_accent(&mut self, name: &str, over: bool) -> Result<Node, Fail> {
+        let body = self.require_group(name)?;
+        let kind = if over {
+            AccentKind::Over
+        } else {
+            AccentKind::Under
+        };
+        Ok(Node::Accent {
+            kind,
+            body: Box::new(body),
+            tip: Some(arrow_glyph(name)),
+        })
+    }
+
+    fn x_arrow(&mut self, name: &str) -> Result<Node, Fail> {
+        self.skip();
+        let below = if self.peek() == Some('[') {
+            self.i += 1;
+            let saved = self.stop_bracket;
+            self.stop_bracket = true;
+            let inner = self.atoms()?;
+            self.stop_bracket = saved;
+            let tok = self.peek_tok();
+            if self.peek() != Some(']') {
+                return Err(self.fail(
+                    &format!("Expected ']', got '{}'", tok.text),
+                    tok.start,
+                    tok.end,
+                ));
+            }
+            self.i += 1;
+            Some(self.resolve(inner)?)
+        } else {
+            None
+        };
+        let above = self.require_group(name)?;
+        let arrow = text_atom(arrow_glyph(name), Class::Rel, false);
+        let labeled = Node::Script {
+            base: Box::new(arrow),
+            sup: Some(Box::new(above)),
+            sub: below.map(Box::new),
+            force: Some(true),
+            default_limits: true,
+        };
+        Ok(Node::Spaced {
+            class: Class::Rel,
+            body: Box::new(labeled),
+        })
+    }
+
+    fn mod_word(&mut self, takes_arg: bool, paren: bool) -> Result<Node, Fail> {
+        let mut nodes = Vec::new();
+        if paren {
+            nodes.push(text_atom("(".into(), Class::Open, false));
+        }
+        if takes_arg && paren {
+            nodes.push(text_atom("mod".into(), Class::Ord, false));
+            nodes.push(Node::Glue(0.33));
+            nodes.push(self.require_group("pmod")?);
+            nodes.push(text_atom(")".into(), Class::Close, false));
+        } else if takes_arg {
+            nodes.push(Node::Glue(1.0));
+            nodes.push(text_atom("mod".into(), Class::Ord, false));
+            nodes.push(Node::Glue(0.33));
+            nodes.push(self.require_group("mod")?);
+        } else if paren {
+            nodes.push(self.require_group("pod")?);
+            nodes.push(text_atom(")".into(), Class::Close, false));
+        } else {
+            nodes.push(Node::Glue(0.2));
+            nodes.push(text_atom("mod".into(), Class::Bin, false));
+            nodes.push(Node::Glue(0.2));
+        }
+        Ok(Node::Row(nodes))
+    }
+
+    fn smash(&mut self) -> Result<Node, Fail> {
+        self.skip();
+        if self.peek() == Some('[') {
+            self.i += 1;
+            while self.peek().is_some_and(|ch| ch != ']') {
+                self.i += 1;
+            }
+            if self.peek() == Some(']') {
+                self.i += 1;
+            }
+        }
+        self.phantom(PhantomKind::Full)
+    }
+
+    fn lap(&mut self, kind: Lap) -> Result<Node, Fail> {
+        let func = match kind {
+            Lap::Left => "llap",
+            Lap::Right => "rlap",
+            Lap::Center => "clap",
+        };
+        let body = self.require_group(func)?;
+        Ok(Node::Overlap {
+            align: kind,
+            body: Box::new(body),
+        })
+    }
+
+    fn big_delim(&mut self, size: u8, class: Class) -> Result<Node, Fail> {
+        let glyph = self.delimiter()?;
+        Ok(Node::BigDelim { size, class, glyph })
+    }
 }
 
 fn is_op(node: Option<&Node>) -> bool {
@@ -1531,6 +2124,9 @@ fn text_atom(text: String, class: Class, bold: bool) -> Node {
         bold,
         limits: false,
         symbol_op: false,
+        color: None,
+        href: String::new(),
+        alphabet: Alphabet::Roman,
     }
 }
 
@@ -1545,6 +2141,9 @@ fn text_run(text: String, bold: bool, italic: bool) -> Node {
         bold,
         limits: false,
         symbol_op: false,
+        color: None,
+        href: String::new(),
+        alphabet: Alphabet::Roman,
     }
 }
 
@@ -1561,6 +2160,9 @@ fn symbol_node(sym: &katex_symbols::Sym) -> Node {
         bold: false,
         limits: false,
         symbol_op: sym.class == Class::Op,
+        color: None,
+        href: String::new(),
+        alphabet: Alphabet::Math,
     }
 }
 
@@ -1674,6 +2276,9 @@ fn op_node(name: &str, op: OpKind) -> Node {
         bold: false,
         limits: op.limits,
         symbol_op: op.symbol,
+        color: None,
+        href: String::new(),
+        alphabet: Alphabet::Roman,
     }
 }
 
@@ -1713,6 +2318,7 @@ fn accent_name(kind: AccentKind) -> &'static str {
         AccentKind::Grave => "grave",
         AccentKind::Breve => "breve",
         AccentKind::Check => "check",
+        AccentKind::Ring => "mathring",
     }
 }
 
@@ -1811,6 +2417,13 @@ fn plain_of(node: &Node) -> String {
         }
         Node::Not(body) => format!("\u{0338}{}", plain_of(body)),
         Node::Infix(_, _, _) => String::new(),
+        Node::Enclose { body, .. }
+        | Node::Phantom { body, .. }
+        | Node::Brace { body, .. }
+        | Node::Styled { body, .. }
+        | Node::Scale { body, .. }
+        | Node::Overlap { body, .. } => plain_of(body),
+        Node::BigDelim { glyph, .. } => glyph.clone(),
     }
 }
 
@@ -1961,6 +2574,9 @@ fn build(node: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
             italic,
             bold,
             symbol_op,
+            color,
+            href,
+            alphabet,
             ..
         } => build_atom(
             text,
@@ -1969,6 +2585,9 @@ fn build(node: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
             *italic,
             *bold,
             *symbol_op,
+            *color,
+            href,
+            *alphabet,
             style,
             tag,
             meta,
@@ -1992,7 +2611,9 @@ fn build(node: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
             tag,
             meta,
         ),
-        Node::Accent { kind, body } => build_accent(*kind, body, style, tag, meta),
+        Node::Accent { kind, body, tip } => {
+            build_accent(*kind, body, tip.as_deref(), style, tag, meta)
+        }
         Node::Grid {
             rows,
             align,
@@ -2014,6 +2635,13 @@ fn build(node: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
         },
         Node::Not(body) => build_not(body, style, tag, meta),
         Node::Infix(_, _, _) => empty_box(),
+        Node::Enclose { kind, body } => build_enclose(*kind, body, style, tag, meta),
+        Node::Phantom { kind, body } => build_phantom(*kind, body, style, tag, meta),
+        Node::Brace { over, body } => build_brace(*over, body, style, tag, meta),
+        Node::Styled { style: forced, body } => build(body, *forced, tag, meta),
+        Node::Scale { factor, body } => scale_built(build(body, style, tag, meta), *factor),
+        Node::BigDelim { size, glyph, .. } => build_big_delim(glyph, *size, style),
+        Node::Overlap { align, body } => build_overlap(*align, body, style, tag, meta),
     }
 }
 
@@ -2129,6 +2757,9 @@ fn build_atom(
     italic: bool,
     bold: bool,
     symbol_op: bool,
+    color: Option<(u8, u8, u8)>,
+    href: &str,
+    alphabet: Alphabet,
     style: Style,
     tag: u8,
     meta: &mut Meta,
@@ -2140,22 +2771,61 @@ fn build_atom(
     let mut shown = text.to_string();
     let mut family = String::new();
     let mut draw_italic = italic;
+    let mut draw_bold = bold;
     let letter = source.is_ascii_alphabetic();
-    if math_italic && letter {
-        meta.italic_var = true;
-        if let Some(face) = math_family() {
-            shown = math_letter(source).to_string();
-            family = face.to_string();
-            draw_italic = false;
-        } else {
+    let link = !href.is_empty();
+    let mut ink = color;
+    if link && ink.is_none() {
+        // Same blue as `Theme.link` (`#13679a`).
+        ink = Some((0x13, 0x67, 0x9a));
+    }
+    match alphabet {
+        Alphabet::Script if letter => {
             shown = source.to_string();
-            draw_italic = true;
+            family = "KaTeX_Caligraphic".to_string();
+            draw_italic = false;
+            draw_bold = false;
         }
+        Alphabet::ScriptScr if letter => {
+            shown = source.to_string();
+            family = "KaTeX_Script".to_string();
+            draw_italic = false;
+            draw_bold = false;
+        }
+        Alphabet::Fraktur if letter => {
+            shown = source.to_string();
+            family = "KaTeX_Fraktur".to_string();
+            draw_italic = false;
+        }
+        Alphabet::Double if source.is_ascii_uppercase() || source == 'k' => {
+            shown = source.to_string();
+            family = "KaTeX_AMS".to_string();
+            draw_italic = false;
+            draw_bold = false;
+        }
+        Alphabet::BoldItalic if letter => {
+            shown = source.to_string();
+            family = "KaTeX_Main-BoldItalic".to_string();
+            draw_italic = false;
+            draw_bold = false;
+        }
+        _ if math_italic && letter => {
+            meta.italic_var = true;
+            if let Some(face) = math_family() {
+                shown = math_letter(source).to_string();
+                family = face.to_string();
+                draw_italic = false;
+            } else {
+                shown = source.to_string();
+                draw_italic = true;
+            }
+        }
+        _ => {}
     }
     let width = if letter {
-        advance(source, size, bold)
+        advance(source, size, draw_bold)
     } else {
-        text.chars().map(|ch| advance(ch, size, bold)).sum()
+        text.chars().map(|ch| advance(ch, size, draw_bold)).sum()
     };
     let ascent = 0.78 * size;
     let depth = 0.22 * size;
@@ -2165,17 +2835,30 @@ fn build_atom(
         y: -ascent,
         size,
         italic: draw_italic,
-        bold,
+        bold: draw_bold,
         family,
         source,
         tag,
+        color: ink,
+        href: href.to_string(),
     };
+    let mut rules = Vec::new();
+    if link {
+        rules.push(Rule {
+            x: 0.0,
+            y: depth * 0.15,
+            w: width.max(size * 0.2),
+            h: 1.0,
+            kind: 0,
+            color: ink,
+        });
+    }
     Built {
         w: width.max(size * 0.2),
         ascent,
         depth,
         glyphs: vec![glyph],
-        rules: Vec::new(),
+        rules,
     }
 }
 
@@ -2235,6 +2918,7 @@ fn build_frac(num: &Node, den: &Node, kind: FracKind, style: Style, meta: &mut M
             w,
             h: thick,
             kind: 0,
+            color: tone(&glyphs),
         });
         ascent = ascent.max(thick / 2.0);
         depth = depth.max(thick / 2.0);
@@ -2256,27 +2940,60 @@ fn build_frac(num: &Node, den: &Node, kind: FracKind, style: Style, meta: &mut M
 
 fn build_sqrt(index: Option<&Node>, body: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
     let inner = build(body, style, tag, meta);
-    let size = (inner.ascent + inner.depth).max(style.em() * 0.9);
+    let em = style.em();
+    let content = inner.ascent + inner.depth;
+    // A short surd is one glyph. A tall one keeps the hook near 1em and
+    // grows a stem plus the vinculum, which is what KaTeX's sqrt SVG does.
+    let hook = em * 0.95;
+    let stretch = content > hook * 1.2;
+    let size = if stretch {
+        hook
+    } else {
+        content.max(em * 0.85)
+    };
     let radical = "\u{221A}";
     let rw = advance('\u{221A}', size, false).max(size * 0.55);
+    let ink = tone(&inner.glyphs);
+    let glyph_y = if stretch {
+        inner.depth - size
+    } else {
+        -inner.ascent
+    };
     let mut glyphs = vec![Glyph {
         text: radical.to_string(),
         x: 0.0,
-        y: -inner.ascent,
+        y: glyph_y,
         size,
         italic: false,
         bold: false,
         family: String::new(),
         source: '\0',
         tag: TAG_BASE,
+        color: ink,
+        href: String::new(),
     }];
+    let bar_y = -inner.ascent - 1.0;
     let mut rules = vec![Rule {
         x: rw * 0.7,
-        y: -inner.ascent - 1.0,
-        w: inner.w + size * 0.15,
+        y: bar_y,
+        w: inner.w + size * 0.12,
         h: 1.0,
         kind: 0,
+        color: ink,
     }];
+    if stretch {
+        let stem_x = rw * 0.62;
+        let stem_top = bar_y;
+        let stem_bot = glyph_y + size * 0.22;
+        rules.push(Rule {
+            x: stem_x,
+            y: stem_top,
+            w: 1.2,
+            h: (stem_bot - stem_top).max(1.0),
+            kind: 0,
+            color: ink,
+        });
+    }
     let mut ascent = inner.ascent + 1.0;
     let mut depth = inner.depth;
     absorb(
@@ -2442,7 +3159,14 @@ fn build_script(
     }
 }
 
-fn build_accent(kind: AccentKind, body: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
+fn build_accent(
+    kind: AccentKind,
+    body: &Node,
+    tip: Option<&str>,
+    style: Style,
+    tag: u8,
+    meta: &mut Meta,
+) -> Built {
     let body = build(body, style, tag, meta);
     meta.accents += 1;
     let mut glyphs = Vec::new();
@@ -2459,6 +3183,53 @@ fn build_accent(kind: AccentKind, body: &Node, style: Style, tag: u8, meta: &mut
         &mut depth,
     );
     let em = style.em();
+    if let Some(tip) = tip {
+        let over = matches!(kind, AccentKind::Over);
+        let y = if over {
+            -body.ascent - 0.28 * em
+        } else {
+            body.depth + 0.08 * em
+        };
+        let tip_w = text_width(tip, em * 0.7, false).max(em * 0.4);
+        let leftish = tip.chars().next().is_some_and(|ch| matches!(ch, '←' | '⇐' | '↼'));
+        let line_x = if leftish { tip_w * 0.6 } else { 0.0 };
+        let line_w = (body.w - tip_w * 0.45).max(em * 0.4);
+        rules.push(Rule {
+            x: line_x,
+            y,
+            w: line_w,
+            h: 1.0,
+            kind: 0,
+            color: tone(&glyphs),
+        });
+        let tip_x = if leftish { 0.0 } else { (body.w - tip_w).max(0.0) };
+        let tip_size = em * 0.7;
+        glyphs.push(Glyph {
+            text: tip.to_string(),
+            x: tip_x,
+            y: y - tip_size * 0.72,
+            size: tip_size,
+            italic: false,
+            bold: false,
+            family: String::new(),
+            source: '\0',
+            tag: TAG_ACCENT,
+            color: tone(&glyphs),
+            href: String::new(),
+        });
+        if over {
+            ascent = ascent.max(-y + tip_size * 0.2);
+        } else {
+            depth = depth.max(y + tip_size * 0.3);
+        }
+        return Built {
+            w: body.w.max(tip_w),
+            ascent,
+            depth,
+            glyphs,
+            rules,
+        };
+    }
     match accent_mark(kind) {
         Some(mark) => {
             let size = em * 0.62;
@@ -2475,6 +3246,8 @@ fn build_accent(kind: AccentKind, body: &Node, style: Style, tag: u8, meta: &mut
                 family: String::new(),
                 source: '\0',
                 tag: TAG_ACCENT,
+                color: tone(&glyphs),
+                href: String::new(),
             };
             ascent = ascent.max(-glyph.y);
             glyphs.push(glyph);
@@ -2487,6 +3260,7 @@ fn build_accent(kind: AccentKind, body: &Node, style: Style, tag: u8, meta: &mut
                 w: body.w,
                 h: 1.0,
                 kind: 0,
+                color: tone(&glyphs),
             });
             ascent = ascent.max(-y);
         }
@@ -2498,6 +3272,7 @@ fn build_accent(kind: AccentKind, body: &Node, style: Style, tag: u8, meta: &mut
                 w: body.w,
                 h: 1.0,
                 kind: 0,
+                color: tone(&glyphs),
             });
             depth = depth.max(y + 1.0);
         }
@@ -2523,6 +3298,7 @@ fn accent_mark(kind: AccentKind) -> Option<&'static str> {
         AccentKind::Grave => "\u{02CB}",
         AccentKind::Breve => "\u{02D8}",
         AccentKind::Check => "\u{02C7}",
+        AccentKind::Ring => "\u{02DA}",
         AccentKind::Over | AccentKind::Under => return None,
     })
 }
@@ -2652,14 +3428,18 @@ fn build_delim(
 
 fn wrap_delim(left: &str, inner: &Built, right: &str, style: Style) -> Built {
     let h = (inner.ascent + inner.depth).max(style.em());
-    let size = h;
     let mut glyphs = Vec::new();
     let mut x = 0.0_f32;
     let mid = (inner.depth - inner.ascent) / 2.0;
+    let ink = tone(&inner.glyphs);
     if !left.is_empty() {
-        let w = text_width(left, size, false).max(size * 0.35);
-        glyphs.push(delim_glyph(left, 0.0, mid - size * 0.5, size));
-        x += w;
+        let side = delim_side(left, h, style, mid, ink);
+        for glyph in side.glyphs {
+            let mut glyph = glyph;
+            glyph.x += x;
+            glyphs.push(glyph);
+        }
+        x += side.w;
     }
     let mut rules = Vec::new();
     let mut ascent = inner.ascent;
@@ -2675,13 +3455,34 @@ fn wrap_delim(left: &str, inner: &Built, right: &str, style: Style) -> Built {
     );
     x += inner.w;
     if !right.is_empty() {
-        let w = text_width(right, size, false).max(size * 0.35);
-        glyphs.push(delim_glyph(right, x, mid - size * 0.5, size));
-        x += w;
+        let side = delim_side(right, h, style, mid, ink);
+        for glyph in side.glyphs {
+            let mut glyph = glyph;
+            glyph.x += x;
+            glyphs.push(glyph);
+        }
+        for rule in side.rules {
+            rules.push(Rule {
+                x: rule.x + x,
+                ..rule
+            });
+        }
+        x += side.w;
     }
-    // The tall delimiter may extend past the inner box.
-    ascent = ascent.max(size * 0.5 - mid);
-    depth = depth.max(size * 0.5 + mid);
+    // Left-side rules were not shifted (they start at 0).
+    if !left.is_empty() {
+        let side = delim_side(left, h, style, mid, ink);
+        for rule in side.rules {
+            rules.push(rule);
+        }
+        ascent = ascent.max(side.ascent);
+        depth = depth.max(side.depth);
+    }
+    if !right.is_empty() {
+        let side = delim_side(right, h, style, mid, ink);
+        ascent = ascent.max(side.ascent);
+        depth = depth.max(side.depth);
+    }
     Built {
         w: x,
         ascent,
@@ -2702,6 +3503,8 @@ fn delim_glyph(text: &str, x: f32, y: f32, size: f32) -> Glyph {
         family: String::new(),
         source: '\0',
         tag: TAG_BASE,
+        color: None,
+        href: String::new(),
     }
 }
 
@@ -2719,8 +3522,650 @@ fn build_not(body: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
         family: String::new(),
         source: '\0',
         tag: TAG_BASE,
+        color: tone(&inner.glyphs),
+        href: String::new(),
     });
     inner.ascent = inner.ascent.max(size * 0.5 - mid);
     inner.depth = inner.depth.max(size * 0.5 + mid);
     inner
+}
+
+fn tone(glyphs: &[Glyph]) -> Option<(u8, u8, u8)> {
+    glyphs.iter().find_map(|glyph| glyph.color)
+}
+
+fn scale_built(mut built: Built, factor: f32) -> Built {
+    let factor = factor.max(0.2);
+    built.w *= factor;
+    built.ascent *= factor;
+    built.depth *= factor;
+    for glyph in &mut built.glyphs {
+        glyph.x *= factor;
+        glyph.y *= factor;
+        glyph.size *= factor;
+    }
+    for rule in &mut built.rules {
+        rule.x *= factor;
+        rule.y *= factor;
+        rule.w *= factor;
+        rule.h *= factor;
+    }
+    built
+}
+
+fn build_enclose(
+    kind: EncloseKind,
+    body: &Node,
+    style: Style,
+    tag: u8,
+    meta: &mut Meta,
+) -> Built {
+    let mut inner = build(body, style, tag, meta);
+    let ink = tone(&inner.glyphs);
+    let pad = style.em() * 0.12;
+    match kind {
+        EncloseKind::Cancel => strike(&mut inner, false, true, ink),
+        EncloseKind::BCancel => strike(&mut inner, true, false, ink),
+        EncloseKind::XCancel => strike(&mut inner, true, true, ink),
+        EncloseKind::Sout => {
+            inner.rules.push(Rule {
+                x: 0.0,
+                y: (inner.depth - inner.ascent) * 0.15,
+                w: inner.w,
+                h: (style.em() * 0.06).max(1.0),
+                kind: 0,
+                color: ink,
+            });
+        }
+        EncloseKind::Fbox => frame(&mut inner, pad, ink, None),
+        EncloseKind::ColorBox(fill) => frame(&mut inner, pad, None, fill),
+        EncloseKind::FColorBox(border, fill) => frame(&mut inner, pad, border, fill),
+    }
+    inner
+}
+
+fn strike(inner: &mut Built, down: bool, up: bool, color: Option<(u8, u8, u8)>) {
+    let h = (inner.ascent + inner.depth).max(1.0);
+    let n = (inner.w.max(h) as i32).clamp(4, 80);
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let x = inner.w * t;
+        if up {
+            // Lower left to upper right.
+            let y = inner.depth - h * t;
+            inner.rules.push(Rule {
+                x,
+                y,
+                w: 1.4,
+                h: 1.4,
+                kind: 0,
+                color,
+            });
+        }
+        if down {
+            let y = -inner.ascent + h * t;
+            inner.rules.push(Rule {
+                x,
+                y,
+                w: 1.4,
+                h: 1.4,
+                kind: 0,
+                color,
+            });
+        }
+    }
+}
+
+fn frame(inner: &mut Built, pad: f32, border: Option<(u8, u8, u8)>, fill: Option<(u8, u8, u8)>) {
+    for glyph in &mut inner.glyphs {
+        glyph.x += pad;
+    }
+    for rule in &mut inner.rules {
+        rule.x += pad;
+    }
+    let y = -inner.ascent - pad;
+    let w = inner.w + pad * 2.0;
+    let h = inner.ascent + inner.depth + pad * 2.0;
+    if let Some(color) = fill {
+        inner.rules.insert(
+            0,
+            Rule {
+                x: 0.0,
+                y,
+                w,
+                h,
+                kind: 0,
+                color: Some(color),
+            },
+        );
+    }
+    if border.is_some() || fill.is_none() {
+        let color = border;
+        let t = 1.0;
+        for rule in [
+            Rule {
+                x: 0.0,
+                y,
+                w,
+                h: t,
+                kind: 0,
+                color,
+            },
+            Rule {
+                x: 0.0,
+                y: y + h - t,
+                w,
+                h: t,
+                kind: 0,
+                color,
+            },
+            Rule {
+                x: 0.0,
+                y,
+                w: t,
+                h,
+                kind: 0,
+                color,
+            },
+            Rule {
+                x: w - t,
+                y,
+                w: t,
+                h,
+                kind: 0,
+                color,
+            },
+        ] {
+            inner.rules.push(rule);
+        }
+    }
+    inner.w = w;
+    inner.ascent += pad;
+    inner.depth += pad;
+}
+
+fn build_phantom(
+    kind: PhantomKind,
+    body: &Node,
+    style: Style,
+    tag: u8,
+    meta: &mut Meta,
+) -> Built {
+    let mut inner = build(body, style, tag, meta);
+    inner.glyphs.clear();
+    inner.rules.clear();
+    match kind {
+        PhantomKind::Full => inner,
+        PhantomKind::H => {
+            inner.ascent = 0.0;
+            inner.depth = 0.0;
+            inner
+        }
+        PhantomKind::V => {
+            inner.w = 0.0;
+            inner
+        }
+    }
+}
+
+fn build_overlap(align: Lap, body: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
+    let mut inner = build(body, style, tag, meta);
+    match align {
+        Lap::Right => {}
+        Lap::Left => {
+            let w = inner.w;
+            for glyph in &mut inner.glyphs {
+                glyph.x -= w;
+            }
+            for rule in &mut inner.rules {
+                rule.x -= w;
+            }
+        }
+        Lap::Center => {
+            let w = inner.w / 2.0;
+            for glyph in &mut inner.glyphs {
+                glyph.x -= w;
+            }
+            for rule in &mut inner.rules {
+                rule.x -= w;
+            }
+        }
+    }
+    inner.w = 0.0;
+    inner
+}
+
+fn build_brace(over: bool, body: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
+    let inner = build(body, style, tag, meta);
+    let em = style.em();
+    let ink = tone(&inner.glyphs);
+    let height = em * 0.42;
+    let gap = em * 0.08;
+    let w = inner.w.max(em * 0.8);
+    let mut glyphs = Vec::new();
+    let mut rules = Vec::new();
+    let mut ascent = 0.0_f32;
+    let mut depth = 0.0_f32;
+    absorb(
+        &inner,
+        (w - inner.w) / 2.0,
+        0.0,
+        &mut glyphs,
+        &mut rules,
+        &mut ascent,
+        &mut depth,
+    );
+    // Horizontal brace: end hooks, a shaft, and a center point. The point
+    // aims away from the body, matching `\overbrace` / `\underbrace`.
+    let (shaft, hook_from, hook_to, point_from, point_to) = if over {
+        let shaft = -inner.ascent - gap - height * 0.55;
+        (shaft, shaft, shaft + height * 0.45, shaft, shaft - height * 0.45)
+    } else {
+        let shaft = inner.depth + gap + height * 0.45;
+        (shaft, shaft, shaft - height * 0.45, shaft, shaft + height * 0.45)
+    };
+    let tick = 1.15;
+    rules.push(Rule {
+        x: 0.0,
+        y: shaft,
+        w,
+        h: tick,
+        kind: 0,
+        color: ink,
+    });
+    for x in [0.0, w - tick] {
+        let y = hook_from.min(hook_to);
+        rules.push(Rule {
+            x,
+            y,
+            w: tick,
+            h: (hook_to - hook_from).abs().max(tick),
+            kind: 0,
+            color: ink,
+        });
+    }
+    let mid = w / 2.0;
+    let y = point_from.min(point_to);
+    rules.push(Rule {
+        x: mid - tick / 2.0,
+        y,
+        w: tick,
+        h: (point_to - point_from).abs().max(tick),
+        kind: 0,
+        color: ink,
+    });
+    if over {
+        ascent = ascent.max(-point_from.min(point_to));
+        ascent = ascent.max(-hook_from.min(hook_to));
+    } else {
+        depth = depth.max(point_from.max(point_to) + tick);
+        depth = depth.max(hook_from.max(hook_to));
+    }
+    Built {
+        w,
+        ascent,
+        depth,
+        glyphs,
+        rules,
+    }
+}
+
+fn build_big_delim(glyph: &str, size: u8, style: Style) -> Built {
+    // KaTeX `sizeToMaxHeight`: 1.2, 1.8, 2.4, 3.0 em in text style.
+    let factor = match size {
+        1 => 1.2,
+        2 => 1.8,
+        3 => 2.4,
+        _ => 3.0,
+    };
+    let px = 14.0 * factor;
+    let _ = style;
+    let w = text_width(glyph, px, false).max(px * 0.35);
+    Built {
+        w,
+        ascent: px * 0.55,
+        depth: px * 0.45,
+        glyphs: vec![delim_glyph(glyph, 0.0, -px * 0.55, px)],
+        rules: Vec::new(),
+    }
+}
+
+struct Side {
+    w: f32,
+    ascent: f32,
+    depth: f32,
+    glyphs: Vec<Glyph>,
+    rules: Vec<Rule>,
+}
+
+fn delim_side(
+    glyph: &str,
+    height: f32,
+    style: Style,
+    mid: f32,
+    color: Option<(u8, u8, u8)>,
+) -> Side {
+    let em = style.em();
+    let tall = height > em * 1.25;
+    if tall {
+        if let Some(parts) = stack_parts(glyph) {
+            if let Some(family) = delim_family() {
+                return stack_pieces(parts, height, em, mid, family, color);
+            }
+            return rule_fence(height, em, mid, color);
+        }
+    }
+    let size = if tall {
+        (em * 3.0).min(height)
+    } else {
+        height.max(em * 0.8)
+    };
+    let mut glyph_draw = delim_glyph(glyph, 0.0, mid - size * 0.5, size);
+    glyph_draw.color = color;
+    Side {
+        w: text_width(glyph, size, false).max(size * 0.35),
+        ascent: size * 0.5 - mid,
+        depth: size * 0.5 + mid,
+        glyphs: vec![glyph_draw],
+        rules: Vec::new(),
+    }
+}
+
+/// Top, extender, bottom, and the optional middle of a stacked delimiter.
+fn stack_parts(glyph: &str) -> Option<(char, char, char, Option<char>)> {
+    Some(match glyph {
+        "(" => ('\u{239B}', '\u{239C}', '\u{239D}', None),
+        ")" => ('\u{239E}', '\u{239F}', '\u{23A0}', None),
+        "[" => ('\u{23A1}', '\u{23A2}', '\u{23A3}', None),
+        "]" => ('\u{23A4}', '\u{23A5}', '\u{23A6}', None),
+        "{" => ('\u{23A7}', '\u{23AA}', '\u{23A9}', Some('\u{23A8}')),
+        "}" => ('\u{23AB}', '\u{23AA}', '\u{23AD}', Some('\u{23AC}')),
+        _ => return None,
+    })
+}
+
+fn stack_pieces(
+    parts: (char, char, char, Option<char>),
+    height: f32,
+    em: f32,
+    mid: f32,
+    family: &str,
+    color: Option<(u8, u8, u8)>,
+) -> Side {
+    let (top, ext, bot, middle) = parts;
+    let piece = em * 0.72;
+    let overlap = piece * 0.2;
+    let mut extra = 0i32;
+    let total = |extra: i32| {
+        let n = if middle.is_some() {
+            extra * 2 + 3
+        } else {
+            extra + 2
+        };
+        n as f32 * piece - (n - 1) as f32 * overlap
+    };
+    while total(extra) < height && extra < 48 {
+        extra += 1;
+    }
+    let mut chars = Vec::new();
+    chars.push(top);
+    if let Some(middle) = middle {
+        for _ in 0..extra {
+            chars.push(ext);
+        }
+        chars.push(middle);
+        for _ in 0..extra {
+            chars.push(ext);
+        }
+    } else {
+        for _ in 0..extra {
+            chars.push(ext);
+        }
+    }
+    chars.push(bot);
+    let height = total(extra);
+    let step = piece - overlap;
+    let mut y = mid - height / 2.0;
+    let mut glyphs = Vec::new();
+    for ch in chars {
+        glyphs.push(Glyph {
+            text: ch.to_string(),
+            x: 0.0,
+            y,
+            size: piece,
+            italic: false,
+            bold: false,
+            family: family.to_string(),
+            source: '\0',
+            tag: TAG_BASE,
+            color,
+            href: String::new(),
+        });
+        y += step;
+    }
+    Side {
+        w: piece * 0.55,
+        ascent: height / 2.0 - mid,
+        depth: height / 2.0 + mid,
+        glyphs,
+        rules: Vec::new(),
+    }
+}
+
+fn rule_fence(height: f32, em: f32, mid: f32, color: Option<(u8, u8, u8)>) -> Side {
+    let y = mid - height / 2.0;
+    Side {
+        w: em * 0.35,
+        ascent: height / 2.0 - mid,
+        depth: height / 2.0 + mid,
+        glyphs: Vec::new(),
+        rules: vec![Rule {
+            x: em * 0.12,
+            y,
+            w: 1.4,
+            h: height,
+            kind: 0,
+            color,
+        }],
+    }
+}
+
+fn delim_family() -> Option<&'static str> {
+    static CACHE: OnceLock<String> = OnceLock::new();
+    let name = CACHE.get_or_init(|| {
+        let mut collection = fontique::Collection::new(fontique::CollectionOptions {
+            shared: false,
+            system_fonts: true,
+        });
+        for name in ["DejaVu Serif", "DejaVu Sans", "FreeSerif", "Noto Sans"] {
+            let Some(family) = collection.family_by_name(name) else {
+                continue;
+            };
+            let Some(font) = family.default_font() else {
+                continue;
+            };
+            let Some(blob) = font.load(None) else {
+                continue;
+            };
+            let Some(cmap) = font.charmap_index().charmap(blob.as_ref()) else {
+                continue;
+            };
+            let has = |cp: u32| cmap.map(cp).is_some_and(|id| id != 0);
+            if has(0x239B) && has(0x239C) && has(0x23A7) {
+                return name.to_string();
+            }
+        }
+        String::new()
+    });
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.as_str())
+    }
+}
+
+fn arrow_glyph(name: &str) -> String {
+    let ch = match name {
+        "overleftarrow" | "underleftarrow" | "xleftarrow" | "xtwoheadleftarrow" => '\u{2190}',
+        "overrightarrow" | "underrightarrow" | "xrightarrow" | "xtwoheadrightarrow" => '\u{2192}',
+        "overleftrightarrow" | "underleftrightarrow" | "xleftrightarrow" => '\u{2194}',
+        "Overrightarrow" | "xRightarrow" => '\u{21D2}',
+        "xLeftarrow" => '\u{21D0}',
+        "xLeftrightarrow" => '\u{21D4}',
+        "overleftharpoon" | "xleftharpoonup" => '\u{21BC}',
+        "overrightharpoon" | "xrightharpoonup" => '\u{21C0}',
+        "xleftharpoondown" => '\u{21BD}',
+        "xrightharpoondown" => '\u{21C1}',
+        "xrightleftharpoons" | "xrightequilibrium" => '\u{21CC}',
+        "xleftrightharpoons" | "xleftequilibrium" => '\u{21CB}',
+        "xhookleftarrow" => '\u{21A9}',
+        "xhookrightarrow" => '\u{21AA}',
+        "xmapsto" => '\u{21A6}',
+        "xtofrom" | "xrightleftarrows" => '\u{21C4}',
+        "xlongequal" => '=',
+        _ => '\u{2192}',
+    };
+    ch.to_string()
+}
+
+fn unescape_href(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\'
+            && i + 1 < chars.len()
+            && matches!(
+                chars[i + 1],
+                '#' | '$' | '%' | '&' | '~' | '_' | '^' | '{' | '}'
+            )
+        {
+            out.push(chars[i + 1]);
+            i += 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn css_color(text: &str) -> Option<(u8, u8, u8)> {
+    let text = text.trim();
+    if let Some(hex) = text.strip_prefix('#') {
+        return match hex.len() {
+            3 => {
+                let mut chars = hex.chars();
+                let r = chars.next()?;
+                let g = chars.next()?;
+                let b = chars.next()?;
+                Some((hex_nibble(r)? * 17, hex_nibble(g)? * 17, hex_nibble(b)? * 17))
+            }
+            6 => {
+                let bytes = hex.as_bytes();
+                let channel = |i: usize| {
+                    Some(hex_nibble(bytes[i] as char)? * 16 + hex_nibble(bytes[i + 1] as char)?)
+                };
+                Some((channel(0)?, channel(2)?, channel(4)?))
+            }
+            _ => None,
+        };
+    }
+    if !text.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(match text.to_ascii_lowercase().as_str() {
+        "red" => (0xff, 0x00, 0x00),
+        "blue" => (0x00, 0x00, 0xff),
+        "green" => (0x00, 0x80, 0x00),
+        "black" => (0x00, 0x00, 0x00),
+        "white" => (0xff, 0xff, 0xff),
+        "gray" | "grey" => (0x80, 0x80, 0x80),
+        "orange" => (0xff, 0xa5, 0x00),
+        "pink" => (0xff, 0xc0, 0xcb),
+        "purple" => (0x80, 0x00, 0x80),
+        "yellow" => (0xff, 0xff, 0x00),
+        "cyan" | "aqua" => (0x00, 0xff, 0xff),
+        "magenta" | "fuchsia" => (0xff, 0x00, 0xff),
+        "brown" => (0xa5, 0x2a, 0x2a),
+        "lime" => (0x00, 0xff, 0x00),
+        "navy" => (0x00, 0x00, 0x80),
+        "teal" => (0x00, 0x80, 0x80),
+        "silver" => (0xc0, 0xc0, 0xc0),
+        "maroon" => (0x80, 0x00, 0x00),
+        "olive" => (0x80, 0x80, 0x00),
+        // KaTeX accepts any `[a-z]+` and lets the browser ignore an unknown name.
+        _ => return Some((0, 0, 0)),
+    })
+}
+
+fn hex_nibble(ch: char) -> Option<u8> {
+    Some(match ch {
+        '0'..='9' => ch as u8 - b'0',
+        'a'..='f' => ch as u8 - b'a' + 10,
+        'A'..='F' => ch as u8 - b'A' + 10,
+        _ => return None,
+    })
+}
+
+fn katex_named_color(name: &str) -> Option<(u8, u8, u8)> {
+    Some(match name {
+        "blue" => (0x64, 0x95, 0xed),
+        "orange" => (0xff, 0xa5, 0x00),
+        "pink" => (0xff, 0x00, 0xaf),
+        "red" => (0xdf, 0x00, 0x30),
+        "green" => (0x28, 0xae, 0x7b),
+        "gray" => (0x80, 0x80, 0x80),
+        "purple" => (0x9d, 0x38, 0xbd),
+        "blueA" => (0xcc, 0xfa, 0xff),
+        "blueB" => (0x80, 0xf6, 0xff),
+        "blueC" => (0x63, 0xd9, 0xea),
+        "blueD" => (0x11, 0xac, 0xcd),
+        "blueE" => (0x0c, 0x7f, 0x99),
+        "tealA" => (0x94, 0xff, 0xf5),
+        "tealB" => (0x26, 0xed, 0xd5),
+        "tealC" => (0x01, 0xd1, 0xc1),
+        "tealD" => (0x01, 0xa9, 0x95),
+        "tealE" => (0x20, 0x81, 0x70),
+        "greenA" => (0xb6, 0xff, 0xb0),
+        "greenB" => (0x8a, 0xf2, 0x81),
+        "greenC" => (0x74, 0xcf, 0x70),
+        "greenD" => (0x1f, 0xab, 0x54),
+        "greenE" => (0x0d, 0x92, 0x3f),
+        "goldA" => (0xff, 0xd0, 0xa9),
+        "goldB" => (0xff, 0xbb, 0x71),
+        "goldC" => (0xff, 0x9c, 0x39),
+        "goldD" => (0xe0, 0x7d, 0x10),
+        "goldE" => (0xa7, 0x5a, 0x05),
+        "redA" => (0xfc, 0xa9, 0xa9),
+        "redB" => (0xff, 0x84, 0x82),
+        "redC" => (0xf9, 0x68, 0x5d),
+        "redD" => (0xe8, 0x4d, 0x39),
+        "redE" => (0xbc, 0x26, 0x12),
+        "maroonA" => (0xff, 0xbd, 0xe0),
+        "maroonB" => (0xff, 0x92, 0xc6),
+        "maroonC" => (0xed, 0x5f, 0xa6),
+        "maroonD" => (0xca, 0x33, 0x7c),
+        "maroonE" => (0x9e, 0x03, 0x4e),
+        "purpleA" => (0xdd, 0xd7, 0xff),
+        "purpleB" => (0xc6, 0xb9, 0xfc),
+        "purpleC" => (0xaa, 0x87, 0xff),
+        "purpleD" => (0x78, 0x54, 0xab),
+        "purpleE" => (0x54, 0x3b, 0x78),
+        "mintA" => (0xf5, 0xf9, 0xe8),
+        "mintB" => (0xed, 0xf2, 0xdf),
+        "mintC" => (0xe0, 0xe5, 0xcc),
+        "grayA" => (0xf6, 0xf7, 0xf7),
+        "grayB" => (0xf0, 0xf1, 0xf2),
+        "grayC" => (0xe3, 0xe5, 0xe6),
+        "grayD" => (0xd6, 0xd8, 0xda),
+        "grayE" => (0xba, 0xbe, 0xc2),
+        "grayF" => (0x88, 0x8d, 0x93),
+        "grayG" => (0x62, 0x65, 0x69),
+        "grayH" => (0x3b, 0x3e, 0x40),
+        "grayI" => (0x21, 0x24, 0x2c),
+        "kaBlue" => (0x31, 0x44, 0x53),
+        "kaGreen" => (0x71, 0xb3, 0x07),
+        _ => return None,
+    })
 }
