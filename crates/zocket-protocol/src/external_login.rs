@@ -21,9 +21,8 @@
 //! `/login-token/:token` (`login_token_client.js`) posts `{ loginToken }`.
 //! `?resumeToken=` (`client/startup/loginViaQuery.js`) posts `{ resume }`.
 //! `/home?saml_idp_credentialToken=` (`client/routes/router.js`) posts
-//! `{ saml: true, credentialToken }`. The SAML button, OAuth, CAS, iframe,
-//! and Blockstack each open a browser popup or an embedded page. This client
-//! has no browser surface, so those controls stay unreachable.
+//! `{ saml: true, credentialToken }`. The SAML and CAS buttons, and the OAuth
+//! buttons, are `login_services`. Iframe login stays an embedded page.
 
 use std::sync::OnceLock;
 
