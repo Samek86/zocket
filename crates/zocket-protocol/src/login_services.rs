@@ -8,15 +8,14 @@
 //! documents, with `secret` removed, are `GET /api/v1/service.configurations`
 //! (`authRequired: false`).
 //!
-//! A click calls `Meteor['loginWith' + name](clientConfig)`. SAML
-//! (`saml_client.js`) and CAS (`cas_client.js`) then open a popup and, when
-//! it closes, call `login`. This client opens that same URL in the system
-//! browser and polls `POST /api/v1/login` until the credential is stored,
-//! the user cancels, or the timeout. OAuth's `credentialSecret` is created
-//! on the server and returned only to the callback page
-//! (`oauth2_server.js`, `end_of_popup_response.js`), so the poll uses the
-//! same `{oauth: {credentialToken, credentialSecret: null}}` object the web
-//! client sends when the popup did not hand the secret back.
+//! A click calls `Meteor['loginWith' + name](clientConfig)` (`services.js:81`).
+//! SAML (`saml_client.js`) and CAS (`cas_client.js`) open a popup and, when
+//! it closes, call `login` with a credential the server stored under the
+//! client token. This client opens that URL in the system browser and polls
+//! `POST /api/v1/login` until the credential is stored, the user cancels, or
+//! the timeout. OAuth and Blockstack do not. The OAuth `credentialSecret` is
+//! written only into the callback page (`end_of_popup_response.js:19`), and
+//! Blockstack `userData` is produced only on `/_blockstack/validate`.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -239,6 +238,33 @@ fn random_string(alphabet: &str, count: usize) -> String {
         .collect()
 }
 
+/// Why an OAuth button cannot finish outside a web view.
+///
+/// `login/services.js:81` calls `Meteor.loginWith*`, which is
+/// `OAuth.launchLogin`. Meteor 1.8.0.1 (`.meteor/release` of Rocket.Chat
+/// 0.74.3) then renders `packages/oauth/end_of_popup_response.js:19`, which
+/// gives `credentialSecret` to `window.opener` or `localStorage`. The
+/// redirect style stores it in `sessionStorage` and navigates without the
+/// secret (`end_of_redirect_response.js:7`). `oauth_server.js:382` replaces
+/// a `redirectUrl` that is not the app host, so a `127.0.0.1` listener is
+/// not a redirect the 0.74.3 server will send. Electron 2.17.11 finishes
+/// the popup inside its webview (`src/scripts/webview.js:77`,
+/// `allowpopups`). `only_credential_secret_for_test` (`oauth_server.js:252`)
+/// is a test hook the IdP callback does not set and this client does not send.
+pub const OAUTH_BLOCK: &str = "OAuth credentialSecret reaches only window.opener or localStorage (Meteor 1.8.0.1 packages/oauth/end_of_popup_response.js:19, from login/services.js:81); a loopback redirectUrl is rejected (packages/oauth/oauth_server.js:382)";
+
+/// Why the Blockstack button cannot finish outside a web view.
+///
+/// `loginWithBlockstack` calls `redirectToSignIn` (`client/main.js:31`)
+/// with `redirectURI` `Meteor.absoluteUrl('_blockstack/validate')`
+/// (`server/settings.js:13`). That page loads Blockstack `userData`
+/// (`client/routes.js:39`) and posts `{ blockstack, authResponse, userData }`.
+/// `handleAccessToken` requires `userData` (`server/tokenHandler.js:18`).
+/// The authenticator sends `authResponse` to that server origin, not to a
+/// loopback, and the transit key stays in the page that called
+/// `redirectToSignIn`.
+pub const BLOCKSTACK_BLOCK: &str = "redirectToSignIn returns to the server origin (packages/rocketchat-blockstack/server/settings.js:13) and userData is produced only in that page (client/routes.js:39)";
+
 /// What a click does. `Browser` is opened, then the login body is polled.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExternalStart {
@@ -288,12 +314,13 @@ pub fn start_external_login(
             }
         }
         "loginWithBlockstack" => ExternalStart::Blocked {
-            message: "Blockstack login needs the Blockstack SDK".to_string(),
+            message: BLOCKSTACK_BLOCK.to_string(),
         },
+        // The authorize URL is the one `OAuth.launchLogin` would open. The
+        // secret still never leaves the callback page, so the click stops.
         _ => match oauth_authorize_url(server, service, settings, credential_token) {
-            Some(url) => ExternalStart::Browser {
-                url,
-                body: oauth_login_body(credential_token),
+            Some(_) => ExternalStart::Blocked {
+                message: OAUTH_BLOCK.to_string(),
             },
             None => ExternalStart::Blocked {
                 message: format!("Service {} not configured", service.service),
@@ -323,9 +350,11 @@ pub fn cas_login_body(credential_token: &str) -> Value {
     json!({ "cas": { "credentialToken": credential_token } })
 }
 
-/// `{ oauth: { credentialToken, credentialSecret } }`.
-/// `credentialSecret` is null when the callback page did not deliver one.
-/// That is the object `Accounts.oauth.tryLoginAfterPopupClosed` sends.
+/// `{ oauth: { credentialToken, credentialSecret: null } }`.
+///
+/// `Accounts.oauth.tryLoginAfterPopupClosed` sends this when the popup did
+/// not hand the secret back. The 0.74.3 server then finds no credential.
+/// This client does not poll it: [`OAUTH_BLOCK`].
 pub fn oauth_login_body(credential_token: &str) -> Value {
     json!({
         "oauth": {
@@ -768,10 +797,11 @@ fn percent_encode(text: &str) -> String {
 mod tests {
     use super::{
         absolute_url, capitalize, cas_login_body, cas_service_url, credential_not_ready,
-        login_service_settings, login_services, login_with_method, oauth_login_body, poll_event,
-        poll_stop, random_id, random_secret, saml_authorize_url, saml_credential_token,
-        service_configurations_path, start_external_login, ExternalStart, LoginService, PollEvent,
-        PollStop, EXTERNAL_POLL_INTERVAL, EXTERNAL_POLL_TIMEOUT, UNMISTAKABLE,
+        login_service_settings, login_services, login_with_method, oauth_authorize_url,
+        oauth_login_body, poll_event, poll_stop, random_id, random_secret, saml_authorize_url,
+        saml_credential_token, service_configurations_path, start_external_login, ExternalStart,
+        LoginService, PollEvent, PollStop, BLOCKSTACK_BLOCK, EXTERNAL_POLL_INTERVAL,
+        EXTERNAL_POLL_TIMEOUT, OAUTH_BLOCK, UNMISTAKABLE,
     };
     use crate::saml_login_body;
     use serde_json::json;
@@ -991,44 +1021,45 @@ mod tests {
         }
 
         let github = services.iter().find(|row| row.service == "github").unwrap();
-        match start_external_login("https://chat.example", github, &settings, "cred") {
-            ExternalStart::Browser { url, body } => {
-                assert!(url.starts_with(
-                    "https://github.com/login/oauth/authorize?client_id=client-1&scope=user%3Aemail&redirect_uri=https://chat.example/_oauth/github?close&state="
-                ));
-                assert_eq!(body, oauth_login_body("cred"));
-                let state = url.split("&state=").nth(1).unwrap();
-                let json = decode_state(state);
-                assert_eq!(json["loginStyle"], "popup");
-                assert_eq!(json["credentialToken"], "cred");
-                assert_eq!(json["isCordova"], false);
-            }
-            other => panic!("github start {other:?}"),
-        }
+        let github_url = oauth_authorize_url("https://chat.example", github, &settings, "cred")
+            .expect("github authorize url");
+        assert!(github_url.starts_with(
+            "https://github.com/login/oauth/authorize?client_id=client-1&scope=user%3Aemail&redirect_uri=https://chat.example/_oauth/github?close&state="
+        ));
+        let state = github_url.split("&state=").nth(1).unwrap();
+        let json = decode_state(state);
+        assert_eq!(json["loginStyle"], "popup");
+        assert_eq!(json["credentialToken"], "cred");
+        assert_eq!(json["isCordova"], false);
+        assert!(matches!(
+            start_external_login("https://chat.example", github, &settings, "cred"),
+            ExternalStart::Blocked { ref message } if message == OAUTH_BLOCK
+        ));
 
         let gitlab = services.iter().find(|row| row.service == "gitlab").unwrap();
-        match start_external_login("https://chat.example", gitlab, &settings, "cred") {
-            ExternalStart::Browser { url, .. } => {
-                assert!(url.starts_with(
-                    "https://gitlab.example/oauth/authorize?client_id=gl-1&redirect_uri=https://chat.example/_oauth/gitlab?close&response_type=code&state="
-                ));
-                assert!(url.ends_with("&scope=read_user"));
-            }
-            other => panic!("gitlab start {other:?}"),
-        }
+        let gitlab_url = oauth_authorize_url("https://chat.example", gitlab, &settings, "cred")
+            .expect("gitlab authorize url");
+        assert!(gitlab_url.starts_with(
+            "https://gitlab.example/oauth/authorize?client_id=gl-1&redirect_uri=https://chat.example/_oauth/gitlab?close&response_type=code&state="
+        ));
+        assert!(gitlab_url.ends_with("&scope=read_user"));
+        assert!(matches!(
+            start_external_login("https://chat.example", gitlab, &settings, "cred"),
+            ExternalStart::Blocked { ref message } if message == OAUTH_BLOCK
+        ));
 
         let custom = services
             .iter()
             .find(|row| row.service == "custom-idp")
             .unwrap();
-        match start_external_login("https://chat.example", custom, &settings, "cred") {
-            ExternalStart::Browser { url, .. } => {
-                assert!(url.starts_with(
-                    "https://idp.example/oauth/authorize?audience=chat&client_id=cid&"
-                ));
-            }
-            other => panic!("custom start {other:?}"),
-        }
+        let custom_url = oauth_authorize_url("https://chat.example", custom, &settings, "cred")
+            .expect("custom authorize url");
+        assert!(custom_url
+            .starts_with("https://idp.example/oauth/authorize?audience=chat&client_id=cid&"));
+        assert!(matches!(
+            start_external_login("https://chat.example", custom, &settings, "cred"),
+            ExternalStart::Blocked { ref message } if message == OAUTH_BLOCK
+        ));
     }
 
     #[test]
@@ -1046,11 +1077,27 @@ mod tests {
         let block = login_services(&json!({
             "configurations": [{ "service": "blockstack" }]
         }));
-        assert!(matches!(
+        assert_eq!(
             start_external_login("https://chat.example", &block[0], &settings, "tok"),
-            ExternalStart::Blocked { .. }
-        ));
+            ExternalStart::Blocked {
+                message: BLOCKSTACK_BLOCK.to_string(),
+            }
+        );
         assert_eq!(block[0].display_name, "Blockstack");
+        assert!(BLOCKSTACK_BLOCK.contains("settings.js:13"));
+        assert!(BLOCKSTACK_BLOCK.contains("routes.js:39"));
+        assert!(OAUTH_BLOCK.contains("end_of_popup_response.js:19"));
+        assert!(OAUTH_BLOCK.contains("oauth_server.js:382"));
+
+        let bare = login_services(&json!({
+            "configurations": [{ "service": "acme", "custom": true }]
+        }));
+        assert_eq!(
+            start_external_login("https://chat.example", &bare[0], &settings, "cred"),
+            ExternalStart::Blocked {
+                message: "Service acme not configured".to_string(),
+            }
+        );
     }
 
     #[test]
