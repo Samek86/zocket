@@ -1238,6 +1238,13 @@ pub fn manager_links() -> &'static [ManagerLink] {
     ]
 }
 
+/// `livechatDashboard.html`. The content heading is the literal `Dashboard`,
+/// not the route title `Livechat_Dashboard`. `requiresPermission` draws that
+/// heading only for `view-livechat-manager`; otherwise the body is empty.
+pub fn dashboard_heading(can_manage: bool) -> Option<&'static str> {
+    can_manage.then_some("Dashboard")
+}
+
 /// The sidebar item stays lit on the edit route as well as the list.
 pub fn manager_link_on(id: &str, chats: bool, page: &str) -> bool {
     match id {
@@ -3244,14 +3251,14 @@ mod manager_tests {
         agents_subscription_params, apply_trigger_part, available_agents, blank_department,
         blank_trigger, choice_enabled, custom_field_error, custom_field_form, custom_field_name_ok,
         custom_field_params, custom_field_rows, custom_fields_list_params,
-        custom_fields_one_params, department_agents_params, department_error, department_form,
-        department_params, department_rows, departments_list_params, departments_one_params,
-        livechat_people, manager_link_on, manager_links, managers_params, queue_sender_disabled,
-        radio_choice, remove_agent_params, remove_custom_field_params, remove_department_params,
-        remove_manager_params, remove_trigger_params, role_exceptions, run_once_choice,
-        selected_agents, trigger_form, trigger_params, trigger_rows, triggers_list_params,
-        triggers_one_params, user_suggests, username_error, with_agent, without_agent,
-        write_agent_inputs, CustomFieldSave, DepartmentSave, TriggerSave,
+        custom_fields_one_params, dashboard_heading, department_agents_params, department_error,
+        department_form, department_params, department_rows, departments_list_params,
+        departments_one_params, livechat_people, manager_link_on, manager_links, managers_params,
+        queue_sender_disabled, radio_choice, remove_agent_params, remove_custom_field_params,
+        remove_department_params, remove_manager_params, remove_trigger_params, role_exceptions,
+        run_once_choice, selected_agents, trigger_form, trigger_params, trigger_rows,
+        triggers_list_params, triggers_one_params, user_suggests, username_error, with_agent,
+        without_agent, write_agent_inputs, CustomFieldSave, DepartmentSave, TriggerSave,
     };
     use crate::ddp::method_call;
     use serde_json::json;
@@ -3294,6 +3301,13 @@ mod manager_tests {
         assert!(!manager_link_on("triggers", false, "fields"));
         assert!(manager_link_on("fields", false, "field"));
         assert!(!manager_link_on("fields", false, "departments"));
+    }
+
+    #[test]
+    fn dashboard_heading_follows_the_template() {
+        assert_eq!(dashboard_heading(true), Some("Dashboard"));
+        assert_eq!(dashboard_heading(false), None);
+        assert!(manager_links().iter().all(|link| link.id != "dashboard"));
     }
 
     #[test]

@@ -3193,6 +3193,7 @@ export component App inherits Window {
     in property <bool> livechat-manager-loading;
     in property <bool> livechat-manager-saving;
     in property <string> livechat-manager-title;
+    in property <string> livechat-dashboard-heading;
     in property <[LivechatDeptRow]> livechat-dept-rows;
     in property <[LivechatFieldRow]> livechat-field-rows;
     in property <[LivechatAgentEdit]> livechat-selected-agents;
@@ -4063,6 +4064,7 @@ export component App inherits Window {
             height: parent.height;
             mode: root.livechat-manager;
             title: root.livechat-manager-title;
+            dashboard-heading: root.livechat-dashboard-heading;
             allowed: root.livechat-manager-allowed;
             loading: root.livechat-manager-loading;
             saving: root.livechat-manager-saving;

@@ -1,6 +1,7 @@
 // Livechat manager and the visitor-info flex tab from Rocket.Chat 0.74.3.
 // Current chats is `livechatCurrentChats`. Departments, custom fields,
-// triggers, and users are the manager pages. Visitor info is `tabbar/visitorInfo`.
+// triggers, users, and the dashboard are the manager pages. Visitor info is
+// `tabbar/visitorInfo`. The dashboard is not a sidebar row.
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
@@ -3055,6 +3056,7 @@ component MonitorBody inherits VerticalLayout {
 export component LivechatManagerPage inherits Rectangle {
     in property <string> mode;
     in property <string> title;
+    in property <string> dashboard-heading;
     in property <bool> allowed;
     in property <bool> loading;
     in property <bool> saving;
@@ -3196,6 +3198,12 @@ export component LivechatManagerPage inherits Rectangle {
                 width: parent.width - 80px;
                 spacing: 16px;
                 alignment: start;
+                if root.mode == "dashboard": Text {
+                    text: root.dashboard-heading;
+                    font-size: 14px;
+                    font-weight: 300;
+                    color: Theme.text;
+                }
                 if root.mode == "departments": VerticalLayout {
                     spacing: 12px;
                     alignment: start;
