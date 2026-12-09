@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow, VideoCallPanel, CallButton, CallTile } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
@@ -19,7 +19,7 @@ import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, Admi
 import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
 import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, KnowledgePanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice, LivechatMetric, LivechatPoint, LivechatPageRow, LivechatPair } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow, CallButton, CallTile }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2412,6 +2412,16 @@ component FlexPanel inherits Rectangle {
     callback direct-message();
     callback user-action(string);
     callback view-all();
+    in property <bool> call-inline: false;
+    in property <bool> call-hide-user: false;
+    in property <string> call-main-name;
+    in property <string> call-self-name;
+    in property <bool> call-self-visible;
+    in property <bool> call-audio;
+    in property <bool> call-video;
+    in property <[CallButton]> call-buttons;
+    in property <[CallTile]> call-tiles;
+    callback call-act(string);
     // Mentions, starred, and pinned: `.js-list` scroll.
     callback messages-scrolled(length, length, length, length);
     width: Theme.flex-width;
@@ -2471,7 +2481,21 @@ component FlexPanel inherits Rectangle {
             rows: root.knowledge;
             pick(id) => { root.knowledge-pick(id); }
         }
-        if root.kind == "user": UserInfoPanel {
+        if root.kind == "user" && root.call-inline: VideoCallPanel {
+            x: 12px;
+            y: 8px;
+            width: parent.width - 24px;
+            height: parent.height - 16px;
+            main-name: root.call-main-name;
+            self-name: root.call-self-name;
+            self-visible: root.call-self-visible;
+            audio-on: root.call-audio;
+            video-on: root.call-video;
+            buttons: root.call-buttons;
+            tiles: root.call-tiles;
+            act(id) => { root.call-act(id); }
+        }
+        if root.kind == "user" && !root.call-hide-user: UserInfoPanel {
             x: 0px;
             y: 0px;
             width: 100%;
@@ -2480,11 +2504,25 @@ component FlexPanel inherits Rectangle {
             user-action(id) => { root.user-action(id); }
             view-all => { root.view-all(); }
         }
+        if root.kind == "members" && root.call-inline: VideoCallPanel {
+            x: 12px;
+            y: 0px;
+            width: parent.width - 24px;
+            height: 260px;
+            main-name: root.call-main-name;
+            self-name: root.call-self-name;
+            self-visible: root.call-self-visible;
+            audio-on: root.call-audio;
+            video-on: root.call-video;
+            buttons: root.call-buttons;
+            tiles: root.call-tiles;
+            act(id) => { root.call-act(id); }
+        }
         if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "conference": Rectangle {
             x: 24px;
-            y: 8px;
+            y: root.kind == "members" && root.call-inline ? 268px : 8px;
             width: parent.width - 48px;
-            height: parent.height - 24px;
+            height: parent.height - self.y - 16px;
             if root.kind == "room": RoomInfoPanel {
                 width: 100%;
                 height: 100%;
@@ -3028,6 +3066,17 @@ export component App inherits Window {
     callback direct-message();
     callback user-action(string);
     callback view-all();
+    callback call-act(string);
+    in property <bool> call-inline: false;
+    in property <bool> call-overlay: false;
+    in property <bool> call-hide-user: false;
+    in property <string> call-main-name;
+    in property <string> call-self-name;
+    in property <bool> call-self-visible;
+    in property <bool> call-audio;
+    in property <bool> call-video;
+    in property <[CallButton]> call-buttons;
+    in property <[CallTile]> call-tiles;
     callback modal-result(bool);
     callback cancel-edit();
     callback close-flex();
@@ -3989,6 +4038,16 @@ export component App inherits Window {
             direct-message => { root.direct-message(); }
             user-action(id) => { root.user-action(id); }
             view-all => { root.view-all(); }
+            call-inline: root.call-inline;
+            call-hide-user: root.call-hide-user;
+            call-main-name: root.call-main-name;
+            call-self-name: root.call-self-name;
+            call-self-visible: root.call-self-visible;
+            call-audio: root.call-audio;
+            call-video: root.call-video;
+            call-buttons: root.call-buttons;
+            call-tiles: root.call-tiles;
+            call-act(id) => { root.call-act(id); }
         }
 
         if root.screen == "main" && root.snippet-open: SnippetPage {
@@ -4648,6 +4707,20 @@ export component App inherits Window {
         description <=> root.upload-description;
         send => { root.upload-send(); }
         dismiss => { root.upload-dismiss(); }
+    }
+
+    if root.call-overlay: VideoCallPanel {
+        width: 100%;
+        height: 100%;
+        overlay: true;
+        main-name: root.call-main-name;
+        self-name: root.call-self-name;
+        self-visible: root.call-self-visible;
+        audio-on: root.call-audio;
+        video-on: root.call-video;
+        buttons: root.call-buttons;
+        tiles: root.call-tiles;
+        act(id) => { root.call-act(id); }
     }
 
     if root.modal-open: Modal {

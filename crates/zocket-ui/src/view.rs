@@ -535,6 +535,7 @@ fn spotlight_row(
 }
 
 pub fn header(ui: &App, state: &Shared) {
+    crate::call::paint(ui, state);
     let st = state.borrow();
     let Some(room) = st.room() else {
         ui.set_room_open(false);
@@ -2225,6 +2226,7 @@ fn flex_kind(id: &str) -> &'static str {
 }
 
 pub fn flex(ui: &App, state: &Shared) {
+    crate::call::paint(ui, state);
     let st = state.borrow();
     let id = st.flex.clone();
     if id.is_empty() {
@@ -3477,11 +3479,10 @@ pub struct UserActionSpec {
     pub alert: bool,
 }
 
-/// The inputs `getActions` reads. WebRTC call buttons are omitted (zocket has
-/// no call session). Admin buttons are omitted because the flex tab passes
-/// `hideAdminControls: userDetailShowAdmin()`. That method returns true on
-/// `RoomTypeConfig`, and the channel, group, direct, and livechat types do
-/// not override it, so the block is not on this card.
+/// The inputs `getActions` reads. Admin buttons are omitted because the flex
+/// tab passes `hideAdminControls: userDetailShowAdmin()`. That method returns
+/// true on `RoomTypeConfig`, and the channel, group, direct, and livechat
+/// types do not override it, so the block is not on this card.
 pub struct UserActionCtx<'a> {
     pub username: &'a str,
     pub me: &'a str,
@@ -3503,6 +3504,12 @@ pub struct UserActionCtx<'a> {
     pub can_set_moderator: bool,
     pub can_mute: bool,
     pub can_remove: bool,
+    /// `WebRTC.getInstanceByRoomId` for the open room.
+    pub call_enabled: bool,
+    /// `localUrl === null`. `undefined` is not null.
+    pub call_local_null: bool,
+    pub call_remotes: usize,
+    pub call_in_progress: bool,
 }
 
 fn action(
@@ -3560,6 +3567,25 @@ fn actions_for(st: &crate::State, username: &str, user_id: &str) -> Vec<UserActi
         can_set_moderator: st.can("set-moderator"),
         can_mute: st.can("mute-user"),
         can_remove: st.can("remove-user"),
+        call_enabled: zocket_protocol::enabled_for(
+            &room_kind,
+            st.setting_bool("WebRTC_Enable_Direct", false),
+            st.setting_bool("WebRTC_Enable_Private", false),
+            st.setting_bool("WebRTC_Enable_Channel", false),
+        ),
+        call_local_null: st
+            .calls
+            .get(&st.selected)
+            .is_some_and(|call| call.local_url().is_null()),
+        call_remotes: st
+            .calls
+            .get(&st.selected)
+            .map(|call| call.remote_len())
+            .unwrap_or(0),
+        call_in_progress: st
+            .calls
+            .get(&st.selected)
+            .is_some_and(|call| call.in_progress(std::time::Instant::now())),
     })
 }
 
@@ -3615,6 +3641,21 @@ pub fn user_actions(ctx: &UserActionCtx<'_>) -> Vec<UserActionSpec> {
     // and the open room is not that DM (a DM's subscription name is the peer).
     if (ctx.can_create_dm || ctx.known_dm) && ctx.room_name != ctx.username {
         out.push(action("dm", "message", "Conversation", false));
+    }
+    let local = if ctx.call_local_null {
+        zocket_protocol::LocalUrl::Null
+    } else {
+        zocket_protocol::LocalUrl::Unset
+    };
+    for call in zocket_protocol::user_card_call_actions(
+        self_user,
+        ctx.direct_actions,
+        ctx.call_enabled,
+        &local,
+        ctx.call_remotes,
+        ctx.call_in_progress,
+    ) {
+        out.push(action(call.id, call.icon, call.label_key, false));
     }
     if ctx.room_kind == "d" && !self_user {
         if ctx.blocker {
@@ -4099,6 +4140,10 @@ mod role_tests {
             can_set_moderator: false,
             can_mute: false,
             can_remove: false,
+            call_enabled: false,
+            call_local_null: false,
+            call_remotes: 0,
+            call_in_progress: false,
         }
     }
 
@@ -4191,6 +4236,43 @@ mod role_tests {
             .map(|action| action.id)
             .collect();
         assert_eq!(ids, ["dm", "ignore"]);
+    }
+
+    #[test]
+    fn channel_call_buttons_follow_webrtc_and_the_null_check() {
+        let mut room = ctx("alice", "c", "general");
+        room.call_enabled = true;
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["start-video", "start-audio", "ignore"]);
+        room.call_in_progress = true;
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["join-video", "join-audio", "ignore"]);
+        room.call_in_progress = false;
+        room.call_local_null = true;
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["ignore"]);
+        room.call_remotes = 1;
+        let ids: Vec<_> = user_actions(&room)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["start-video", "start-audio", "ignore"]);
+        let mut dm = ctx("alice", "d", "alice");
+        dm.call_enabled = true;
+        let ids: Vec<_> = user_actions(&dm)
+            .into_iter()
+            .map(|action| action.id)
+            .collect();
+        assert_eq!(ids, ["block"]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
+import "../fonts/fontello.ttf";
 
 export { Icon }
 
@@ -728,6 +729,164 @@ export component VRecDialog inherits Rectangle {
                     enabled: root.ok-enabled;
                     mouse-cursor: root.ok-enabled ? pointer : default;
                     clicked => { root.accept(); }
+                }
+            }
+        }
+    }
+}
+
+// One remote tile in `videoCall.html`.
+export struct CallTile {
+    id: string,
+    name: string,
+    state: string,
+    connected: bool,
+}
+
+// Stop, mute, video, screen share, and the overlay toggle.
+export struct CallButton {
+    id: string,
+    glyph: string,
+    label: string,
+    title: string,
+}
+
+// `videoCall.html`. The stage is black: this client has no MediaStream.
+// `overlay` is the fixed panel from `main.html` (`overlay=true`).
+export component VideoCallPanel inherits Rectangle {
+    in property <bool> overlay: false;
+    in property <string> main-name;
+    in property <string> self-name;
+    in property <bool> self-visible;
+    in property <bool> audio-on;
+    in property <bool> video-on;
+    in property <[CallButton]> buttons;
+    in property <[CallTile]> tiles;
+    callback act(string);
+    background: root.overlay ? #ffffff : transparent;
+    VerticalLayout {
+        padding: root.overlay ? 8px : 0px;
+        spacing: 4px;
+        Rectangle {
+            height: root.overlay ? 160px : 200px;
+            background: #000000;
+            Text {
+                y: parent.height - 25px;
+                width: 100%;
+                height: 25px;
+                text: root.main-name;
+                font-size: 14px;
+                font-weight: 700;
+                color: #ffffff;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 3px;
+            height: 70px;
+            if root.self-visible: Rectangle {
+                width: 93px;
+                height: 70px;
+                background: #000000;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.act("$self"); }
+                }
+                if !root.audio-on || !root.video-on: HorizontalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    if !root.audio-on: Text {
+                        text: "\u{e83d}";
+                        font-family: "fontello";
+                        font-size: 18px;
+                        color: #ffffff;
+                        vertical-alignment: center;
+                    }
+                    if !root.video-on: Text {
+                        text: "l";
+                        font-family: "fontello";
+                        font-size: 18px;
+                        color: #ffffff;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    y: 54px;
+                    width: 93px;
+                    height: 16px;
+                    text: root.self-name;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+            for tile in root.tiles: Rectangle {
+                width: 93px;
+                height: 70px;
+                background: #000000;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.act(tile.id); }
+                }
+                if !tile.connected: Text {
+                    width: 100%;
+                    height: 100%;
+                    text: tile.state;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                Text {
+                    y: 54px;
+                    width: 93px;
+                    height: 16px;
+                    text: tile.name;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            height: 36px;
+            for button in root.buttons: Rectangle {
+                width: button.label == "" ? 36px : 88px;
+                height: 32px;
+                border-radius: 2px;
+                border-width: 1px;
+                border-color: Theme.gray-light;
+                background: button-touch.has-hover ? Theme.gray-lightest : #ffffff;
+                button-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.act(button.id); }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: button.glyph;
+                        font-family: "fontello";
+                        font-size: 16px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
+                    if button.label != "": Text {
+                        text: button.label;
+                        font-size: 14px;
+                        color: Theme.dark;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
