@@ -2,11 +2,13 @@
 //!
 //! Play opens [`zocket_protocol::play_url`] in the system browser. 0.74.3
 //! opens a YouTube iframe (`liveStreamView`). This client has no web view.
-//! Camera broadcast (`broadcastView`: `getUserMedia` and the media websocket)
-//! is not implemented.
+//! Camera broadcast (`broadcastView`) lives in [`crate::bcast`].
 //!
 //! The message and source fields stay on `LiveForm`. Paint copies the room
 //! into them only when `seed` changes, so an IME preedit is not rewritten.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use slint::ComponentHandle;
@@ -29,9 +31,18 @@ pub struct LiveView {
     pub busy: bool,
     pub thumb_url: String,
     pub thumb_gen: u64,
+    /// `js-broadcast` is in flight (the button's `loading` class).
+    pub broadcast_busy: bool,
+    /// Bumps so a late oauth or `livestreamGet` reply is ignored.
+    pub broadcast_gen: u64,
+    /// Cancel stands in for the oauth popup's `window.close`.
+    pub oauth_closed: Option<Arc<AtomicBool>>,
+    /// Logout abandons the wait instead of calling `livestreamGet`.
+    pub oauth_abandon: Option<Arc<AtomicBool>>,
 }
 
 pub fn paint(ui: &App, state: &Shared) {
+    crate::bcast::sync_flags(ui, state);
     let (rid, options, can_edit, lang) = {
         let st = state.borrow();
         let Some(room) = st.room() else {

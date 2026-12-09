@@ -4,6 +4,7 @@ mod admin_extra;
 mod avatar;
 mod away;
 mod badge;
+mod bcast;
 mod brand;
 mod compose;
 mod copy;
@@ -169,6 +170,8 @@ pub struct State {
     pub jitsi_started: bool,
     /// Livestream flex tab. Field text stays on `LiveForm`.
     pub live: live::LiveView,
+    /// Open camera broadcast (`broadcastView`).
+    pub camera: Option<bcast::Running>,
     pub flex_files: Vec<Value>,
     /// Username the user-info tab is showing.
     pub flex_user: String,
@@ -766,6 +769,7 @@ impl State {
             jitsi_gen: 0,
             jitsi_started: false,
             live: live::LiveView::default(),
+            camera: None,
             flex_files: Vec::new(),
             flex_user: String::new(),
             flex_profile: None,
@@ -1004,6 +1008,10 @@ impl State {
     /// `afterLogoutCleanUp` drops `messagebox_*` drafts and open rooms, and the
     /// public settings collection stays (it is not tied to the login token).
     fn clear_user_caches(&mut self) {
+        if let Some(flag) = &self.live.oauth_abandon {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.camera.take();
         self.me = Value::Null;
         self.permissions.clear();
         self.commands.clear();
@@ -1474,6 +1482,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 dropfile::sync(&ui, &poller);
                 location::ensure_watch(&poller);
                 vrec::tick(&ui, &poller);
+                bcast::tick(&ui, &poller);
                 view::reflow(&ui, &poller);
                 if ui.get_lightbox_open() {
                     paint_lightbox(&ui, &poller);
@@ -1484,6 +1493,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let result = ui.run();
     timer.stop();
     vrec::release(&state);
+    bcast::release(&state);
     // Images and the session must go while the window still exists; on Windows a
     // thread-local holding them aborts the process when it is torn down at exit.
     CONTEXT.with(|context| context.borrow_mut().take());
@@ -2057,6 +2067,33 @@ fn wire(ui: &App, state: &Shared) {
                 live::save(&shared, message.to_string(), source.to_string(), audio);
             });
     }
+    {
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        ui.global::<LiveForm>().on_broadcast(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            bcast::click(&ui, &shared);
+        });
+    }
+    {
+        let shared = state.clone();
+        ui.global::<LiveForm>().on_oauth_cancel(move || {
+            bcast::cancel_oauth(&shared);
+        });
+    }
+    on!(ui, state, on_broadcast_record, |ui, state| {
+        bcast::record(&ui, state);
+    });
+    on!(ui, state, on_broadcast_close, |ui, state| {
+        bcast::close(&ui, state);
+    });
+    on!(ui, state, on_broadcast_minimize, |ui, state| {
+        bcast::toggle_min(&ui, state);
+    });
+    on!(ui, state, on_broadcast_oauth_cancel, |ui, state| {
+        bcast::cancel_oauth(state);
+        bcast::sync_flags(&ui, state);
+    });
     on!(ui, state, on_direct_message, |ui, state| {
         let username = state.borrow().flex_user.clone();
         state.borrow_mut().flex.clear();
@@ -3521,6 +3558,10 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Livechat_enabled",
     "Livechat_Routing_Method",
     "Livechat_show_queue_list_link",
+    "Livestream_enabled",
+    "Broadcasting_enabled",
+    "Broadcasting_media_server_url",
+    "Site_Url",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -8625,6 +8666,7 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             record::cancel(ui, state);
             record::stop_playback(ui, state);
             vrec::discard(ui, state);
+            bcast::close(ui, state);
             popup::close(ui, state);
             upload::reset(ui, state);
             let url = state.borrow().server.clone();
@@ -11924,6 +11966,7 @@ fn reset_app_data(ui: &App, state: &Shared) {
     away::reset();
     record::cancel(ui, state);
     record::stop_playback(ui, state);
+    bcast::close(ui, state);
     popup::close(ui, state);
     upload::reset(ui, state);
     if let Some(session) = state.borrow_mut().session.take() {

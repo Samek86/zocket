@@ -9,7 +9,7 @@ import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
-import { LiveForm, LivestreamPanel } from "livestream.slint";
+import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
@@ -2870,6 +2870,19 @@ export component App inherits Window {
     callback vrec-record();
     callback vrec-ok();
     callback vrec-cancel();
+    in property <bool> broadcast-open: false;
+    in property <bool> broadcast-oauth: false;
+    in property <length> broadcast-x: 0px;
+    in property <length> broadcast-y: 120px;
+    in property <bool> broadcast-min: false;
+    in property <string> broadcast-phase: "preparing";
+    in property <string> broadcast-status: "Preparing";
+    in property <bool> broadcast-has-frame: false;
+    in property <image> broadcast-image;
+    callback broadcast-record();
+    callback broadcast-close();
+    callback broadcast-minimize();
+    callback broadcast-oauth-cancel();
     in property <bool> editing;
     in property <bool> reply-open: false;
     in property <string> reply-author;
@@ -4523,6 +4536,47 @@ export component App inherits Window {
         record => { root.vrec-record(); }
         accept => { root.vrec-ok(); }
         cancel => { root.vrec-cancel(); }
+    }
+
+    if root.broadcast-oauth: Rectangle {
+        x: (root.width - 360px) / 2;
+        y: 80px;
+        width: 360px;
+        height: oauth-body.preferred-height;
+        background: #ffffff;
+        border-width: 1px;
+        border-color: Theme.gray-light;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000022;
+        TouchArea {}
+        oauth-body := VerticalLayout {
+            padding: 16px;
+            spacing: 8px;
+            Text {
+                text: "YouTube authorization is open in the browser.";
+                font-size: 14px;
+                color: Theme.dark;
+                wrap: word-wrap;
+            }
+            RcButton {
+                text: T.tr("Cancel");
+                kind: "outline";
+                clicked => { root.broadcast-oauth-cancel(); }
+            }
+        }
+    }
+
+    if root.broadcast-open: BroadcastPopout {
+        x: root.broadcast-x;
+        y: root.broadcast-y;
+        minimized: root.broadcast-min;
+        phase: root.broadcast-phase;
+        status: root.broadcast-status;
+        has-frame: root.broadcast-has-frame;
+        frame: root.broadcast-image;
+        record => { root.broadcast-record(); }
+        close => { root.broadcast-close(); }
+        minimize => { root.broadcast-minimize(); }
     }
 
     if root.webdav-add-open: WebdavAddDialog {
