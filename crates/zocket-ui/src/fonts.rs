@@ -129,12 +129,66 @@ pub fn install() -> String {
     let latin = override_font.unwrap_or_else(|| {
         resolve_latin(&mut collection).unwrap_or_else(|| "Noto Sans".to_string())
     });
+    // Math alphabets only. These faces are not added to the Japanese fallback.
+    register_katex(&mut collection);
     prefer_japanese(&mut collection);
     if slint::fontique_012::set_shared_collection(collection).is_err() {
         let mut live = slint::fontique_012::shared_collection();
+        register_katex(&mut live);
         prefer_japanese(&mut live);
     }
     latin
+}
+
+/// KaTeX 0.9 faces for `\mathcal`, `\mathscr`, `\mathfrak`, `\mathbb`, and
+/// `\boldsymbol`. SIL OFL, see `fonts/katex/OFL.txt`. The family names are the
+/// names inside the fonts, except bold italic, which is registered under its
+/// own name so it does not replace the body face.
+fn register_katex(collection: &mut fontique::Collection) {
+    register_katex_face(
+        collection,
+        include_bytes!("../fonts/katex/KaTeX_Caligraphic-Regular.ttf"),
+        None,
+    );
+    register_katex_face(
+        collection,
+        include_bytes!("../fonts/katex/KaTeX_Caligraphic-Bold.ttf"),
+        None,
+    );
+    register_katex_face(
+        collection,
+        include_bytes!("../fonts/katex/KaTeX_Script-Regular.ttf"),
+        None,
+    );
+    register_katex_face(
+        collection,
+        include_bytes!("../fonts/katex/KaTeX_Fraktur-Regular.ttf"),
+        None,
+    );
+    register_katex_face(
+        collection,
+        include_bytes!("../fonts/katex/KaTeX_Fraktur-Bold.ttf"),
+        None,
+    );
+    register_katex_face(
+        collection,
+        include_bytes!("../fonts/katex/KaTeX_AMS-Regular.ttf"),
+        None,
+    );
+    register_katex_face(
+        collection,
+        include_bytes!("../fonts/katex/KaTeX_Main-BoldItalic.ttf"),
+        Some("KaTeX_Main-BoldItalic"),
+    );
+}
+
+fn register_katex_face(collection: &mut fontique::Collection, bytes: &[u8], family: Option<&str>) {
+    let blob = fontique::Blob::new(std::sync::Arc::new(bytes.to_vec()));
+    let info = family.map(|family_name| fontique::FontInfoOverride {
+        family_name: Some(family_name),
+        ..fontique::FontInfoOverride::default()
+    });
+    let _ = collection.register_fonts(blob, info);
 }
 
 fn resolve_latin(collection: &mut fontique::Collection) -> Option<String> {
