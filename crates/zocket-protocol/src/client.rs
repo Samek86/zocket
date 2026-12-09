@@ -214,14 +214,14 @@ fn login_miss(kind: crate::LoginKind, err: Error) -> crate::LoginError {
 }
 
 /// `tryLogin` against one server. `LoggedIn` is a session. `EmbedOnly` is the
-/// iframe page the web client would show. This client does not open that URL:
-/// `postMessage` (`try-iframe-login`, `login-with-token`) cannot return from
-/// the system browser. `jar_cookie` is an existing cookie jar header for the
-/// API host. Pass `None` when this process has no jar.
+/// iframe page the web client would show. This client does not open that URL.
+/// `reason` is [`crate::iframe_login::IFRAME_PAGE_BLOCK`]. `jar_cookie` is an
+/// existing cookie jar header for the API host. Pass `None` when this process
+/// has no jar.
 pub enum IframeRun {
     Skipped,
     LoggedIn(Rc0743Session),
-    EmbedOnly { url: String },
+    EmbedOnly { url: String, reason: &'static str },
 }
 
 pub fn run_iframe_login(
@@ -252,9 +252,12 @@ pub fn run_iframe_login(
             Ok(session) => IframeRun::LoggedIn(session),
             Err(_) => IframeRun::EmbedOnly {
                 url: embed_if_rejected,
+                reason: crate::iframe_login::IFRAME_PAGE_BLOCK,
             },
         },
-        crate::iframe_login::IframeApiOutcome::EmbedOnly { url } => IframeRun::EmbedOnly { url },
+        crate::iframe_login::IframeApiOutcome::EmbedOnly { url, reason } => {
+            IframeRun::EmbedOnly { url, reason }
+        }
     }
 }
 

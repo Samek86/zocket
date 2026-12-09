@@ -187,7 +187,7 @@ pub use host::{
 pub use iframe_login::{
     api_endpoint, call_iframe_api, classify_api_body, electron_page_url,
     iframe_settings_from_public, iframe_settings_path, login_body, should_try_login,
-    try_login_ready, IframeApiOutcome, IframeMoment, IframeSettings,
+    try_login_ready, IframeApiOutcome, IframeMoment, IframeSettings, IFRAME_PAGE_BLOCK,
 };
 pub use livechat::{
     add_agent_params, add_manager_params, added_agent, agent_record, agents_subscription_params,
@@ -267,7 +267,7 @@ pub use login_services::{
     login_service_settings_path, login_services, oauth_login_body, poll_event, poll_stop,
     random_id, random_secret, saml_authorize_url, saml_credential_token,
     service_configurations_path, start_external_login, ExternalStart, LoginService, PollEvent,
-    PollStop, EXTERNAL_POLL_INTERVAL, EXTERNAL_POLL_TIMEOUT,
+    PollStop, BLOCKSTACK_BLOCK, EXTERNAL_POLL_INTERVAL, EXTERNAL_POLL_TIMEOUT, OAUTH_BLOCK,
 };
 pub use logout::{
     drop_messagebox_drafts, is_messagebox_draft, load_messagebox, logout_calls, messagebox_key,
