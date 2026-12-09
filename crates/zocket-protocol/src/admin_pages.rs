@@ -779,6 +779,55 @@ pub struct IntegrationSummary {
     pub created_at: String,
 }
 
+/// `integrations.html` draws Zapier and New integration inside
+/// `{{#if hasPermission}}`. `integrations.js` `hasPermission` is
+/// `hasAtLeastOnePermission(['manage-integrations', 'manage-own-integrations'])`.
+pub fn integrations_show_zapier(manage_integrations: bool, manage_own: bool) -> bool {
+    manage_integrations || manage_own
+}
+
+/// `route.js` name `admin-integrations-additional-zapier`.
+pub const ZAPIER_ROUTE: &str = "/admin/integrations/additional/zapier";
+
+/// In-app page for that route. The header is `sectionName="Zapier"`.
+pub const ZAPIER_PAGE: &str = "integration-zapier";
+
+/// `additional/zapier.html` script `src`. Opening it shows the script
+/// (`/partner/legacy-widget-upgrade.js`), not the widget. `widget.html` is 404.
+pub const ZAPIER_EMBED_SCRIPT: &str =
+    "https://zapier.com/apps/embed/widget.js?services=rocketchat&html_id=zapier-goes-here";
+
+/// Template body the system browser can run: `#zapier-goes-here` and that script.
+pub fn zapier_embed_html() -> String {
+    let mut html = String::from(
+        "<!DOCTYPE html>\n<html>\n<head><meta charset=\"utf-8\"><title>Zapier</title></head>\n<body>\n<div id=\"zapier-goes-here\"></div>\n<script src=\"",
+    );
+    html.push_str(ZAPIER_EMBED_SCRIPT);
+    html.push_str("\"></script>\n</body>\n</html>\n");
+    html
+}
+
+/// `file://` URL of the embed document written at `path`.
+pub fn zapier_embed_file_url(path: &std::path::Path) -> String {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|dir| dir.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut url = String::from("file://");
+    for byte in absolute.to_string_lossy().bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+                url.push(char::from(byte));
+            }
+            _ => url.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    url
+}
+
 /// Incoming rows first, then outgoing, each in publication order.
 /// The empty-state line is the template's `{{else}}` of the each, so it is
 /// only when the collection itself is empty.
@@ -1615,6 +1664,41 @@ mod tests {
             incoming_webhook_url("http://localhost:3000", "in", "tok"),
             "http://localhost:3000/hooks/in/tok"
         );
+    }
+
+    #[test]
+    fn zapier_button_follows_has_permission_and_the_embed_opens_as_a_document() {
+        assert!(integrations_show_zapier(true, false));
+        assert!(integrations_show_zapier(false, true));
+        assert!(integrations_show_zapier(true, true));
+        assert!(!integrations_show_zapier(false, false));
+        assert_eq!(ZAPIER_ROUTE, "/admin/integrations/additional/zapier");
+        assert_eq!(ZAPIER_PAGE, "integration-zapier");
+        let html = zapier_embed_html();
+        assert!(html.contains("id=\"zapier-goes-here\""));
+        assert!(html.contains(&format!("src=\"{ZAPIER_EMBED_SCRIPT}\"")));
+        assert_eq!(
+            ZAPIER_EMBED_SCRIPT,
+            "https://zapier.com/apps/embed/widget.js?services=rocketchat&html_id=zapier-goes-here"
+        );
+        let path = std::path::Path::new("/tmp/zocket-zapier-embed.html");
+        assert_eq!(
+            zapier_embed_file_url(path),
+            "file:///tmp/zocket-zapier-embed.html"
+        );
+        assert_eq!(
+            zapier_embed_file_url(std::path::Path::new("/tmp/a b.html")),
+            "file:///tmp/a%20b.html"
+        );
+        assert!(integration_summaries(&[]).is_empty());
+        let rows = integration_summaries(&[
+            json!({"_id": "out", "type": "webhook-outgoing", "name": "Hook"}),
+            json!({"_id": "in", "type": "webhook-incoming", "name": "In"}),
+        ]);
+        assert_eq!(rows[0].id, "in");
+        assert!(rows[0].incoming);
+        assert_eq!(rows[1].id, "out");
+        assert!(!rows[1].incoming);
     }
 
     #[test]
