@@ -14761,6 +14761,36 @@ fn finish_admin_logs(ui: &App, state: &Shared, loaded: (u64, Result<Vec<Value>, 
     view::admin(ui, state);
 }
 
+fn can_open_zapier(state: &Shared) -> bool {
+    let st = state.borrow();
+    zocket_protocol::integrations_show_zapier(
+        st.can("manage-integrations"),
+        st.can("manage-own-integrations"),
+    )
+}
+
+/// Writes `additional/zapier.html`'s body and opens it in the system browser.
+/// The script URL is JavaScript, so the browser would not show the widget.
+fn open_zapier_embed(ui: &App, state: &Shared) {
+    if !can_open_zapier(state) {
+        return;
+    }
+    let path = std::env::temp_dir().join("zocket-zapier-embed.html");
+    if let Err(err) = std::fs::write(&path, zocket_protocol::zapier_embed_html()) {
+        notice(ui, err.to_string());
+        return;
+    }
+    let url = zocket_protocol::zapier_embed_file_url(&path);
+    background(
+        move || opener::open(&url).map_err(|err| err.to_string()),
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+}
+
 fn admin_integration_command(ui: &App, state: &Shared, command: String) {
     match command.as_str() {
         "oauth-new" => open_new_oauth_app(ui, state),
@@ -14815,6 +14845,14 @@ fn admin_integration_command(ui: &App, state: &Shared, command: String) {
             state.borrow_mut().admin.page = "integration-new".into();
             view::admin(ui, state);
         }
+        "zapier" => {
+            if !can_open_zapier(state) {
+                return;
+            }
+            state.borrow_mut().admin.page = zocket_protocol::ZAPIER_PAGE.into();
+            view::admin(ui, state);
+        }
+        "zapier-open" => open_zapier_embed(ui, state),
         "incoming" => open_blank_integration(ui, state, true),
         "outgoing" => open_blank_integration(ui, state, false),
         "event" => view::admin(ui, state),
