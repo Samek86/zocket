@@ -9,6 +9,7 @@ import { AboutSlint } from "std-widgets.slint";
 import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
+import { LiveForm, LivestreamPanel } from "livestream.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
@@ -18,7 +19,7 @@ import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, Admi
 import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
 import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, KnowledgePanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice, LivechatMetric, LivechatPoint, LivechatPageRow, LivechatPair } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -2275,7 +2276,7 @@ component ConferencePanel inherits Rectangle {
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
-    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user" | "prune" | "mail" | "translate" | "conference"
+    // "room" | "members" | "files" | "search" | "messages" | "note" | "otr" | "user" | "prune" | "mail" | "translate" | "conference" | "livestream"
     in property <string> kind;
     in property <UserInfoData> user;
     in property <string> otr-phase;
@@ -2504,6 +2505,10 @@ component FlexPanel inherits Rectangle {
                 phase: root.otr-phase;
                 action(id) => { root.action(id); }
             }
+        }
+        if root.kind == "livestream": LivestreamPanel {
+            width: 100%;
+            height: 100%;
         }
         if root.kind == "invite": InvitePanel {
             x: 24px;
@@ -2895,6 +2900,7 @@ export component App inherits Window {
     callback search-move(int);
     callback favorite();
     callback header-action(string, length);
+    callback announcement-clicked();
     callback popover-picked(string);
     callback submit-message(string);
     callback composer-key(string, bool, bool, bool, bool, bool, int, int) -> int;
@@ -3683,6 +3689,10 @@ export component App inherits Window {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.announcement-clicked(); }
                 }
             }
             // `.upload-progress`: 28px rows under the header, `[n%] name` and Cancel.

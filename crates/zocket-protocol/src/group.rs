@@ -231,12 +231,18 @@ pub struct HeaderContext {
     pub bbb_channel: bool,
     /// `streamingOptions.type == "call"`. The button's order becomes -1.
     pub bbb_live: bool,
+    /// `Livestream_enabled`.
+    pub livestream: bool,
+    /// `streamingOptions.type == "livestream"` and `streamingOptions.id` exists.
+    /// The button's order becomes -1 and the bar shows five buttons.
+    pub livestream_live: bool,
     /// Broadcast room without `view-broadcast-member-list`.
     pub hide_members: bool,
 }
 
 /// `RocketChat.TabBar` buttons in `order`, filtered by room type and permission.
 /// The bar shows the first four; the rest sit behind the kebab (`TabBar.size` = 4).
+/// A live livestream sets that size to 5.
 pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> {
     if kind == "l" {
         return crate::livechat::room_header_actions();
@@ -277,12 +283,21 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
         ("mail-messages", "Mail_Messages", "mail", context.can_mail),
         ("pinned-messages", "Pinned_Messages", "pin", true),
         ("otr", "OTR", "key", direct && context.otr_enabled),
-        // Jitsi is order 12. BBB is 15, or -1 while a call is live (inserted below).
+        // Jitsi is order 12. Livestream is 15, or -1 while a stream is live
+        // (inserted below). BBB is also 15. `rocketchat:livestream` loads before
+        // `rocketchat:videobridge`, so a stable sort keeps livestream first.
         (
             "video",
             "Video Chat",
             "video",
             crate::conference::show_jitsi(kind, context.jitsi, context.jitsi_channels),
+        ),
+        (
+            "livestream",
+            "Livestream",
+            "podcast",
+            !context.livestream_live
+                && crate::livestream::show_livestream(kind, context.livestream),
         ),
         (
             "bbb_video",
@@ -353,8 +368,27 @@ pub fn header_actions(kind: &str, context: &HeaderContext) -> Vec<HeaderAction> 
             },
         );
     }
+    if context.livestream_live && crate::livestream::show_livestream(kind, context.livestream) {
+        actions.insert(
+            0,
+            HeaderAction {
+                id: "livestream",
+                title: "Livestream",
+                icon: "podcast",
+                in_more: false,
+            },
+        );
+    }
+    // `tabBar.js` sets `TabBar.size` to 5 while the open room is a livestream.
+    let bar = if context.livestream_live
+        && crate::livestream::show_livestream(kind, context.livestream)
+    {
+        5
+    } else {
+        4
+    };
     for (index, action) in actions.iter_mut().enumerate() {
-        action.in_more = index >= 4;
+        action.in_more = index >= bar;
     }
     actions
 }
@@ -934,6 +968,65 @@ mod tests {
         assert!(!header_actions("c", &context)
             .iter()
             .any(|action| action.id == "members-list"));
+    }
+
+    #[test]
+    fn livestream_button_follows_tab_order() {
+        let off = HeaderContext {
+            livestream: false,
+            livestream_live: true,
+            ..HeaderContext::default()
+        };
+        assert!(!header_actions("c", &off)
+            .iter()
+            .any(|action| action.id == "livestream"));
+
+        let mut context = HeaderContext {
+            livestream: true,
+            jitsi: true,
+            jitsi_channels: true,
+            bbb: true,
+            bbb_channel: true,
+            ..HeaderContext::default()
+        };
+        assert!(!header_actions("d", &context)
+            .iter()
+            .any(|action| action.id == "livestream"));
+        let ids: Vec<&str> = header_actions("p", &context)
+            .iter()
+            .map(|action| action.id)
+            .collect();
+        assert!(ids.contains(&"livestream"));
+        let ids: Vec<&str> = header_actions("c", &context)
+            .iter()
+            .map(|action| action.id)
+            .collect();
+        let video = ids.iter().position(|id| *id == "video").unwrap();
+        let stream = ids.iter().position(|id| *id == "livestream").unwrap();
+        let bbb = ids.iter().position(|id| *id == "bbb_video").unwrap();
+        let pinned = ids.iter().position(|id| *id == "pinned-messages").unwrap();
+        assert!(pinned < video && video < stream && stream < bbb);
+        assert!(
+            header_actions("c", &context)
+                .iter()
+                .find(|action| action.id == "livestream")
+                .unwrap()
+                .in_more
+        );
+
+        context.livestream_live = true;
+        let live = header_actions("c", &context);
+        assert_eq!(live[0].id, "livestream");
+        assert!(!live[0].in_more);
+        assert_eq!(live[0].icon, "podcast");
+        // TabBar.size becomes 5, so the fifth button stays on the bar.
+        assert!(!live[4].in_more);
+        assert!(live[5].in_more);
+
+        context.bbb_live = true;
+        let both = header_actions("c", &context);
+        assert_eq!(both[0].id, "livestream");
+        assert_eq!(both[1].id, "bbb_video");
     }
 
     fn base_menu(kind: &str) -> RoomMenuRoom {

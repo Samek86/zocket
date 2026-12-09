@@ -30,6 +30,7 @@ mod host;
 mod import_admin;
 mod livechat;
 mod livechat_desk;
+mod livestream;
 mod location;
 mod logout;
 mod members;
@@ -230,6 +231,12 @@ pub use livechat::{
     visitor_params, visitor_status as livechat_visitor_status, AgentGate, ChatRow, CustomRow,
     EditSeed, NavPage, OptionsItem, ParsedAgent, PastChat, QueueAgent, QueueDepartment, RoomFilter,
     VisitorFace, VisitorMail, CHANGE_STATUS as LIVECHAT_CHANGE_STATUS, CHAT_PAGE, QUEUE_ROW,
+};
+pub use livestream::{
+    announcement_settings_params, announcement_update, broadcast_announcement,
+    clear_streaming_options, livestream_is_live, options_from_url, play_url,
+    save_streaming_options, should_clear_announcement, show_livestream, stream_options,
+    streaming_settings_params, StreamOptions,
 };
 pub use location::{
     location_params, maps_link, message_point, preview_map, share_available, shared_place,
