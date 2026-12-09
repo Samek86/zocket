@@ -1048,6 +1048,10 @@ export component AdminPage inherits Rectangle {
                 clicked => { root.role-command("new"); }
             }
             if !root.unauthorized && root.page == "integrations": RcButton {
+                text: "Zapier";
+                clicked => { root.integration-command("zapier"); }
+            }
+            if !root.unauthorized && root.page == "integrations": RcButton {
                 text: T.tr("New_integration");
                 clicked => { root.integration-command("new"); }
             }
@@ -1100,7 +1104,7 @@ export component AdminPage inherits Rectangle {
                 clicked => { root.refresh(); }
             }
         }
-        if root.description != "": Text {
+        if root.description != "" && root.page != "integration-zapier": Text {
             text: root.description;
             font-size: 14px;
             color: Theme.gray;
@@ -1514,6 +1518,29 @@ export component AdminPage inherits Rectangle {
                             horizontal-alignment: center;
                         }
                     }
+                }
+            }
+        }
+        if !root.unauthorized && root.page == "integration-zapier": VerticalLayout {
+            width: parent.width;
+            spacing: 12px;
+            alignment: start;
+            Rectangle {
+                height: 24px;
+                Text { text: T.tr("Back_to_integrations"); font-size: 14px; color: Theme.link; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.integration-command("back"); } }
+            }
+            Text {
+                text: root.description;
+                font-size: 13px;
+                color: Theme.gray;
+                wrap: char-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                RcButton {
+                    text: T.tr("Click_here");
+                    clicked => { root.integration-command("zapier-open"); }
                 }
             }
         }
