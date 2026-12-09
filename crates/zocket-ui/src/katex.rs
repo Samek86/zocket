@@ -9,11 +9,14 @@
 //!
 //! Slint has no HTML renderer. A span KaTeX 0.9 can draw in this subset becomes
 //! a [`Scene`]: stacked fractions, raised and lowered scripts, accent marks,
-//! matrix grids, and math italic when an installed face has the Mathematical
-//! Alphanumeric block. That face is used only for those glyphs, so Japanese
-//! stays on the body fallback. A parse error KaTeX rejects is a `katex-error`
-//! box (red border, bold italic, centered). A command KaTeX draws and this
-//! client does not stays the TeX source, with markdown characters fullwidth.
+//! matrix grids, color, cancel strokes, math alphabets, link text, phantoms,
+//! horizontal braces, and radicals and delimiters sized to their content.
+//! Math italic uses an installed face's Mathematical Alphanumeric block.
+//! Script, fraktur, blackboard, and bold italic use the bundled KaTeX faces
+//! (SIL OFL) and do not replace the Japanese fallback. A parse error KaTeX
+//! rejects is a `katex-error` box (red border, bold italic, centered). A
+//! command KaTeX draws and this client does not stays the TeX source, with
+//! markdown characters fullwidth.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Syntax {
@@ -408,13 +411,251 @@ mod tests {
         let env = scene(r"\begin{align} a \end{align}");
         assert!(env.error_text.contains("No such environment: align"));
 
-        match typeset(r"\mathcal{x_i}", false) {
-            Outcome::Source(source) => {
-                assert!(source.contains('\u{FF3F}'));
-                assert!(!source.contains('_'));
+        let script = scene(r"\mathcal{R}");
+        let letter = glyph(&script, 'R');
+        assert_eq!(letter.family, "KaTeX_Caligraphic");
+        assert_eq!(letter.text, "R");
+        assert!(!script.plain.contains('\\'));
+    }
+
+    #[test]
+    fn color_cancel_alphabets_href_phantom_and_braces_are_drawn() {
+        let colored = scene(r"\color{red}{a+b}");
+        let a = glyph(&colored, 'a');
+        let b = glyph(&colored, 'b');
+        assert_eq!(a.color, Some((0xff, 0, 0)));
+        assert_eq!(b.color, Some((0xff, 0, 0)));
+        assert!(!colored.plain.contains('\\'));
+        // The switch does not add a box around the sum, so the plus stays a binary op.
+        assert!(colored.plain.contains('+') || colored.plain.contains('\u{2212}'));
+
+        let one = scene(r"a+\color{blue}b");
+        assert_eq!(glyph(&one, 'a').color, None);
+        assert_eq!(glyph(&one, 'b').color, Some((0, 0, 0xff)));
+
+        let hex = scene(r"\textcolor{#0af}{x}");
+        assert_eq!(glyph(&hex, 'x').color, Some((0x00, 0xaa, 0xff)));
+
+        let named = scene(r"\red{x}");
+        assert_eq!(glyph(&named, 'x').color, Some((0xdf, 0x00, 0x30)));
+
+        let bad = scene(r"\color{nope!}");
+        assert!(bad.error);
+        assert!(bad.error_text.contains("Invalid color"));
+
+        let cancelled = scene(r"\cancel{ab}");
+        assert!(cancelled.glyphs.iter().any(|glyph| glyph.source == 'a'));
+        let diagonals = cancelled.rules.iter().filter(|rule| rule.kind == 0).count();
+        assert!(diagonals > 4, "cancel stroke rules: {diagonals}");
+        let both = scene(r"\xcancel{ab}");
+        let crossed = both.rules.iter().filter(|rule| rule.kind == 0).count();
+        assert!(crossed > diagonals, "xcancel draws both strokes");
+        assert!(scene(r"\bcancel{a}").rules.len() > 2);
+
+        assert_eq!(glyph(&scene(r"\mathscr{F}"), 'F').family, "KaTeX_Script");
+        assert_eq!(glyph(&scene(r"\mathfrak{g}"), 'g').family, "KaTeX_Fraktur");
+        assert_eq!(glyph(&scene(r"\mathbb{R}"), 'R').family, "KaTeX_AMS");
+        assert_eq!(
+            glyph(&scene(r"\boldsymbol{x}"), 'x').family,
+            "KaTeX_Main-BoldItalic"
+        );
+        assert_eq!(glyph(&scene(r"\bm{y}"), 'y').family, "KaTeX_Main-BoldItalic");
+
+        let link = scene(r"\href{https://example.com/a\#b}{xy}");
+        let linked = glyph(&link, 'x');
+        assert_eq!(linked.href, "https://example.com/a#b");
+        assert_eq!(linked.color, Some((0x13, 0x67, 0x9a)));
+        assert_eq!(glyph(&link, 'y').href, linked.href);
+        assert!(!link.plain.contains("example"));
+        assert!(link.rules.iter().any(|rule| rule.w > 0.0));
+
+        let ghost = scene(r"\phantom{xx}y");
+        let bare = scene("y");
+        assert!(ghost.width > bare.width + 4.0, "phantom keeps the width");
+        assert!(
+            ghost.glyphs.iter().all(|glyph| glyph.source != 'x'),
+            "phantom draws no ink for the hidden letters"
+        );
+
+        let over = scene(r"\overbrace{ab}");
+        let under = scene(r"\underbrace{ab}");
+        let body = glyph(&over, 'a');
+        assert!(
+            over.rules.iter().any(|rule| rule.y < body.y),
+            "overbrace sits above the body"
+        );
+        let under_body = glyph(&under, 'a');
+        assert!(
+            under
+                .rules
+                .iter()
+                .any(|rule| rule.y > under_body.y + under_body.size * 0.5),
+            "underbrace sits below the body"
+        );
+        let labeled = scene(r"\overbrace{ab}^{n}");
+        assert!(labeled.sup_above);
+        assert!(labeled.glyphs.iter().any(|glyph| glyph.tag == TAG_SUP));
+    }
+
+    #[test]
+    fn tall_radicals_and_delimiters_are_not_one_scaled_glyph() {
+        let root = scene(r"\sqrt{\frac{a}{b}}");
+        let radical = root
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text.contains('\u{221A}'))
+            .expect("surd");
+        assert!(
+            radical.size + 4.0 < root.height,
+            "hook {} stays smaller than the radical {}",
+            radical.size,
+            root.height
+        );
+        let numerator = glyph(&root, 'a');
+        assert!(
+            root.rules
+                .iter()
+                .any(|rule| rule.h <= 2.0 && rule.w + 0.5 >= numerator.size * 0.4),
+            "the vinculum spans the body"
+        );
+        assert!(
+            root.rules
+                .iter()
+                .any(|rule| rule.h > radical.size * 0.4 && rule.w < 4.0),
+            "a tall radical grows a stem"
+        );
+
+        let fenced = scene(r"\left(\frac{a}{b}\right)");
+        let hooks: Vec<_> = fenced
+            .glyphs
+            .iter()
+            .filter(|glyph| glyph.text.chars().any(|ch| ('\u{239B}'..='\u{23AD}').contains(&ch)))
+            .collect();
+        assert!(
+            hooks.len() >= 4,
+            "tall parentheses stack pieces, got {}",
+            hooks.len()
+        );
+        let piece = hooks[0].size;
+        assert!(
+            piece + 4.0 < fenced.height,
+            "a piece {piece} is not scaled to the delimiter {}",
+            fenced.height
+        );
+
+        let big = scene(r"\Bigl(x\Bigr)");
+        let paren = big
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.text == "(")
+            .expect("bigl");
+        assert!(paren.size > glyph(&big, 'x').size);
+    }
+
+    #[test]
+    fn commands_ka_tex_draws_that_stay_the_source() {
+        let mut left = Vec::new();
+        for name in crate::katex_symbols::known_names() {
+            let grouped = format!(r"\{name}{{x}}");
+            let bare = format!(r"\{name}");
+            let stays = |latex: &str| matches!(typeset(latex, false), Outcome::Source(_));
+            if stays(&grouped) && stays(&bare) {
+                left.push(*name);
             }
-            Outcome::Scene(scene) => panic!("mathcal should stay source, got {}", scene.plain),
         }
+        assert_eq!(
+            left,
+            vec![
+                "AA",
+                "Colonapprox",
+                "Coloneq",
+                "Coloneqq",
+                "Colonsim",
+                "DOTSB",
+                "DOTSI",
+                "DOTSX",
+                "Eqcolon",
+                "Eqqcolon",
+                "KaTeX",
+                "LaTeX",
+                "TeX",
+                "TextOrMath",
+                "aa",
+                "approxcolon",
+                "approxcoloncolon",
+                "begingroup",
+                "bgroup",
+                "colonapprox",
+                "coloncolon",
+                "coloncolonapprox",
+                "coloncolonequals",
+                "coloncolonminus",
+                "coloncolonsim",
+                "coloneq",
+                "coloneqq",
+                "colonequals",
+                "colonminus",
+                "colonsim",
+                "dblcolon",
+                "egroup",
+                "endgroup",
+                "eqcolon",
+                "eqqcolon",
+                "equalscolon",
+                "equalscoloncolon",
+                "hskip",
+                "hspace",
+                "kern",
+                "liminf",
+                "limsup",
+                "lq",
+                "mathchoice",
+                "middle",
+                "minuscolon",
+                "minuscoloncolon",
+                "mkern",
+                "mskip",
+                "notni",
+                "ordinarycolon",
+                "overset",
+                "raisebox",
+                "ratio",
+                "relax",
+                "rq",
+                "rule",
+                "simcolon",
+                "simcoloncolon",
+                "underset",
+                "varDelta",
+                "varGamma",
+                "varLambda",
+                "varOmega",
+                "varPhi",
+                "varPi",
+                "varPsi",
+                "varSigma",
+                "varTheta",
+                "varUpsilon",
+                "varXi",
+                "vcentcolon",
+                "verb",
+            ]
+        );
+    }
+
+    #[test]
+    fn japanese_next_to_the_new_commands_stays_text() {
+        assert_eq!(
+            render(r"式 \(\color{red}{x}\) です", paren()),
+            "式 x です"
+        );
+        assert_eq!(render(r"集合 \(\mathbb{R}\) 上", paren()), "集合 R 上");
+        let prepared = prepare(r"式 \(\mathcal{A}\) です", paren());
+        assert_eq!(prepared.scenes.len(), 1);
+        assert!(prepared.scenes[0]
+            .glyphs
+            .iter()
+            .all(|glyph| !glyph.text.contains('式')));
     }
 
     #[test]

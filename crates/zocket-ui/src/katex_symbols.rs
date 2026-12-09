@@ -3421,3 +3421,10 @@ static KNOWN: &[&str] = &[
 pub fn known(name: &str) -> bool {
     KNOWN.binary_search(&name).is_ok()
 }
+
+/// Letter-commands KaTeX 0.9 accepts. Tests use this to see which ones still
+/// stay the TeX source.
+#[cfg(test)]
+pub fn known_names() -> &'static [&'static str] {
+    KNOWN
+}
