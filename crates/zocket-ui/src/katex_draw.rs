@@ -3,14 +3,16 @@
 //! Positions are in pixels, y downward. While a box is being built, y is
 //! relative to that box's baseline. [`Scene`] shifts the ink so y is the top.
 //!
-//! Commands KaTeX 0.9 draws here include color, cancel, math alphabets,
-//! `\href`, phantoms, and horizontal braces. A tall radical keeps a fixed
-//! hook and grows a stem and vinculum. A tall delimiter stacks pieces.
+//! Widths, heights, and delimiter sizes come from the KaTeX 0.9.0 font
+//! metrics (`katex_metrics`). A tall radical keeps a fixed hook and grows a
+//! stem and vinculum. A delimiter uses the Size1–Size4 tables, then stacks
+//! pieces with no overlap when those sizes are not tall enough.
 
 use std::sync::OnceLock;
 
 use slint::fontique_012::fontique::{self, FontInfo};
 
+use crate::katex_metrics::{self, MathFont, Metric};
 use crate::katex_symbols::{self, Class};
 
 pub const TAG_BASE: u8 = 0;
@@ -145,6 +147,80 @@ impl Style {
     fn tight(self) -> bool {
         matches!(self, Style::Script | Style::ScriptScript)
     }
+
+    /// KaTeX `Style.size`: display 0, text 1, script 2, scriptscript 3.
+    fn size_id(self) -> i32 {
+        match self {
+            Style::Display => 0,
+            Style::Text => 1,
+            Style::Script => 2,
+            Style::ScriptScript => 3,
+        }
+    }
+
+    /// Index into `sigmasAndXis` for the current TeX size.
+    fn index(self) -> usize {
+        match self {
+            Style::Display | Style::Text => 0,
+            Style::Script => 1,
+            Style::ScriptScript => 2,
+        }
+    }
+
+    /// CSS size multiplier against `\normalsize`.
+    fn multiplier(self) -> f32 {
+        match self {
+            Style::Display | Style::Text => 1.0,
+            Style::Script => 0.7,
+            Style::ScriptScript => 0.5,
+        }
+    }
+}
+
+/// A length as KaTeX's `size` node stores it, converted at build time.
+#[derive(Clone, Copy, Debug)]
+struct Measure {
+    number: f32,
+    unit: Unit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    Em,
+    Ex,
+    Mu,
+    Pt,
+    Mm,
+    Cm,
+    In,
+    Bp,
+    Pc,
+    Dd,
+    Cc,
+    Nd,
+    Nc,
+    Sp,
+    Px,
+}
+
+impl Measure {
+    fn em(number: f32) -> Self {
+        Self {
+            number,
+            unit: Unit::Em,
+        }
+    }
+
+    fn mu(number: f32) -> Self {
+        Self {
+            number,
+            unit: Unit::Mu,
+        }
+    }
+
+    fn zero() -> Self {
+        Self::em(0.0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,6 +240,8 @@ struct Face {
     italic: bool,
     bold: bool,
     alphabet: Alphabet,
+    /// `\mathit` uses Math-Italic for symbols that have it, including `\Gamma`.
+    mathit: bool,
 }
 
 impl Face {
@@ -173,6 +251,14 @@ impl Face {
             italic: false,
             bold: false,
             alphabet: Alphabet::Math,
+            mathit: false,
+        }
+    }
+
+    fn mathit() -> Self {
+        Self {
+            mathit: true,
+            ..Self::math()
         }
     }
 
@@ -182,6 +268,7 @@ impl Face {
             italic: false,
             bold,
             alphabet: Alphabet::Roman,
+            mathit: false,
         }
     }
 
@@ -191,6 +278,7 @@ impl Face {
             italic: false,
             bold: false,
             alphabet,
+            mathit: false,
         }
     }
 }
@@ -256,6 +344,8 @@ enum Node {
     Spaced {
         class: Class,
         body: Box<Node>,
+        /// `\mathop` / `\operatorname` take limits when `\limits` follows.
+        limits: bool,
     },
     Frac {
         num: Box<Node>,
@@ -293,7 +383,28 @@ enum Node {
         body: Box<Node>,
         right: String,
     },
-    Glue(f32),
+    /// `\middle`, valid only inside `\left` ... `\right`.
+    Middle(String),
+    Glue(Measure),
+    Raise {
+        dy: Measure,
+        body: Box<Node>,
+    },
+    RuleBox {
+        width: Measure,
+        height: Measure,
+        shift: Measure,
+    },
+    Choice {
+        display: Box<Node>,
+        text: Box<Node>,
+        script: Box<Node>,
+        scriptscript: Box<Node>,
+    },
+    Verb {
+        text: String,
+        star: bool,
+    },
     Not(Box<Node>),
     Infix(FracKind, usize, usize),
     Enclose {
@@ -359,7 +470,9 @@ impl Node {
         match self {
             Node::Atom { class, .. } | Node::Spaced { class, .. } => *class,
             Node::BigDelim { class, .. } => *class,
-            Node::Styled { body, .. } | Node::Scale { body, .. } => body.class(),
+            Node::Styled { body, .. }
+            | Node::Scale { body, .. }
+            | Node::Raise { body, .. } => body.class(),
             _ => Class::Ord,
         }
     }
@@ -371,6 +484,10 @@ struct Built {
     depth: f32,
     glyphs: Vec<Glyph>,
     rules: Vec<Rule>,
+    /// Italic correction, in pixels. Scripts sit this far past the width.
+    italic: f32,
+    /// A parsed command that draws nothing (`\relax`) is still a scene.
+    explicit: bool,
 }
 
 pub fn typeset(latex: &str, display: bool) -> Outcome {
@@ -382,6 +499,7 @@ pub fn typeset(latex: &str, display: bool) -> Outcome {
         stop_bracket: false,
         color: None,
         href: String::new(),
+        in_delim: false,
     };
     match parser.parse_math() {
         Ok(node) => {
@@ -399,7 +517,11 @@ pub fn typeset(latex: &str, display: bool) -> Outcome {
             };
             let built = build(&node, style, TAG_BASE, &mut meta);
             let plain = plain_of(&node);
-            if built.glyphs.is_empty() && built.rules.is_empty() && plain.trim().is_empty() {
+            if !built.explicit
+                && built.glyphs.is_empty()
+                && built.rules.is_empty()
+                && plain.trim().is_empty()
+            {
                 return Outcome::Source(show_source(latex));
             }
             Outcome::Scene(scene_of(built, display, plain, &meta))
@@ -626,6 +748,8 @@ struct Parser<'a> {
     color: Option<(u8, u8, u8)>,
     /// `\href` target for the body being parsed.
     href: String,
+    /// True between `\left` and `\right`, so `\middle` is legal.
+    in_delim: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -809,6 +933,7 @@ impl<'a> Parser<'a> {
         }
         let default_limits = match &base {
             Node::Atom { limits, .. } => *limits,
+            Node::Spaced { limits, .. } => *limits,
             Node::Brace { .. } => true,
             _ => false,
         };
@@ -869,7 +994,7 @@ impl<'a> Parser<'a> {
             return Ok(Some(self.with_ink(op_node(&name, op))));
         }
         if let Some(sym) = katex_symbols::symbol(&name) {
-            return Ok(Some(self.with_ink(symbol_node(sym))));
+            return Ok(Some(self.with_ink(symbol_node(sym, self.face))));
         }
         if katex_symbols::known(&name) {
             return Err(Fail::Skip);
@@ -902,7 +1027,7 @@ impl<'a> Parser<'a> {
             "textit" => self.text_group(false, true)?,
             "mathrm" | "mathsf" | "mathtt" => self.faced(Face::roman(false), name)?,
             "mathbf" | "bold" => self.faced(Face::roman(true), name)?,
-            "mathit" => self.faced(Face::math(), name)?,
+            "mathit" => self.faced(Face::mathit(), name)?,
             "operatorname" => self.operator_name()?,
             "hat" => self.accent(AccentKind::Hat)?,
             "bar" => self.accent(AccentKind::Bar)?,
@@ -1002,19 +1127,53 @@ impl<'a> Parser<'a> {
             "Big" => self.big_delim(2, Class::Ord)?,
             "bigg" => self.big_delim(3, Class::Ord)?,
             "Bigg" => self.big_delim(4, Class::Ord)?,
-            "quad" => Node::Glue(1.0),
-            "qquad" => Node::Glue(2.0),
-            "enspace" => Node::Glue(0.5),
-            "," | "thinspace" => Node::Glue(0.166),
-            ":" | "medspace" => Node::Glue(0.222),
-            ";" | "thickspace" => Node::Glue(0.277),
-            "!" => Node::Glue(-0.166),
-            " " => Node::Glue(0.33),
+            "kern" | "mkern" | "hskip" | "mskip" => self.kern_cmd(false)?,
+            "hspace" => self.kern_cmd(true)?,
+            "raisebox" => self.raisebox()?,
+            "rule" => self.rule_cmd()?,
+            "mathchoice" => self.math_choice()?,
+            "middle" => self.middle(start, end)?,
+            "verb" => self.verb()?,
+            "relax" | "DOTSB" | "DOTSI" | "DOTSX" => Node::Glue(Measure::zero()),
+            "AA" | "aa" => {
+                return Err(self.fail(
+                    "Can't use function '\\r' in math mode",
+                    start,
+                    end,
+                ));
+            }
+            "r" => {
+                return Err(self.fail(
+                    "Can't use function '\\r' in math mode",
+                    start,
+                    end,
+                ));
+            }
+            "bgroup" | "begingroup" => self.command_group()?,
+            "overset" => self.over_under(true)?,
+            "underset" => self.over_under(false)?,
+            "TextOrMath" => {
+                let _text = self.require_group("TextOrMath")?;
+                self.require_group("TextOrMath")?
+            }
+            "quad" => Node::Glue(Measure::em(1.0)),
+            "qquad" => Node::Glue(Measure::em(2.0)),
+            "enspace" => Node::Glue(Measure::em(0.5)),
+            "," | "thinspace" => Node::Glue(Measure::mu(3.0)),
+            ":" | "medspace" => Node::Glue(Measure::mu(4.0)),
+            ";" | "thickspace" => Node::Glue(Measure::mu(5.0)),
+            "!" => Node::Glue(Measure::mu(-3.0)),
+            " " => Node::Glue(Measure::em(1.0 / 3.0)),
             "{" | "}" | "%" | "$" | "&" | "#" | "_" => {
                 text_atom(name.to_string(), Class::Ord, false)
             }
             "|" => text_atom("\u{2016}".into(), Class::Ord, false),
-            _ => return Ok(None),
+            _ => {
+                if let Some(body) = macro_body(name) {
+                    return self.expand(&body).map(Some);
+                }
+                return Ok(None);
+            }
         };
         Ok(Some(node))
     }
@@ -1085,9 +1244,19 @@ impl<'a> Parser<'a> {
         self.i += 1;
         let mut parts = Vec::new();
         let mut buf = String::new();
-        let flush = |buf: &mut String, parts: &mut Vec<Node>| {
-            if !buf.is_empty() {
-                parts.push(text_run(std::mem::take(buf), bold, italic));
+        let mut scale = 1.0_f32;
+        let flush = |buf: &mut String, parts: &mut Vec<Node>, scale: f32| {
+            if buf.is_empty() {
+                return;
+            }
+            let run = text_run(std::mem::take(buf), bold, italic);
+            if (scale - 1.0).abs() < 0.001 {
+                parts.push(run);
+            } else {
+                parts.push(Node::Scale {
+                    factor: scale,
+                    body: Box::new(run),
+                });
             }
         };
         loop {
@@ -1113,10 +1282,16 @@ impl<'a> Parser<'a> {
                 ));
             }
             if ch == '\\' {
-                flush(&mut buf, &mut parts);
+                flush(&mut buf, &mut parts, scale);
                 let (cmd, cmd_start, cmd_end) = self.read_cmd();
-                if let Some((b, i)) = text_font(&cmd) {
+                if let Some(factor) = size_factor(&cmd) {
+                    scale = factor;
+                } else if let Some((b, i)) = text_font(&cmd) {
                     parts.push(self.text_group(bold || b, italic || i)?);
+                } else if let Some(node) =
+                    self.text_builtin(&cmd, cmd_start, cmd_end, bold, italic)?
+                {
+                    parts.push(node);
                 } else if cmd.chars().count() == 1
                     && cmd
                         .chars()
@@ -1144,7 +1319,7 @@ impl<'a> Parser<'a> {
             buf.push(ch);
             self.i += 1;
         }
-        flush(&mut buf, &mut parts);
+        flush(&mut buf, &mut parts, scale);
         Ok(Node::Row(parts))
     }
 
@@ -1163,13 +1338,17 @@ impl<'a> Parser<'a> {
         self.face = saved;
         Ok(Node::Spaced {
             class: Class::Op,
+            limits: false,
             body: Box::new(inner),
         })
     }
 
     fn left_right(&mut self) -> Result<Node, Fail> {
         let left = self.delimiter()?;
+        let saved = self.in_delim;
+        self.in_delim = true;
         let inner = self.atoms()?;
+        self.in_delim = saved;
         let tok = self.peek_tok();
         if self.peek_cmd().as_deref() != Some("right") {
             return Err(self.fail(
@@ -1202,27 +1381,23 @@ impl<'a> Parser<'a> {
             self.i += 1;
             return match ch {
                 '.' => Ok(String::new()),
-                '(' | ')' | '[' | ']' | '|' | '/' => Ok(ch.to_string()),
+                '(' | ')' | '[' | ']' | '|' | '/' | '<' | '>' => Ok(ch.to_string()),
                 _ => Err(self.fail(&format!("Illegal delimiter: '{ch}'"), tok.start, tok.end)),
             };
         }
         let (name, start, end) = self.read_cmd();
-        let glyph = match name.as_str() {
-            "{" | "lbrace" => "{".to_string(),
-            "}" | "rbrace" => "}".to_string(),
-            "|" | "Vert" => "\u{2016}".to_string(),
-            "vert" | "lvert" | "rvert" => "|".to_string(),
-            "langle" => "\u{27E8}".to_string(),
-            "rangle" => "\u{27E9}".to_string(),
-            other => {
-                if let Some(sym) = katex_symbols::symbol(other) {
-                    sym.glyph.to_string()
-                } else {
-                    return Err(self.fail(&format!("Illegal delimiter: '\\{other}'"), start, end));
-                }
-            }
-        };
-        Ok(glyph)
+        if name == "{"
+            || name == "}"
+            || name == "|"
+            || katex_symbols::symbol(&name).is_some()
+        {
+            return Ok(name);
+        }
+        Err(self.fail(
+            &format!("Illegal delimiter: '\\{name}'"),
+            start,
+            end,
+        ))
     }
 
     fn not_overlay(&mut self) -> Result<Node, Fail> {
@@ -1692,7 +1867,7 @@ impl<'a> Parser<'a> {
             Some('\\') => {
                 matches!(
                     self.peek_cmd().as_deref(),
-                    Some("end" | "right" | "cr" | "\\")
+                    Some("end" | "right" | "cr" | "\\" | "egroup" | "endgroup")
                 )
             }
             _ => false,
@@ -1780,8 +1955,25 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            Node::Delim { body, .. } => self.fill_ink(body),
-            Node::Glue(_) | Node::Infix(_, _, _) | Node::BigDelim { .. } => {}
+            Node::Delim { body, .. }
+            | Node::Raise { body, .. } => self.fill_ink(body),
+            Node::Choice {
+                display,
+                text,
+                script,
+                scriptscript,
+            } => {
+                self.fill_ink(display);
+                self.fill_ink(text);
+                self.fill_ink(script);
+                self.fill_ink(scriptscript);
+            }
+            Node::Glue(_)
+            | Node::Infix(_, _, _)
+            | Node::BigDelim { .. }
+            | Node::Middle(_)
+            | Node::RuleBox { .. }
+            | Node::Verb { .. } => {}
         }
     }
 
@@ -1821,6 +2013,7 @@ impl<'a> Parser<'a> {
                 italic: true,
                 bold: false,
                 alphabet: Alphabet::Math,
+                mathit: false,
             },
             "sf" | "tt" => Face::roman(false),
             _ => return None,
@@ -1962,6 +2155,7 @@ impl<'a> Parser<'a> {
         let body = self.require_group(func)?;
         Ok(Node::Spaced {
             class,
+            limits: func == "mathop",
             body: Box::new(body),
         })
     }
@@ -1971,6 +2165,7 @@ impl<'a> Parser<'a> {
         let bottom = self.require_group("stackrel")?;
         Ok(Node::Spaced {
             class: Class::Rel,
+            limits: false,
             body: Box::new(Node::Script {
                 base: Box::new(bottom),
                 sup: Some(Box::new(top)),
@@ -2027,6 +2222,7 @@ impl<'a> Parser<'a> {
         };
         Ok(Node::Spaced {
             class: Class::Rel,
+            limits: false,
             body: Box::new(labeled),
         })
     }
@@ -2038,21 +2234,21 @@ impl<'a> Parser<'a> {
         }
         if takes_arg && paren {
             nodes.push(text_atom("mod".into(), Class::Ord, false));
-            nodes.push(Node::Glue(0.33));
+            nodes.push(Node::Glue(Measure::em(1.0 / 3.0)));
             nodes.push(self.require_group("pmod")?);
             nodes.push(text_atom(")".into(), Class::Close, false));
         } else if takes_arg {
-            nodes.push(Node::Glue(1.0));
+            nodes.push(Node::Glue(Measure::em(1.0)));
             nodes.push(text_atom("mod".into(), Class::Ord, false));
-            nodes.push(Node::Glue(0.33));
+            nodes.push(Node::Glue(Measure::em(1.0 / 3.0)));
             nodes.push(self.require_group("mod")?);
         } else if paren {
             nodes.push(self.require_group("pod")?);
             nodes.push(text_atom(")".into(), Class::Close, false));
         } else {
-            nodes.push(Node::Glue(0.2));
+            nodes.push(Node::Glue(Measure::em(0.2)));
             nodes.push(text_atom("mod".into(), Class::Bin, false));
-            nodes.push(Node::Glue(0.2));
+            nodes.push(Node::Glue(Measure::em(0.2)));
         }
         Ok(Node::Row(nodes))
     }
@@ -2088,6 +2284,310 @@ impl<'a> Parser<'a> {
         let glyph = self.delimiter()?;
         Ok(Node::BigDelim { size, class, glyph })
     }
+
+    fn expand(&self, latex: &str) -> Result<Node, Fail> {
+        let chars: Vec<char> = latex.chars().collect();
+        let mut nested = Parser {
+            c: &chars,
+            i: 0,
+            face: self.face,
+            stop_bracket: false,
+            color: self.color,
+            href: self.href.clone(),
+            in_delim: self.in_delim,
+        };
+        nested.parse_math()
+    }
+
+    fn command_group(&mut self) -> Result<Node, Fail> {
+        let saved_face = self.face;
+        let saved_color = self.color;
+        let nodes = self.atoms()?;
+        self.face = saved_face;
+        self.color = saved_color;
+        let tok = self.peek_tok();
+        if !matches!(self.peek_cmd().as_deref(), Some("egroup" | "endgroup")) {
+            return Err(self.fail(
+                &format!("Expected '\\egroup', got '{}'", tok.text),
+                tok.start,
+                tok.end,
+            ));
+        }
+        self.consume_cmd();
+        self.resolve(nodes)
+    }
+
+    fn middle(&mut self, start: usize, end: usize) -> Result<Node, Fail> {
+        if !self.in_delim {
+            return Err(self.fail("\\middle without preceding \\left", start, end));
+        }
+        Ok(Node::Middle(self.delimiter()?))
+    }
+
+    fn over_under(&mut self, over: bool) -> Result<Node, Fail> {
+        let func = if over { "overset" } else { "underset" };
+        let note = self.require_group(func)?;
+        let base = self.require_group(func)?;
+        let (sup, sub) = if over {
+            (Some(Box::new(note)), None)
+        } else {
+            (None, Some(Box::new(note)))
+        };
+        Ok(Node::Spaced {
+            class: Class::Op,
+            limits: true,
+            body: Box::new(Node::Script {
+                base: Box::new(base),
+                sup,
+                sub,
+                force: Some(true),
+                default_limits: true,
+            }),
+        })
+    }
+
+    fn math_choice(&mut self) -> Result<Node, Fail> {
+        Ok(Node::Choice {
+            display: Box::new(self.require_group("mathchoice")?),
+            text: Box::new(self.require_group("mathchoice")?),
+            script: Box::new(self.require_group("mathchoice")?),
+            scriptscript: Box::new(self.require_group("mathchoice")?),
+        })
+    }
+
+    fn kern_cmd(&mut self, allow_star: bool) -> Result<Node, Fail> {
+        if allow_star {
+            self.skip();
+            if self.peek() == Some('*') {
+                self.i += 1;
+            }
+        }
+        Ok(Node::Glue(self.parse_measure()?))
+    }
+
+    fn raisebox(&mut self) -> Result<Node, Fail> {
+        let dy = self.parse_measure()?;
+        let body = self.text_piece(false, false)?;
+        Ok(Node::Raise {
+            dy,
+            body: Box::new(body),
+        })
+    }
+
+    fn rule_cmd(&mut self) -> Result<Node, Fail> {
+        self.skip();
+        let shift = if self.peek() == Some('[') {
+            self.i += 1;
+            let measure = self.parse_measure()?;
+            self.skip();
+            let tok = self.peek_tok();
+            if self.peek() != Some(']') {
+                return Err(self.fail(
+                    &format!("Expected ']', got '{}'", tok.text),
+                    tok.start,
+                    tok.end,
+                ));
+            }
+            self.i += 1;
+            measure
+        } else {
+            Measure::zero()
+        };
+        let width = self.parse_measure()?;
+        let height = self.parse_measure()?;
+        Ok(Node::RuleBox {
+            width,
+            height,
+            shift,
+        })
+    }
+
+    fn verb(&mut self) -> Result<Node, Fail> {
+        let start = self.i.saturating_sub(4);
+        let star = self.peek() == Some('*');
+        if star {
+            self.i += 1;
+        }
+        let ended = "\\verb ended by end of line instead of matching delimiter";
+        let Some(delim) = self.peek() else {
+            return Err(self.fail(ended, start, self.i));
+        };
+        if delim == '\n' || (!star && (delim == '*' || delim.is_ascii_alphabetic())) {
+            return Err(self.fail(ended, start, self.i));
+        }
+        self.i += 1;
+        let mut text = String::new();
+        loop {
+            let Some(ch) = self.peek() else {
+                return Err(self.fail(ended, start, self.i));
+            };
+            if ch == '\n' {
+                return Err(self.fail(ended, start, self.i));
+            }
+            self.i += 1;
+            if ch == delim {
+                break;
+            }
+            text.push(ch);
+        }
+        Ok(Node::Verb { text, star })
+    }
+
+    fn text_piece(&mut self, bold: bool, italic: bool) -> Result<Node, Fail> {
+        self.skip();
+        let tok = self.peek_tok();
+        if self.peek() == Some('{') {
+            return self.text_group(bold, italic);
+        }
+        if self.peek() == Some('\\') {
+            let (cmd, start, end) = self.read_cmd();
+            if let Some((b, i)) = text_font(&cmd) {
+                return self.text_group(bold || b, italic || i);
+            }
+            if let Some(node) = self.text_builtin(&cmd, start, end, bold, italic)? {
+                return Ok(node);
+            }
+            return Err(self.fail(
+                &format!("Can't use function '\\{cmd}' in text mode"),
+                start,
+                end,
+            ));
+        }
+        let Some(ch) = self.peek() else {
+            return Err(self.fail("Expected group after '\\text'", tok.start, tok.end));
+        };
+        self.i += 1;
+        Ok(text_run(ch.to_string(), bold, italic))
+    }
+
+    fn text_builtin(
+        &mut self,
+        cmd: &str,
+        start: usize,
+        end: usize,
+        bold: bool,
+        italic: bool,
+    ) -> Result<Option<Node>, Fail> {
+        let node = match cmd {
+            "kern" | "hskip" | "hspace" => self.kern_cmd(cmd == "hspace")?,
+            "mkern" | "mskip" => {
+                return Err(self.fail(
+                    &format!("Can't use function '\\{cmd}' in text mode"),
+                    start,
+                    end,
+                ));
+            }
+            "raisebox" => self.raisebox()?,
+            "r" | "AA" | "aa" => {
+                let body = if cmd == "r" {
+                    self.text_piece(bold, italic)?
+                } else if cmd == "AA" {
+                    text_run("A".into(), bold, italic)
+                } else {
+                    text_run("a".into(), bold, italic)
+                };
+                Node::Accent {
+                    kind: AccentKind::Ring,
+                    body: Box::new(body),
+                    tip: None,
+                }
+            }
+            "lq" => text_run("`".into(), bold, italic),
+            "rq" => text_run("'".into(), bold, italic),
+            "relax" | "DOTSB" | "DOTSI" | "DOTSX" => Node::Glue(Measure::zero()),
+            "verb" => self.verb()?,
+            "TextOrMath" => {
+                let text = self.text_piece(bold, italic)?;
+                let _math = self.require_group("TextOrMath")?;
+                text
+            }
+            "TeX" | "LaTeX" | "KaTeX" => {
+                let Some(body) = macro_body(cmd) else {
+                    return Ok(None);
+                };
+                return self.expand(&body).map(Some);
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(node))
+    }
+
+    fn parse_measure(&mut self) -> Result<Measure, Fail> {
+        self.skip();
+        let start = self.i;
+        let braced = self.peek() == Some('{');
+        if braced {
+            self.i += 1;
+            self.skip();
+        }
+        let sign = match self.peek() {
+            Some('+') => {
+                self.i += 1;
+                1.0
+            }
+            Some('-') => {
+                self.i += 1;
+                -1.0
+            }
+            _ => 1.0,
+        };
+        self.skip();
+        let num_start = self.i;
+        let mut saw_digit = false;
+        let mut saw_dot = false;
+        if self.peek() == Some('.') {
+            saw_dot = true;
+            self.i += 1;
+        }
+        while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+            saw_digit = true;
+            self.i += 1;
+        }
+        if !saw_dot && self.peek() == Some('.') {
+            self.i += 1;
+            while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                saw_digit = true;
+                self.i += 1;
+            }
+        }
+        let number: f32 = if saw_digit {
+            let mut raw: String = self.c[num_start..self.i].iter().collect();
+            if raw.starts_with('.') {
+                raw.insert(0, '0');
+            }
+            if raw.ends_with('.') {
+                raw.push('0');
+            }
+            raw.parse().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        self.skip();
+        let mut unit = String::new();
+        while unit.len() < 2 && self.peek().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+            unit.push(self.c[self.i]);
+            self.i += 1;
+        }
+        if braced {
+            self.skip();
+            if self.peek() == Some('}') {
+                self.i += 1;
+            } else {
+                saw_digit = false;
+            }
+        }
+        let shown: String = self.c[start..self.i].iter().collect();
+        if !saw_digit {
+            return Err(self.fail(&format!("Invalid size: '{shown}'"), start, self.i));
+        }
+        let Some(unit) = parse_unit(&unit) else {
+            return Err(self.fail(&format!("Invalid unit: '{unit}'"), start, self.i));
+        };
+        Ok(Measure {
+            number: sign * number,
+            unit,
+        })
+    }
 }
 
 fn is_op(node: Option<&Node>) -> bool {
@@ -2108,7 +2608,7 @@ fn is_op(node: Option<&Node>) -> bool {
 fn is_blank(node: &Node) -> bool {
     match node {
         Node::Row(nodes) => nodes.is_empty() || nodes.iter().all(is_blank),
-        Node::Glue(_) => true,
+        Node::Glue(_) | Node::Middle(_) | Node::RuleBox { .. } => true,
         _ => false,
     }
 }
@@ -2147,16 +2647,19 @@ fn text_run(text: String, bold: bool, italic: bool) -> Node {
     }
 }
 
-fn symbol_node(sym: &katex_symbols::Sym) -> Node {
-    let italic =
-        sym.glyph.chars().count() == 1 && is_greek(sym.glyph.chars().next().unwrap_or('\0'));
+fn symbol_node(sym: &katex_symbols::Sym, face: Face) -> Node {
+    let ch = sym.glyph.chars().next().unwrap_or('\0');
+    let lower_greek = is_greek(ch) && ch.is_lowercase();
+    let math_italic = face.alphabet == Alphabet::Math
+        && (face.mathit || lower_greek)
+        && sym.glyph.chars().count() == 1;
     Node::Atom {
         text: sym.glyph.to_string(),
         plain: sym.glyph.to_string(),
         class: sym.class,
         source: '\0',
-        math_italic: false,
-        italic,
+        math_italic,
+        italic: false,
         bold: false,
         limits: false,
         symbol_op: sym.class == Class::Op,
@@ -2406,13 +2909,27 @@ fn plain_of(node: &Node) -> String {
             .collect::<Vec<_>>()
             .join("; "),
         Node::Delim { left, body, right } => {
-            format!("{left}{}{right}", plain_of(body))
+            format!("{}{}{}", delim_draw(left), plain_of(body), delim_draw(right))
         }
-        Node::Glue(em) => {
-            if *em >= 0.5 {
+        Node::Middle(delim) => delim_draw(delim),
+        Node::Glue(measure) => {
+            if measure_px(*measure, Style::Text) >= 0.5 * katex_metrics::TEXT_EM - 0.01 {
                 " ".to_string()
             } else {
                 String::new()
+            }
+        }
+        Node::Raise { body, .. }
+        | Node::Choice {
+            text: body,
+            ..
+        } => plain_of(body),
+        Node::RuleBox { .. } => String::new(),
+        Node::Verb { text, star } => {
+            if *star {
+                text.replace(' ', "\u{2423}")
+            } else {
+                text.replace(' ', "")
             }
         }
         Node::Not(body) => format!("\u{0338}{}", plain_of(body)),
@@ -2431,8 +2948,11 @@ fn plain_row(nodes: &[Node]) -> String {
     let mut out = String::new();
     let mut prev: Option<Class> = None;
     for node in nodes {
-        if matches!(node, Node::Glue(_)) {
-            if !out.ends_with(' ') && !out.is_empty() {
+        if let Node::Glue(measure) = node {
+            if measure_px(*measure, Style::Text) >= 0.5 * katex_metrics::TEXT_EM - 0.01
+                && !out.ends_with(' ')
+                && !out.is_empty()
+            {
                 out.push(' ');
             }
             continue;
@@ -2626,13 +3146,34 @@ fn build(node: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
             rows, align, gap_before, left, right, *cell, *row_gap, style, meta,
         ),
         Node::Delim { left, body, right } => build_delim(left, body, right, style, tag, meta),
-        Node::Glue(em) => Built {
-            w: em * style.em(),
-            ascent: 0.0,
-            depth: 0.0,
-            glyphs: Vec::new(),
-            rules: Vec::new(),
-        },
+        Node::Glue(measure) => {
+            let mut built = empty_box();
+            built.w = measure_px(*measure, style);
+            built.explicit = true;
+            built
+        }
+        Node::Raise { dy, body } => build_raise(*dy, body, style, tag, meta),
+        Node::RuleBox {
+            width,
+            height,
+            shift,
+        } => build_rule(*width, *height, *shift, style),
+        Node::Choice {
+            display,
+            text,
+            script,
+            scriptscript,
+        } => {
+            let chosen = match style {
+                Style::Display => display,
+                Style::Text => text,
+                Style::Script => script,
+                Style::ScriptScript => scriptscript,
+            };
+            build(chosen, style, tag, meta)
+        }
+        Node::Verb { text, star } => build_verb(text, *star),
+        Node::Middle(_) => empty_box(),
         Node::Not(body) => build_not(body, style, tag, meta),
         Node::Infix(_, _, _) => empty_box(),
         Node::Enclose { kind, body } => build_enclose(*kind, body, style, tag, meta),
@@ -2652,6 +3193,8 @@ fn empty_box() -> Built {
         depth: 0.0,
         glyphs: Vec::new(),
         rules: Vec::new(),
+        italic: 0.0,
+        explicit: false,
     }
 }
 
@@ -2662,9 +3205,12 @@ fn build_row(nodes: &[Node], style: Style, tag: u8, meta: &mut Meta) -> Built {
     let mut rules = Vec::new();
     let mut ascent = 0.0_f32;
     let mut depth = 0.0_f32;
+    let mut italic = 0.0_f32;
+    let mut explicit = false;
     for node in nodes {
-        if let Node::Glue(em) = node {
-            x += em * style.em();
+        if let Node::Glue(measure) = node {
+            x += measure_px(*measure, style);
+            explicit = true;
             continue;
         }
         let class = node.class();
@@ -2682,9 +3228,11 @@ fn build_row(nodes: &[Node], style: Style, tag: u8, meta: &mut Meta) -> Built {
             &mut depth,
         );
         x += child.w;
+        italic = child.italic;
+        explicit = explicit || child.explicit;
         prev = Some(class);
     }
-    if glyphs.is_empty() && rules.is_empty() {
+    if glyphs.is_empty() && rules.is_empty() && !explicit {
         ascent = ascent.max(0.75 * style.em());
         depth = depth.max(0.2 * style.em());
     }
@@ -2694,29 +3242,28 @@ fn build_row(nodes: &[Node], style: Style, tag: u8, meta: &mut Meta) -> Built {
         depth,
         glyphs,
         rules,
+        italic,
+        explicit,
     }
 }
 
 fn math_space(left: Class, right: Class, style: Style) -> f32 {
-    if style.tight() {
-        return 0.0;
-    }
-    let mu = style.em() / 18.0;
-    let thin = 3.0 * mu;
-    let med = 4.0 * mu;
-    let thick = 5.0 * mu;
+    // KaTeX `spacingData.js`. A mu is `cssEmPerMu` of the current size.
+    let thin = 3.0 * mu_px(style);
+    let med = 4.0 * mu_px(style);
+    let thick = 5.0 * mu_px(style);
     use Class::{Bin, Close, Op, Open, Ord, Punct, Rel};
+    if style.tight() {
+        return match (left, right) {
+            (Ord, Op) | (Op, Ord) | (Op, Op) | (Close, Op) => thin,
+            _ => 0.0,
+        };
+    }
     match (left, right) {
-        (Ord, Bin)
-        | (Bin, Ord)
-        | (Bin, Open)
-        | (Close, Bin)
-        | (Op, Bin)
-        | (Bin, Op)
-        | (Rel, Bin)
-        | (Bin, Rel) => med,
-        (Ord, Rel) | (Rel, Ord) | (Rel, Open) | (Rel, Close) | (Open, Rel) | (Close, Rel) => thick,
-        (Op, Ord) | (Op, Open) | (Close, Op) | (Ord, Op) | (Punct, Ord) => thin,
+        (Ord, Op) | (Op, Ord) | (Op, Op) | (Close, Op) | (Punct, Ord) | (Punct, Op) => thin,
+        (Ord, Bin) | (Bin, Ord) | (Bin, Open) | (Bin, Op) | (Close, Bin) => med,
+        (Ord, Rel) | (Op, Rel) | (Rel, Ord) | (Rel, Op) | (Rel, Open) | (Close, Rel) => thick,
+        (Punct, Rel) | (Punct, Open) | (Punct, Close) | (Punct, Punct) => thin,
         _ => 0.0,
     }
 }
@@ -2822,17 +3369,25 @@ fn build_atom(
         }
         _ => {}
     }
-    let width = if letter {
-        advance(source, size, draw_bold)
+    let lookup: String = if letter && source != '\0' {
+        source.to_string()
     } else {
-        text.chars().map(|ch| advance(ch, size, draw_bold)).sum()
+        text.to_string()
     };
-    let ascent = 0.78 * size;
-    let depth = 0.22 * size;
+    let (width, ascent, depth, corr) = measure_chars(
+        &lookup,
+        size,
+        draw_bold,
+        alphabet,
+        math_italic,
+        italic,
+        bold,
+    );
+    // The drawn em box stays one em tall. The math box uses the font metrics.
     let glyph = Glyph {
         text: shown,
         x: 0.0,
-        y: -ascent,
+        y: -0.78 * size,
         size,
         italic: draw_italic,
         bold: draw_bold,
@@ -2854,11 +3409,13 @@ fn build_atom(
         });
     }
     Built {
-        w: width.max(size * 0.2),
+        w: width,
         ascent,
         depth,
         glyphs: vec![glyph],
         rules,
+        italic: corr,
+        explicit: false,
     }
 }
 
@@ -2930,6 +3487,8 @@ fn build_frac(num: &Node, den: &Node, kind: FracKind, style: Style, meta: &mut M
         depth,
         glyphs,
         rules,
+        italic: 0.0,
+        explicit: false,
     };
     if matches!(kind, FracKind::Choose | FracKind::Dchoose) {
         wrap_delim("(", &built, ")", style)
@@ -3026,6 +3585,8 @@ fn build_sqrt(index: Option<&Node>, body: &Node, style: Style, tag: u8, meta: &m
         depth,
         glyphs,
         rules,
+        italic: 0.0,
+        explicit: false,
     }
 }
 
@@ -3101,6 +3662,8 @@ fn build_script(
             depth,
             glyphs,
             rules,
+            italic: 0.0,
+            explicit: false,
         };
     }
     let mut glyphs = Vec::new();
@@ -3116,7 +3679,8 @@ fn build_script(
         &mut ascent,
         &mut depth,
     );
-    let x = base.w + 0.04 * em;
+    // KaTeX shifts a side script by the base's italic correction.
+    let x = base.w + base.italic;
     let mut script_w = 0.0_f32;
     let mut sup_b = -(0.42 * em).max(base.ascent * 0.45);
     let mut sub_b = (0.22 * em).max(base.depth);
@@ -3156,6 +3720,8 @@ fn build_script(
         depth,
         glyphs,
         rules,
+        italic: 0.0,
+        explicit: false,
     }
 }
 
@@ -3228,6 +3794,8 @@ fn build_accent(
             depth,
             glyphs,
             rules,
+            italic: 0.0,
+            explicit: false,
         };
     }
     match accent_mark(kind) {
@@ -3283,6 +3851,8 @@ fn build_accent(
         depth,
         glyphs,
         rules,
+        italic: 0.0,
+        explicit: false,
     }
 }
 
@@ -3406,12 +3976,639 @@ fn build_grid(
         depth: total_h / 2.0,
         glyphs,
         rules,
+        italic: 0.0,
+        explicit: false,
     };
     if left.is_empty() && right.is_empty() {
         grid
     } else {
         wrap_delim(left, &grid, right, style)
     }
+}
+
+fn measure_px(measure: Measure, style: Style) -> f32 {
+    let params = katex_metrics::params(style.index());
+    let scale = match measure.unit {
+        Unit::Mu => params.css_em_per_mu,
+        Unit::Em | Unit::Ex => {
+            let unit_style = if style.tight() { Style::Text } else { style };
+            let unit_params = katex_metrics::params(unit_style.index());
+            let mut scale = if measure.unit == Unit::Ex {
+                unit_params.x_height
+            } else {
+                unit_params.quad
+            };
+            if style.tight() {
+                scale *= unit_style.multiplier() / style.multiplier();
+            }
+            scale
+        }
+        other => pt_per_unit(other) / params.pt_per_em / style.multiplier(),
+    };
+    measure.number * scale * style.em()
+}
+
+fn mu_px(style: Style) -> f32 {
+    katex_metrics::params(style.index()).css_em_per_mu * style.em()
+}
+
+fn pt_per_unit(unit: Unit) -> f32 {
+    match unit {
+        Unit::Pt => 1.0,
+        Unit::Mm => 7227.0 / 2540.0,
+        Unit::Cm => 7227.0 / 254.0,
+        Unit::In => 72.27,
+        Unit::Bp | Unit::Px => 803.0 / 800.0,
+        Unit::Pc => 12.0,
+        Unit::Dd => 1238.0 / 1157.0,
+        Unit::Cc => 14856.0 / 1157.0,
+        Unit::Nd => 685.0 / 642.0,
+        Unit::Nc => 1370.0 / 107.0,
+        Unit::Sp => 1.0 / 65536.0,
+        Unit::Em | Unit::Ex | Unit::Mu => 0.0,
+    }
+}
+
+fn parse_unit(unit: &str) -> Option<Unit> {
+    Some(match unit {
+        "em" => Unit::Em,
+        "ex" => Unit::Ex,
+        "mu" => Unit::Mu,
+        "pt" => Unit::Pt,
+        "mm" => Unit::Mm,
+        "cm" => Unit::Cm,
+        "in" => Unit::In,
+        "bp" => Unit::Bp,
+        "pc" => Unit::Pc,
+        "dd" => Unit::Dd,
+        "cc" => Unit::Cc,
+        "nd" => Unit::Nd,
+        "nc" => Unit::Nc,
+        "sp" => Unit::Sp,
+        "px" => Unit::Px,
+        _ => return None,
+    })
+}
+
+fn size_factor(name: &str) -> Option<f32> {
+    Some(match name {
+        "tiny" | "sixptsize" => 0.5,
+        "scriptsize" => 0.7,
+        "footnotesize" => 0.8,
+        "small" => 0.9,
+        "normalsize" => 1.0,
+        "large" => 1.2,
+        "Large" => 1.44,
+        "LARGE" => 1.728,
+        "huge" => 2.074,
+        "Huge" => 2.488,
+        _ => return None,
+    })
+}
+
+fn latex_raise_em() -> String {
+    let t = katex_metrics::glyph(MathFont::Main, 'T')
+        .map(|metric| metric.height)
+        .unwrap_or(0.68333);
+    let a = katex_metrics::glyph(MathFont::Main, 'A')
+        .map(|metric| metric.height)
+        .unwrap_or(0.68333);
+    format!("{:.6}", t - 0.7 * a)
+}
+
+fn macro_body(name: &str) -> Option<String> {
+    let fixed = match name {
+        "lq" => "`",
+        "rq" => "'",
+        "TeX" => r"\textrm{T\kern-.1667em\raisebox{-.5ex}{E}\kern-.125emX}",
+        "ordinarycolon" => ":",
+        "vcentcolon" | "ratio" => r"\mathrel{\mathop\ordinarycolon}",
+        "dblcolon" | "coloncolon" => r"\vcentcolon\mathrel{\mkern-.9mu}\vcentcolon",
+        "coloneqq" | "colonequals" => r"\vcentcolon\mathrel{\mkern-1.2mu}=",
+        "Coloneqq" | "coloncolonequals" => r"\dblcolon\mathrel{\mkern-1.2mu}=",
+        "coloneq" | "colonminus" => r"\vcentcolon\mathrel{\mkern-1.2mu}\mathrel{-}",
+        "Coloneq" | "coloncolonminus" => r"\dblcolon\mathrel{\mkern-1.2mu}\mathrel{-}",
+        "eqqcolon" | "equalscolon" => r"=\mathrel{\mkern-1.2mu}\vcentcolon",
+        "Eqqcolon" | "equalscoloncolon" => r"=\mathrel{\mkern-1.2mu}\dblcolon",
+        "eqcolon" | "minuscolon" => r"\mathrel{-}\mathrel{\mkern-1.2mu}\vcentcolon",
+        "Eqcolon" | "minuscoloncolon" => r"\mathrel{-}\mathrel{\mkern-1.2mu}\dblcolon",
+        "colonapprox" => r"\vcentcolon\mathrel{\mkern-1.2mu}\approx",
+        "Colonapprox" | "coloncolonapprox" => r"\dblcolon\mathrel{\mkern-1.2mu}\approx",
+        "colonsim" => r"\vcentcolon\mathrel{\mkern-1.2mu}\sim",
+        "Colonsim" | "coloncolonsim" => r"\dblcolon\mathrel{\mkern-1.2mu}\sim",
+        "simcolon" => r"\sim\mathrel{\mkern-1.2mu}\vcentcolon",
+        "simcoloncolon" => r"\sim\mathrel{\mkern-1.2mu}\dblcolon",
+        "approxcolon" => r"\approx\mathrel{\mkern-1.2mu}\vcentcolon",
+        "approxcoloncolon" => r"\approx\mathrel{\mkern-1.2mu}\dblcolon",
+        "notni" => r"\not\ni",
+        "liminf" => r"\DOTSB\mathop{\operatorname{lim\,inf}}\limits",
+        "limsup" => r"\DOTSB\mathop{\operatorname{lim\,sup}}\limits",
+        "varGamma" => r"\mathit{\Gamma}",
+        "varDelta" => r"\mathit{\Delta}",
+        "varTheta" => r"\mathit{\Theta}",
+        "varLambda" => r"\mathit{\Lambda}",
+        "varXi" => r"\mathit{\Xi}",
+        "varPi" => r"\mathit{\Pi}",
+        "varSigma" => r"\mathit{\Sigma}",
+        "varUpsilon" => r"\mathit{\Upsilon}",
+        "varPhi" => r"\mathit{\Phi}",
+        "varPsi" => r"\mathit{\Psi}",
+        "varOmega" => r"\mathit{\Omega}",
+        _ => "",
+    };
+    if !fixed.is_empty() {
+        return Some(fixed.to_string());
+    }
+    if name == "LaTeX" || name == "KaTeX" {
+        let raise = latex_raise_em();
+        let (letter, kern) = if name == "LaTeX" {
+            ("L", "-.36em")
+        } else {
+            ("K", "-.17em")
+        };
+        return Some(format!(
+            "\\textrm{{{letter}\\kern{kern}\\raisebox{{{raise}em}}{{\\scriptsize A}}\\kern-.15em\\TeX}}"
+        ));
+    }
+    None
+}
+
+fn pick_font(
+    ch: char,
+    alphabet: Alphabet,
+    math_italic: bool,
+    italic: bool,
+    bold: bool,
+) -> Option<MathFont> {
+    let has = |font: MathFont| katex_metrics::glyph(font, ch).is_some();
+    let font = match alphabet {
+        Alphabet::Script => MathFont::Caligraphic,
+        Alphabet::ScriptScr => MathFont::Script,
+        Alphabet::Fraktur => MathFont::Fraktur,
+        Alphabet::Double => MathFont::Ams,
+        Alphabet::BoldItalic => {
+            if has(MathFont::MathBoldItalic) {
+                MathFont::MathBoldItalic
+            } else {
+                MathFont::MainBold
+            }
+        }
+        Alphabet::Math | Alphabet::Roman => {
+            if math_italic && has(MathFont::MathItalic) {
+                MathFont::MathItalic
+            } else if bold && has(MathFont::MainBold) {
+                MathFont::MainBold
+            } else if (italic || math_italic) && has(MathFont::MainItalic) {
+                MathFont::MainItalic
+            } else if has(MathFont::Main) {
+                MathFont::Main
+            } else if has(MathFont::MathItalic) {
+                MathFont::MathItalic
+            } else if has(MathFont::Ams) {
+                MathFont::Ams
+            } else {
+                return None;
+            }
+        }
+    };
+    has(font).then_some(font)
+}
+
+fn measure_chars(
+    text: &str,
+    size: f32,
+    draw_bold: bool,
+    alphabet: Alphabet,
+    math_italic: bool,
+    italic: bool,
+    bold: bool,
+) -> (f32, f32, f32, f32) {
+    let mut width = 0.0_f32;
+    let mut height = 0.0_f32;
+    let mut depth = 0.0_f32;
+    let mut corr = 0.0_f32;
+    let mut any = false;
+    let mut missing = false;
+    for ch in text.chars() {
+        if let Some(font) = pick_font(ch, alphabet, math_italic, italic, bold) {
+            let metric = katex_metrics::glyph(font, ch).expect("font was probed");
+            let advance_em = if ch == ' ' && metric.width == 0.0 {
+                0.333
+            } else {
+                metric.width
+            };
+            width += advance_em * size;
+            height = height.max(metric.height * size);
+            depth = depth.max(metric.depth * size);
+            corr = metric.italic * size;
+            any = true;
+            continue;
+        }
+        missing = true;
+        width += advance(ch, size, draw_bold);
+    }
+    if !any {
+        return (width.max(size * 0.2), 0.78 * size, 0.22 * size, 0.0);
+    }
+    if missing {
+        height = height.max(0.78 * size);
+        depth = depth.max(0.22 * size);
+    }
+    (width, height, depth, corr)
+}
+
+fn build_raise(dy: Measure, body: &Node, style: Style, tag: u8, meta: &mut Meta) -> Built {
+    let shift = measure_px(dy, style);
+    let mut inner = build(body, style, tag, meta);
+    for glyph in &mut inner.glyphs {
+        glyph.y -= shift;
+    }
+    for rule in &mut inner.rules {
+        rule.y -= shift;
+    }
+    inner.ascent = (inner.ascent + shift).max(0.0);
+    inner.depth = (inner.depth - shift).max(0.0);
+    inner
+}
+
+fn build_rule(width: Measure, height: Measure, shift: Measure, style: Style) -> Built {
+    let w = measure_px(width, style);
+    let h = measure_px(height, style);
+    let shift = measure_px(shift, style);
+    Built {
+        w,
+        ascent: (h + shift).max(0.0),
+        depth: (-shift).max(0.0),
+        glyphs: Vec::new(),
+        rules: vec![Rule {
+            x: 0.0,
+            y: -(shift + h),
+            w,
+            h: h.max(0.0),
+            kind: 0,
+            color: None,
+        }],
+        italic: 0.0,
+        explicit: true,
+    }
+}
+
+fn build_verb(text: &str, star: bool) -> Built {
+    let em = katex_metrics::TEXT_EM;
+    let mut x = 0.0_f32;
+    let mut ascent = 0.0_f32;
+    let mut depth = 0.0_f32;
+    let mut glyphs = Vec::new();
+    for ch in text.chars() {
+        let shown = if ch == ' ' && star { '\u{2423}' } else { ch };
+        if ch == ' ' && !star {
+            x += 0.525 * em;
+            continue;
+        }
+        let metric = katex_metrics::glyph(MathFont::Typewriter, shown);
+        let w = metric.map(|item| item.width).unwrap_or(0.525) * em;
+        let h = metric.map(|item| item.height).unwrap_or(0.6) * em;
+        let d = metric.map(|item| item.depth).unwrap_or(0.0) * em;
+        ascent = ascent.max(h);
+        depth = depth.max(d);
+        glyphs.push(Glyph {
+            text: shown.to_string(),
+            x,
+            y: -h,
+            size: em,
+            italic: false,
+            bold: false,
+            family: String::new(),
+            source: ch,
+            tag: TAG_BASE,
+            color: None,
+            href: String::new(),
+        });
+        x += w;
+    }
+    Built {
+        w: x,
+        ascent,
+        depth,
+        glyphs,
+        rules: Vec::new(),
+        italic: 0.0,
+        explicit: true,
+    }
+}
+
+fn delim_draw(key: &str) -> String {
+    match key {
+        "" => String::new(),
+        "{" | "lbrace" => "{".to_string(),
+        "}" | "rbrace" => "}".to_string(),
+        "Vert" | "lVert" | "rVert" => "\u{2016}".to_string(),
+        "vert" | "lvert" | "rvert" => "|".to_string(),
+        "langle" | "lt" => "\u{27E8}".to_string(),
+        "rangle" | "gt" => "\u{27E9}".to_string(),
+        "lbrack" => "[".to_string(),
+        "rbrack" => "]".to_string(),
+        other if other.chars().count() == 1 => other.to_string(),
+        other => katex_symbols::symbol(other)
+            .map(|sym| sym.glyph.to_string())
+            .unwrap_or_else(|| other.to_string()),
+    }
+}
+
+fn metric_char(key: &str) -> char {
+    delim_draw(key).chars().next().unwrap_or('(')
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StackKind {
+    Large,
+    Always,
+    Never,
+}
+
+fn stack_kind(key: &str) -> StackKind {
+    match key {
+        "(" | ")" | "[" | "]" | "lbrack" | "rbrack" | "{" | "}" | "lbrace" | "rbrace"
+        | "lfloor" | "rfloor" | "lceil" | "rceil" => StackKind::Large,
+        "langle" | "rangle" | "lt" | "gt" | "<" | ">" | "/" | "backslash" => StackKind::Never,
+        _ => StackKind::Always,
+    }
+}
+
+struct StackSpec {
+    top: char,
+    repeat: char,
+    bottom: char,
+    middle: Option<char>,
+    font: MathFont,
+}
+
+fn symbol_char(name: &str) -> char {
+    katex_symbols::symbol(name)
+        .and_then(|sym| sym.glyph.chars().next())
+        .unwrap_or('?')
+}
+
+fn stack_spec(key: &str) -> Option<StackSpec> {
+    let spec = |top, repeat, bottom, middle, font| StackSpec {
+        top,
+        repeat,
+        bottom,
+        middle,
+        font,
+    };
+    let size4 = MathFont::Size4;
+    let size1 = MathFont::Size1;
+    Some(match key {
+        "(" => spec('\u{239B}', '\u{239C}', '\u{239D}', None, size4),
+        ")" => spec('\u{239E}', '\u{239F}', '\u{23A0}', None, size4),
+        "[" | "lbrack" => spec('\u{23A1}', '\u{23A2}', '\u{23A3}', None, size4),
+        "]" | "rbrack" => spec('\u{23A4}', '\u{23A5}', '\u{23A6}', None, size4),
+        "{" | "lbrace" => spec('\u{23A7}', '\u{23AA}', '\u{23A9}', Some('\u{23A8}'), size4),
+        "}" | "rbrace" => spec('\u{23AB}', '\u{23AA}', '\u{23AD}', Some('\u{23AC}'), size4),
+        "lfloor" => spec('\u{23A2}', '\u{23A2}', '\u{23A3}', None, size4),
+        "lceil" => spec('\u{23A1}', '\u{23A2}', '\u{23A2}', None, size4),
+        "rfloor" => spec('\u{23A5}', '\u{23A5}', '\u{23A6}', None, size4),
+        "rceil" => spec('\u{23A4}', '\u{23A5}', '\u{23A5}', None, size4),
+        "lgroup" => spec('\u{23A7}', '\u{23AA}', '\u{23A9}', None, size4),
+        "rgroup" => spec('\u{23AB}', '\u{23AA}', '\u{23AD}', None, size4),
+        "lmoustache" => spec('\u{23A7}', '\u{23AA}', '\u{23AD}', None, size4),
+        "rmoustache" => spec('\u{23AB}', '\u{23AA}', '\u{23A9}', None, size4),
+        "uparrow" => spec(symbol_char("uparrow"), '\u{23D0}', '\u{23D0}', None, size1),
+        "downarrow" => spec('\u{23D0}', '\u{23D0}', symbol_char("downarrow"), None, size1),
+        "updownarrow" => spec(
+            symbol_char("uparrow"),
+            '\u{23D0}',
+            symbol_char("downarrow"),
+            None,
+            size1,
+        ),
+        "Uparrow" => spec(symbol_char("Uparrow"), '\u{2016}', '\u{2016}', None, size1),
+        "Downarrow" => spec('\u{2016}', '\u{2016}', symbol_char("Downarrow"), None, size1),
+        "Updownarrow" => spec(
+            symbol_char("Uparrow"),
+            '\u{2016}',
+            symbol_char("Downarrow"),
+            None,
+            size1,
+        ),
+        "|" | "vert" | "lvert" | "rvert" => spec('\u{2223}', '\u{2223}', '\u{2223}', None, size1),
+        "Vert" | "lVert" | "rVert" => spec('\u{2016}', '\u{2016}', '\u{2016}', None, size1),
+        _ => return None,
+    })
+}
+
+fn size_font(size: u8) -> MathFont {
+    match size {
+        1 => MathFont::Size1,
+        2 => MathFont::Size2,
+        3 => MathFont::Size3,
+        _ => MathFont::Size4,
+    }
+}
+
+enum DelimCand {
+    Small(f32),
+    Large(u8),
+    Stack,
+}
+
+fn delim_sequence(kind: StackKind) -> &'static [DelimCand] {
+    const SMALL_LARGE_STACK: &[DelimCand] = &[
+        DelimCand::Small(0.5),
+        DelimCand::Small(0.7),
+        DelimCand::Small(1.0),
+        DelimCand::Large(1),
+        DelimCand::Large(2),
+        DelimCand::Large(3),
+        DelimCand::Large(4),
+        DelimCand::Stack,
+    ];
+    const SMALL_LARGE: &[DelimCand] = &[
+        DelimCand::Small(0.5),
+        DelimCand::Small(0.7),
+        DelimCand::Small(1.0),
+        DelimCand::Large(1),
+        DelimCand::Large(2),
+        DelimCand::Large(3),
+        DelimCand::Large(4),
+    ];
+    const SMALL_STACK: &[DelimCand] = &[
+        DelimCand::Small(0.5),
+        DelimCand::Small(0.7),
+        DelimCand::Small(1.0),
+        DelimCand::Stack,
+    ];
+    match kind {
+        StackKind::Large => SMALL_LARGE_STACK,
+        StackKind::Never => SMALL_LARGE,
+        StackKind::Always => SMALL_STACK,
+    }
+}
+
+/// TeX `make_left_right` total height, in absolute ems (1em = 14px).
+fn left_right_total(ascent_px: f32, depth_px: f32, style: Style) -> f32 {
+    let em = katex_metrics::TEXT_EM;
+    let height = ascent_px / em;
+    let depth = depth_px / em;
+    let axis = katex_metrics::params(style.index()).axis_height * style.multiplier();
+    let max_dist = (height - axis).max(depth + axis);
+    let extend = 5.0 / 10.0;
+    (max_dist / 500.0 * 901.0).max(2.0 * max_dist - extend)
+}
+
+fn draw_delim_glyph(text: &str, y: f32, size: f32, color: Option<(u8, u8, u8)>, family: &str) -> Glyph {
+    Glyph {
+        text: text.to_string(),
+        x: 0.0,
+        y,
+        size,
+        italic: false,
+        bold: false,
+        family: family.to_string(),
+        source: '\0',
+        tag: TAG_BASE,
+        color,
+        href: String::new(),
+    }
+}
+
+fn draw_one(key: &str, metric: Metric, scale: f32, color: Option<(u8, u8, u8)>) -> Side {
+    let em = katex_metrics::TEXT_EM * scale;
+    let ascent = metric.height * em;
+    let depth = metric.depth * em;
+    Side {
+        w: metric.width * em,
+        ascent,
+        depth,
+        glyphs: vec![draw_delim_glyph(
+            &delim_draw(key),
+            -ascent,
+            (ascent + depth).max(1.0),
+            color,
+            "",
+        )],
+        rules: Vec::new(),
+    }
+}
+
+fn draw_stack(spec: &StackSpec, required_em: f32, color: Option<(u8, u8, u8)>) -> Option<Side> {
+    let piece = |ch: char| katex_metrics::glyph(spec.font, ch);
+    let top = piece(spec.top)?;
+    let bottom = piece(spec.bottom)?;
+    let repeat = piece(spec.repeat)?;
+    let middle = match spec.middle {
+        Some(ch) => Some((ch, piece(ch)?)),
+        None => None,
+    };
+    let span = |metric: Metric| metric.height + metric.depth;
+    let min_height = span(top) + span(bottom) + middle.map(|(_, metric)| span(metric)).unwrap_or(0.0);
+    let repeat_span = span(repeat);
+    let factor = if middle.is_some() { 2.0 } else { 1.0 };
+    let repeat_count = if repeat_span > 0.0 {
+        ((required_em - min_height) / (factor * repeat_span))
+            .ceil()
+            .max(0.0) as i32
+    } else {
+        0
+    };
+    let real = min_height + repeat_count as f32 * factor * repeat_span;
+    let axis = katex_metrics::params(0).axis_height;
+    let depth_em = real / 2.0 - axis;
+    let em = katex_metrics::TEXT_EM;
+    let mut chars = Vec::new();
+    chars.push((spec.bottom, bottom));
+    if let Some((ch, metric)) = middle {
+        for _ in 0..repeat_count {
+            chars.push((spec.repeat, repeat));
+        }
+        chars.push((ch, metric));
+        for _ in 0..repeat_count {
+            chars.push((spec.repeat, repeat));
+        }
+    } else {
+        for _ in 0..repeat_count {
+            chars.push((spec.repeat, repeat));
+        }
+    }
+    chars.push((spec.top, top));
+    let family = delim_family().unwrap_or("");
+    let mut y_bottom = depth_em * em;
+    let mut glyphs = Vec::new();
+    let mut width = 0.0_f32;
+    for (ch, metric) in chars {
+        let piece_span = span(metric) * em;
+        let top_y = y_bottom - piece_span;
+        glyphs.push(draw_delim_glyph(
+            &ch.to_string(),
+            top_y,
+            piece_span.max(1.0),
+            color,
+            family,
+        ));
+        width = width.max(metric.width * em);
+        y_bottom = top_y;
+    }
+    Some(Side {
+        w: width,
+        ascent: (real - depth_em) * em,
+        depth: depth_em * em,
+        glyphs,
+        rules: Vec::new(),
+    })
+}
+
+struct Side {
+    w: f32,
+    ascent: f32,
+    depth: f32,
+    glyphs: Vec<Glyph>,
+    rules: Vec<Rule>,
+}
+
+fn delim_side(
+    key: &str,
+    ascent: f32,
+    depth: f32,
+    style: Style,
+    color: Option<(u8, u8, u8)>,
+) -> Side {
+    let required = left_right_total(ascent, depth, style);
+    let ch = metric_char(key);
+    let kind = stack_kind(key);
+    let start = (3 - style.size_id()).clamp(0, 2) as usize;
+    for cand in delim_sequence(kind).iter().skip(start) {
+        match cand {
+            DelimCand::Small(scale) => {
+                let Some(metric) = katex_metrics::glyph(MathFont::Main, ch) else {
+                    continue;
+                };
+                if (metric.height + metric.depth) * scale > required {
+                    return draw_one(key, metric, *scale, color);
+                }
+            }
+            DelimCand::Large(size) => {
+                let Some(metric) = katex_metrics::glyph(size_font(*size), ch) else {
+                    continue;
+                };
+                if metric.height + metric.depth > required {
+                    return draw_one(key, metric, 1.0, color);
+                }
+            }
+            DelimCand::Stack => break,
+        }
+    }
+    if let Some(spec) = stack_spec(key) {
+        if let Some(side) = draw_stack(&spec, required, color) {
+            return side;
+        }
+    }
+    if let Some(metric) = katex_metrics::glyph(MathFont::Size4, ch)
+        .or_else(|| katex_metrics::glyph(MathFont::Main, ch))
+    {
+        return draw_one(key, metric, 1.0, color);
+    }
+    rule_fence((ascent + depth).max(style.em()), style.em(), (depth - ascent) / 2.0, color)
 }
 
 fn build_delim(
@@ -3422,89 +4619,165 @@ fn build_delim(
     tag: u8,
     meta: &mut Meta,
 ) -> Built {
-    let inner = build(body, style, tag, meta);
-    wrap_delim(left, &inner, right, style)
+    let (parts, middles) = split_middles(body);
+    if middles.is_empty() {
+        let inner = build(body, style, tag, meta);
+        return wrap_delim(left, &inner, right, style);
+    }
+    let built: Vec<Built> = parts
+        .iter()
+        .map(|nodes| build_row(nodes, style, tag, meta))
+        .collect();
+    let ascent = built.iter().map(|item| item.ascent).fold(0.0, f32::max);
+    let depth = built.iter().map(|item| item.depth).fold(0.0, f32::max);
+    let color = built.iter().find_map(|item| tone(&item.glyphs));
+    assemble_delim(left, &built, &middles, right, ascent, depth, style, color)
 }
 
-fn wrap_delim(left: &str, inner: &Built, right: &str, style: Style) -> Built {
-    let h = (inner.ascent + inner.depth).max(style.em());
-    let mut glyphs = Vec::new();
-    let mut x = 0.0_f32;
-    let mid = (inner.depth - inner.ascent) / 2.0;
-    let ink = tone(&inner.glyphs);
-    if !left.is_empty() {
-        let side = delim_side(left, h, style, mid, ink);
-        for glyph in side.glyphs {
-            let mut glyph = glyph;
-            glyph.x += x;
-            glyphs.push(glyph);
-        }
-        x += side.w;
+fn split_middles(body: &Node) -> (Vec<&[Node]>, Vec<&str>) {
+    let Node::Row(nodes) = body else {
+        return (Vec::new(), Vec::new());
+    };
+    if !nodes.iter().any(|node| matches!(node, Node::Middle(_))) {
+        return (Vec::new(), Vec::new());
     }
+    let mut parts = Vec::new();
+    let mut middles = Vec::new();
+    let mut start = 0;
+    for (index, node) in nodes.iter().enumerate() {
+        if let Node::Middle(delim) = node {
+            parts.push(&nodes[start..index]);
+            middles.push(delim.as_str());
+            start = index + 1;
+        }
+    }
+    parts.push(&nodes[start..]);
+    (parts, middles)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_delim(
+    left: &str,
+    parts: &[Built],
+    middles: &[&str],
+    right: &str,
+    ascent: f32,
+    depth: f32,
+    style: Style,
+    color: Option<(u8, u8, u8)>,
+) -> Built {
+    let mut glyphs = Vec::new();
     let mut rules = Vec::new();
-    let mut ascent = inner.ascent;
-    let mut depth = inner.depth;
-    absorb(
-        inner,
-        x,
-        0.0,
-        &mut glyphs,
-        &mut rules,
-        &mut ascent,
-        &mut depth,
-    );
-    x += inner.w;
-    if !right.is_empty() {
-        let side = delim_side(right, h, style, mid, ink);
+    let mut x = 0.0_f32;
+    let mut out_ascent = ascent;
+    let mut out_depth = depth;
+    let place = |side: Side,
+                 x: &mut f32,
+                 glyphs: &mut Vec<Glyph>,
+                 rules: &mut Vec<Rule>,
+                 out_ascent: &mut f32,
+                 out_depth: &mut f32| {
         for glyph in side.glyphs {
             let mut glyph = glyph;
-            glyph.x += x;
+            glyph.x += *x;
             glyphs.push(glyph);
         }
         for rule in side.rules {
             rules.push(Rule {
-                x: rule.x + x,
+                x: rule.x + *x,
                 ..rule
             });
         }
-        x += side.w;
-    }
-    // Left-side rules were not shifted (they start at 0).
+        *out_ascent = out_ascent.max(side.ascent);
+        *out_depth = out_depth.max(side.depth);
+        *x += side.w;
+    };
     if !left.is_empty() {
-        let side = delim_side(left, h, style, mid, ink);
-        for rule in side.rules {
-            rules.push(rule);
+        place(
+            delim_side(left, ascent, depth, style, color),
+            &mut x,
+            &mut glyphs,
+            &mut rules,
+            &mut out_ascent,
+            &mut out_depth,
+        );
+    }
+    for (index, part) in parts.iter().enumerate() {
+        absorb(part, x, 0.0, &mut glyphs, &mut rules, &mut out_ascent, &mut out_depth);
+        x += part.w;
+        if let Some(middle) = middles.get(index) {
+            place(
+                delim_side(middle, ascent, depth, style, color),
+                &mut x,
+                &mut glyphs,
+                &mut rules,
+                &mut out_ascent,
+                &mut out_depth,
+            );
         }
-        ascent = ascent.max(side.ascent);
-        depth = depth.max(side.depth);
     }
     if !right.is_empty() {
-        let side = delim_side(right, h, style, mid, ink);
-        ascent = ascent.max(side.ascent);
-        depth = depth.max(side.depth);
+        place(
+            delim_side(right, ascent, depth, style, color),
+            &mut x,
+            &mut glyphs,
+            &mut rules,
+            &mut out_ascent,
+            &mut out_depth,
+        );
     }
     Built {
         w: x,
-        ascent,
-        depth,
+        ascent: out_ascent,
+        depth: out_depth,
         glyphs,
         rules,
+        italic: 0.0,
+        explicit: false,
     }
 }
 
-fn delim_glyph(text: &str, x: f32, y: f32, size: f32) -> Glyph {
-    Glyph {
-        text: text.to_string(),
-        x,
-        y,
-        size,
-        italic: false,
-        bold: false,
-        family: String::new(),
-        source: '\0',
-        tag: TAG_BASE,
-        color: None,
-        href: String::new(),
+fn wrap_delim(left: &str, inner: &Built, right: &str, style: Style) -> Built {
+    assemble_delim(
+        left,
+        std::slice::from_ref(inner),
+        &[],
+        right,
+        inner.ascent,
+        inner.depth,
+        style,
+        tone(&inner.glyphs),
+    )
+}
+
+fn build_big_delim(key: &str, size: u8, style: Style) -> Built {
+    let target = match size {
+        1 => 1.2,
+        2 => 1.8,
+        3 => 2.4,
+        _ => 3.0,
+    };
+    let _ = style;
+    let side = if stack_kind(key) == StackKind::Always {
+        stack_spec(key)
+            .and_then(|spec| draw_stack(&spec, target, None))
+            .unwrap_or_else(|| rule_fence(target * katex_metrics::TEXT_EM, katex_metrics::TEXT_EM, 0.0, None))
+    } else if let Some(metric) = katex_metrics::glyph(size_font(size), metric_char(key)) {
+        draw_one(key, metric, 1.0, None)
+    } else if let Some(metric) = katex_metrics::glyph(MathFont::Main, metric_char(key)) {
+        let scale = target / (metric.height + metric.depth).max(0.01);
+        draw_one(key, metric, scale, None)
+    } else {
+        rule_fence(target * katex_metrics::TEXT_EM, katex_metrics::TEXT_EM, 0.0, None)
+    };
+    Built {
+        w: side.w,
+        ascent: side.ascent,
+        depth: side.depth,
+        glyphs: side.glyphs,
+        rules: side.rules,
+        italic: 0.0,
+        explicit: false,
     }
 }
 
@@ -3539,6 +4812,7 @@ fn scale_built(mut built: Built, factor: f32) -> Built {
     built.w *= factor;
     built.ascent *= factor;
     built.depth *= factor;
+    built.italic *= factor;
     for glyph in &mut built.glyphs {
         glyph.x *= factor;
         glyph.y *= factor;
@@ -3591,7 +4865,6 @@ fn strike(inner: &mut Built, down: bool, up: bool, color: Option<(u8, u8, u8)>) 
         let t = i as f32 / n as f32;
         let x = inner.w * t;
         if up {
-            // Lower left to upper right.
             let y = inner.depth - h * t;
             inner.rules.push(Rule {
                 x,
@@ -3807,148 +5080,8 @@ fn build_brace(over: bool, body: &Node, style: Style, tag: u8, meta: &mut Meta) 
         depth,
         glyphs,
         rules,
-    }
-}
-
-fn build_big_delim(glyph: &str, size: u8, style: Style) -> Built {
-    // KaTeX `sizeToMaxHeight`: 1.2, 1.8, 2.4, 3.0 em in text style.
-    let factor = match size {
-        1 => 1.2,
-        2 => 1.8,
-        3 => 2.4,
-        _ => 3.0,
-    };
-    let px = 14.0 * factor;
-    let _ = style;
-    let w = text_width(glyph, px, false).max(px * 0.35);
-    Built {
-        w,
-        ascent: px * 0.55,
-        depth: px * 0.45,
-        glyphs: vec![delim_glyph(glyph, 0.0, -px * 0.55, px)],
-        rules: Vec::new(),
-    }
-}
-
-struct Side {
-    w: f32,
-    ascent: f32,
-    depth: f32,
-    glyphs: Vec<Glyph>,
-    rules: Vec<Rule>,
-}
-
-fn delim_side(
-    glyph: &str,
-    height: f32,
-    style: Style,
-    mid: f32,
-    color: Option<(u8, u8, u8)>,
-) -> Side {
-    let em = style.em();
-    let tall = height > em * 1.25;
-    if tall {
-        if let Some(parts) = stack_parts(glyph) {
-            if let Some(family) = delim_family() {
-                return stack_pieces(parts, height, em, mid, family, color);
-            }
-            return rule_fence(height, em, mid, color);
-        }
-    }
-    let size = if tall {
-        (em * 3.0).min(height)
-    } else {
-        height.max(em * 0.8)
-    };
-    let mut glyph_draw = delim_glyph(glyph, 0.0, mid - size * 0.5, size);
-    glyph_draw.color = color;
-    Side {
-        w: text_width(glyph, size, false).max(size * 0.35),
-        ascent: size * 0.5 - mid,
-        depth: size * 0.5 + mid,
-        glyphs: vec![glyph_draw],
-        rules: Vec::new(),
-    }
-}
-
-/// Top, extender, bottom, and the optional middle of a stacked delimiter.
-fn stack_parts(glyph: &str) -> Option<(char, char, char, Option<char>)> {
-    Some(match glyph {
-        "(" => ('\u{239B}', '\u{239C}', '\u{239D}', None),
-        ")" => ('\u{239E}', '\u{239F}', '\u{23A0}', None),
-        "[" => ('\u{23A1}', '\u{23A2}', '\u{23A3}', None),
-        "]" => ('\u{23A4}', '\u{23A5}', '\u{23A6}', None),
-        "{" => ('\u{23A7}', '\u{23AA}', '\u{23A9}', Some('\u{23A8}')),
-        "}" => ('\u{23AB}', '\u{23AA}', '\u{23AD}', Some('\u{23AC}')),
-        _ => return None,
-    })
-}
-
-fn stack_pieces(
-    parts: (char, char, char, Option<char>),
-    height: f32,
-    em: f32,
-    mid: f32,
-    family: &str,
-    color: Option<(u8, u8, u8)>,
-) -> Side {
-    let (top, ext, bot, middle) = parts;
-    let piece = em * 0.72;
-    let overlap = piece * 0.2;
-    let mut extra = 0i32;
-    let total = |extra: i32| {
-        let n = if middle.is_some() {
-            extra * 2 + 3
-        } else {
-            extra + 2
-        };
-        n as f32 * piece - (n - 1) as f32 * overlap
-    };
-    while total(extra) < height && extra < 48 {
-        extra += 1;
-    }
-    let mut chars = Vec::new();
-    chars.push(top);
-    if let Some(middle) = middle {
-        for _ in 0..extra {
-            chars.push(ext);
-        }
-        chars.push(middle);
-        for _ in 0..extra {
-            chars.push(ext);
-        }
-    } else {
-        for _ in 0..extra {
-            chars.push(ext);
-        }
-    }
-    chars.push(bot);
-    let height = total(extra);
-    let step = piece - overlap;
-    let mut y = mid - height / 2.0;
-    let mut glyphs = Vec::new();
-    for ch in chars {
-        glyphs.push(Glyph {
-            text: ch.to_string(),
-            x: 0.0,
-            y,
-            size: piece,
-            italic: false,
-            bold: false,
-            family: family.to_string(),
-            source: '\0',
-            tag: TAG_BASE,
-            color,
-            href: String::new(),
-        });
-        y += step;
-    }
-    Side {
-        w: piece * 0.55,
-        ascent: height / 2.0 - mid,
-        depth: height / 2.0 + mid,
-        glyphs,
-        rules: Vec::new(),
+        italic: 0.0,
+        explicit: false,
     }
 }
 
