@@ -301,6 +301,9 @@ pub struct State {
     pub gallery: gallery::Open,
     /// Bumps when a resume attempt starts so a late failure cannot log in again.
     pub resume_gen: u64,
+    /// Bumps when iframe `tryLogin` starts, and when another login starts, so a
+    /// late iframe result cannot replace that attempt.
+    pub iframe_gen: u64,
     /// Bumps when a login or a confirmation-email call starts. A late
     /// `sendConfirmationEmail` callback must not cover a newer attempt.
     pub confirm_gen: u64,
@@ -873,6 +876,7 @@ impl State {
             popup: popup::Popup::default(),
             gallery: gallery::Open::default(),
             resume_gen: 0,
+            iframe_gen: 0,
             confirm_gen: 0,
             upload_queue: VecDeque::new(),
             upload_draft: None,
@@ -1448,6 +1452,13 @@ fn main() -> Result<(), slint::PlatformError> {
         };
         if let Some(token) = secret::open(&kind, &blob) {
             begin_resume(&ui, &state, server, username, token);
+        } else if !server.is_empty() {
+            begin_iframe_login(
+                &state,
+                zocket_protocol::IframeMoment::Startup {
+                    stored_login_token: false,
+                },
+            );
         }
     }
     if let Some((screen, _)) = script {
@@ -3852,6 +3863,7 @@ fn preferred_host(book: &hosts::Book) -> Option<String> {
 }
 
 fn open_add_server(ui: &App, state: &Shared) {
+    cancel_iframe_login(state);
     state.borrow_mut().hosts.active.clear();
     ui.set_add_phase("idle".into());
     ui.set_add_failure("".into());
@@ -3885,6 +3897,7 @@ fn select_server(ui: &App, state: &Shared, index: usize) {
         }
     }
     if loaded_here {
+        cancel_iframe_login(state);
         ui.set_screen("main".into());
         view::servers(ui, state);
         return;
@@ -3940,6 +3953,12 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
     } else {
         ui.set_ask_server(false);
         ui.set_screen("login".into());
+        begin_iframe_login(
+            state,
+            zocket_protocol::IframeMoment::Startup {
+                stored_login_token: false,
+            },
+        );
     }
     prepare_login_language(ui, state);
 }
@@ -4084,6 +4103,7 @@ fn remember_host(ui: &App, state: &Shared, host: AddedHost) {
 /// Connect on a login URL: `/login-token/:token`, `?resumeToken=`, or
 /// `/home?saml_idp_credentialToken=`.
 fn accept_login_link(ui: &App, state: &Shared, host: AddedHost, link: zocket_protocol::LoginLink) {
+    cancel_iframe_login(state);
     let url = store_host(state, &host);
     let previous = state.borrow().server.clone();
     if previous != url {
@@ -4486,9 +4506,70 @@ fn finish_external_login(ui: &App, state: &Shared, result: (u64, ExternalOutcome
     }
 }
 
+fn cancel_iframe_login(state: &Shared) {
+    let mut st = state.borrow_mut();
+    st.iframe_gen = st.iframe_gen.wrapping_add(1);
+}
+
+/// `IframeLogin.tryLogin`. `jar_cookie` stays empty: this process has no cookie jar.
+fn begin_iframe_login(state: &Shared, moment: zocket_protocol::IframeMoment) {
+    let server = state.borrow().server.clone();
+    if server.is_empty() {
+        return;
+    }
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.iframe_gen = st.iframe_gen.wrapping_add(1);
+        st.iframe_gen
+    };
+    background(
+        move || {
+            let run = zocket_protocol::run_iframe_login(&server, moment, None);
+            let loaded = match run {
+                zocket_protocol::IframeRun::LoggedIn(session) => {
+                    Some(loaded_from(session).map_err(|message| LoginMiss {
+                        message,
+                        kind: None,
+                    }))
+                }
+                // `EmbedOnly` is the full-window iframe. `postMessage` cannot
+                // return from the system browser, so the password form stays.
+                zocket_protocol::IframeRun::Skipped
+                | zocket_protocol::IframeRun::EmbedOnly { .. } => None,
+            };
+            (gen, server, loaded)
+        },
+        finish_iframe_login,
+    );
+}
+
+fn finish_iframe_login(
+    ui: &App,
+    state: &Shared,
+    result: (u64, String, Option<Result<Loaded, LoginMiss>>),
+) {
+    let (gen, server, loaded) = result;
+    let Some(loaded) = loaded else {
+        return;
+    };
+    let stale = {
+        let st = state.borrow();
+        st.iframe_gen != gen || st.server != server || st.session.is_some()
+    } || ui.get_screen().as_str() == "add-server";
+    if stale {
+        if let Ok(loaded) = loaded {
+            loaded.session.shutdown();
+        }
+        return;
+    }
+    finish_login(ui, state, loaded);
+}
+
 /// One resume attempt. A rejected token returns to the login card with the
 /// server and username filled in and the password empty. It does not try again.
+/// The iframe autorun also skips this path: it already saw a stored token.
 fn begin_resume(ui: &App, state: &Shared, server: String, username: String, token: String) {
+    cancel_iframe_login(state);
     ui.set_login_error("".into());
     ui.set_login_notice("".into());
     ui.set_login_busy(true);
@@ -4544,6 +4625,7 @@ fn bump_confirm(state: &Shared) -> u64 {
 }
 
 fn start_session(ui: &App, state: &Shared, code: Option<String>) {
+    cancel_iframe_login(state);
     ui.set_login_error("".into());
     ui.set_login_notice("".into());
     let _ = bump_confirm(state);
@@ -8717,6 +8799,8 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
             ui.set_livechat_queue(false);
             ui.set_livechat_manager("".into());
             prepare_login_language(ui, state);
+            // `_unstoreLoginToken` calls `tryLogin` again when iframe login is on.
+            begin_iframe_login(state, zocket_protocol::IframeMoment::Logout);
         }
         "view-extended" | "view-medium" | "view-condensed" => {
             save_pref(
