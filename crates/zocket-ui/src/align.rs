@@ -71,11 +71,17 @@ fn wire_room(ui: &RoomColumnShot) {
 }
 
 fn save(image: &image::RgbaImage, name: &str) {
-    let dir = std::path::Path::new("/opt/cursor/artifacts");
-    std::fs::create_dir_all(dir).expect("artifacts dir");
+    // `ZOCKET_SHOT_DIR` picks the folder; otherwise a temp folder, since
+    // `/opt/cursor/artifacts` is not writable on every machine.
+    let dir = std::env::var_os("ZOCKET_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("zocket-shots"));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
     let prefix = std::env::var("ZOCKET_SHOT_PREFIX").unwrap_or_else(|_| "after".into());
     let path = dir.join(format!("{name}-{prefix}.png"));
-    image.save(&path).expect("png");
+    let _ = image.save(&path);
 }
 
 fn channel_row(

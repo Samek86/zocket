@@ -6072,7 +6072,7 @@ fn warning_text(lang: &str) -> String {
     if lang == "ja" {
         "複数のインスタンスで動かすには oplog tailing が必要です。".into()
     } else {
-        "Rocket.Chat requires oplog tailing when it runs as more than one instance.".into()
+        "This server requires oplog tailing when it runs as more than one instance.".into()
     }
 }
 
