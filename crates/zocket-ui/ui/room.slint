@@ -143,7 +143,9 @@ component MsgPieceView inherits Rectangle {
         default-color: root.system ? Theme.text-light : Theme.text;
         default-font-size: 14px;
         link-color: Theme.link;
-        selectable: true;
+        // The body TouchArea owns the drag. A piece with no width still accepts
+        // the press, which stops the drag before it starts.
+        selectable: false;
     }
     if piece.kind == "math" && piece.error-text != "": Rectangle {
         x: piece.indent;
@@ -203,6 +205,13 @@ component MsgPieceView inherits Rectangle {
             border-color: #ff0000;
         }
     }
+}
+
+export struct SelRect {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
 }
 
 export struct MsgLine {
@@ -1254,6 +1263,11 @@ component MessageView inherits Rectangle {
     callback load-more();
     // Message id. Opens the user-info tab for that row's author.
     callback user-clicked(string);
+    // Active drag. Rects are in body coordinates. Empty id draws nothing.
+    in property <string> selection-id;
+    in property <[SelRect]> selection-rects;
+    // Message id, phase (0 down, 1 move, 2 up, 3 cancel), and body coordinates.
+    callback body-pointer(string, int, length, length);
     // The jumped-to row. Reports its content y and height so the list can center it.
     in property <bool> anchored;
     callback anchor-ready(length, length);
@@ -1379,6 +1393,8 @@ component MessageView inherits Rectangle {
             background: #f7f8fa;
         }
         ContextMenuArea {
+            width: 100%;
+            height: 100%;
             Menu {
                 MenuItem {
                     title: "メッセージをコピー";
@@ -1389,7 +1405,6 @@ component MessageView inherits Rectangle {
                     activated => { root.copy-all(); }
                 }
             }
-        }
         // The touch area is already at `top-gap`. A second offset here placed the
         // text below the avatar, and the row height did not include that gap.
         content := HorizontalLayout {
@@ -1533,6 +1548,17 @@ component MessageView inherits Rectangle {
             flow-box := Rectangle {
                 width: root.text-width;
                 height: root.msg.flow ? root.msg.flow-height : 0px;
+                if root.msg.id == root.selection-id: Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    for rect in root.selection-rects: Rectangle {
+                        x: rect.x;
+                        y: rect.y;
+                        width: max(1px, rect.w);
+                        height: rect.h;
+                        background: #1d74f54d;
+                    }
+                }
                 for line in root.msg.lines: Rectangle {
                     y: line.y;
                     width: 100%;
@@ -1546,6 +1572,25 @@ component MessageView inherits Rectangle {
                             piece: piece;
                             system: root.msg.system;
                             open-link(url) => { root.open-link(url); }
+                        }
+                    }
+                }
+                if root.msg.flow: TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: text;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                            root.body-pointer(root.msg.id, 0, self.mouse-x, self.mouse-y);
+                        }
+                        if event.kind == PointerEventKind.move && self.pressed {
+                            root.body-pointer(root.msg.id, 1, self.mouse-x, self.mouse-y);
+                        }
+                        if event.kind == PointerEventKind.up && event.button == PointerEventButton.left {
+                            root.body-pointer(root.msg.id, 2, self.mouse-x, self.mouse-y);
+                        }
+                        if event.kind == PointerEventKind.cancel {
+                            root.body-pointer(root.msg.id, 3, self.mouse-x, self.mouse-y);
                         }
                     }
                 }
@@ -1726,6 +1771,7 @@ component MessageView inherits Rectangle {
             }
             }
         }
+        }
         // `.read-receipt`: top 2px, right 0.5rem. Hidden while the row is hovered
         // or active, because the action buttons sit in that corner.
         if root.msg.receipt != "" && !(hover.has-hover || root.force-hover) && !root.is-banner: Icon {
@@ -1804,6 +1850,9 @@ export component MessageList inherits Rectangle {
     in property <float> play-progress;
     callback load-more();
     callback user-clicked(string);
+    in property <string> selection-id;
+    in property <[SelRect]> selection-rects;
+    callback body-pointer(string, int, length, length);
     // previous content-y, content-y, visible height, content height
     callback scrolled(length, length, length, length);
     callback action(string, string, length, length);
@@ -1867,6 +1916,9 @@ export component MessageList inherits Rectangle {
     list := ListView {
         width: 100%;
         height: 100%;
+        // A long channel can scroll. A text drag must not turn into a pan, or
+        // the press is cancelled and nothing in the channel can be selected.
+        mouse-drag-pan-enabled: false;
         property <bool> watch-scroll: false;
         property <length> previous-y: 0px;
         changed content-y => {
@@ -1912,6 +1964,9 @@ export component MessageList inherits Rectangle {
             open-link(url) => { root.open-link(url); }
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
             user-clicked(id) => { root.user-clicked(id); }
+            selection-id: root.selection-id;
+            selection-rects: root.selection-rects;
+            body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
             anchored: root.highlight-id != "" && msg.id == root.highlight-id;
             anchor-ready(y, h) => { root.anchor-ready(y, h); }
         }
@@ -2013,6 +2068,10 @@ export component Composer inherits Rectangle {
     public function focus-input() {
         field.focus();
     }
+    public function blur-input() {
+        field.clear-focus();
+    }
+    callback took-focus();
     public function insert(value: string) {
         // A live preedit owns the caret. Rewriting `text` would drop the
         // composition. The emoji picker moves focus to its search field
@@ -2216,6 +2275,9 @@ export component Composer inherits Rectangle {
             }
             changed has-focus => {
                 InputFocus.composer = self.has-focus;
+                if self.has-focus {
+                    root.took-focus();
+                }
                 if !self.has-focus {
                     InputFocus.composing = false;
                 }

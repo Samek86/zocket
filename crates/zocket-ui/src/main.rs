@@ -121,6 +121,8 @@ pub struct State {
     pub dont_ask_selected: String,
     pub selected: String,
     pub messages: Vec<ChatMessage>,
+    /// Drag selection shared by the room list and the flex-tab lists.
+    pub select: flow::SelectSession,
     /// Rooms `RoomManager` has not closed. History and scroll live here.
     pub kept: kept::KeptRooms,
     /// No older page (`RoomHistoryManager.hasMore` is false): show the start line.
@@ -751,6 +753,7 @@ impl State {
             dont_ask_selected: String::new(),
             selected: String::new(),
             messages: Vec::new(),
+            select: flow::SelectSession::default(),
             kept: kept::KeptRooms::default(),
             history_start: true,
             history_more: false,
@@ -1754,6 +1757,16 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     }
                 }
                 let ctrl = ui.get_ctrl_held();
+                let is_c = matches!(&event.logical_key, Key::Character(text) if text.eq_ignore_ascii_case("c"));
+                if ctrl
+                    && is_c
+                    && !composing
+                    && !ui.get_lightbox_open()
+                    && matches!(current_focus(&ui), paste::FocusOwner::None)
+                    && copy_body_selection(&shared)
+                {
+                    return EventResult::PreventDefault;
+                }
                 let is_v = matches!(&event.logical_key, Key::Character(text) if text.eq_ignore_ascii_case("v"));
                 if ctrl && is_v && !ui.get_lightbox_open() {
                     let focus = current_focus(&ui);
@@ -2331,6 +2344,20 @@ fn wire(ui: &App, state: &Shared) {
             return;
         };
         write_markdown(&ui, state, pattern, text.as_str(), anchor, caret);
+    });
+    on!(ui, state, on_body_pointer, |ui, state, id, phase, x, y| {
+        body_pointer(&ui, state, id.as_str(), phase, x, y);
+    });
+    on!(ui, state, on_composer_focused, |ui, state| {
+        {
+            let mut st = state.borrow_mut();
+            st.select.id.clear();
+            st.select.dragging = false;
+            st.select.moved = false;
+            st.select.anchor = 0;
+            st.select.focus = 0;
+        }
+        view::paint_selection(&ui, state);
     });
     ui.on_copy_message(|msg| {
         let text = copy::copy_message(&msg.name, &msg.time, &msg.plain);
@@ -11122,6 +11149,79 @@ fn apply_paste(ui: &App, state: &Shared, focus: paste::FocusOwner) {
             }
         }
     }
+}
+
+fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) {
+    let mut st = state.borrow_mut();
+    let Some(body) = st.select.body(id).cloned() else {
+        return;
+    };
+    match phase {
+        0 => {
+            let offset = flow::offset_at(&body, x, y);
+            st.select.id = id.to_string();
+            st.select.anchor = offset;
+            st.select.focus = offset;
+            st.select.dragging = true;
+            st.select.moved = false;
+            drop(st);
+            ui.invoke_blur_composer();
+            view::paint_selection(ui, state);
+        }
+        1 => {
+            if !st.select.dragging || st.select.id != id {
+                return;
+            }
+            let offset = flow::offset_at(&body, x, y);
+            if offset != st.select.focus {
+                st.select.focus = offset;
+                st.select.moved = true;
+                drop(st);
+                view::paint_selection(ui, state);
+            }
+        }
+        2 => {
+            if st.select.id != id {
+                st.select.dragging = false;
+                return;
+            }
+            let offset = flow::offset_at(&body, x, y);
+            if offset != st.select.anchor {
+                st.select.moved = true;
+            }
+            st.select.focus = offset;
+            st.select.dragging = false;
+            let href = if st.select.moved {
+                String::new()
+            } else {
+                flow::href_at(&body, st.select.anchor).to_string()
+            };
+            drop(st);
+            view::paint_selection(ui, state);
+            if !href.is_empty() {
+                open_message_link(ui, state, href);
+            }
+        }
+        _ => {
+            st.select.dragging = false;
+        }
+    }
+}
+
+fn copy_body_selection(state: &Shared) -> bool {
+    let st = state.borrow();
+    let text = st
+        .select
+        .body(&st.select.id)
+        .map(|body| flow::selected_text(body, st.select.anchor, st.select.focus))
+        .unwrap_or_default();
+    drop(st);
+    if text.is_empty() {
+        return false;
+    }
+    arboard::Clipboard::new()
+        .and_then(|mut clip| clip.set_text(text))
+        .is_ok()
 }
 
 fn route_menu_copy(ui: &App, state: &Shared) {
