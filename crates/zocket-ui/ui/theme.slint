@@ -32,6 +32,16 @@ export global Theme {
     out property <length> flex-width: 400px;
     out property <length> strip-width: 68px;
 
+    // 4/8/16 spacing scale. Directory columns and the room header use these
+    // so gaps stay even and neighboring items do not touch.
+    out property <length> s4: 4px;
+    out property <length> s8: 8px;
+    out property <length> s16: 16px;
+    out property <length> s32: 32px;
+    out property <length> s48: 48px;
+    // One room-header row. The message list starts at this y.
+    out property <length> room-header: root.s48;
+
     pure public function status-color(status: string) -> color {
         if status == "online" { return root.success; }
         if status == "away" { return root.alert; }

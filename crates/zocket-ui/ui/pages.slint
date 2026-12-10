@@ -63,28 +63,50 @@ component SwitchRow inherits Rectangle {
     }
 }
 
+// Column widths shared by the header and every row. A long name or topic
+// must not move the next cell: both the header and the rows read `DirCols`.
+struct DirCols {
+    name-x: length,
+    name-w: length,
+    users-x: length,
+    users-w: length,
+    last-x: length,
+    last-w: length,
+    created-x: length,
+    created-w: length,
+    flex-x: length,
+    flex-w: length,
+}
+
 component SortLabel inherits Rectangle {
     in property <string> text;
     in property <bool> active;
     in property <string> direction;
     callback sort();
-    height: 32px;
     HorizontalLayout {
+        x: 0px;
+        y: 0px;
         width: parent.width;
-        spacing: 4px;
+        height: parent.height;
+        spacing: Theme.s4;
         alignment: start;
         Text {
+            height: 100%;
             text: root.text;
             font-size: 13px;
             color: root.active ? Theme.dark : Theme.gray;
             vertical-alignment: center;
         }
-        if root.active: Icon {
-            y: 8px;
-            width: 14px;
-            height: 14px;
-            name: root.direction == "asc" ? "sort-up" : "sort-down";
-            tint: Theme.gray;
+        if root.active: Rectangle {
+            width: Theme.s16;
+            height: 100%;
+            Icon {
+                y: (parent.height - self.height) / 2;
+                width: Theme.s16;
+                height: Theme.s16;
+                name: root.direction == "asc" ? "sort-up" : "sort-down";
+                tint: Theme.gray;
+            }
         }
     }
     TouchArea {
@@ -97,77 +119,121 @@ component DirRow inherits Rectangle {
     in property <DirectoryRow> data;
     in property <bool> channels;
     in property <bool> show-last;
+    in property <DirCols> cols;
     callback open(string);
-    height: 48px;
+    height: Theme.s48;
     background: touch.has-hover ? Theme.gray-lightest : transparent;
-    // `alignment: stretch` is what gives the extra width to the stretch
-    // factors. `start` would pack every column at its text width.
-    HorizontalLayout {
-        width: parent.width;
-        padding-left: 8px;
-        padding-right: 16px;
-        spacing: 12px;
-        alignment: stretch;
-        HorizontalLayout {
-            spacing: 8px;
-            horizontal-stretch: 3;
-            alignment: start;
-            Avatar { width: 28px; height: 28px; size: 28px; data: root.data.avatar; }
-            if root.data.icon != "": Icon {
-                y: 6px;
-                width: 16px;
-                height: 16px;
-                name: root.data.icon;
-                tint: root.data.archived ? Theme.gray : Theme.dark;
-            }
-            Text {
-                text: root.data.title;
-                font-size: 14px;
-                font-weight: 600;
-                color: root.data.archived ? Theme.gray : Theme.darkest;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
-            }
+
+    out property <length> name-x: name-cell.absolute-position.x - root.absolute-position.x;
+    out property <length> users-x: users-cell.absolute-position.x - root.absolute-position.x;
+    out property <length> last-x: last-cell.absolute-position.x - root.absolute-position.x;
+    out property <length> created-x: created-cell.absolute-position.x - root.absolute-position.x;
+    out property <length> flex-x: flex-cell.absolute-position.x - root.absolute-position.x;
+    out property <length> avatar-mid: av.absolute-position.y + av.height / 2 - root.absolute-position.y;
+    out property <length> icon-mid: hash.absolute-position.y + hash.height / 2 - root.absolute-position.y;
+    out property <length> title-mid: title.absolute-position.y + title.height / 2 - root.absolute-position.y;
+
+    // Avatar, hash, and name are centered on the row. The hash used to sit
+    // at a fixed y, which put it above the name.
+    name-cell := Rectangle {
+        x: root.cols.name-x;
+        y: 0px;
+        width: root.cols.name-w;
+        height: 100%;
+        clip: true;
+        property <length> text-x: Theme.s32 + Theme.s8 + (root.data.icon != "" ? Theme.s16 + Theme.s8 : 0px);
+        av := Avatar {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: Theme.s32;
+            height: Theme.s32;
+            size: Theme.s32;
+            data: root.data.avatar;
         }
-        if root.channels: Text {
-            width: 72px;
+        hash := Icon {
+            x: Theme.s32 + Theme.s8;
+            y: (parent.height - self.height) / 2;
+            width: root.data.icon != "" ? Theme.s16 : 0px;
+            height: Theme.s16;
+            visible: root.data.icon != "";
+            name: root.data.icon;
+            tint: root.data.archived ? Theme.gray : Theme.dark;
+        }
+        title := Text {
+            x: parent.text-x;
+            y: 0px;
+            width: max(0px, parent.width - parent.text-x);
+            height: 100%;
+            text: root.data.title;
+            font-size: 14px;
+            font-weight: 600;
+            color: root.data.archived ? Theme.gray : Theme.darkest;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    users-cell := Rectangle {
+        x: root.cols.users-x;
+        y: 0px;
+        width: root.cols.users-w;
+        height: 100%;
+        visible: root.channels && root.cols.users-w > 0px;
+        clip: true;
+        Text {
+            width: 100%;
+            height: 100%;
             text: root.data.users;
             font-size: 14px;
             color: Theme.dark;
             vertical-alignment: center;
-        }
-        if !root.channels: Text {
-            horizontal-stretch: 2;
-            text: root.data.username;
-            font-size: 14px;
-            color: Theme.dark;
-            horizontal-alignment: left;
-            vertical-alignment: center;
             overflow: elide;
         }
-        if root.channels && root.show-last: Text {
-            width: 128px;
+    }
+    last-cell := Rectangle {
+        x: root.cols.last-x;
+        y: 0px;
+        width: root.cols.last-w;
+        height: 100%;
+        visible: root.channels && root.show-last && root.cols.last-w > 0px;
+        clip: true;
+        Text {
+            width: 100%;
+            height: 100%;
             text: root.data.last;
             font-size: 14px;
             color: Theme.gray;
             vertical-alignment: center;
             overflow: elide;
         }
+    }
+    created-cell := Rectangle {
+        x: root.cols.created-x;
+        y: 0px;
+        width: root.cols.created-w;
+        height: 100%;
+        clip: true;
         Text {
-            width: 128px;
+            width: 100%;
+            height: 100%;
             text: root.data.created;
             font-size: 14px;
             color: Theme.gray;
-            horizontal-alignment: left;
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.channels: Text {
-            horizontal-stretch: 2;
-            text: root.data.topic;
+    }
+    flex-cell := Rectangle {
+        x: root.cols.flex-x;
+        y: 0px;
+        width: root.cols.flex-w;
+        height: 100%;
+        clip: true;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: root.channels ? root.data.topic : root.data.username;
             font-size: 14px;
-            color: Theme.gray;
+            color: root.channels ? Theme.gray : Theme.dark;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -195,25 +261,59 @@ export component DirectoryPage inherits Rectangle {
     callback more();
     background: #ffffff;
 
+    property <bool> channels: root.kind == "channels";
+    property <bool> show-last-col: root.channels && root.show-last;
+    property <length> col-gap: Theme.s16;
+    property <length> col-users-w: Theme.s16 * 6;
+    property <length> col-date-w: Theme.s16 * 11;
+    // Channels: name, users, [last], created, topic. Users: name, username, created.
+    property <int> gap-n: root.channels ? (root.show-last ? 4 : 3) : 2;
+    property <length> fixed-w: (root.channels ? root.col-users-w : 0px) + (root.show-last-col ? root.col-date-w : 0px) + root.col-date-w + root.col-gap * root.gap-n;
+    out property <length> table-w: root.width - Theme.s16 * 2;
+    property <length> flex-total: max(0px, root.table-w - root.fixed-w);
+    property <length> col-name-w: max(Theme.s48, root.flex-total * 3 / 5);
+    property <length> col-flex-w: max(0px, root.flex-total - root.col-name-w);
+    property <length> x-users: root.col-name-w + root.col-gap;
+    property <length> x-created: root.channels ? root.x-users + root.col-users-w + root.col-gap + (root.show-last-col ? root.col-date-w + root.col-gap : 0px) : root.col-name-w + root.col-gap + root.col-flex-w + root.col-gap;
+    property <length> x-last: root.x-users + root.col-users-w + root.col-gap;
+    property <length> x-flex: root.channels ? root.x-created + root.col-date-w + root.col-gap : root.col-name-w + root.col-gap;
+    out property <DirCols> cols: {
+        name-x: 0px,
+        name-w: root.col-name-w,
+        users-x: root.x-users,
+        users-w: root.channels ? root.col-users-w : 0px,
+        last-x: root.x-last,
+        last-w: root.show-last-col ? root.col-date-w : 0px,
+        created-x: root.x-created,
+        created-w: root.col-date-w,
+        flex-x: root.x-flex,
+        flex-w: root.col-flex-w,
+    };
+
+    out property <length> header-name-x: h-name.absolute-position.x - header-bar.absolute-position.x;
+    out property <length> header-users-x: h-users.absolute-position.x - header-bar.absolute-position.x;
+    out property <length> header-last-x: h-last.absolute-position.x - header-bar.absolute-position.x;
+    out property <length> header-created-x: h-created.absolute-position.x - header-bar.absolute-position.x;
+    out property <length> header-flex-x: h-flex.absolute-position.x - header-bar.absolute-position.x;
+
     VerticalLayout {
-        width: parent.width;
-        height: parent.height;
-        padding-top: 20px;
-        padding-left: 24px;
-        padding-right: 24px;
+        x: Theme.s16;
+        y: Theme.s16;
+        width: root.table-w;
+        height: parent.height - Theme.s16;
         spacing: 0px;
         alignment: start;
         Text {
-            height: 36px;
+            height: Theme.s32;
             text: T.tr("Directory");
             font-size: 22px;
             color: Theme.darkest;
             vertical-alignment: center;
         }
-        Rectangle { height: 8px; }
+        Rectangle { height: Theme.s8; }
         HorizontalLayout {
-            height: 40px;
-            spacing: 28px;
+            height: Theme.s32;
+            spacing: Theme.s16;
             alignment: start;
             Rectangle {
                 width: ch.preferred-width;
@@ -224,8 +324,8 @@ export component DirectoryPage inherits Rectangle {
                     vertical-alignment: center;
                 }
                 if root.kind == "channels": Rectangle {
-                    y: parent.height - 2px;
-                    height: 2px;
+                    y: parent.height - 1px;
+                    height: 1px;
                     background: Theme.primary;
                 }
                 TouchArea {
@@ -242,8 +342,8 @@ export component DirectoryPage inherits Rectangle {
                     vertical-alignment: center;
                 }
                 if root.kind == "users": Rectangle {
-                    y: parent.height - 2px;
-                    height: 2px;
+                    y: parent.height - 1px;
+                    height: 1px;
                     background: Theme.primary;
                 }
                 TouchArea {
@@ -256,88 +356,130 @@ export component DirectoryPage inherits Rectangle {
             height: 1px;
             background: Theme.gray-light;
         }
-        Rectangle { height: 16px; }
+        Rectangle { height: Theme.s16; }
         RcInput {
-            height: 40px;
             icon: "magnifier";
             text <=> root.query;
             placeholder: root.kind == "channels" ? T.tr("Search_Channels") : T.tr("Search_Users");
             edited(text) => { root.query-edited(text); }
         }
-        Rectangle { height: 12px; }
-        // Column titles share the row's padding so the labels sit over the values.
-        HorizontalLayout {
+        Rectangle { height: Theme.s16; }
+        header-bar := Rectangle {
             width: parent.width;
-            height: 32px;
-            padding-left: 8px;
-            padding-right: 16px;
-            spacing: 12px;
-            alignment: stretch;
-            SortLabel {
-                horizontal-stretch: 3;
-                text: T.tr("Name");
-                active: root.sort-by == "name";
-                direction: root.sort-direction;
-                sort => { root.sort("name"); }
+            height: Theme.s32;
+            h-name := Rectangle {
+                x: root.cols.name-x;
+                y: 0px;
+                width: root.cols.name-w;
+                height: 100%;
+                clip: true;
+                SortLabel {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("Name");
+                    active: root.sort-by == "name";
+                    direction: root.sort-direction;
+                    sort => { root.sort("name"); }
+                }
             }
-            if root.kind == "channels": SortLabel {
-                width: 72px;
-                text: T.tr("Users");
-                active: root.sort-by == "usersCount";
-                direction: root.sort-direction;
-                sort => { root.sort("usersCount"); }
+            h-users := Rectangle {
+                x: root.cols.users-x;
+                y: 0px;
+                width: root.cols.users-w;
+                height: 100%;
+                visible: root.channels;
+                clip: true;
+                SortLabel {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("Users");
+                    active: root.sort-by == "usersCount";
+                    direction: root.sort-direction;
+                    sort => { root.sort("usersCount"); }
+                }
             }
-            if root.kind == "users": SortLabel {
-                horizontal-stretch: 2;
-                text: T.tr("Username");
-                active: root.sort-by == "username";
-                direction: root.sort-direction;
-                sort => { root.sort("username"); }
+            h-last := Rectangle {
+                x: root.cols.last-x;
+                y: 0px;
+                width: root.cols.last-w;
+                height: 100%;
+                visible: root.show-last-col;
+                clip: true;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("Last_Message");
+                    font-size: 13px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
-            if root.kind == "channels" && root.show-last: Text {
-                width: 128px;
-                text: T.tr("Last_Message");
-                font-size: 13px;
-                color: Theme.gray;
-                vertical-alignment: center;
+            h-created := Rectangle {
+                x: root.cols.created-x;
+                y: 0px;
+                width: root.cols.created-w;
+                height: 100%;
+                clip: true;
+                SortLabel {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("Created_at");
+                    active: root.sort-by == "createdAt";
+                    direction: root.sort-direction;
+                    sort => { root.sort("createdAt"); }
+                }
             }
-            SortLabel {
-                width: 128px;
-                text: T.tr("Created_at");
-                active: root.sort-by == "createdAt";
-                direction: root.sort-direction;
-                sort => { root.sort("createdAt"); }
-            }
-            if root.kind == "channels": Text {
-                horizontal-stretch: 2;
-                text: T.tr("Topic");
-                font-size: 13px;
-                color: Theme.gray;
-                vertical-alignment: center;
+            h-flex := Rectangle {
+                x: root.cols.flex-x;
+                y: 0px;
+                width: root.cols.flex-w;
+                height: 100%;
+                clip: true;
+                if root.channels: Text {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("Topic");
+                    font-size: 13px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if !root.channels: SortLabel {
+                    width: 100%;
+                    height: 100%;
+                    text: T.tr("Username");
+                    active: root.sort-by == "username";
+                    direction: root.sort-direction;
+                    sort => { root.sort("username"); }
+                }
             }
         }
         Rectangle { height: 1px; background: Theme.gray-light; }
         Flickable {
             vertical-stretch: 1;
-            content-height: list.preferred-height + 8px;
+            width: parent.width;
+            content-height: list.preferred-height + Theme.s8;
             list := VerticalLayout {
                 alignment: start;
                 width: parent.width;
                 if root.empty != "": Text {
-                    height: 48px;
+                    height: Theme.s48;
                     text: root.empty;
                     font-size: 14px;
                     color: Theme.gray;
                     vertical-alignment: center;
                 }
                 for row in root.rows: DirRow {
+                    width: header-bar.width;
                     data: row;
-                    channels: root.kind == "channels";
+                    channels: root.channels;
                     show-last: root.show-last;
+                    cols: root.cols;
                     open(key) => { root.open(key); }
                 }
                 if root.loading: Text {
-                    height: 40px;
+                    height: Theme.s32;
                     text: "…";
                     font-size: 14px;
                     color: Theme.gray;
@@ -345,7 +487,7 @@ export component DirectoryPage inherits Rectangle {
                     vertical-alignment: center;
                 }
                 if root.has-more && !root.loading: TouchArea {
-                    height: 40px;
+                    height: Theme.s32;
                     mouse-cursor: pointer;
                     clicked => { root.more(); }
                     Text {
@@ -363,22 +505,90 @@ export component DirectoryPage inherits Rectangle {
     }
 }
 
-// Synthetic directory screenshot. The users table is the same component.
-export component DirectoryShot inherits Window {
+// Header and two rows with different text lengths. The rows sit under the page
+// so a screenshot shows only DirectoryPage; their geometry is still measured.
+export component DirectoryAlignProbe inherits Window {
     in property <[DirectoryRow]> rows;
-    width: 980px;
+    in property <DirectoryRow> a;
+    in property <DirectoryRow> b;
+    in property <string> kind: "channels";
+    in property <bool> show-last: true;
+    width: 1100px;
     height: 560px;
     background: #ffffff;
-    default-font-family: "Noto Sans";
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+
+    r0 := DirRow {
+        x: 0px;
+        y: 0px;
+        width: page.table-w;
+        data: root.a;
+        channels: root.kind == "channels";
+        show-last: root.show-last;
+        cols: page.cols;
+    }
+    r1 := DirRow {
+        x: 0px;
+        y: 0px;
+        width: page.table-w;
+        data: root.b;
+        channels: root.kind == "channels";
+        show-last: root.show-last;
+        cols: page.cols;
+    }
+    page := DirectoryPage {
+        width: 100%;
+        height: 100%;
+        kind: root.kind;
+        rows: root.rows;
+        sort-by: "name";
+        sort-direction: "asc";
+        show-last: root.show-last;
+    }
+
+    out property <length> h-name: page.header-name-x;
+    out property <length> h-users: page.header-users-x;
+    out property <length> h-last: page.header-last-x;
+    out property <length> h-created: page.header-created-x;
+    out property <length> h-flex: page.header-flex-x;
+    out property <length> a-name: r0.name-x;
+    out property <length> a-users: r0.users-x;
+    out property <length> a-last: r0.last-x;
+    out property <length> a-created: r0.created-x;
+    out property <length> a-flex: r0.flex-x;
+    out property <length> b-name: r1.name-x;
+    out property <length> b-users: r1.users-x;
+    out property <length> b-last: r1.last-x;
+    out property <length> b-created: r1.created-x;
+    out property <length> b-flex: r1.flex-x;
+    out property <length> a-avatar: r0.avatar-mid;
+    out property <length> a-icon: r0.icon-mid;
+    out property <length> a-title: r0.title-mid;
+    out property <length> b-avatar: r1.avatar-mid;
+    out property <length> b-icon: r1.icon-mid;
+    out property <length> b-title: r1.title-mid;
+    out property <length> row-h: r0.height;
+}
+// Synthetic directory screenshot. `kind` is "channels" or "users".
+export component DirectoryShot inherits Window {
+    in property <[DirectoryRow]> rows;
+    in property <string> kind: "users";
+    in property <bool> show-last: false;
+    in property <string> sort-by: "name";
+    width: 1100px;
+    height: 560px;
+    background: #ffffff;
+    default-font-family: Theme.font;
     default-font-size: 14px;
     DirectoryPage {
         width: 100%;
         height: 100%;
-        kind: "users";
+        kind: root.kind;
         rows: root.rows;
-        sort-by: "name";
+        sort-by: root.sort-by;
         sort-direction: "asc";
-        show-last: false;
+        show-last: root.show-last;
     }
 }
 
