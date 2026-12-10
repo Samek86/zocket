@@ -884,3 +884,33 @@ fn composer_grows_upward_and_caps_at_six_lines() {
     assert!((h10 - (98.0 + 5.0 * 22.0)).abs() < 0.5, "ten lines cap at six lines, got {h10}");
     assert!((ui.get_composer_y() - (480.0 - h10)).abs() < 0.5, "composer bottom stays at the window bottom");
 }
+
+// Branding check: the login / add-server screen and the About dialog show the
+// bundled zocket mark. Fake data only; PNGs go to work-notes.
+#[test]
+fn branding_screens_show_the_zocket_mark() {
+    let window = crate::offscreen::software_window();
+    let ui = crate::App::new().expect("app");
+    let font = crate::fonts::install();
+    ui.global::<crate::Theme>().set_font(font.into());
+    ui.global::<crate::T>()
+        .on_lookup(|key, lang| i18n::t(&lang, &key).into());
+    ui.global::<crate::T>().set_lang("ja".into());
+    let logo = crate::bundled_logo().expect("bundled logo");
+    ui.set_shell_logo(logo.clone());
+    ui.set_login_logo(logo);
+    let dir = std::path::Path::new("/workspace/zocket/work-notes");
+
+    ui.set_screen("add-server".into());
+    let add = draw(&window, &ui, 1280, 800);
+    add.save(dir.join("rebrand-after-add-server.png")).expect("png");
+
+    ui.set_screen("login".into());
+    let login = draw(&window, &ui, 1280, 800);
+    login.save(dir.join("rebrand-after-login.png")).expect("png");
+
+    ui.set_about_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_about_open(true);
+    let about = draw(&window, &ui, 1280, 800);
+    about.save(dir.join("rebrand-after-about.png")).expect("png");
+}
