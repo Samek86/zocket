@@ -373,7 +373,7 @@ component LoginScreen inherits Rectangle {
             if root.ask-server: VerticalLayout {
                 padding-top: 8px;
                 padding-bottom: 8px;
-                RcInput { text <=> root.server; placeholder: "https://open.rocket.chat"; }
+                RcInput { text <=> root.server; placeholder: ""; }
             }
             if root.mode == "login" && root.service-count > 0: Rectangle {
                 height: root.service-block;
@@ -630,7 +630,7 @@ component AddServerScreen inherits Rectangle {
                 x: 8px;
                 width: parent.width - 16px;
                 height: 100%;
-                text: "https://open.rocket.chat";
+                text: "";
                 font-size: 22px;
                 color: root.phase == "invalid" ? #b40202 : #9ea2a8;
                 vertical-alignment: center;

@@ -4043,17 +4043,20 @@ fn open_server_menu(ui: &App, state: &Shared, index: usize) {
     view::open_popover(ui, state, "server", 4.0, y, false);
 }
 
+fn server_url_missing(ask_server: bool, url: &str) -> bool {
+    ask_server && url.trim().is_empty()
+}
+
 fn submit_server(ui: &App, state: &Shared, raw: String) {
     let raw = raw.trim().to_string();
-    // An empty field uses the form's placeholder, the same default the 2.17.11
-    // submit handler falls back to.
-    let target = if raw.is_empty() {
-        ui.set_add_url("https://open.rocket.chat".into());
-        "https://open.rocket.chat".to_string()
-    } else {
-        raw
-    };
-    begin_check(ui, state, target, true);
+    // An empty field does not fall back to a default server: the user must
+    // enter the server they want to connect to.
+    if raw.is_empty() {
+        ui.set_add_phase("invalid".into());
+        ui.set_add_failure("invalid".into());
+        return;
+    }
+    begin_check(ui, state, raw, true);
 }
 
 fn check_server(ui: &App, state: &Shared, raw: String) {
@@ -4701,6 +4704,14 @@ fn start_session(ui: &App, state: &Shared, code: Option<String>) {
     ui.set_login_notice("".into());
     let _ = bump_confirm(state);
     let server = ui.get_server_url().to_string();
+    // With the server field shown, an empty value must not fall back to a
+    // default server: ask the user to enter one.
+    if server_url_missing(ui.get_ask_server(), &server) {
+        ui.set_login_busy(false);
+        let lang = state.borrow().lang.clone();
+        ui.set_login_error(i18n::t(&lang, "shell.invalid-host").into());
+        return;
+    }
     let user = ui.get_username_field().to_string();
     let pass = ui.get_password_field().to_string();
     if code.is_none() {
@@ -4854,6 +4865,10 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
 }
 
 fn register(ui: &App, state: &Shared) {
+    if server_url_missing(ui.get_ask_server(), &ui.get_server_url()) {
+        ui.set_login_error(i18n::t(&state.borrow().lang, "shell.invalid-host").into());
+        return;
+    }
     if ui.get_password_field() != ui.get_confirm_field() {
         ui.set_login_error(i18n::t(&state.borrow().lang, "Invalid_confirm_pass").into());
         return;
@@ -4881,7 +4896,11 @@ fn register(ui: &App, state: &Shared) {
     );
 }
 
-fn forgot(ui: &App, _state: &Shared) {
+fn forgot(ui: &App, state: &Shared) {
+    if server_url_missing(ui.get_ask_server(), &ui.get_server_url()) {
+        ui.set_login_error(i18n::t(&state.borrow().lang, "shell.invalid-host").into());
+        return;
+    }
     let server = ui.get_server_url().to_string();
     let email = ui.get_email_field().to_string();
     background(
@@ -18075,4 +18094,18 @@ fn arm_bench(ui: &App, started: std::time::Instant) {
 
 pub fn model<M: Clone + 'static>(items: Vec<M>) -> ModelRc<M> {
     ModelRc::new(VecModel::from(items))
+}
+
+#[cfg(test)]
+mod server_url_tests {
+    use super::server_url_missing;
+
+    #[test]
+    fn empty_server_url_is_rejected_only_when_the_field_is_shown() {
+        assert!(server_url_missing(true, ""));
+        assert!(server_url_missing(true, "   "));
+        assert!(!server_url_missing(true, "https://chat.example"));
+        // Server already known: the field is hidden and its text is not asked for.
+        assert!(!server_url_missing(false, ""));
+    }
 }
