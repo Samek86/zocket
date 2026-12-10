@@ -849,3 +849,38 @@ fn lightbox_draws_the_image_on_a_dark_overlay() {
     let photo = image.get_pixel(400, 260).0;
     assert!(photo[0] > 150, "image {photo:?}");
 }
+
+// Composer growth with Shift+Enter. Fake Japanese lines only; PNGs go to work-notes.
+#[test]
+fn composer_grows_upward_and_caps_at_six_lines() {
+    let window = crate::offscreen::software_window();
+    let ui = crate::ComposerShot::new().expect("composer shot");
+    let font = crate::fonts::install();
+    ui.global::<crate::Theme>().set_font(font.into());
+    let dir = std::path::Path::new("/workspace/zocket/work-notes");
+    let lines = |n: usize| (1..=n).map(|i| format!("テスト {i} 行目")).collect::<Vec<_>>().join("\n");
+
+    ui.invoke_show_draft(lines(1).into());
+    let one = draw(&window, &ui, 720, 480);
+    one.save(dir.join("composer-overflow-1-line.png")).expect("png");
+    let h1 = ui.get_composer_h();
+
+    ui.invoke_show_draft(lines(3).into());
+    let three = draw(&window, &ui, 720, 480);
+    three.save(dir.join("composer-overflow-3-lines.png")).expect("png");
+    let h3 = ui.get_composer_h();
+
+    ui.invoke_show_draft(lines(10).into());
+    let ten = draw(&window, &ui, 720, 480);
+    ten.save(dir.join("composer-overflow-10-lines-caret-top.png")).expect("png");
+    ui.invoke_caret_to_end();
+    let ten = draw(&window, &ui, 720, 480);
+    ten.save(dir.join("composer-overflow-10-lines.png")).expect("png");
+    let h10 = ui.get_composer_h();
+
+    eprintln!("composer heights: 1 line {h1}, 3 lines {h3}, 10 lines {h10}");
+    assert!((h1 - 98.0).abs() < 0.5, "one line keeps the 98px footer, got {h1}");
+    assert!(h3 > h1 + 20.0, "three lines grow the footer, got {h3}");
+    assert!((h10 - (98.0 + 5.0 * 22.0)).abs() < 0.5, "ten lines cap at six lines, got {h10}");
+    assert!((ui.get_composer_y() - (480.0 - h10)).abs() < 0.5, "composer bottom stays at the window bottom");
+}
