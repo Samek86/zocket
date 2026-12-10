@@ -30,8 +30,8 @@ use crate::{
     AdminSettingRow, AdminSoundRow, AdminUserRow, App, Attachment, DirectoryRow, EmojiCell,
     EmojiTab, FileRow, FlexRow, HeaderAction, LinkPreview, MailForm, MailPick, MathGlyph, MathRule,
     MemberRow, Msg, MsgLine, MsgPiece, NotifyRow, PopItem, ProfileData, PruneForm, Reaction,
-    ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, ServerEntry, Shared, TokenChip, TokenRow,
-    ToolButton, UserChip, UserInfoData, WebdavAccountRow, WebdavFileRow,
+    ReceiptRow, RoomHeaderData, RoomInfoData, RoomRow, SelRect, ServerEntry, Shared, TokenChip,
+    TokenRow, ToolButton, UserChip, UserInfoData, WebdavAccountRow, WebdavFileRow,
 };
 
 thread_local! {
@@ -1042,6 +1042,7 @@ pub fn messages(ui: &App, state: &Shared) {
             .map(|v| zocket_protocol::ts_string(Some(v)))
     });
     let mut out = Vec::new();
+    let mut bodies = HashMap::new();
     if st.history_more {
         out.push(Msg {
             id: if st.history_loading {
@@ -1141,6 +1142,9 @@ pub fn messages(ui: &App, state: &Shared) {
             .as_ref()
             .map(|lines| flow::height(lines))
             .unwrap_or(0.0);
+        if let Some(lines) = &flowed {
+            bodies.insert(message.id.clone(), flow::body_from_lines(lines, column));
+        }
         let attachment_overlay = chrome.raw.as_ref().map(|raw| zocket_protocol::ChatMessage {
             raw: raw.clone(),
             ..message.clone()
@@ -1209,6 +1213,8 @@ pub fn messages(ui: &App, state: &Shared) {
     ui.set_history_next(st.history_next);
     ui.set_highlight_id(st.highlight.clone().into());
     drop(st);
+    store_room_bodies(state, bodies);
+    paint_selection(ui, state);
     typing(ui, state);
     paint_reply(ui, state);
     paint_receipts(ui, state);
@@ -3967,7 +3973,7 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
     // Search draws `{{> loading}}` while `searching`, not while `hasMore`.
     let searching = id == "rocket-search" && st.flex_loading && !st.flex_query.trim().is_empty();
     let snippet_dots = zocket_protocol::snippet_shows_more(&id) && has_more;
-    let mut messages = flex_message_models(&st, ui);
+    let (mut messages, bodies) = flex_message_models(&st, ui);
     drop(st);
     // `{{#if hasMore}}` draws `.load-more` > `{{> loading}}` under the rows.
     // The snippet tab does that too, and never raises the limit.
@@ -3978,10 +3984,15 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
         });
     }
     ui.set_flex_messages(model(messages));
+    store_flex_bodies(state, bodies);
+    paint_selection(ui, state);
 }
 
 /// The same rows the room list draws, at the flex tab's column width (400 − 120).
-fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
+fn flex_message_models(
+    st: &crate::State,
+    ui: &App,
+) -> (Vec<Msg>, HashMap<String, flow::SelectableBody>) {
     let scale = ui_scale(ui);
     let flags = prefs::render_flags(&merged_prefs(st));
     let clock = clock_mode(flags);
@@ -3993,6 +4004,7 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
     let column = (ui.window().size().width as f32 / ui.window().scale_factor()).min(400.0) - inset;
     let highlights = prefs::highlight_words(&merged_prefs(st));
     let mut out = Vec::new();
+    let mut bodies = HashMap::new();
     let mut previous_day = String::new();
     for message in &st.flex_messages {
         let day = i18n::day(lang, &message.ts);
@@ -4039,6 +4051,9 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             .as_ref()
             .map(|lines| flow::height(lines))
             .unwrap_or(0.0);
+        if let Some(lines) = &flowed {
+            bodies.insert(message.id.clone(), flow::body_from_lines(lines, column));
+        }
         let (body, plain) = match &rendered {
             Some((markdown, plain)) => (markdown.clone(), plain.clone()),
             None => (markdown::to_styled(&body_text, &mention_ctx), shown.clone()),
@@ -4087,7 +4102,60 @@ fn flex_message_models(st: &crate::State, ui: &App) -> Vec<Msg> {
             ..location_fields(st, &message.raw)
         });
     }
-    out
+    (out, bodies)
+}
+
+fn remember_bodies(state: &Shared, room: bool, bodies: HashMap<String, flow::SelectableBody>) {
+    let mut st = state.borrow_mut();
+    if room {
+        st.select.room = bodies;
+    } else {
+        st.select.flex = bodies;
+    }
+    let id = st.select.id.clone();
+    if !id.is_empty() && st.select.body(&id).is_none() {
+        st.select.id.clear();
+        st.select.dragging = false;
+        st.select.moved = false;
+    }
+}
+
+fn store_room_bodies(state: &Shared, bodies: HashMap<String, flow::SelectableBody>) {
+    remember_bodies(state, true, bodies);
+}
+
+fn store_flex_bodies(state: &Shared, bodies: HashMap<String, flow::SelectableBody>) {
+    remember_bodies(state, false, bodies);
+}
+
+pub fn paint_selection(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let id = st.select.id.clone();
+    let anchor = st.select.anchor;
+    let focus = st.select.focus;
+    let rects = st
+        .select
+        .body(&id)
+        .map(|body| flow::selection_rects(body, anchor, focus))
+        .unwrap_or_default();
+    drop(st);
+    if id.is_empty() || anchor == focus || rects.is_empty() {
+        ui.set_selection_id(SharedString::default());
+        ui.set_selection_rects(model(Vec::<SelRect>::new()));
+        return;
+    }
+    ui.set_selection_id(id.into());
+    ui.set_selection_rects(model(
+        rects
+            .into_iter()
+            .map(|rect| SelRect {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+            })
+            .collect::<Vec<_>>(),
+    ));
 }
 
 #[cfg(test)]

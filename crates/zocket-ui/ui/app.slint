@@ -11,7 +11,7 @@ import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.sli
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, SelRect, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
@@ -1772,6 +1772,9 @@ component SearchPanel inherits Rectangle {
     callback react(string, string);
     callback reaction-tip(string, string, length, length, length, length);
     callback broadcast-reply(string);
+    in property <string> selection-id;
+    in property <[SelRect]> selection-rects;
+    callback body-pointer(string, int, length, length);
     // The panel is an `if` child. Without an explicit size it shrink-wraps and
     // the list collapses to a date band. The list is placed under the header
     // with the leftover height: a stretch factor inside this layout stayed at 0.
@@ -1856,6 +1859,9 @@ component SearchPanel inherits Rectangle {
         react(id, emoji) => { root.react(id, emoji); }
         reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
         broadcast-reply(id) => { root.broadcast-reply(id); }
+        selection-id: root.selection-id;
+        selection-rects: root.selection-rects;
+        body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
         scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
     }
 }
@@ -1876,6 +1882,9 @@ component MessageFlex inherits Rectangle {
     callback react(string, string);
     callback reaction-tip(string, string, length, length, length, length);
     callback broadcast-reply(string);
+    in property <string> selection-id;
+    in property <[SelRect]> selection-rects;
+    callback body-pointer(string, int, length, length);
     // previous content-y, content-y, visible height, content height
     callback scrolled(length, length, length, length);
     width: 100%;
@@ -1905,6 +1914,9 @@ component MessageFlex inherits Rectangle {
         react(id, emoji) => { root.react(id, emoji); }
         reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
         broadcast-reply(id) => { root.broadcast-reply(id); }
+        selection-id: root.selection-id;
+        selection-rects: root.selection-rects;
+        body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
         scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
     }
 }
@@ -2389,6 +2401,9 @@ component FlexPanel inherits Rectangle {
     callback react(string, string);
     callback reaction-tip(string, string, length, length, length, length);
     callback broadcast-reply(string);
+    in property <string> selection-id;
+    in property <[SelRect]> selection-rects;
+    callback body-pointer(string, int, length, length);
     callback translate-toggle();
     callback translate-edit();
     callback translate-pick(string);
@@ -2592,6 +2607,9 @@ component FlexPanel inherits Rectangle {
                 react(id, emoji) => { root.react(id, emoji); }
                 reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
                 broadcast-reply(id) => { root.broadcast-reply(id); }
+                selection-id: root.selection-id;
+                selection-rects: root.selection-rects;
+                body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
                 empty: root.empty;
                 searched: root.searched;
                 global-enabled: root.global-search;
@@ -2667,6 +2685,9 @@ component FlexPanel inherits Rectangle {
             react(id, emoji) => { root.react(id, emoji); }
             reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
             broadcast-reply(id) => { root.broadcast-reply(id); }
+            selection-id: root.selection-id;
+            selection-rects: root.selection-rects;
+            body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
             scrolled(previous, y, visible, content) => { root.messages-scrolled(previous, y, visible, content); }
         }
         if root.kind == "translate": TranslatePanel {
@@ -3059,6 +3080,10 @@ export component App inherits Window {
     callback format(string, string, int, int);
     callback copy-message(Msg);
     callback copy-all();
+    in property <string> selection-id;
+    in property <[SelRect]> selection-rects;
+    callback body-pointer(string, int, length, length);
+    callback composer-focused();
     callback open-attachment(string, int);
     callback save-attachment(string, int);
     callback collapse-attachment(string, int);
@@ -3476,6 +3501,9 @@ export component App inherits Window {
     public function focus-composer() {
         composer.focus-input();
     }
+    public function blur-composer() {
+        composer.blur-input();
+    }
     public function focus-lightbox() {
         lightbox.focus();
     }
@@ -3752,6 +3780,9 @@ export component App inherits Window {
                 scrolled(previous, y, visible, content) => { root.history-scrolled(previous, y, visible, content); }
                 action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
                 user-clicked(id) => { root.message-user(id); }
+                selection-id: root.selection-id;
+                selection-rects: root.selection-rects;
+                body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
                 anchor-ready(y, h) => { root.anchor-placed(y, h); }
             }
             // `.jump-recent`: scrolled up, or a surrounding page with `moreAfter`.
@@ -3957,6 +3988,7 @@ export component App inherits Window {
                 cancel-edit => { root.cancel-edit(); }
                 composer-key(key, shift, control, alt, meta, composing, caret, anchor) => { return root.composer-key(key, shift, control, alt, meta, composing, caret, anchor); }
                 composer-edited(text, caret, composing) => { root.composer-edited(text, caret, composing); }
+                took-focus => { root.composer-focused(); }
                 popup-pick(index) => { root.popup-pick(index); }
                 popup-hover(index) => { root.popup-hover(index); }
                 splice(text, cursor, chunk) => { return root.splice-composer(text, cursor, chunk); }
@@ -4045,6 +4077,9 @@ export component App inherits Window {
             react(id, emoji) => { root.react(id, emoji); }
             reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
             broadcast-reply(id) => { root.broadcast-reply(id); }
+            selection-id: root.selection-id;
+            selection-rects: root.selection-rects;
+            body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
             messages-scrolled(previous, y, visible, content) => { root.flex-scrolled(previous, y, visible, content); }
             translate-toggle => { root.translate-toggle(); }
             translate-edit => { root.translate-edit(); }
