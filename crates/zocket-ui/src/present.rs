@@ -134,13 +134,16 @@ pub fn refresh(ui: &App, state: &Shared) {
         }
     });
     ui.set_badge_title(window_title(unread, &site).into());
-    paint_favico(ui, unread);
-    let overlay = badge::overlay_icon(summary.mark);
+    // The window icon is the taskbar button. On Windows the overlay is the
+    // only badge on that button; baking the favicon in as well stacks a
+    // second red disk on it. The tray icon above is unaffected.
+    if badge::paints_favicon_on_window_icon(cfg!(target_os = "windows")) {
+        paint_favico(ui, unread);
+    }
     let focused = window_focused(ui);
     taskbar::apply(
         taskbar::hwnd(ui),
-        overlay.as_ref(),
-        summary.mark.glyph(),
+        summary.mark,
         !focused && !matches!(summary.mark, TrayMark::None),
     );
     let code = match summary.mark {
