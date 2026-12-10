@@ -11,15 +11,15 @@ import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.sli
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, SelRect, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, SelRect, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots, RoomColumnShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
-import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot } from "pages.slint";
+import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot, DirectoryAlignProbe } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
 import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
 import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, KnowledgePanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice, LivechatMetric, LivechatPoint, LivechatPageRow, LivechatPair } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow, CallButton, CallTile }
+export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, DirectoryAlignProbe, RoomColumnShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow, CallButton, CallTile }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -3750,8 +3750,9 @@ export component App inherits Window {
             background: #ffffff;
             property <length> banner: root.header.announcement != "" ? 40px : 0px;
             list := MessageList {
-                y: 64px + room.banner;
-                height: room.height - 64px - room.banner - composer.height;
+                y: Theme.room-header + room.banner;
+                clip: true;
+                height: room.height - Theme.room-header - room.banner - composer.height;
                 messages: root.messages;
                 highlight-id: root.highlight-id;
                 hide-usernames: root.hide-usernames;
@@ -3852,7 +3853,7 @@ export component App inherits Window {
                 }
             }
             if root.header.announcement != "": Rectangle {
-                y: 64px;
+                y: Theme.room-header;
                 height: 40px;
                 background: Theme.announcement;
                 Text {
@@ -3874,7 +3875,7 @@ export component App inherits Window {
             // `.upload-progress`: 28px rows under the header, `[n%] name` and Cancel.
             for upload[index] in root.uploads: Rectangle {
                 x: 10px;
-                y: 69px + room.banner + (root.unread-bar == "" ? 0px : 32px) + index * 28px;
+                y: Theme.room-header + Theme.s8 + room.banner + (root.unread-bar == "" ? 0px : Theme.s32) + index * 28px;
                 width: room.width - 20px;
                 height: 28px;
                 border-radius: 2px;
@@ -3920,7 +3921,7 @@ export component App inherits Window {
             // `.unread-bar`: 28px, #eaeaea, 10px inset, under the header and banner.
             if root.unread-bar != "": Rectangle {
                 x: 10px;
-                y: 69px + room.banner;
+                y: Theme.room-header + Theme.s8 + room.banner;
                 width: room.width - 20px;
                 height: 28px;
                 border-radius: 2px;

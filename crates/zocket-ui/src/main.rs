@@ -52,6 +52,8 @@ mod view;
 mod vrec;
 
 #[cfg(test)]
+mod align;
+#[cfg(test)]
 mod row_layout;
 #[cfg(test)]
 mod shots;
@@ -2204,7 +2206,7 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_header_action, |ui, state, id, right| {
         if id == "more" {
-            view::open_popover(&ui, state, "more", right, 53.0, true);
+            view::open_popover(&ui, state, "more", right, ROOM_HEADER_PX + 8.0, true);
         } else if id == "user-info" {
             let username = dm_peer(state);
             show_user_info(&ui, state, username);
@@ -3563,6 +3565,9 @@ struct Loaded {
     settings: HashMap<String, Value>,
     presence: HashMap<String, String>,
 }
+
+/// `Theme.room-header`. The message list starts under this band.
+const ROOM_HEADER_PX: f32 = 48.0;
 
 const PUBLIC_SETTINGS: &[&str] = &[
     "Site_Name",
@@ -11700,7 +11705,14 @@ fn maybe_hide_flex(ui: &App, state: &Shared) {
     let Some((x, y)) = dropfile::cursor() else {
         return;
     };
-    if zocket_protocol::hides_flex_on_click(hide, true, x, y, dropfile::room_column(ui), 64.0) {
+    if zocket_protocol::hides_flex_on_click(
+        hide,
+        true,
+        x,
+        y,
+        dropfile::room_column(ui),
+        ROOM_HEADER_PX,
+    ) {
         close_flex_tab(ui, state);
     }
 }
@@ -17845,7 +17857,7 @@ mod screens {
             "sidebar-options" => view::open_popover(ui, state, "options", tool_x(5.0), 56.0, false),
             "sidebar-search" => open_spotlight(ui, state),
             "header-kebab-channel" | "header-kebab-direct" => {
-                view::open_popover(ui, state, "more", content - 31.0, 53.0, true)
+                view::open_popover(ui, state, "more", content - 31.0, ROOM_HEADER_PX + 8.0, true)
             }
             "composer-actions" => ui.invoke_composer_actions(width - 26.0, 726.0),
             "emoji-picker" => {

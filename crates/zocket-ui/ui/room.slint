@@ -425,138 +425,179 @@ export component RoomHeader inherits Rectangle {
     callback favorite();
     // Action id and the x of the button's right edge, for the popover anchor.
     callback action(string, length);
-    height: 64px;
+    // One band. Absolute y values on the old header put the star below the
+    // title, and the drop shadow painted over the first message.
+    height: Theme.room-header;
     background: #ffffff;
-    drop-shadow-offset-y: 1px;
-    drop-shadow-blur: 2px;
-    drop-shadow-color: #1f232914;
-    // `.rc-header__wrap` padding 16px; the favorite star is 1.25em x 1em at 24px.
-    TouchArea {
-        x: 24px;
-        y: 20px;
-        width: 30px;
-        height: 25px;
-        mouse-cursor: pointer;
-        clicked => { root.favorite(); }
-        Icon {
-            y: 1px;
-            width: 30px;
-            height: 24px;
-            name: "star";
-            tint: root.data.favorite ? Theme.alert-light : Theme.gray-medium;
-        }
-    }
+    clip: true;
     property <bool> direct: root.data.kind == "d";
-    if root.direct: Avatar {
-        x: 70px;
-        y: 16px;
-        size: 32px;
-        data: root.data.avatar;
-    }
-    property <length> name-x: root.direct ? 118px : 70px;
-    property <length> name-w: root.width - root.name-x - 40px - 39px * (root.actions.length + (root.has-more ? 1 : 0));
-    HorizontalLayout {
-        x: root.name-x;
-        y: root.direct ? 15px : 14px;
-        width: root.name-w;
-        height: 20px;
-        spacing: 0;
+    // The nested action row reported no preferred width, so the topic slot
+    // took the whole bar and the icons were clipped. Size the strip explicitly.
+    property <int> tool-n: root.actions.length + (root.has-more ? 1 : 0);
+    property <length> tool-stride: Theme.s16 + Theme.s8;
+    property <length> tools-w: root.tool-n == 0 ? 0px : root.tool-stride * root.tool-n - Theme.s8;
+
+    out property <length> star-mid: star.absolute-position.y + star.height / 2 - root.absolute-position.y;
+    out property <length> mark-mid: mark.absolute-position.y + mark.height / 2 - root.absolute-position.y;
+    out property <length> title-mid: title.absolute-position.y + title.height / 2 - root.absolute-position.y;
+    out property <length> tool-mid: kebab-icon.absolute-position.y + kebab-icon.height / 2 - root.absolute-position.y;
+
+    bar := HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        padding-left: Theme.s16;
+        padding-right: Theme.s16 + root.tools-w + (root.tool-n > 0 ? Theme.s8 : 0px);
+        spacing: Theme.s8;
         alignment: start;
-        if root.data.otr: Icon {
-            y: 2px;
-            width: 16px;
-            height: 14px;
-            name: "key";
-            tint: #008000;
+        star-slot := Rectangle {
+            width: Theme.s16;
+            height: 100%;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.favorite(); }
+            }
+            star := Icon {
+                y: (parent.height - self.height) / 2;
+                width: Theme.s16;
+                height: Theme.s16;
+                name: "star";
+                tint: root.data.favorite ? Theme.alert-light : Theme.gray-medium;
+            }
         }
-        if !root.direct: Icon {
-            y: root.data.kind == "l" ? 1px : 2px;
-            width: root.data.kind == "l" ? 18px : 20px;
-            height: root.data.kind == "l" ? 18px : 16px;
-            name: root.data.kind == "p" ? "lock" : (root.data.kind == "l" ? "livechat" : "hashtag");
-            tint: Theme.dark;
+        kind-slot := Rectangle {
+            width: root.direct ? Theme.s32 : Theme.s16;
+            height: 100%;
+            if root.direct: Avatar {
+                y: (parent.height - self.height) / 2;
+                width: Theme.s32;
+                height: Theme.s32;
+                size: Theme.s32;
+                data: root.data.avatar;
+            }
+            mark := Icon {
+                visible: !root.direct;
+                y: (parent.height - self.height) / 2;
+                width: Theme.s16;
+                height: Theme.s16;
+                name: root.data.kind == "p" ? "lock" : (root.data.kind == "l" ? "livechat" : "hashtag");
+                tint: Theme.dark;
+            }
         }
-        Text {
+        if root.data.otr: Rectangle {
+            width: Theme.s16;
+            height: 100%;
+            Icon {
+                y: (parent.height - self.height) / 2;
+                width: Theme.s16;
+                height: Theme.s16;
+                name: "key";
+                tint: #008000;
+            }
+        }
+        title := Text {
+            height: 100%;
+            min-width: Theme.s16;
+            max-width: Theme.s16 * 16;
             text: root.data.name;
             font-size: 16px;
             color: Theme.dark;
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.direct: Text {
+        if root.direct && root.data.username != "": Text {
+            height: 100%;
             text: " @" + root.data.username;
             font-size: 16px;
             color: Theme.gray;
             vertical-alignment: center;
         }
-    }
-    if root.direct: Rectangle {
-        x: root.name-x;
-        y: 35px;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
-        background: Theme.status-color(root.data.status);
-    }
-    if root.direct: Text {
-        x: root.name-x + 16px;
-        y: 33px;
-        height: 16px;
-        text: root.data.status-label;
-        font-size: 14px;
-        color: Theme.gray;
-        vertical-alignment: center;
-    }
-    if !root.direct && root.data.topic != "": Text {
-        x: root.name-x;
-        y: 32px;
-        width: root.name-w;
-        height: 19px;
-        text: root.data.topic;
-        font-size: 14px;
-        color: Theme.gray;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    // `.rc-room-actions`: 23x21 buttons, 38.5px apart, the last one 31px from the edge.
-    property <int> count: root.actions.length + (root.has-more ? 1 : 0);
-    for item[index] in root.actions: TouchArea {
-        x: root.width - 54px - 38.5px * (root.count - 1 - index);
-        y: 22px;
-        width: 23px;
-        height: 21px;
-        mouse-cursor: pointer;
-        clicked => { root.action(item.id, self.x + self.width); }
-        Icon {
-            y: 1px;
-            width: 23px;
-            height: 18px;
-            name: item.icon;
-            tint: root.active == item.id ? Theme.primary : (item.tone == "attention" ? #f5455c : Theme.text);
+        if root.direct: Rectangle {
+            width: Theme.s8;
+            height: 100%;
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: Theme.s8;
+                height: Theme.s8;
+                border-radius: Theme.s4;
+                background: Theme.status-color(root.data.status);
+            }
         }
-        if item.tone == "live": Rectangle {
-            x: 14px;
-            y: 12px;
-            width: 10px;
-            height: 10px;
-            border-radius: 5px;
-            background: #f5455c;
+        if root.direct: Text {
+            height: 100%;
+            text: root.data.status-label;
+            font-size: 14px;
+            color: Theme.gray;
+            vertical-alignment: center;
+        }
+        topic := Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            height: 100%;
+            text: root.direct ? "" : root.data.topic;
+            font-size: 14px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
         }
     }
-    if root.has-more: TouchArea {
-        x: root.width - 54px;
-        y: 22px;
-        width: 23px;
-        height: 21px;
-        mouse-cursor: pointer;
-        clicked => { root.action("more", self.x + self.width); }
-        Icon {
-            y: 1px;
-            width: 23px;
-            height: 18px;
+    // Anchored to the header. A layout child kept stretch 1 and preferred width
+    // 0, so the icons were laid out past the clip.
+    tools := Rectangle {
+        x: parent.width - root.tools-w - Theme.s16;
+        y: 0px;
+        width: root.tools-w;
+        height: parent.height;
+        for item[index] in root.actions: TouchArea {
+            x: root.tool-stride * index;
+            y: 0px;
+            width: Theme.s16;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => {
+                root.action(item.id, self.absolute-position.x + self.width - root.absolute-position.x);
+            }
+            Icon {
+                y: (parent.height - self.height) / 2;
+                width: Theme.s16;
+                height: Theme.s16;
+                name: item.icon;
+                tint: root.active == item.id ? Theme.primary : (item.tone == "attention" ? #f5455c : Theme.text);
+            }
+            if item.tone == "live": Rectangle {
+                x: Theme.s8;
+                y: (parent.height - Theme.s16) / 2 + Theme.s8;
+                width: Theme.s8;
+                height: Theme.s8;
+                border-radius: Theme.s4;
+                background: #f5455c;
+            }
+        }
+        kebab-icon := Icon {
+            x: root.tool-stride * root.actions.length;
+            y: (parent.height - self.height) / 2;
+            visible: root.has-more;
+            width: Theme.s16;
+            height: Theme.s16;
             name: "menu";
             tint: Theme.text;
         }
+        if root.has-more: TouchArea {
+            x: root.tool-stride * root.actions.length;
+            y: 0px;
+            width: Theme.s16;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => {
+                root.action("more", self.absolute-position.x + self.width - root.absolute-position.x);
+            }
+        }
+    }
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.gray-light;
     }
 }
 
@@ -2989,4 +3030,48 @@ export component ReactionTip inherits Rectangle {
             }
         }
     }
+}
+
+// Channel column: one header row, then the message list strictly below it.
+export component RoomColumnShot inherits Window {
+    in property <RoomHeaderData> data;
+    in property <[HeaderAction]> actions;
+    in property <[Msg]> messages;
+    in property <Msg> sample;
+    width: 980px;
+    height: 420px;
+    background: #ffffff;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    // Same message, not painted, so the author line's y can be measured.
+    sample-row := MessageView {
+        opacity: 0;
+        y: Theme.room-header;
+        msg: root.sample;
+        list-width: parent.width;
+    }
+    list := MessageList {
+        y: Theme.room-header;
+        width: parent.width;
+        height: parent.height - Theme.room-header;
+        clip: true;
+        messages: root.messages;
+        start-label: "";
+        more-label: "";
+        loading-label: "";
+    }
+    head := RoomHeader {
+        y: 0px;
+        width: parent.width;
+        data: root.data;
+        actions: root.actions;
+        has-more: true;
+    }
+    out property <length> header-h: head.height;
+    out property <length> list-y: list.y;
+    out property <length> star-mid: head.star-mid;
+    out property <length> mark-mid: head.mark-mid;
+    out property <length> title-mid: head.title-mid;
+    out property <length> tool-mid: head.tool-mid;
+    out property <length> author-y: sample-row.y + sample-row.header-top;
 }
