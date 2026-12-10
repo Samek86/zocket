@@ -2181,7 +2181,11 @@ export component Composer inherits Rectangle {
     // `position: relative` inside `.rc-message-box`), so the footer grows.
     property <bool> show-reply: root.reply-open && !root.read-only;
     property <length> reply-extra: root.show-reply ? reply-preview.height : 0px;
-    height: 98px + root.reply-extra;
+    // One line of the 14px field is 22px (the 50px box minus 14px above and below).
+    // Extra lines grow the footer upward, up to five more lines.
+    property <length> line-h: 22px;
+    property <length> grow: clamp(field.preferred-height - root.line-h, 0px, 5 * root.line-h);
+    height: 98px + root.reply-extra + root.grow;
     background: #ffffff;
     if root.typing != "": Text {
         x: 24px;
@@ -2269,7 +2273,7 @@ export component Composer inherits Rectangle {
         x: 24px;
         y: 24px + root.reply-extra;
         width: root.width - 48px;
-        height: max(50px, field.preferred-height + 28px);
+        height: 50px + root.grow;
         border-width: 2px;
         border-color: Theme.gray-medium;
         border-radius: 2px;
@@ -2296,63 +2300,74 @@ export component Composer inherits Rectangle {
                 opacity: root.emoji-enabled ? 1 : 0.5;
             }
         }
-        field := TextInput {
+        text-view := Rectangle {
             x: 52px;
             y: 14px;
             width: box.width - 52px - root.tools - root.otr-pad;
-            font-size: 14px;
-            color: Theme.text;
-            single-line: false;
-            wrap: word-wrap;
-            edited => {
-                root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
-            }
-            cursor-position-changed(pos) => {
-                root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
-            }
-            changed preedit-text => {
-                InputFocus.composing = self.preedit-text != "";
-                root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
-            }
-            changed has-focus => {
-                InputFocus.composer = self.has-focus;
-                if self.has-focus {
-                    root.took-focus();
+            height: root.line-h + root.grow;
+            clip: true;
+            field := TextInput {
+                x: 0;
+                width: parent.width;
+                height: max(parent.height, self.preferred-height);
+                property <length> caret-y: 0px;
+                // Scrolls up just enough to keep the caret line inside text-view.
+                y: clamp(text-view.height - self.caret-y - root.line-h, text-view.height - self.height, 0px);
+                font-size: 14px;
+                color: Theme.text;
+                single-line: false;
+                wrap: word-wrap;
+                edited => {
+                    root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
                 }
-                if !self.has-focus {
-                    InputFocus.composing = false;
+                cursor-position-changed(pos) => {
+                    self.caret-y = pos.y;
+                    root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
                 }
-            }
-            key-pressed(event) => {
-                // A live preedit owns Enter, arrows and Tab. Confirming a
-                // candidate must not insert a mention or send the message.
-                if self.preedit-text != "" {
-                    return reject;
+                changed preedit-text => {
+                    InputFocus.composing = self.preedit-text != "";
+                    root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
                 }
-                if event.modifiers.control && (event.text == "v" || event.text == "V" || event.text == "\u{16}") {
-                    if root.paste-request() == 1 {
-                        return accept;
+                changed has-focus => {
+                    InputFocus.composer = self.has-focus;
+                    if self.has-focus {
+                        root.took-focus();
+                    }
+                    if !self.has-focus {
+                        InputFocus.composing = false;
                     }
                 }
-                let action = root.composer-key(event.text, event.modifiers.shift, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, false, self.cursor-position-byte-offset, self.anchor-position-byte-offset);
-                if action == 2 {
-                    return accept;
+                key-pressed(event) => {
+                    // A live preedit owns Enter, arrows and Tab. Confirming a
+                    // candidate must not insert a mention or send the message.
+                    if self.preedit-text != "" {
+                        return reject;
+                    }
+                    if event.modifiers.control && (event.text == "v" || event.text == "V" || event.text == "\u{16}") {
+                        if root.paste-request() == 1 {
+                            return accept;
+                        }
+                    }
+                    let action = root.composer-key(event.text, event.modifiers.shift, event.modifiers.control, event.modifiers.alt, event.modifiers.meta, false, self.cursor-position-byte-offset, self.anchor-position-byte-offset);
+                    if action == 2 {
+                        return accept;
+                    }
+                    if event.text == Key.Escape && root.editing {
+                        root.cancel-edit();
+                        return accept;
+                    }
+                    if action == 3 {
+                        let edited = root.splice(self.text, self.cursor-position-byte-offset, "\n");
+                        self.text = edited.text;
+                        self.set-selection-offsets(edited.caret, edited.caret);
+                        return accept;
+                    }
+                    if action == 1 {
+                        root.submit(self.text);
+                        return accept;
+                    }
+                    reject
                 }
-                if event.text == Key.Escape && root.editing {
-                    root.cancel-edit();
-                    return accept;
-                }
-                if action == 3 {
-                    let edited = root.splice(self.text, self.cursor-position-byte-offset, "\n");
-                    self.text = edited.text;
-                    self.set-selection-offsets(edited.caret, edited.caret);
-                    return accept;
-                }
-                if action == 1 {
-                    root.submit(self.text);
-                    return accept;
-                }
-                reject
             }
         }
         if root.popup-open && root.popup-rows.length > 0: Rectangle {
@@ -2598,7 +2613,7 @@ export component Composer inherits Rectangle {
     property <bool> show-bold: root.format-parser == "original" || root.format-parser == "marked";
     property <bool> show-mark: root.format-parser != "disabled";
     if root.format-tips && !root.read-only: HorizontalLayout {
-        y: 74px + root.reply-extra;
+        y: 74px + root.reply-extra + root.grow;
         width: 100%;
         height: 24px;
         alignment: center;
@@ -3074,4 +3089,34 @@ export component RoomColumnShot inherits Window {
     out property <length> title-mid: head.title-mid;
     out property <length> tool-mid: head.tool-mid;
     out property <length> author-y: sample-row.y + sample-row.header-top;
+}
+
+// Headless composer in a room column, for the Shift+Enter growth check. Fake text only.
+export component ComposerShot inherits Window {
+    width: 720px;
+    height: 480px;
+    background: #ffffff;
+    default-font-family: Theme.font;
+    default-font-size: 14px;
+    // Stands in for the message list above the composer.
+    Rectangle {
+        y: 48px;
+        width: parent.width;
+        height: parent.height - 48px - composer.height;
+        background: #f2f3f5;
+    }
+    composer := Composer {
+        y: parent.height - self.height;
+        width: parent.width;
+        placeholder: "メッセージ";
+    }
+    out property <length> composer-h: composer.height;
+    out property <length> composer-y: composer.y;
+    public function show-draft(value: string) {
+        composer.show-draft(value);
+    }
+    public function caret-to-end() {
+        // Offsets past the end are clamped to the end of the text.
+        composer.select-range(1000000, 1000000);
+    }
 }
