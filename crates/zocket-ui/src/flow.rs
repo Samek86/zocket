@@ -1,13 +1,16 @@
 //! Message runs for the 0.74.3 mention chips and emojione images.
 //!
-//! Plain messages stay on `markdown::to_styled` so their line breaks do not
-//! move. A message is laid out here only when it has a mention chip or an
-//! emoji. Mention boundaries follow `packages/rocketchat-mentions` (`@user`
-//! after the start of a line or whitespace, and only when the user is in
-//! `message.mentions`; `@all` and `@here` always). Emoji shortcodes and
-//! unicode sequences follow emojione, including the "emoji only" 44px size.
-//! Custom emoji from `listEmojiCustom` use the same image size; an alias
-//! draws the canonical image.
+//! Every non-empty user message is laid out here, whether or not it has a
+//! chip or an emoji. Channel, private group, direct, and thread rooms share
+//! this path so a drag can cross text, emoji, mentions, and links. Mention
+//! boundaries follow `packages/rocketchat-mentions` (`@user` after the start
+//! of a line or whitespace, and only when the user is in `message.mentions`;
+//! `@all` and `@here` always). Emoji shortcodes and unicode sequences follow
+//! emojione, including the "emoji only" 44px size. Custom emoji from
+//! `listEmojiCustom` use the same image size; an alias draws the canonical
+//! image.
+
+use std::collections::HashMap;
 
 use crate::emoji;
 use crate::markdown::{self, Mentions};
@@ -39,13 +42,17 @@ struct Span {
     /// `highlight-words`: this run is a highlight word.
     highlight: bool,
     math: Option<crate::katex::Scene>,
+    /// Clipboard text for this span. Text is the shown characters (no markdown
+    /// markers). An emoji is the typed `:shortcode:` or the unicode sequence.
+    /// A mention is `@user`, `@all`, `@here`, or `#channel`.
+    copy: String,
 }
 
 impl Span {
     fn text(text: String, mode: Mode) -> Self {
         Self {
             kind: Kind::Text,
-            text,
+            text: text.clone(),
             mention: "",
             bold: mode.bold,
             italic: mode.italic,
@@ -58,6 +65,7 @@ impl Span {
             custom: String::new(),
             highlight: false,
             math: None,
+            copy: text.clone(),
         }
     }
 
@@ -83,10 +91,11 @@ impl Span {
             custom: String::new(),
             highlight: false,
             math: None,
+            copy: String::new(),
         }
     }
 
-    fn mention(label: String, kind: &'static str) -> Self {
+    fn mention(label: String, kind: &'static str, copy: String) -> Self {
         Self {
             kind: Kind::Mention,
             text: label,
@@ -102,6 +111,7 @@ impl Span {
             custom: String::new(),
             highlight: false,
             math: None,
+            copy,
         }
     }
 
@@ -121,12 +131,24 @@ impl Span {
             custom: String::new(),
             highlight: false,
             math: None,
+            copy: String::new(),
         }
     }
 
     fn math(scene: crate::katex::Scene) -> Self {
         let mut span = Self::brk();
         span.kind = Kind::Math;
+        span.copy = if !scene.error_text.is_empty() {
+            scene.error_text.clone()
+        } else if !scene.plain.is_empty() {
+            scene.plain.clone()
+        } else {
+            scene
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.text.as_str())
+                .collect()
+        };
         span.math = Some(scene);
         span
     }
@@ -175,6 +197,13 @@ pub struct Piece {
     pub math: Option<crate::katex::Scene>,
     /// Baseline alignment inside the line box.
     pub shift: f32,
+    /// Characters a drag copies. Text has no markdown markers. An emoji is the
+    /// typed `:shortcode:` or the unicode sequence.
+    pub copy: String,
+    /// Link target. Empty when the run is not a link.
+    pub href: String,
+    pub bold: bool,
+    pub code: bool,
 }
 
 pub struct Line {
@@ -198,8 +227,8 @@ pub fn height(lines: &[Line]) -> f32 {
     lines.last().map(|line| line.y + line.h).unwrap_or(0.0)
 }
 
-/// `None` when the message has no chip and no emoji, so the caller keeps the
-/// single `StyledText` path.
+/// `None` when the message has nothing to draw. Every other message, including
+/// plain text, is a run list so selection does not depend on room type.
 pub fn layout(text: &str, mentions: &Mentions, width: f32) -> Option<Vec<Line>> {
     layout_with(text, mentions, width, &[])
 }
@@ -244,9 +273,7 @@ fn fit_error(scene: &crate::katex::Scene, column: f32) -> crate::katex::Scene {
 }
 
 /// [`layout`], and highlight words from `rocketchat-highlight-words`.
-/// A plain message is laid out here when a highlight matches, so the word can
-/// take the selection background. Link runs are left alone: the helper puts a
-/// word inside an `http(s)` URL back.
+/// Link runs are left alone: the helper puts a word inside an `http(s)` URL back.
 pub fn layout_with(
     text: &str,
     mentions: &Mentions,
@@ -255,12 +282,12 @@ pub fn layout_with(
 ) -> Option<Vec<Line>> {
     let mut spans = parse_message(text, mentions, &[]);
     mark_highlights(&mut spans, highlights);
-    let marked = spans.iter().any(|span| span.highlight);
-    if !marked
-        && !spans
-            .iter()
-            .any(|span| span.kind != Kind::Text && span.kind != Kind::Break)
-    {
+    let has_content = spans.iter().any(|span| match span.kind {
+        Kind::Break => false,
+        Kind::Text => !span.text.is_empty(),
+        Kind::Emoji | Kind::Mention | Kind::Math => true,
+    });
+    if !has_content {
         return None;
     }
     let emoji_only = spans.iter().all(|span| match span.kind {
@@ -299,6 +326,7 @@ fn mark_highlights(spans: &mut Vec<Span>, words: &[String]) {
                 continue;
             }
             let mut piece = span.clone();
+            piece.copy = text.clone();
             piece.text = text;
             piece.highlight = on;
             out.push(piece);
@@ -524,10 +552,12 @@ fn parse_line(
                 // atlas glyph or a name returned by `listEmojiCustom`.
                 if let Some(found) = emoji::shortcode(&name) {
                     flush(&mut plain, &mut out);
-                    out.push(match found {
+                    let mut span = match found {
                         emoji::Shortcode::Standard { col, row } => Span::emoji(col, row),
                         emoji::Shortcode::Custom { name } => Span::custom(name),
-                    });
+                    };
+                    span.copy = format!(":{name}:");
+                    out.push(span);
                     i += end + 2;
                     continue;
                 }
@@ -537,7 +567,9 @@ fn parse_line(
             if let Some((bytes, col, row)) = emoji::match_unicode(&rest) {
                 if !rest[..bytes].is_ascii() {
                     flush(&mut plain, &mut out);
-                    out.push(Span::emoji(col, row));
+                    let mut span = Span::emoji(col, row);
+                    span.copy = rest[..bytes].to_string();
+                    out.push(span);
                     i += rest[..bytes].chars().count();
                     continue;
                 }
@@ -557,15 +589,17 @@ fn mention_at(chars: &[char], i: usize, mentions: &Mentions) -> Option<(Span, us
     }
     let len = 1 + name.chars().count();
     if name == "all" || name == "here" {
-        return Some((Span::mention(format!("@{name}"), "all"), len));
+        let token = format!("@{name}");
+        return Some((Span::mention(token.clone(), "all", token), len));
     }
     let known = mentions.names.iter().find(|(user, _)| user == &name)?;
+    let token = format!("@{name}");
     let label = match known {
         (_, real) if mentions.use_real_name && !real.is_empty() => real.clone(),
-        _ => format!("@{name}"),
+        _ => token.clone(),
     };
     let kind = if name == mentions.me { "me" } else { "user" };
-    Some((Span::mention(label, kind), len))
+    Some((Span::mention(label, kind, token), len))
 }
 
 fn channel_at(chars: &[char], i: usize, mentions: &Mentions) -> Option<(Span, usize)> {
@@ -574,7 +608,8 @@ fn channel_at(chars: &[char], i: usize, mentions: &Mentions) -> Option<(Span, us
         return None;
     }
     let len = 1 + name.chars().count();
-    Some((Span::mention(format!("#{name}"), "user"), len))
+    let token = format!("#{name}");
+    Some((Span::mention(token.clone(), "user", token), len))
 }
 
 fn read_name(chars: &[char], start: usize, mentions: &Mentions) -> String {
@@ -689,7 +724,7 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
             if atom.kind == Kind::Text {
                 let trimmed = atom.text.trim_start().to_string();
                 if trimmed.len() != atom.text.len() {
-                    atom.text = trimmed;
+                    atom = with_text(&atom, trimmed);
                     size = measure(&atom);
                 }
             }
@@ -703,7 +738,7 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
             if atom.kind == Kind::Text {
                 let trimmed = atom.text.trim_start().to_string();
                 if trimmed.len() != atom.text.len() {
-                    atom.text = trimmed;
+                    atom = with_text(&atom, trimmed);
                     size = measure(&atom);
                 }
             }
@@ -723,6 +758,13 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
     lines.into_iter().map(|spans| finish_line(&spans)).collect()
 }
 
+fn with_text(span: &Span, text: String) -> Span {
+    let mut piece = span.clone();
+    piece.copy = text.clone();
+    piece.text = text;
+    piece
+}
+
 fn split_atom(span: &Span, width: f32) -> Vec<Span> {
     if span.kind != Kind::Text {
         return vec![span.clone()];
@@ -733,16 +775,12 @@ fn split_atom(span: &Span, width: f32) -> Vec<Span> {
         if word.is_empty() {
             return;
         }
-        let mut piece = span.clone();
-        piece.text = std::mem::take(word);
-        atoms.push(piece);
+        atoms.push(with_text(span, std::mem::take(word)));
     };
     for ch in span.text.chars() {
         if is_wide(ch) {
             flush_word(&mut word, &mut atoms);
-            let mut piece = span.clone();
-            piece.text = ch.to_string();
-            atoms.push(piece);
+            atoms.push(with_text(span, ch.to_string()));
             continue;
         }
         word.push(ch);
@@ -760,20 +798,15 @@ fn split_atom(span: &Span, width: f32) -> Vec<Span> {
         let mut buf = String::new();
         for ch in atom.text.chars() {
             buf.push(ch);
-            let mut probe = atom.clone();
-            probe.text = buf.clone();
+            let probe = with_text(&atom, buf.clone());
             if measure(&probe) > width && buf.chars().count() > 1 {
                 buf.pop();
-                let mut piece = atom.clone();
-                piece.text = std::mem::take(&mut buf);
-                out.push(piece);
+                out.push(with_text(&atom, std::mem::take(&mut buf)));
                 buf.push(ch);
             }
         }
         if !buf.is_empty() {
-            let mut piece = atom.clone();
-            piece.text = buf;
-            out.push(piece);
+            out.push(with_text(&atom, buf));
         }
     }
     out
@@ -783,14 +816,16 @@ fn finish_line(spans: &[Span]) -> Line {
     let mut pieces = Vec::new();
     let big = spans.iter().any(|span| span.big);
     // A space atom is its own span. Carry it onto the next run so the gap
-    // sits on the word, not on an empty piece.
+    // sits on the word, not on an empty piece. The spaces stay in `copy`.
     let mut carry = 0.0;
+    let mut carry_copy = String::new();
     for span in spans {
         let (shown, indent, trail) = edges(span);
         let indent = indent + carry;
         carry = 0.0;
         if span.kind == Kind::Text && shown.is_empty() {
             carry = indent + trail;
+            carry_copy.push_str(&span.copy);
             continue;
         }
         let margin = span
@@ -798,6 +833,8 @@ fn finish_line(spans: &[Span]) -> Line {
             .as_ref()
             .map(|scene| scene.margin_x)
             .unwrap_or(0.0);
+        let mut copy = std::mem::take(&mut carry_copy);
+        copy.push_str(&span.copy);
         pieces.push(Piece {
             kind: match span.kind {
                 Kind::Emoji => "emoji",
@@ -819,11 +856,16 @@ fn finish_line(spans: &[Span]) -> Line {
             highlight: span.highlight,
             math: span.math.clone(),
             shift: 0.0,
+            copy,
+            href: span.link.clone().unwrap_or_default(),
+            bold: span.bold,
+            code: span.code,
         });
     }
     if carry > 0.0 {
         if let Some(last) = pieces.last_mut() {
             last.trail += carry;
+            last.copy.push_str(&carry_copy);
         }
     }
     Line {
@@ -946,6 +988,273 @@ const REGULAR: [u16; 128] = [
     335, 422, 958, 0,
 ];
 
+/// One drag target. The same value for every room kind.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectableRun {
+    pub copy: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub href: String,
+    /// Byte offset of `copy` in [`SelectableBody::text`].
+    pub start: usize,
+    /// Emoji, mentions, and math snap to either edge.
+    pub atomic: bool,
+    pub bold: bool,
+    pub code: bool,
+}
+
+/// Highlight rectangle in message-body coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// The string a drag copies, plus the runs that map a pointer to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectableBody {
+    pub text: String,
+    pub runs: Vec<SelectableRun>,
+}
+
+/// Bodies for the open room and the flex tab, and the drag in progress.
+#[derive(Clone, Debug, Default)]
+pub struct SelectSession {
+    pub room: HashMap<String, SelectableBody>,
+    pub flex: HashMap<String, SelectableBody>,
+    pub id: String,
+    pub anchor: usize,
+    pub focus: usize,
+    pub dragging: bool,
+    pub moved: bool,
+}
+
+impl SelectSession {
+    pub fn body(&self, id: &str) -> Option<&SelectableBody> {
+        self.room.get(id).or_else(|| self.flex.get(id))
+    }
+}
+
+/// Channel, private group, direct, and thread messages share this body.
+/// `room_kind` does not change the runs. Tests pass each kind and compare the
+/// result. The window paints with [`body_from_lines`] on the lines it drew.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn selectable_message(
+    room_kind: &str,
+    text: &str,
+    mentions: &Mentions,
+    width: f32,
+    highlights: &[String],
+) -> SelectableBody {
+    let _ = room_kind;
+    let lines = layout_with(text, mentions, width, highlights).unwrap_or_default();
+    body_from_lines(&lines, width)
+}
+
+pub fn body_from_lines(lines: &[Line], column: f32) -> SelectableBody {
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        let widths: Vec<f32> = line.pieces.iter().map(piece_span).collect();
+        let content: f32 = widths.iter().copied().sum();
+        let mut x = if line.center {
+            ((column - content) * 0.5).max(0.0)
+        } else {
+            0.0
+        };
+        for (piece, w) in line.pieces.iter().zip(widths) {
+            let start = text.len();
+            text.push_str(&piece.copy);
+            if piece.copy.is_empty() && w <= 0.0 {
+                x += w;
+                continue;
+            }
+            runs.push(SelectableRun {
+                copy: piece.copy.clone(),
+                x,
+                y: line.y,
+                w: w.max(0.0),
+                h: line.h,
+                href: piece.href.clone(),
+                start,
+                atomic: piece.kind != "text",
+                bold: piece.bold,
+                code: piece.code,
+            });
+            x += w;
+        }
+    }
+    SelectableBody { text, runs }
+}
+
+fn piece_span(piece: &Piece) -> f32 {
+    match piece.kind {
+        "emoji" => piece.indent + if piece.big { 48.0 } else { 26.0 } + piece.trail,
+        "mention" => piece.indent + text_width(&piece.text, true, false) + 8.0 + piece.trail,
+        "math" => {
+            piece.indent + piece.math.as_ref().map(|scene| scene.width).unwrap_or(0.0) + piece.trail
+        }
+        _ => text_width(&piece.copy, piece.bold, piece.code),
+    }
+}
+
+/// Byte offset into [`SelectableBody::text`] under a pointer in body coordinates.
+pub fn offset_at(body: &SelectableBody, x: f32, y: f32) -> usize {
+    if body.runs.is_empty() {
+        return 0;
+    }
+    let mut lines: Vec<f32> = Vec::new();
+    for run in &body.runs {
+        if lines
+            .last()
+            .map(|top| (*top - run.y).abs() > 0.5)
+            .unwrap_or(true)
+        {
+            lines.push(run.y);
+        }
+    }
+    let first = body.runs[0].y;
+    let line_y = if y < first {
+        first
+    } else {
+        let mut chosen = lines[0];
+        for top in &lines {
+            let height = body
+                .runs
+                .iter()
+                .find(|run| (run.y - top).abs() < 0.5)
+                .map(|run| run.h)
+                .unwrap_or(TEXT_LINE);
+            if y < *top + height {
+                chosen = *top;
+                break;
+            }
+            chosen = *top;
+        }
+        chosen
+    };
+    let line: Vec<&SelectableRun> = body
+        .runs
+        .iter()
+        .filter(|run| (run.y - line_y).abs() < 0.5)
+        .collect();
+    if line.is_empty() {
+        return body.text.len();
+    }
+    if x <= line[0].x {
+        return line[0].start;
+    }
+    for run in &line {
+        if x < run.x + run.w {
+            return offset_in_run(run, x);
+        }
+    }
+    let last = line[line.len() - 1];
+    last.start + last.copy.len()
+}
+
+fn offset_in_run(run: &SelectableRun, x: f32) -> usize {
+    if run.atomic || run.copy.is_empty() {
+        let mid = run.x + run.w * 0.5;
+        return if x < mid {
+            run.start
+        } else {
+            run.start + run.copy.len()
+        };
+    }
+    let local = (x - run.x).max(0.0);
+    let mut acc = 0.0;
+    let mut bytes = 0;
+    for ch in run.copy.chars() {
+        let width = text_width(&ch.to_string(), run.bold, run.code);
+        if acc + width * 0.5 > local {
+            break;
+        }
+        acc += width;
+        bytes += ch.len_utf8();
+    }
+    run.start + bytes
+}
+
+pub fn selected_text(body: &SelectableBody, anchor: usize, focus: usize) -> String {
+    let (start, end) = ordered(body, anchor, focus);
+    if start >= end {
+        return String::new();
+    }
+    body.text[start..end].to_string()
+}
+
+pub fn selection_rects(body: &SelectableBody, anchor: usize, focus: usize) -> Vec<SelectRect> {
+    let (start, end) = ordered(body, anchor, focus);
+    if start >= end {
+        return Vec::new();
+    }
+    let mut rects = Vec::new();
+    for run in &body.runs {
+        let run_end = run.start + run.copy.len();
+        if run_end <= start || run.start >= end {
+            continue;
+        }
+        let from = start.max(run.start) - run.start;
+        let to = end.min(run_end) - run.start;
+        let (x, w) = if run.atomic {
+            (run.x, run.w)
+        } else {
+            let prefix = text_width(&run.copy[..from], run.bold, run.code);
+            let span = text_width(&run.copy[from..to], run.bold, run.code);
+            (run.x + prefix, span.max(1.0))
+        };
+        if w > 0.0 {
+            rects.push(SelectRect {
+                x,
+                y: run.y,
+                w,
+                h: run.h,
+            });
+        }
+    }
+    rects
+}
+
+/// Link under a click that did not drag. Empty when the offset is not a link.
+pub fn href_at(body: &SelectableBody, offset: usize) -> &str {
+    let offset = floor_char(&body.text, offset.min(body.text.len()));
+    for run in &body.runs {
+        let end = run.start + run.copy.len();
+        if offset >= run.start && offset < end {
+            return run.href.as_str();
+        }
+    }
+    ""
+}
+
+fn ordered(body: &SelectableBody, anchor: usize, focus: usize) -> (usize, usize) {
+    let anchor = floor_char(&body.text, anchor.min(body.text.len()));
+    let focus = floor_char(&body.text, focus.min(body.text.len()));
+    if anchor <= focus {
+        (anchor, focus)
+    } else {
+        (focus, anchor)
+    }
+}
+
+fn floor_char(text: &str, mut offset: usize) -> usize {
+    if offset > text.len() {
+        return text.len();
+    }
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
 const BOLD: [u16; 128] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     386, 458, 690, 829, 805, 1214, 1189, 410, 517, 517, 637, 990, 379, 566, 379, 621, 805, 805,
@@ -958,7 +1267,10 @@ const BOLD: [u16; 128] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, layout_with};
+    use super::{
+        body_from_lines, href_at, layout, layout_with, offset_at, selectable_message,
+        selected_text, selection_rects,
+    };
     use crate::markdown::Mentions;
 
     fn mentions(names: &[(String, String)], real: bool) -> Mentions<'_> {
@@ -974,8 +1286,16 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_stays_on_the_styled_path() {
-        assert!(layout("太字ではない", &mentions(&[], false), 400.0).is_none());
+    fn plain_text_is_one_selectable_run() {
+        let lines = layout("太字ではない", &mentions(&[], false), 400.0).unwrap();
+        assert!(lines
+            .iter()
+            .all(|line| line.pieces.iter().all(|piece| piece.kind == "text")));
+        let copy: String = lines
+            .iter()
+            .flat_map(|line| line.pieces.iter().map(|piece| piece.copy.as_str()))
+            .collect();
+        assert_eq!(copy, "太字ではない");
     }
 
     #[test]
@@ -1003,7 +1323,15 @@ mod tests {
 
     #[test]
     fn unknown_mention_stays_text() {
-        assert!(layout("ping @nobody", &mentions(&[], false), 400.0).is_none());
+        let lines = layout("ping @nobody", &mentions(&[], false), 400.0).unwrap();
+        assert!(lines
+            .iter()
+            .all(|line| line.pieces.iter().all(|piece| piece.kind == "text")));
+        let copy: String = lines
+            .iter()
+            .flat_map(|line| line.pieces.iter().map(|piece| piece.copy.as_str()))
+            .collect();
+        assert_eq!(copy, "ping @nobody");
     }
 
     #[test]
@@ -1027,7 +1355,12 @@ mod tests {
     #[test]
     fn mention_inside_bold_is_not_a_chip() {
         let names = [("admin".to_string(), "Local Admin".to_string())];
-        assert!(layout("*@admin*", &mentions(&names, true), 400.0).is_none());
+        let lines = layout("*@admin*", &mentions(&names, true), 400.0).unwrap();
+        assert!(lines
+            .iter()
+            .all(|line| line.pieces.iter().all(|piece| piece.kind != "mention")));
+        assert_eq!(lines[0].pieces[0].copy, "@admin");
+        assert!(lines[0].pieces[0].text.contains("**"));
     }
 
     struct Reset;
@@ -1057,7 +1390,9 @@ mod tests {
         assert_eq!(shown[1].custom, "party_parrot");
         let only = layout(":parrot:", &mentions(&[], false), 400.0).unwrap();
         assert!(only[0].big);
-        assert!(layout(":not-a-custom:", &mentions(&[], false), 400.0).is_none());
+        let plain = layout(":not-a-custom:", &mentions(&[], false), 400.0).unwrap();
+        assert!(plain[0].pieces.iter().all(|piece| piece.kind == "text"));
+        assert_eq!(plain[0].pieces[0].copy, ":not-a-custom:");
     }
 
     #[test]
@@ -1206,7 +1541,12 @@ mod tests {
             .map(|piece| piece.text.as_str())
             .collect();
         assert_eq!(marked, ["foo"]);
-        assert!(layout("plain text", &mentions(&[], false), 400.0).is_none());
+        let plain = layout("plain text", &mentions(&[], false), 400.0).unwrap();
+        assert!(plain.iter().all(|line| {
+            line.pieces
+                .iter()
+                .all(|piece| piece.kind == "text" && !piece.highlight)
+        }));
     }
 
     #[test]
@@ -1233,5 +1573,100 @@ mod tests {
         );
         assert_eq!(lines.len(), 1);
         stacked(&lines);
+    }
+
+    fn sample() -> &'static str {
+        "hello :tada: 世界 @all **bold** [docs](https://example.com)"
+    }
+
+    #[test]
+    fn channel_dm_group_and_thread_share_one_body() {
+        let text = sample();
+        let channel = selectable_message("c", text, &mentions(&[], false), 800.0, &[]);
+        let direct = selectable_message("d", text, &mentions(&[], false), 800.0, &[]);
+        let group = selectable_message("p", text, &mentions(&[], false), 800.0, &[]);
+        let thread = selectable_message("thread", text, &mentions(&[], false), 800.0, &[]);
+        assert_eq!(channel, direct);
+        assert_eq!(channel, group);
+        assert_eq!(channel, thread);
+        assert!(channel.text.contains("hello"));
+        assert!(channel.text.contains(":tada:"));
+        assert!(channel.text.contains("世界"));
+        assert!(channel.text.contains("@all"));
+        assert!(channel.text.contains("bold"));
+        assert!(!channel.text.contains("**"));
+        assert!(channel.text.contains("docs"));
+        assert!(!channel.text.contains("https://example.com"));
+        assert!(channel
+            .runs
+            .iter()
+            .any(|run| run.href == "https://example.com"));
+        assert!(channel
+            .runs
+            .iter()
+            .any(|run| run.atomic && run.copy == ":tada:"));
+    }
+
+    #[test]
+    fn selection_across_emoji_copies_the_shortcode_or_the_character() {
+        let body = selectable_message("d", "hi :tada: there", &mentions(&[], false), 800.0, &[]);
+        let emoji = body
+            .runs
+            .iter()
+            .find(|run| run.copy == ":tada:")
+            .expect("shortcode");
+        let through = selected_text(&body, 0, emoji.start + emoji.copy.len());
+        assert!(through.starts_with("hi"));
+        assert!(through.contains(":tada:"));
+        assert!(!through.contains("there"));
+
+        let unicode = selectable_message("c", "あ🎉い", &mentions(&[], false), 400.0, &[]);
+        assert_eq!(
+            unicode,
+            selectable_message("d", "あ🎉い", &mentions(&[], false), 400.0, &[])
+        );
+        let mark = unicode
+            .runs
+            .iter()
+            .find(|run| run.copy == "🎉")
+            .expect("unicode emoji");
+        assert!(mark.atomic);
+        assert_eq!(
+            selected_text(&unicode, mark.start, mark.start + mark.copy.len()),
+            "🎉"
+        );
+        let across = selected_text(&unicode, 0, unicode.text.len());
+        assert_eq!(across, "あ🎉い");
+    }
+
+    #[test]
+    fn japanese_selection_stays_on_character_boundaries() {
+        let body = selectable_message("d", "日本語", &mentions(&[], false), 400.0, &[]);
+        assert_eq!(body.text, "日本語");
+        let hon = body.runs.iter().find(|run| run.copy == "本").expect("本");
+        let offset = offset_at(&body, hon.x + hon.w * 0.25, hon.y + 2.0);
+        assert!(body.text.is_char_boundary(offset));
+        assert_eq!(selected_text(&body, 0, offset), "日");
+        assert_eq!(selected_text(&body, 0, body.text.len()), "日本語");
+        assert!(!selection_rects(&body, 0, offset).is_empty());
+    }
+
+    #[test]
+    fn a_click_on_a_link_keeps_the_target_and_the_label() {
+        let lines = layout("[docs](https://example.com)", &mentions(&[], false), 400.0).unwrap();
+        let body = body_from_lines(&lines, 400.0);
+        assert_eq!(body.text, "docs");
+        assert_eq!(href_at(&body, 0), "https://example.com");
+        assert_eq!(href_at(&body, body.text.len()), "");
+    }
+
+    #[test]
+    fn a_real_name_chip_copies_the_source_token() {
+        let names = [("alice".to_string(), "Alice".to_string())];
+        let body = selectable_message("p", "hi @alice", &mentions(&names, true), 400.0, &[]);
+        assert!(body.text.contains("@alice"));
+        assert!(!body.text.contains("Alice"));
+        let chip = body.runs.iter().find(|run| run.atomic).expect("chip");
+        assert_eq!(chip.copy, "@alice");
     }
 }
