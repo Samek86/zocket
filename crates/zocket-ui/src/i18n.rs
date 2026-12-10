@@ -681,11 +681,11 @@ pub fn notice(id: &str, lang: &str) -> String {
         "certificates" if ja => "保存した証明書はありません".into(),
         "certificates" => "No saved certificates".into(),
         "about" if ja => format!(
-            "zocket {} — Rocket.Chat 0.74.3 用ネイティブクライアント (Slint)",
+            "zocket {} — ネイティブクライアント (Slint)",
             env!("CARGO_PKG_VERSION")
         ),
         "about" => format!(
-            "zocket {} — native client for Rocket.Chat 0.74.3 (Slint)",
+            "zocket {} — native desktop client (Slint)",
             env!("CARGO_PKG_VERSION")
         ),
         other => t(lang, other),
