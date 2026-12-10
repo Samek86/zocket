@@ -254,7 +254,7 @@
  "Import": "Импорт",
  "Importer_Archived": "Архивлагдсан",
  "Importer_CSV_Information": "CSV-ийн импортлогч тодорхой форматыг шаарддаг бөгөөд таны zip файлыг хэрхэн бүтээх талаар баримтжуулалтыг уншина уу:",
- "Importer_From_Description": "Rocket.Chat руу өгөгдлийг импортлох.",
+ "Importer_From_Description": "zocket руу өгөгдлийг импортлох.",
  "Importer_HipChatEnterprise_Information": "Байршуулсан файл нь шифрлэгдсэн tar.gz байна, дэлгэрэнгүй мэдээллийг баримтжуулж уншина уу:",
  "Importer_Prepare_Restart_Import": "Импортыг дахин эхлүүлэх",
  "Importer_Prepare_Start_Import": "Импортыг эхлүүлэх",

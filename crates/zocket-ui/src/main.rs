@@ -1370,7 +1370,7 @@ fn main() -> Result<(), slint::PlatformError> {
     present::refresh_words(&ui);
     ui.global::<Theme>().set_font(body_font.into());
     ui.set_server_url(server.clone().into());
-    ui.set_server_menu_title(format!("Rocket.Chat - {server}").into());
+    ui.set_server_menu_title(format!("zocket - {server}").into());
     if flag("--no-menu-bar") {
         ui.set_show_menu_bar(false);
     }
@@ -1423,7 +1423,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_server_url(server_now.clone().into());
         ui.set_about_version(env!("CARGO_PKG_VERSION").into());
         ui.set_about_auto(state.borrow().hosts.check_on_start);
-        if let Ok(logo) = slint::Image::load_from_svg_data(include_bytes!("../icons/rc-logo.svg")) {
+        if let Some(logo) = bundled_logo() {
             ui.set_shell_logo(logo);
         }
         if manual && value("--server").is_none() && server_now.is_empty() {
@@ -1814,6 +1814,19 @@ fn render_icons(dir: &str) -> Result<(), slint::PlatformError> {
     }
 }
 
+/// The bundled zocket mark for the add-server, About, login, and sidebar logos.
+pub(crate) fn bundled_logo() -> Option<slint::Image> {
+    let image = image::load_from_memory(include_bytes!("../icons/zet-app-256.png"))
+        .ok()?
+        .into_rgba8();
+    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+    );
+    Some(slint::Image::from_rgba8(buffer))
+}
+
 /// The server's `assets/logo` for the login card and the sidebar footer.
 /// The rail logo is fetched separately for every saved server.
 fn load_branding(state: &Shared) {
@@ -1821,10 +1834,9 @@ fn load_branding(state: &Shared) {
     background(
         move || zocket_protocol::public_get(&server, "/assets/logo").ok(),
         |ui, _state, logo| {
-            let bundled = include_bytes!("../icons/rc-logo.svg");
             let logo = logo
                 .and_then(|(_, bytes)| slint::Image::load_from_svg_data(&bytes).ok())
-                .or_else(|| slint::Image::load_from_svg_data(bundled).ok())
+                .or_else(bundled_logo)
                 .unwrap_or_default();
             ui.set_login_logo(logo.clone());
             ui.set_sidebar_logo(logo);
