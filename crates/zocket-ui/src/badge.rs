@@ -2,12 +2,18 @@
 //!
 //! The mark is the bold Z from `icons/zet-app-256.png` (the same logo as the
 //! window icon). The corner badge follows Electron 2.17.11: a count, `9+`, or
-//! a dot. The overlay is only the badge, which is what
-//! `ITaskbarList3::SetOverlayIcon` draws on the taskbar button.
+//! a dot.
 //!
-//! The window icon is what `client/startup/unread.js` does to the favicon.
-//! `Favico` (`packages/rocketchat-favico`, position `up`, animation `none`,
-//! type `circle`) paints the session text on the top of the icon.
+//! On Windows the taskbar button is the window icon, and
+//! `ITaskbarList3::SetOverlayIcon` composites one extra image on its
+//! bottom-right. That image is only the badge, at the small-icon size (16px
+//! at 96 DPI, scaled with the window). The window icon stays the plain logo
+//! there. Painting the favicon into it as well stacks a second badge on the
+//! same button, and a bitmap larger than the small icon is clipped over the
+//! first one. Other platforms have no overlay, so the window icon keeps the
+//! `unread.js` favicon (`Favico`, position `up`, animation `none`).
+//!
+//! The tray icon is independent and still carries its own badge.
 
 use std::sync::OnceLock;
 
@@ -67,25 +73,49 @@ pub fn window_icon(unread: SessionUnread) -> RgbaIcon {
     }
 }
 
-/// Badge-only icon for the taskbar overlay. `None` clears the overlay.
+/// Small-icon edge at 96 DPI. `ITaskbarList3::SetOverlayIcon` places a bitmap
+/// of this size (scaled by `dpi / 96`) in the taskbar button's bottom-right.
+pub const OVERLAY_BASE_PX: u32 = 16;
+
+/// `SM_CXSMICON` at `dpi`. `0` is treated as 96. The result is never below
+/// [`OVERLAY_BASE_PX`], which is the bitmap the glyph was drawn for.
+pub fn overlay_side(dpi: u32) -> u32 {
+    let dpi = if dpi == 0 { 96 } else { dpi.min(960) };
+    ((OVERLAY_BASE_PX * dpi) / 96).max(OVERLAY_BASE_PX)
+}
+
+/// Badge-only icon for the taskbar overlay at 96 DPI. `None` clears it.
 pub fn overlay_icon(mark: TrayMark) -> Option<RgbaIcon> {
-    if matches!(mark, TrayMark::None) {
-        return None;
-    }
-    let mut icon = RgbaImage::new(32, 32);
+    overlay_icon_px(mark, overlay_side(96))
+}
+
+/// Same badge, drawn at `px` so a higher DPI stays sharp instead of scaling
+/// a 16px bitmap up. `None` clears the overlay.
+pub fn overlay_icon_px(mark: TrayMark, px: u32) -> Option<RgbaIcon> {
+    let px = px.max(OVERLAY_BASE_PX);
+    let mut icon = RgbaImage::new(px, px);
+    let (cx, cy, radius) = badge_geometry(px);
     match mark {
         TrayMark::None => return None,
-        TrayMark::Dot => fill_circle(&mut icon, 16, 16, 8, RED),
+        TrayMark::Dot => fill_circle(&mut icon, cx, cy, dot_radius(radius), RED),
         TrayMark::Count(_) => {
-            fill_circle(&mut icon, 16, 16, 14, RED);
-            draw_text(&mut icon, mark.glyph(), 16, 16);
+            let text = mark.glyph();
+            fill_circle(&mut icon, cx, cy, radius, RED);
+            draw_text_scaled(&mut icon, text, cx, cy, text_scale(text, radius, px));
         }
     }
     Some(RgbaIcon {
-        width: 32,
-        height: 32,
+        width: px,
+        height: px,
         pixels: icon.into_raw(),
     })
+}
+
+/// Windows shows this window icon on the taskbar button and then composites
+/// the overlay. The favicon badge stays off that icon. Other desktops have no
+/// overlay, so they keep the favicon.
+pub fn paints_favicon_on_window_icon(os_windows: bool) -> bool {
+    !os_windows
 }
 
 fn source_logo() -> RgbaImage {
@@ -274,27 +304,74 @@ fn fill_circle(icon: &mut RgbaImage, cx: i32, cy: i32, radius: i32, color: [u8; 
     }
 }
 
+/// One disk, inset so the overlay's outer pixel is clear. Windows clips the
+/// edge of a taskbar overlay; a circle that touches the bitmap reads as cut off.
+fn badge_geometry(px: u32) -> (i32, i32, i32) {
+    let px_i = px as i32;
+    let margin = (px_i / 16).max(1);
+    let cx = px_i / 2;
+    let radius = (cx - margin).min(px_i - 1 - margin - cx).max(1);
+    (cx, cx, radius)
+}
+
+fn dot_radius(count_radius: i32) -> i32 {
+    (count_radius * 2 / 3).max(2)
+}
+
+/// Integer scale of the 5×7 glyphs. Starts from the DPI bucket and shrinks
+/// until `9+` still sits inside the disk.
+fn text_scale(text: &str, radius: i32, px: u32) -> i32 {
+    let cols = text.chars().count() as i32 * 6 - 1;
+    if cols <= 0 || radius <= 0 {
+        return 1;
+    }
+    let rows = 7i32;
+    let mut scale = ((px as i32 + 8) / 16).max(1);
+    let limit = radius * 2 - 2;
+    while scale > 1 && (cols * scale > limit || rows * scale > limit) {
+        scale -= 1;
+    }
+    scale
+}
+
 /// 5×7 glyphs, centered on `(cx, cy)`.
 fn draw_text(icon: &mut RgbaImage, text: &str, cx: i32, cy: i32) {
+    draw_text_scaled(icon, text, cx, cy, 1);
+}
+
+fn draw_text_scaled(icon: &mut RgbaImage, text: &str, cx: i32, cy: i32, scale: i32) {
+    if scale <= 0 {
+        return;
+    }
     let glyphs: Vec<[u8; 7]> = text.chars().map(glyph).collect();
-    let width = glyphs.len() as i32 * 6 - 1;
-    let mut x = cx - width / 2;
-    for rows in glyphs {
-        for (row, bits) in rows.iter().enumerate() {
+    if glyphs.is_empty() {
+        return;
+    }
+    let cols = glyphs.len() as i32 * 6 - 1;
+    let rows = 7i32;
+    let origin_x = cx - cols * scale / 2;
+    let origin_y = cy - rows * scale / 2;
+    let (width, height) = icon.dimensions();
+    for (index, bits_rows) in glyphs.iter().enumerate() {
+        let glyph_x = origin_x + index as i32 * 6 * scale;
+        for (row, bits) in bits_rows.iter().enumerate() {
             for col in 0..5 {
-                if bits & (1 << (4 - col)) != 0 {
-                    let px = x + col;
-                    let py = cy - 3 + row as i32;
-                    if px >= 0 && py >= 0 {
-                        let (w, h) = icon.dimensions();
-                        if (px as u32) < w && (py as u32) < h {
+                if bits & (1 << (4 - col)) == 0 {
+                    continue;
+                }
+                let px0 = glyph_x + col * scale;
+                let py0 = origin_y + row as i32 * scale;
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = px0 + dx;
+                        let py = py0 + dy;
+                        if px >= 0 && py >= 0 && (px as u32) < width && (py as u32) < height {
                             icon.put_pixel(px as u32, py as u32, image::Rgba(WHITE));
                         }
                     }
                 }
             }
         }
-        x += 6;
     }
 }
 
@@ -341,7 +418,10 @@ fn glyph(ch: char) -> [u8; 7] {
 
 #[cfg(test)]
 mod tests {
-    use super::{overlay_icon, tray_icon, window_icon};
+    use super::{
+        badge_geometry, dot_radius, glyph, overlay_icon, overlay_icon_px, overlay_side,
+        paints_favicon_on_window_icon, text_scale, tray_icon, window_icon, OVERLAY_BASE_PX,
+    };
     use zocket_protocol::{SessionUnread, TrayMark};
 
     fn red_pixels(pixels: &[u8]) -> usize {
@@ -371,16 +451,268 @@ mod tests {
         let dot = tray_icon(TrayMark::Dot);
         assert!(red_pixels(&dot.pixels) > 20);
         assert!(red_pixels(&dot.pixels) < red_pixels(&counted.pixels));
+        // One disk, in the corner the tray icon reserves. A second badge
+        // (favicon at the top, or another circle) would light a pixel above it.
+        let mut corner_red = 0usize;
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let i = ((y * 64 + x) * 4) as usize;
+                let px = &counted.pixels[i..i + 4];
+                if px[0] > 180 && px[1] < 80 && px[2] < 80 && px[3] > 200 {
+                    assert!(
+                        x >= 34 && y >= 34,
+                        "tray badge should be the one corner disk, pixel at {x},{y}"
+                    );
+                    corner_red += 1;
+                }
+            }
+        }
+        assert!(corner_red > 50);
     }
 
     #[test]
-    fn overlay_is_the_badge_alone() {
+    fn windows_taskbar_keeps_the_favicon_off_the_window_icon() {
+        assert!(!paints_favicon_on_window_icon(true));
+        assert!(paints_favicon_on_window_icon(false));
+    }
+
+    #[test]
+    fn overlay_side_follows_the_small_icon_dpi_scale() {
+        assert_eq!(OVERLAY_BASE_PX, 16);
+        assert_eq!(overlay_side(0), 16);
+        assert_eq!(overlay_side(96), 16);
+        assert_eq!(overlay_side(120), 20);
+        assert_eq!(overlay_side(144), 24);
+        assert_eq!(overlay_side(192), 32);
+    }
+
+    fn is_red(px: &[u8]) -> bool {
+        px[0] > 180 && px[1] < 80 && px[2] < 80 && px[3] > 200
+    }
+
+    fn is_white(px: &[u8]) -> bool {
+        px[0] > 240 && px[1] > 240 && px[2] > 240 && px[3] > 200
+    }
+
+    fn glyph_bits(text: &str) -> usize {
+        text.chars()
+            .map(|ch| {
+                glyph(ch)
+                    .iter()
+                    .map(|row| row.count_ones() as usize)
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
+    /// Red pixels form one disk near the middle, not a second badge in a corner.
+    fn assert_one_disk(icon: &super::RgbaIcon, radius: i32) {
+        assert_eq!(icon.width, icon.height);
+        let side = icon.width;
+        let (cx, cy, _) = badge_geometry(side);
+        let mut red = 0usize;
+        let mut min_x = side;
+        let mut min_y = side;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        let mut seen = vec![false; (side * side) as usize];
+        for y in 0..side {
+            for x in 0..side {
+                let i = ((y * side + x) * 4) as usize;
+                let px = &icon.pixels[i..i + 4];
+                if is_red(px) || is_white(px) {
+                    // The counter of a digit is red surrounded by white. That
+                    // hole is part of the same badge, so the component is the
+                    // disk and the glyphs together.
+                    seen[(y * side + x) as usize] = true;
+                }
+                if is_red(px) {
+                    red += 1;
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    let dx = x as i32 - cx;
+                    let dy = y as i32 - cy;
+                    assert!(
+                        dx * dx + dy * dy <= radius * radius,
+                        "red pixel outside the one disk at {x},{y}"
+                    );
+                } else if is_white(px) {
+                    let dx = x as i32 - cx;
+                    let dy = y as i32 - cy;
+                    assert!(
+                        dx * dx + dy * dy <= radius * radius,
+                        "digit pixel outside the disk at {x},{y}"
+                    );
+                }
+            }
+        }
+        assert!(red > 0, "the badge disk is missing");
+        let corners = [
+            &icon.pixels[0..4],
+            &icon.pixels[((side - 1) * 4) as usize..][..4],
+            &icon.pixels[(((side - 1) * side) * 4) as usize..][..4],
+            &icon.pixels[(((side * side) - 1) * 4) as usize..][..4],
+        ];
+        for corner in corners {
+            assert_eq!(corner[3], 0, "overlay corners stay clear, got {corner:?}");
+        }
+        let span_x = max_x - min_x;
+        let span_y = max_y - min_y;
+        assert!(
+            (span_x as i32 - span_y as i32).abs() <= 1,
+            "disk {span_x}x{span_y}"
+        );
+        let mid_x = (min_x + max_x) as i32 / 2;
+        let mid_y = (min_y + max_y) as i32 / 2;
+        assert!(
+            (mid_x - cx).abs() <= 1 && (mid_y - cy).abs() <= 1,
+            "disk center ({mid_x},{mid_y}) is not the icon center ({cx},{cy})"
+        );
+        // One 4-connected component. A second circle, even overlapping, adds
+        // another component when it does not share an edge with the first.
+        let mut components = 0usize;
+        let mut stack = Vec::new();
+        for index in 0..seen.len() {
+            if !seen[index] {
+                continue;
+            }
+            components += 1;
+            seen[index] = false;
+            stack.push(index);
+            while let Some(current) = stack.pop() {
+                let x = current as u32 % side;
+                let y = current as u32 / side;
+                for (nx, ny) in [
+                    (x.wrapping_sub(1), y),
+                    (x + 1, y),
+                    (x, y.wrapping_sub(1)),
+                    (x, y + 1),
+                ] {
+                    if nx >= side || ny >= side {
+                        continue;
+                    }
+                    let next = (ny * side + nx) as usize;
+                    if seen[next] {
+                        seen[next] = false;
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        assert_eq!(components, 1, "the overlay should be a single badge");
+    }
+
+    fn assert_glyph_once(icon: &super::RgbaIcon, text: &str) {
+        let scale = text_scale(text, badge_geometry(icon.width).2, icon.width);
+        let white = icon.pixels.chunks(4).filter(|px| is_white(px)).count();
+        let bits = glyph_bits(text);
+        assert_eq!(
+            white,
+            bits * (scale as usize) * (scale as usize),
+            "{text:?} should be drawn once at scale {scale}, not stacked"
+        );
+    }
+
+    fn save_badge(name: &str, icon: &super::RgbaIcon) {
+        let dir = std::path::Path::new("/opt/cursor/artifacts");
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        let image = image::RgbaImage::from_raw(icon.width, icon.height, icon.pixels.clone())
+            .expect("rgba buffer");
+        let path = dir.join(name);
+        image
+            .save(&path)
+            .unwrap_or_else(|err| panic!("save {}: {err}", path.display()));
+        let factor = 8u32;
+        let mut big = image::RgbaImage::new(icon.width * factor, icon.height * factor);
+        for y in 0..icon.height {
+            for x in 0..icon.width {
+                let i = ((y * icon.width + x) * 4) as usize;
+                let px = image::Rgba([
+                    icon.pixels[i],
+                    icon.pixels[i + 1],
+                    icon.pixels[i + 2],
+                    icon.pixels[i + 3],
+                ]);
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        big.put_pixel(x * factor + dx, y * factor + dy, px);
+                    }
+                }
+            }
+        }
+        let preview = dir.join(name.replace(".png", "-8x.png"));
+        big.save(&preview)
+            .unwrap_or_else(|err| panic!("save {}: {err}", preview.display()));
+    }
+
+    #[test]
+    fn overlay_is_one_16px_badge_for_the_digits_and_the_dot() {
         assert!(overlay_icon(TrayMark::None).is_none());
-        let overlay = overlay_icon(TrayMark::Count(3)).unwrap();
-        assert_eq!((overlay.width, overlay.height), (32, 32));
-        assert!(red_pixels(&overlay.pixels) > 40);
-        let corner = &overlay.pixels[0..4];
-        assert_eq!(corner[3], 0, "the overlay outside the badge stays clear");
+        let (cx, cy, radius) = badge_geometry(OVERLAY_BASE_PX);
+        assert_eq!((cx, cy), (8, 8));
+        assert_eq!(radius, 6);
+
+        let one = overlay_icon(TrayMark::Count(1)).unwrap();
+        let nine = overlay_icon(TrayMark::Count(9)).unwrap();
+        // Above nine, Electron's tray glyph is `9+` (`notification-plus-9`).
+        // `99+` does not fit a 16px overlay without clipping, so 99 is that
+        // one capped badge.
+        let ninety_nine = overlay_icon(TrayMark::Count(99)).unwrap();
+        let dot = overlay_icon(TrayMark::Dot).unwrap();
+        for icon in [&one, &nine, &ninety_nine, &dot] {
+            assert_eq!((icon.width, icon.height), (16, 16));
+            let blue = icon
+                .pixels
+                .chunks(4)
+                .filter(|px| px[2] > 150 && px[0] < 100 && px[3] > 200)
+                .count();
+            assert_eq!(blue, 0, "the overlay is the badge, not the app icon");
+        }
+        assert_one_disk(&one, radius);
+        assert_one_disk(&nine, radius);
+        assert_one_disk(&ninety_nine, radius);
+        assert_glyph_once(&one, "1");
+        assert_glyph_once(&nine, "9");
+        assert_glyph_once(&ninety_nine, "9+");
+        assert_ne!(one.pixels, nine.pixels);
+        assert_ne!(nine.pixels, ninety_nine.pixels);
+        let nine_white = nine.pixels.chunks(4).filter(|px| is_white(px)).count();
+        let plus_white = ninety_nine
+            .pixels
+            .chunks(4)
+            .filter(|px| is_white(px))
+            .count();
+        assert!(plus_white > nine_white, "9+ adds the plus");
+
+        assert_one_disk(&dot, dot_radius(radius));
+        assert_eq!(
+            dot.pixels.chunks(4).filter(|px| is_white(px)).count(),
+            0,
+            "a mention dot has no digits"
+        );
+        assert!(red_pixels(&dot.pixels) < red_pixels(&nine.pixels));
+        // Inside the count disk, outside the dot: still clear. A second
+        // circle behind the dot would paint this pixel red.
+        let outside_dot =
+            ((cy as u32) * dot.width + (cx as u32 + dot_radius(radius) as u32 + 1)) * 4;
+        assert_eq!(dot.pixels[outside_dot as usize + 3], 0);
+
+        let hidpi = overlay_icon_px(TrayMark::Count(9), overlay_side(192)).unwrap();
+        assert_eq!((hidpi.width, hidpi.height), (32, 32));
+        let (_, _, hidpi_radius) = badge_geometry(32);
+        assert_one_disk(&hidpi, hidpi_radius);
+        assert_glyph_once(&hidpi, "9");
+        assert!(text_scale("9", hidpi_radius, 32) > 1);
+
+        save_badge("badge-overlay-1.png", &one);
+        save_badge("badge-overlay-9.png", &nine);
+        save_badge("badge-overlay-99.png", &ninety_nine);
+        save_badge("badge-overlay-dot.png", &dot);
+        save_badge("badge-overlay-9-192dpi.png", &hidpi);
     }
 
     fn exact(pixels: &[u8], rgb: [u8; 3]) -> usize {
