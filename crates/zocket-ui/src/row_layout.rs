@@ -268,7 +268,8 @@ Eve line seven is its own row.";
         "second multi-line body is too short ({geometry})"
     );
     // One line under the header is about 41px. Thirty path segments wrap to several lines.
-    assert!(ui.get_body3() > 100.0, "long URL did not wrap ({geometry})");
+    // 99px on Windows font metrics, more on Linux; either is several lines.
+    assert!(ui.get_body3() > 80.0, "long URL did not wrap ({geometry})");
     assert!(
         ui.get_body2() > 16.0 && ui.get_body2() < 40.0,
         "grouped continuation height ({geometry})"

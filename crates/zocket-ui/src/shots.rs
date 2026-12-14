@@ -11,6 +11,16 @@ use crate::{
     Msg, SearchShot, ServerEntry, ServerRailShot, Theme, T,
 };
 
+/// Screenshot tests write PNGs for eyeballing; keep them out of the repo and
+/// off any one machine's path. `ZOCKET_SHOT_DIR` overrides the temp default.
+fn shot_dir() -> std::path::PathBuf {
+    let dir = std::env::var_os("ZOCKET_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("zocket-shots"));
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    dir
+}
+
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
@@ -850,14 +860,14 @@ fn lightbox_draws_the_image_on_a_dark_overlay() {
     assert!(photo[0] > 150, "image {photo:?}");
 }
 
-// Composer growth with Shift+Enter. Fake Japanese lines only; PNGs go to work-notes.
+// Composer growth with Shift+Enter. Fake Japanese lines only; PNGs go to `shot_dir()`.
 #[test]
 fn composer_grows_upward_and_caps_at_six_lines() {
     let window = crate::offscreen::software_window();
     let ui = crate::ComposerShot::new().expect("composer shot");
     let font = crate::fonts::install();
     ui.global::<crate::Theme>().set_font(font.into());
-    let dir = std::path::Path::new("/workspace/zocket/work-notes");
+    let dir = shot_dir();
     let lines = |n: usize| (1..=n).map(|i| format!("テスト {i} 行目")).collect::<Vec<_>>().join("\n");
 
     ui.invoke_show_draft(lines(1).into());
@@ -886,7 +896,7 @@ fn composer_grows_upward_and_caps_at_six_lines() {
 }
 
 // Branding check: the login / add-server screen and the About dialog show the
-// bundled zocket mark. Fake data only; PNGs go to work-notes.
+// bundled zocket mark. Fake data only; PNGs go to `shot_dir()`.
 #[test]
 fn branding_screens_show_the_zocket_mark() {
     let window = crate::offscreen::software_window();
@@ -899,7 +909,7 @@ fn branding_screens_show_the_zocket_mark() {
     let logo = crate::bundled_logo().expect("bundled logo");
     ui.set_shell_logo(logo.clone());
     ui.set_login_logo(logo);
-    let dir = std::path::Path::new("/workspace/zocket/work-notes");
+    let dir = shot_dir();
 
     ui.set_screen("add-server".into());
     let add = draw(&window, &ui, 1280, 800);

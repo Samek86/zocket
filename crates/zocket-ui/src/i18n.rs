@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use chrono::{DateTime, Datelike, FixedOffset, Local, Timelike, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, Local, TimeZone, Timelike, Utc};
 
 fn catalogs() -> &'static HashMap<&'static str, HashMap<String, String>> {
     static TABLES: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
@@ -182,9 +182,15 @@ extern "system" {
 }
 
 pub fn local(ts: &str) -> Option<DateTime<Local>> {
+    local_in(ts, &Local)
+}
+
+/// Same parse in an explicit zone. Tests use `Utc` so expected strings do not
+/// depend on the machine timezone (`TZ` is ignored by `Local` on Windows).
+fn local_in<Tz: TimeZone>(ts: &str, tz: &Tz) -> Option<DateTime<Tz>> {
     DateTime::parse_from_rfc3339(ts)
         .ok()
-        .map(|time| time.with_timezone(&Local))
+        .map(|time| time.with_timezone(tz))
 }
 
 /// User-info clock: moment `LT` in `utcOffset`, then ` (UTC ±H)`.
@@ -229,7 +235,11 @@ fn offset_label(hours: f64) -> String {
 
 /// moment `LT`: `A h時m分` in ja (午前6時10分), `h:mm A` in en.
 pub fn time(lang: &str, ts: &str) -> String {
-    let Some(time) = local(ts) else {
+    time_in(lang, ts, &Local)
+}
+
+fn time_in<Tz: TimeZone>(lang: &str, ts: &str, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     let (pm, hour) = time.hour12();
@@ -275,16 +285,20 @@ pub fn clock_mode(value: Option<&serde_json::Value>) -> ClockMode {
 
 /// Message row clock. `formatTime` in `packages/rocketchat-lib/client/lib/formatDate.js`.
 pub fn message_time(lang: &str, ts: &str, mode: ClockMode) -> String {
+    message_time_in(lang, ts, mode, &Local)
+}
+
+fn message_time_in<Tz: TimeZone>(lang: &str, ts: &str, mode: ClockMode, tz: &Tz) -> String {
     match mode {
-        ClockMode::Default => time(lang, ts),
-        ClockMode::Hour12 => hour12(ts),
-        ClockMode::Hour24 => hour24(ts),
+        ClockMode::Default => time_in(lang, ts, tz),
+        ClockMode::Hour12 => hour12_in(ts, tz),
+        ClockMode::Hour24 => hour24_in(ts, tz),
     }
 }
 
 /// moment `h:mm A`: `2:05 PM`, `12:05 AM`. No leading zero on the hour.
-fn hour12(ts: &str) -> String {
-    let Some(time) = local(ts) else {
+fn hour12_in<Tz: TimeZone>(ts: &str, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     let (pm, hour) = time.hour12();
@@ -297,8 +311,8 @@ fn hour12(ts: &str) -> String {
 }
 
 /// moment `H:mm`: `14:05`, `0:05`. No leading zero on the hour.
-fn hour24(ts: &str) -> String {
-    let Some(time) = local(ts) else {
+fn hour24_in<Tz: TimeZone>(ts: &str, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     format!("{}:{:02}", time.hour(), time.minute())
@@ -308,22 +322,26 @@ fn hour24(ts: &str) -> String {
 /// `formatDateAndTime`: clock mode `1` is `MMMM D, Y h:mm A`, mode `2` is
 /// `MMMM D, Y H:mm`, and the default is `Message_TimeAndDateFormat` (`LLL`).
 pub fn attachment_time(lang: &str, ts: &str, mode: ClockMode) -> String {
-    let Some(when) = local(ts) else {
+    attachment_time_in(lang, ts, mode, &Local)
+}
+
+fn attachment_time_in<Tz: TimeZone>(lang: &str, ts: &str, mode: ClockMode, tz: &Tz) -> String {
+    let Some(when) = local_in(ts, tz) else {
         return String::new();
     };
-    if when.date_naive() == Local::now().date_naive() {
-        return message_time(lang, ts, mode);
+    if when.date_naive() == Utc::now().with_timezone(tz).date_naive() {
+        return message_time_in(lang, ts, mode, tz);
     }
     match mode {
-        ClockMode::Hour12 => month_day_clock(ts, true),
-        ClockMode::Hour24 => month_day_clock(ts, false),
-        ClockMode::Default => date_time(lang, ts),
+        ClockMode::Hour12 => month_day_clock_in(ts, true, tz),
+        ClockMode::Hour24 => month_day_clock_in(ts, false, tz),
+        ClockMode::Default => date_time_in(lang, ts, tz),
     }
 }
 
 /// moment `MMMM D, Y` plus `h:mm A` or `H:mm`. These two clock modes are not localized.
-fn month_day_clock(ts: &str, twelve: bool) -> String {
-    let Some(time) = local(ts) else {
+fn month_day_clock_in<Tz: TimeZone>(ts: &str, twelve: bool, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     const MONTHS: [&str; 12] = [
@@ -340,7 +358,11 @@ fn month_day_clock(ts: &str, twelve: bool) -> String {
         "November",
         "December",
     ];
-    let clock = if twelve { hour12(ts) } else { hour24(ts) };
+    let clock = if twelve {
+        hour12_in(ts, tz)
+    } else {
+        hour24_in(ts, tz)
+    };
     format!(
         "{} {}, {} {clock}",
         MONTHS[time.month0() as usize],
@@ -368,7 +390,11 @@ pub fn time_ago(lang: &str, ts: &str) -> String {
 
 /// moment `LL`: `YYYY年M月D日` in ja, `MMMM D, YYYY` in en.
 pub fn day(lang: &str, ts: &str) -> String {
-    let Some(time) = local(ts) else {
+    day_in(lang, ts, &Local)
+}
+
+fn day_in<Tz: TimeZone>(lang: &str, ts: &str, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     if lang == "ja" {
@@ -400,7 +426,11 @@ pub fn day(lang: &str, ts: &str) -> String {
 /// moment `L LT` from `oauthApps.js` `dateFormated`.
 /// English is `MM/DD/YYYY h:mm A`. Japanese moment 2.22.2 is `YYYY/MM/DD HH:mm`.
 pub fn date_lt(lang: &str, ts: &str) -> String {
-    let Some(time) = local(ts) else {
+    date_lt_in(lang, ts, &Local)
+}
+
+fn date_lt_in<Tz: TimeZone>(lang: &str, ts: &str, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     if lang == "ja" {
@@ -429,7 +459,11 @@ pub fn date_lt(lang: &str, ts: &str) -> String {
 /// moment `L LTS` from `readReceipts.js`. English is `MM/DD/YYYY h:mm:ss A`.
 /// Japanese moment 2.22.2 is `YYYY/MM/DD HH:mm:ss`. The clock is local.
 pub fn receipt_stamp(lang: &str, ts: &str) -> String {
-    let Some(time) = local(ts) else {
+    receipt_stamp_in(lang, ts, &Local)
+}
+
+fn receipt_stamp_in<Tz: TimeZone>(lang: &str, ts: &str, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     if lang == "ja" {
@@ -461,7 +495,11 @@ pub fn receipt_stamp(lang: &str, ts: &str) -> String {
 /// `SSSS` is the millisecond times 10, four digits. English `L` is `MM/DD/YYYY`.
 /// Japanese `L` is `YYYY/MM/DD`. The clock is local.
 pub fn history_detail(lang: &str, ts: &str) -> String {
-    let Some(time) = local(ts) else {
+    history_detail_in(lang, ts, &Local)
+}
+
+fn history_detail_in<Tz: TimeZone>(lang: &str, ts: &str, tz: &Tz) -> String {
+    let Some(time) = local_in(ts, tz) else {
         return String::new();
     };
     let frac = time.timestamp_subsec_millis() * 10;
@@ -491,13 +529,17 @@ pub fn history_detail(lang: &str, ts: &str) -> String {
 
 /// moment `LLL`: `YYYY年M月D日Ah時m分` in ja, `MMMM D, YYYY h:mm A` in en.
 pub fn date_time(lang: &str, ts: &str) -> String {
-    if local(ts).is_none() {
+    date_time_in(lang, ts, &Local)
+}
+
+fn date_time_in<Tz: TimeZone>(lang: &str, ts: &str, tz: &Tz) -> String {
+    if local_in(ts, tz).is_none() {
         return String::new();
     }
     if lang == "ja" {
-        format!("{}{}", day(lang, ts), time(lang, ts))
+        format!("{}{}", day_in(lang, ts, tz), time_in(lang, ts, tz))
     } else {
-        format!("{} {}", day(lang, ts), time(lang, ts))
+        format!("{} {}", day_in(lang, ts, tz), time_in(lang, ts, tz))
     }
 }
 
@@ -695,9 +737,10 @@ pub fn notice(id: &str, lang: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        attachment_time, clock_mode, date_lt, date_time, filter_language, history_detail,
-        login_language_label, message_time, offset_clock, receipt_stamp, shell,
-        suggested_login_language, t, tf, time, time_ago, ui_language, ClockMode,
+        attachment_time, attachment_time_in, clock_mode, date_lt_in, date_time_in,
+        filter_language, history_detail_in, login_language_label, message_time,
+        message_time_in, offset_clock, receipt_stamp_in, shell, suggested_login_language, t,
+        tf, time_ago, time_in, ui_language, ClockMode,
     };
     use chrono::{DateTime, Local, Utc};
     use serde_json::json;
@@ -861,77 +904,73 @@ mod tests {
 
     #[test]
     fn oauth_app_time_is_moment_l_lt() {
-        std::env::set_var("TZ", "UTC");
         assert_eq!(
-            date_lt("en", "2026-11-19T14:05:09.000Z"),
+            date_lt_in("en", "2026-11-19T14:05:09.000Z", &Utc),
             "11/19/2026 2:05 PM"
         );
         assert_eq!(
-            date_lt("en", "2026-11-19T00:00:00.000Z"),
+            date_lt_in("en", "2026-11-19T00:00:00.000Z", &Utc),
             "11/19/2026 12:00 AM"
         );
         assert_eq!(
-            date_lt("ja", "2026-11-19T14:05:09.000Z"),
+            date_lt_in("ja", "2026-11-19T14:05:09.000Z", &Utc),
             "2026/11/19 14:05"
         );
         assert_eq!(
-            date_lt("ja", "2026-11-19T00:00:00.000Z"),
+            date_lt_in("ja", "2026-11-19T00:00:00.000Z", &Utc),
             "2026/11/19 00:00"
         );
-        assert_eq!(date_lt("en", ""), "");
+        assert_eq!(date_lt_in("en", "", &Utc), "");
     }
 
     #[test]
     fn read_receipt_time_is_moment_l_lts() {
-        std::env::set_var("TZ", "UTC");
         assert_eq!(
-            receipt_stamp("en", "2026-11-19T14:05:09.000Z"),
+            receipt_stamp_in("en", "2026-11-19T14:05:09.000Z", &Utc),
             "11/19/2026 2:05:09 PM"
         );
         assert_eq!(
-            receipt_stamp("en", "2026-11-19T00:00:00.000Z"),
+            receipt_stamp_in("en", "2026-11-19T00:00:00.000Z", &Utc),
             "11/19/2026 12:00:00 AM"
         );
         assert_eq!(
-            receipt_stamp("ja", "2026-11-19T14:05:09.000Z"),
+            receipt_stamp_in("ja", "2026-11-19T14:05:09.000Z", &Utc),
             "2026/11/19 14:05:09"
         );
         assert_eq!(
-            receipt_stamp("ja", "2026-11-19T00:00:00.000Z"),
+            receipt_stamp_in("ja", "2026-11-19T00:00:00.000Z", &Utc),
             "2026/11/19 00:00:00"
         );
     }
 
     #[test]
     fn outgoing_history_detail_is_moment_l_with_fractional_seconds() {
-        std::env::set_var("TZ", "UTC");
         assert_eq!(
-            history_detail("en", "2026-11-19T14:05:09.123Z"),
+            history_detail_in("en", "2026-11-19T14:05:09.123Z", &Utc),
             "11/19/2026 14:05:09:1230"
         );
         assert_eq!(
-            history_detail("ja", "2026-11-19T00:00:00.005Z"),
+            history_detail_in("ja", "2026-11-19T00:00:00.005Z", &Utc),
             "2026/11/19 00:00:00:0050"
         );
     }
 
     #[test]
     fn attachment_time_is_the_clock_today_and_the_date_later() {
-        std::env::set_var("TZ", "UTC");
         assert_eq!(
-            attachment_time("en", "2020-01-02T15:21:00.000Z", ClockMode::Default),
+            attachment_time_in("en", "2020-01-02T15:21:00.000Z", ClockMode::Default, &Utc),
             "January 2, 2020 3:21 PM"
         );
         assert_eq!(
-            attachment_time("ja", "2020-01-02T15:21:00.000Z", ClockMode::Default),
+            attachment_time_in("ja", "2020-01-02T15:21:00.000Z", ClockMode::Default, &Utc),
             "2020年1月2日午後3時21分"
         );
         assert_eq!(
-            attachment_time("ja", "2020-01-02T15:21:00.000Z", ClockMode::Hour12),
+            attachment_time_in("ja", "2020-01-02T15:21:00.000Z", ClockMode::Hour12, &Utc),
             "January 2, 2020 3:21 PM"
         );
         assert_eq!(
-            attachment_time("en", "2020-01-02T15:21:00.000Z", ClockMode::Hour24),
+            attachment_time_in("en", "2020-01-02T15:21:00.000Z", ClockMode::Hour24, &Utc),
             "January 2, 2020 15:21"
         );
         let now = Local::now().to_rfc3339();
@@ -943,13 +982,12 @@ mod tests {
 
     #[test]
     fn moment_lll_joins_the_date_and_the_clock() {
-        std::env::set_var("TZ", "UTC");
         assert_eq!(
-            date_time("en", "2026-11-20T15:21:00.000Z"),
+            date_time_in("en", "2026-11-20T15:21:00.000Z", &Utc),
             "November 20, 2026 3:21 PM"
         );
         assert_eq!(
-            date_time("ja", "2026-11-20T15:21:00.000Z"),
+            date_time_in("ja", "2026-11-20T15:21:00.000Z", &Utc),
             "2026年11月20日午後3時21分"
         );
     }
@@ -966,15 +1004,13 @@ mod tests {
 
     #[test]
     fn moment_lt_in_japanese() {
-        std::env::set_var("TZ", "UTC");
-        let text = time("ja", "2026-11-19T06:10:00.000Z");
+        let text = time_in("ja", "2026-11-19T06:10:00.000Z", &Utc);
         assert!(text.starts_with("午"), "{text}");
         assert!(text.ends_with("10分"), "{text}");
     }
 
     #[test]
     fn clock_mode_follows_format_time() {
-        std::env::set_var("TZ", "UTC");
         let morning = "2026-11-19T06:10:00.000Z";
         let afternoon = "2026-11-19T14:05:00.000Z";
         let midnight = "2026-11-19T00:05:00.000Z";
@@ -984,15 +1020,15 @@ mod tests {
         assert_eq!(clock_mode(Some(&json!(2))), ClockMode::Hour24);
         assert_eq!(clock_mode(Some(&json!("2"))), ClockMode::Hour24);
         assert_eq!(
-            message_time("ja", morning, ClockMode::Default),
+            message_time_in("ja", morning, ClockMode::Default, &Utc),
             "午前6時10分"
         );
-        assert_eq!(message_time("en", morning, ClockMode::Default), "6:10 AM");
-        assert_eq!(message_time("ja", afternoon, ClockMode::Hour12), "2:05 PM");
-        assert_eq!(message_time("en", afternoon, ClockMode::Hour12), "2:05 PM");
-        assert_eq!(message_time("ja", midnight, ClockMode::Hour12), "12:05 AM");
-        assert_eq!(message_time("en", afternoon, ClockMode::Hour24), "14:05");
-        assert_eq!(message_time("ja", morning, ClockMode::Hour24), "6:10");
-        assert_eq!(message_time("en", midnight, ClockMode::Hour24), "0:05");
+        assert_eq!(message_time_in("en", morning, ClockMode::Default, &Utc), "6:10 AM");
+        assert_eq!(message_time_in("ja", afternoon, ClockMode::Hour12, &Utc), "2:05 PM");
+        assert_eq!(message_time_in("en", afternoon, ClockMode::Hour12, &Utc), "2:05 PM");
+        assert_eq!(message_time_in("ja", midnight, ClockMode::Hour12, &Utc), "12:05 AM");
+        assert_eq!(message_time_in("en", afternoon, ClockMode::Hour24, &Utc), "14:05");
+        assert_eq!(message_time_in("ja", morning, ClockMode::Hour24, &Utc), "6:10");
+        assert_eq!(message_time_in("en", midnight, ClockMode::Hour24, &Utc), "0:05");
     }
 }
