@@ -1,3 +1,11 @@
 [workspace]
 resolver = "2"
 members = ["crates/zocket-protocol", "crates/zocket-ui"]
+
+# Smaller binary and less resident code: one codegen unit and fat LTO let the
+# linker drop what the two crates do not reach, and symbols stay out of the
+# shipped exe. Panic stays unwind; the UI catches panics at callback edges.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

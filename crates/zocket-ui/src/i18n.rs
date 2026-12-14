@@ -8,14 +8,28 @@ use std::sync::OnceLock;
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, TimeZone, Timelike, Utc};
 
-fn catalogs() -> &'static HashMap<&'static str, HashMap<String, String>> {
-    static TABLES: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
-    TABLES.get_or_init(|| {
-        crate::i18n_catalog::CATALOGS
-            .iter()
-            .map(|(code, raw)| (*code, serde_json::from_str(raw).unwrap_or_default()))
-            .collect()
-    })
+/// Parsed catalogs, one language at a time. Parsing every shipped locale up
+/// front cost tens of MB of heap for strings nobody reads; only the active
+/// language (and English, the fallback) is ever parsed, and a language switch
+/// parses one more.
+fn catalog(code: &'static str) -> &'static HashMap<String, String> {
+    static TABLES: OnceLock<
+        std::sync::Mutex<HashMap<&'static str, &'static HashMap<String, String>>>,
+    > = OnceLock::new();
+    let tables = TABLES.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut tables = tables.lock().expect("catalog lock");
+    if let Some(table) = tables.get(code) {
+        return table;
+    }
+    let raw = crate::i18n_catalog::CATALOGS
+        .iter()
+        .find(|(id, _)| *id == code)
+        .map(|(_, raw)| *raw)
+        .unwrap_or("{}");
+    let table: &'static HashMap<String, String> =
+        Box::leak(Box::new(serde_json::from_str(raw).unwrap_or_default()));
+    tables.insert(code, table);
+    table
 }
 
 fn catalog_code(code: &str) -> Option<&'static str> {
@@ -26,11 +40,7 @@ fn catalog_code(code: &str) -> Option<&'static str> {
 }
 
 fn table(lang: &str) -> &'static HashMap<String, String> {
-    let tables = catalogs();
-    tables
-        .get(ui_language(lang))
-        .or_else(|| tables.get("en"))
-        .expect("english catalog")
+    catalog(ui_language(lang))
 }
 
 /// Catalog id for a saved or server language tag.
