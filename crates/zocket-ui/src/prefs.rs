@@ -681,7 +681,6 @@ mod tests {
     use slint::Model;
 
     #[test]
-    #[test]
     fn missing_preferences_show_official_defaults() {
         let prefs = json!({});
         let rows = rows(prefs.as_object().unwrap(), "ja", true, "", "granted", &[]);
