@@ -1021,6 +1021,9 @@ fn room_subscribed(st: &crate::State, room_id: &str) -> bool {
 }
 
 pub fn messages(ui: &App, state: &Shared) {
+    if defer_repaint(state) {
+        return;
+    }
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
     let scale = ui_scale(ui);
@@ -3939,6 +3942,9 @@ pub fn refresh_open_lists(ui: &App, state: &Shared) {
 }
 
 pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
+    if defer_repaint(state) {
+        return;
+    }
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
     let st = state.borrow();
@@ -4126,6 +4132,18 @@ fn store_room_bodies(state: &Shared, bodies: HashMap<String, flow::SelectableBod
 
 fn store_flex_bodies(state: &Shared, bodies: HashMap<String, flow::SelectableBody>) {
     remember_bodies(state, false, bodies);
+}
+
+/// True when a selection drag is in progress: the repaint is queued instead
+/// of rebuilding the list under the pointer.
+fn defer_repaint(state: &Shared) -> bool {
+    let mut st = state.borrow_mut();
+    if st.select.dragging {
+        st.select.repaint_pending = true;
+        true
+    } else {
+        false
+    }
 }
 
 pub fn paint_selection(ui: &App, state: &Shared) {

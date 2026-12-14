@@ -11237,9 +11237,27 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             if !href.is_empty() {
                 open_message_link(ui, state, href);
             }
+            flush_deferred_repaint(ui, state);
         }
         _ => {
             st.select.dragging = false;
+            drop(st);
+            flush_deferred_repaint(ui, state);
+        }
+    }
+}
+
+/// Repaint the message lists once a selection drag ends, if a repaint was
+/// deferred while it was in progress.
+fn flush_deferred_repaint(ui: &App, state: &Shared) {
+    let pending = {
+        let mut st = state.borrow_mut();
+        std::mem::take(&mut st.select.repaint_pending)
+    };
+    if pending {
+        view::messages(ui, state);
+        if ui.get_flex_open() {
+            view::paint_flex_messages(ui, state);
         }
     }
 }

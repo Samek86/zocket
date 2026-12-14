@@ -1031,6 +1031,11 @@ pub struct SelectSession {
     pub focus: usize,
     pub dragging: bool,
     pub moved: bool,
+    /// A message repaint arrived mid-drag and was deferred. Rebuilding the
+    /// list model recreates the row under the pointer and cancels the drag,
+    /// which is why selection kept dying in busy group rooms while quiet
+    /// direct messages worked. Flushed when the pointer goes up.
+    pub repaint_pending: bool,
 }
 
 impl SelectSession {
