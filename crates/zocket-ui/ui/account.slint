@@ -121,58 +121,58 @@ export struct PrefRow {
     options: [PrefOption],
 }
 
+// One preference, stacked: label above its control, description below.
+// The 0.74.3 page put a right-aligned label beside a fixed-width control,
+// which wrapped long labels, left controls ragged, and overflowed narrow
+// windows; this keeps one left edge and one control width instead.
 component PrefLine inherits Rectangle {
     in property <PrefRow> data;
-    in property <length> control-x: 241px;
     callback changed(string, string);
     callback open-select(string, length, length);
     callback pressed(string);
-    property <length> control-w: 482px;
-    // `.section`: padding 20px 0, h1 then `.section-content` padding 20px 0, 2px rule between sections.
+    property <length> control-w: min(560px, root.width);
     property <bool> first: root.data.key == "first";
-    height: root.data.kind == "section" ? (root.first ? 52px : 112px) : body.preferred-height + 20px;
+    height: root.data.kind == "section"
+        ? (root.first ? 40px : 72px)
+        : body.preferred-height + 24px;
     if root.data.kind == "section" && !root.first: Rectangle {
-        y: 20px;
-        height: 2px;
+        y: 24px;
+        height: 1px;
         background: Theme.gray-light;
     }
     if root.data.kind == "section": Text {
-        x: 10px;
-        y: root.first ? 20px : 80px;
-        height: 20px;
+        y: root.first ? 8px : 40px;
+        height: 24px;
         text: root.data.label;
-        font-size: 20px;
-        font-weight: 500;
+        font-size: 18px;
+        font-weight: 600;
         color: Theme.text;
         vertical-alignment: center;
     }
-    if root.data.kind != "section": Text {
-        x: 0;
-        y: 10px;
-        width: root.control-x - 20px;
-        text: root.data.label;
-        font-size: 14px;
-        font-weight: 500;
-        color: Theme.text;
-        horizontal-alignment: right;
-        wrap: word-wrap;
-    }
     body := VerticalLayout {
         visible: root.data.kind != "section";
-        x: root.control-x;
-        width: root.width - root.control-x;
-        spacing: 4px;
+        y: 12px;
+        width: root.width;
+        spacing: 6px;
         alignment: start;
+        Text {
+            width: root.width;
+            text: root.data.label;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
         if root.data.kind == "select": RcSelect {
             width: root.control-w;
             label: root.data.placeholder;
-            open => { root.open-select(root.data.key, root.control-x, root.y + 40px); }
+            open => { root.open-select(root.data.key, 0px, root.y + 74px); }
         }
         if root.data.kind == "dont-ask": HorizontalLayout {
-            spacing: 4px;
+            spacing: 8px;
             alignment: start;
             Rectangle {
-                width: root.control-w;
+                width: root.control-w - 80px;
                 height: max(40px, ask-list.preferred-height);
                 border-width: 2px;
                 border-color: Theme.gray-light;
@@ -207,12 +207,12 @@ component PrefLine inherits Rectangle {
             }
         }
         if root.data.kind == "radio": HorizontalLayout {
-            height: 40px;
+            height: 32px;
             spacing: 30px;
             alignment: start;
             padding-left: 4px;
             for option in root.data.options: RcRadio {
-                y: 10px;
+                y: 6px;
                 label: option.label;
                 selected: root.data.value == option.value;
                 clicked => { root.changed(root.data.key, option.value); }
@@ -226,7 +226,7 @@ component PrefLine inherits Rectangle {
         }
         if root.data.kind == "textarea": Rectangle {
             width: root.control-w;
-            height: 156px;
+            height: 120px;
             border-width: 2px;
             border-color: Theme.gray-light;
             border-radius: 2px;
@@ -263,7 +263,7 @@ component PrefLine inherits Rectangle {
         if root.data.description != "": Text {
             width: root.control-w;
             text: root.data.description;
-            font-size: 14px;
+            font-size: 13px;
             color: Theme.gray;
             wrap: word-wrap;
         }
@@ -289,14 +289,14 @@ export component PreferencesPage inherits Rectangle {
         height: root.height - 78px;
         content-height: column.preferred-height + 40px;
         column := VerticalLayout {
-            x: 64px;
-            y: 25px;
-            width: min(804px, root.width - 128px);
+            x: max(32px, (root.width - 720px) / 2);
+            y: 16px;
+            width: min(720px, root.width - 64px);
             alignment: start;
             for row in root.rows: PrefLine {
                 data: row;
                 changed(key, value) => { root.changed(key, value); }
-                open-select(key, x, y) => { root.open-select(key, x + 64px + root.x, y + 78px + 25px + root.y); }
+                open-select(key, x, y) => { root.open-select(key, x + column.x + root.x, y + 78px + 16px + root.y); }
                 pressed(key) => { root.pressed(key); }
             }
         }
