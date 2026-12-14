@@ -1,6 +1,9 @@
 //! Emojione 2.2.7, the set Rocket.Chat 0.74.3 draws.
 //!
-//! `emoji/atlas.png` keeps the official 65px sprite cells. The web client
+//! `emoji/atlas-*.png` keep the official 65px sprite cells, split into
+//! horizontal bands of six rows. Only the two most recently used bands are
+//! decoded at a time (~4.4 MB each); the whole sheet decoded is ~29 MB and
+//! most of it is never on screen. The web client
 //! displays them at 22px (44px for an emoji-only line) by scaling that
 //! source. zocket does the same at draw time: one Lanczos3 resample to the
 //! physical pixel size, cached per cell and size. Artwork is CC BY 4.0
@@ -17,7 +20,20 @@ use image::RgbaImage;
 use serde_json::{json, Value};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-const ATLAS: &[u8] = include_bytes!("../emoji/atlas.png");
+const ATLAS_BANDS: [&[u8]; 8] = [
+    include_bytes!("../emoji/atlas-0.png"),
+    include_bytes!("../emoji/atlas-1.png"),
+    include_bytes!("../emoji/atlas-2.png"),
+    include_bytes!("../emoji/atlas-3.png"),
+    include_bytes!("../emoji/atlas-4.png"),
+    include_bytes!("../emoji/atlas-5.png"),
+    include_bytes!("../emoji/atlas-6.png"),
+    include_bytes!("../emoji/atlas-7.png"),
+];
+/// Cell rows per atlas band.
+const BAND_ROWS: u32 = 6;
+/// Decoded bands kept resident; older ones are dropped and re-decoded.
+const BANDS_KEPT: usize = 2;
 const INDEX: &[u8] = include_bytes!("../emoji/index.bin");
 
 /// Logical size of `.emoji` in emojiPicker.css.
@@ -147,13 +163,33 @@ impl Cursor<'_> {
     }
 }
 
-fn atlas() -> &'static RgbaImage {
-    use std::sync::OnceLock;
-    static PIXELS: OnceLock<RgbaImage> = OnceLock::new();
-    PIXELS.get_or_init(|| {
-        image::load_from_memory(ATLAS)
-            .expect("emoji atlas")
-            .to_rgba8()
+thread_local! {
+    /// Decoded atlas bands, most recently used first.
+    static BANDS: RefCell<Vec<(usize, RgbaImage)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f` with the decoded band holding cell row `row`, decoding it first
+/// if needed and dropping the least recently used band past `BANDS_KEPT`.
+fn with_band<T>(row: u32, f: impl FnOnce(&RgbaImage, u32) -> T) -> Option<T> {
+    let band = (row / BAND_ROWS) as usize;
+    let bytes = ATLAS_BANDS.get(band)?;
+    BANDS.with(|bands| {
+        let mut bands = bands.borrow_mut();
+        let at = match bands.iter().position(|(id, _)| *id == band) {
+            Some(at) => at,
+            None => {
+                let sheet = image::load_from_memory(bytes)
+                    .expect("emoji atlas band")
+                    .to_rgba8();
+                bands.push((band, sheet));
+                bands.len() - 1
+            }
+        };
+        let entry = bands.remove(at);
+        let result = f(&entry.1, row % BAND_ROWS);
+        bands.insert(0, entry);
+        bands.truncate(BANDS_KEPT);
+        Some(result)
     })
 }
 
@@ -193,13 +229,14 @@ fn crop_source(col: u32, row: u32) -> Option<RgbaImage> {
     if tile == 0 {
         return None;
     }
-    let sheet = atlas();
-    let x0 = col.checked_mul(tile)?;
-    let y0 = row.checked_mul(tile)?;
-    if x0 + tile > sheet.width() || y0 + tile > sheet.height() {
-        return None;
-    }
-    Some(image::imageops::crop_imm(sheet, x0, y0, tile, tile).to_image())
+    with_band(row, |sheet, local_row| {
+        let x0 = col.checked_mul(tile)?;
+        let y0 = local_row.checked_mul(tile)?;
+        if x0 + tile > sheet.width() || y0 + tile > sheet.height() {
+            return None;
+        }
+        Some(image::imageops::crop_imm(sheet, x0, y0, tile, tile).to_image())
+    })?
 }
 
 fn scaled_cell(col: u32, row: u32, px: u32) -> Option<Image> {
@@ -1323,6 +1360,18 @@ mod tests {
         );
         let hidpi = cell_image_at(i32::from(col), i32::from(row), JUMBO_PX, 2.0);
         assert_eq!((hidpi.size().width, hidpi.size().height), (88, 88));
+    }
+
+    #[test]
+    fn atlas_bands_crop_the_right_rows_and_stay_bounded() {
+        use super::{crop_source, BANDS, BANDS_KEPT};
+        // First and last row of a band, the next band, and the short last band.
+        for row in [0u32, 5, 6, 41, 42] {
+            let cell = crop_source(0, row).expect("cell in band");
+            assert_eq!((cell.width(), cell.height()), (65, 65));
+        }
+        assert!(crop_source(0, 48).is_none(), "past the last band");
+        BANDS.with(|bands| assert!(bands.borrow().len() <= BANDS_KEPT));
     }
 
     #[test]
