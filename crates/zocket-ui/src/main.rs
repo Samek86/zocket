@@ -17930,7 +17930,10 @@ mod screens {
                     let target = state.borrow().target.clone();
                     react(state, target, ":thumbsup:".into());
                 }
-                other => message_call(state, other, state.borrow().target.clone()),
+                other => {
+                    let target = state.borrow().target.clone();
+                    message_call(state, other, target);
+                }
             }
             return;
         }
