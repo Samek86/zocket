@@ -2806,6 +2806,8 @@ export component App inherits Window {
     in property <int> search-focus;
 
     in property <bool> room-open;
+    in property <string> home-title: "Home";
+    in property <styled-text> home-body;
     in property <RoomHeaderData> header;
     in property <[HeaderAction]> header-actions;
     in property <bool> header-more;
@@ -3742,6 +3744,37 @@ export component App inherits Window {
             close => { root.livechat-close(); }
         }
 
+        // Home (`Layout_Home_Title` / `Layout_Home_Body`): shown when no
+        // room is open, like the official client.
+        Rectangle {
+            visible: root.screen == "main" && !root.room-open && !root.livechat-chats && !root.livechat-queue && root.livechat-manager == "";
+            x: Theme.sidebar-width;
+            width: parent.width - Theme.sidebar-width;
+            height: parent.height;
+            background: #ffffff;
+            Text {
+                x: 20px;
+                y: 14px;
+                text: root.home-title;
+                font-size: 16px;
+                color: Theme.text;
+            }
+            Rectangle {
+                y: Theme.room-header;
+                height: 1px;
+                background: Theme.gray-light;
+            }
+            StyledText {
+                x: 20px;
+                y: Theme.room-header + 16px;
+                width: parent.width - 40px;
+                text: root.home-body;
+                default-color: Theme.text;
+                default-font-size: 14px;
+                link-color: Theme.link;
+            }
+        }
+
         room := Rectangle {
             visible: root.screen == "main" && root.room-open && !root.livechat-chats && !root.livechat-queue && root.livechat-manager == "";
             x: Theme.sidebar-width;
@@ -3750,9 +3783,9 @@ export component App inherits Window {
             background: #ffffff;
             property <length> banner: root.header.announcement != "" ? 40px : 0px;
             list := MessageList {
-                y: Theme.room-header + room.banner;
+                y: Theme.room-header + room.banner + (room.banner > 0px ? 8px : 0px);
                 clip: true;
-                height: room.height - Theme.room-header - room.banner - composer.height;
+                height: room.height - Theme.room-header - room.banner - (room.banner > 0px ? 8px : 0px) - composer.height;
                 messages: root.messages;
                 highlight-id: root.highlight-id;
                 hide-usernames: root.hide-usernames;

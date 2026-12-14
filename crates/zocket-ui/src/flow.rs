@@ -461,6 +461,28 @@ fn parse_line(
                 }
             }
         }
+        // `**bold**` / `~~strike~~` from other clients render like the
+        // single-marker 0.74.3 forms.
+        if (c == '*' || c == '~') && boundary && !mode.code && chars.get(i + 1) == Some(&c) {
+            let close = (i + 2..chars.len().saturating_sub(1))
+                .find(|&j| chars[j] == c && chars[j + 1] == c);
+            if let Some(j) = close {
+                let inner: String = chars[i + 2..j].iter().collect();
+                if !inner.trim().is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                    flush(&mut plain, &mut out);
+                    let mut inner_mode = mode.clone();
+                    inner_mode.mentions = false;
+                    if c == '*' {
+                        inner_mode.bold = true;
+                    } else {
+                        inner_mode.strike = true;
+                    }
+                    out.extend(parse_line(&inner, mentions, &inner_mode, maths));
+                    i = j + 2;
+                    continue;
+                }
+            }
+        }
         if (c == '*' || c == '_' || c == '~') && boundary && !mode.code {
             if let Some(end) = chars[i + 1..].iter().position(|ch| *ch == c) {
                 let inner: String = chars[i + 1..i + 1 + end].iter().collect();
@@ -930,7 +952,7 @@ fn measure(span: &Span) -> f32 {
         // so a face slightly wider than the Segoe table wraps the next word
         // before that word is drawn on top of the pill.
         Kind::Mention => text_width(&span.text, true, false) + 12.0,
-        Kind::Text => text_width(&span.text, span.bold, span.code),
+        Kind::Text => text_width(&span.text, span.bold, span.code) + span.text.chars().count() as f32 * 0.25,
         Kind::Break => 0.0,
         Kind::Math => span
             .math
@@ -948,7 +970,10 @@ fn text_width(text: &str, bold: bool, code: bool) -> f32 {
             } else if code {
                 8.4
             } else {
-                ascii_width(ch, bold) + 0.25
+                // No slack: selection mapping must match the rendered
+                // advances, or the offset drifts across emoji/mention runs
+                // and the copy truncates before the mention.
+                ascii_width(ch, bold)
             }
         })
         .sum()
@@ -1288,6 +1313,28 @@ mod tests {
             emojis: true,
             at_mentions: true,
         }
+    }
+
+    #[test]
+    fn drag_across_emoji_and_mention_copies_the_whole_message() {
+        let names = [("admin".to_string(), "Local Admin".to_string())];
+        let text = "probe :smile: :heart: text selection @admin end";
+        let body = selectable_message("c", text, &mentions(&names, true), 800.0, &[]);
+        let width = body.runs.iter().map(|run| run.x + run.w).fold(0.0f32, f32::max);
+        let anchor = offset_at(&body, 0.0, 0.0);
+        let focus = offset_at(&body, width, 0.0);
+        assert_eq!(selected_text(&body, anchor, focus), text);
+        // Pointer at the mention chip's right edge lands after the mention.
+        let chip = body.runs.iter().find(|run| run.atomic && run.copy.contains("@admin")).unwrap();
+        let at_chip_end = offset_at(&body, chip.x + chip.w - 1.0, 0.0);
+        assert_eq!(&body.text[..at_chip_end], "probe :smile: :heart: text selection @admin");
+    }
+
+    #[test]
+    fn double_star_bold_is_a_bold_piece() {
+        let lines = layout("**bold** plain", &mentions(&[], false), 400.0).unwrap();
+        assert!(lines[0].pieces[0].bold);
+        assert_eq!(lines[0].pieces[0].copy, "bold");
     }
 
     #[test]

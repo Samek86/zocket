@@ -751,7 +751,7 @@ impl State {
             pref_edits: Map::new(),
             audio_assets: zocket_protocol::builtin_assets(),
             sound_cache: HashMap::new(),
-            desktop_permission: "default".into(),
+            desktop_permission: "granted".into(),
             dont_ask_selected: String::new(),
             selected: String::new(),
             messages: Vec::new(),
@@ -3681,6 +3681,8 @@ const PUBLIC_SETTINGS: &[&str] = &[
     "Broadcasting_enabled",
     "Broadcasting_media_server_url",
     "Site_Url",
+    "Layout_Home_Title",
+    "Layout_Home_Body",
 ];
 
 pub fn strings(value: Option<&Value>) -> Vec<String> {
@@ -8637,7 +8639,9 @@ fn stored_desktop_permission(book: &hosts::Book, url: &str) -> String {
         .find(|host| host.url == url)
         .map(|host| host.notification_permission.as_str())
         .filter(|value| *value == "granted" || *value == "denied")
-        .unwrap_or("default")
+        // A native client needs no browser permission prompt; like the
+        // Electron shell, desktop notifications start enabled.
+        .unwrap_or("granted")
         .to_string()
 }
 
@@ -18020,7 +18024,18 @@ mod screens {
                         .any(|u| u == &serde_json::Value::String(me.clone()))
                 })
                 .unwrap_or(false),
-            ("act-unread", Some(_)) => true,
+            ("act-unread", Some(_)) => {
+                let rid = state.borrow().selected.clone();
+                session
+                    .get_json(&format!("/api/v1/subscriptions.getOne?roomId={rid}"))
+                    .ok()
+                    .and_then(|body| body.get("subscription").cloned())
+                    .map(|sub| {
+                        sub.get("unread").and_then(|v| v.as_i64()).unwrap_or(0) > 0
+                            || sub.get("alert").and_then(|v| v.as_bool()).unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+            }
             _ => false,
         };
         println!("ACT {} {screen} {id}", if ok { "ok" } else { "fail" });

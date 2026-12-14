@@ -127,6 +127,22 @@ fn inline(line: &str, mentions: &Mentions) -> String {
                 continue;
             }
         }
+        if (c == '*' || c == '~') && boundary && chars.get(i + 1) == Some(&c) {
+            let close = (i + 2..chars.len().saturating_sub(1))
+                .find(|&j| chars[j] == c && chars[j + 1] == c);
+            if let Some(j) = close {
+                let inner: String = chars[i + 2..j].iter().collect();
+                if !inner.trim().is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                    flush(&mut plain, &mut out);
+                    let marker = if c == '*' { "**" } else { "~~" };
+                    out.push_str(marker);
+                    out.push_str(&inline(&inner, mentions));
+                    out.push_str(marker);
+                    i = j + 2;
+                    continue;
+                }
+            }
+        }
         if (c == '*' || c == '_' || c == '~') && boundary {
             if let Some(end) = chars[i + 1..].iter().position(|x| *x == c) {
                 let inner: String = chars[i + 1..i + 1 + end].iter().collect();
@@ -272,6 +288,7 @@ mod tests {
             "**太字** と *斜体* と `code`"
         );
         assert_eq!(to_styled("~消す~", &plain()), "~~消す~~");
+        assert_eq!(to_styled("**太字** と ~~消す~~", &plain()), "**太字** と ~~消す~~");
         assert_eq!(to_styled("2*3*4", &plain()), "2\\*3\\*4");
         assert_eq!(to_styled("a.b", &plain()), "a\\.b");
     }

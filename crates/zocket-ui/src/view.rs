@@ -543,11 +543,79 @@ fn spotlight_row(
     }
 }
 
+/// `Layout_Home_Body` is admin HTML. Reduce it to the styled-text subset:
+/// paragraphs become blank lines, links keep their target, bold stays bold.
+fn home_body_styled(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&crate::markdown::escape(&rest[..start]));
+        let Some(end) = rest[start..].find('>') else { break };
+        let tag = &rest[start + 1..start + end];
+        let lower = tag.to_ascii_lowercase();
+        if lower.starts_with("/p") || lower.starts_with("br") || lower.starts_with("/div") {
+            out.push_str("  \n  \n");
+        } else if lower.starts_with("strong") || lower.starts_with("/strong")
+            || lower.starts_with("b>") || lower.starts_with("/b")
+        {
+            out.push_str("**");
+        } else if lower.starts_with("a ") {
+            if let Some(href) = lower.split("href=").nth(1) {
+                let url = href.trim_start_matches(['"', '\'']);
+                let url = url.split(['"', '\'', ' ', '>']).next().unwrap_or("");
+                if url.starts_with("http") {
+                    // Rebuild as [label](url) once the label text arrives:
+                    // keep a marker the closing tag resolves.
+                    out.push_str(&format!("\u{E010}{url}\u{E011}"));
+                }
+            }
+        } else if lower.starts_with("/a") {
+            out.push_str("\u{E012}");
+        }
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(&crate::markdown::escape(rest));
+    // Resolve link markers: \u{E010}url\u{E011}label\u{E012} -> [label](url)
+    let mut resolved = String::new();
+    let mut rest = out.as_str();
+    while let Some(start) = rest.find('\u{E010}') {
+        resolved.push_str(&rest[..start]);
+        let after = &rest[start + '\u{E010}'.len_utf8()..];
+        let Some(mid) = after.find('\u{E011}') else { break };
+        let url = &after[..mid];
+        let after = &after[mid + '\u{E011}'.len_utf8()..];
+        let Some(close) = after.find('\u{E012}') else { break };
+        resolved.push_str(&format!("[{}]({})", &after[..close], url.replace(')', "%29")));
+        rest = &after[close + '\u{E012}'.len_utf8()..];
+    }
+    resolved.push_str(rest);
+    resolved
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .trim()
+        .to_string()
+}
+
 pub fn header(ui: &App, state: &Shared) {
     crate::call::paint(ui, state);
     let st = state.borrow();
     let Some(room) = st.room() else {
         ui.set_room_open(false);
+        let title = st
+            .settings
+            .get("Layout_Home_Title")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .unwrap_or("Home");
+        ui.set_home_title(title.into());
+        let body = st
+            .settings
+            .get("Layout_Home_Body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        ui.set_home_body(slint::StyledText::from_markdown(&home_body_styled(body)).unwrap_or_else(|_| slint::StyledText::from_plain_text(body)));
         return;
     };
     let lang = st.lang.as_str();
@@ -723,7 +791,9 @@ fn system_text(lang: &str, message: &zocket_protocol::ChatMessage) -> Option<Str
 fn role_label(role: &str) -> Option<&'static str> {
     match role {
         "admin" => Some("Admin"),
-        "user" => Some("User"),
+        // The official template only badges roles with a description;
+        // plain `user` has none, so it never shows.
+        "user" => None,
         "guest" => Some("Guest"),
         "anonymous" => Some("Anonymous"),
         "owner" => Some("Owner"),

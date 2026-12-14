@@ -212,6 +212,23 @@ pub fn value(prefs: &Map<String, Value>, key: &str) -> String {
     }
 }
 
+fn default_value(key: &str) -> &'static str {
+    match key {
+        "enableAutoAway" | "useEmojis" | "convertAsciiEmoji" | "autoImageLoad"
+        | "saveMobileBandwidth" | "unreadAlert" | "roomCounterSidebar"
+        | "muteFocusedConversations" => "true",
+        "collapseMediaByDefault" | "hideUsernames" | "hideRoles" | "hideFlexTab"
+        | "hideAvatars" => "false",
+        "idleTimeLimit" => "300",
+        "desktopNotificationDuration" => "0",
+        "notificationsSoundVolume" => "100",
+        "clockMode" | "messageViewMode" => "0",
+        "sendOnEnter" => "normal",
+        "desktopNotifications" | "mobileNotifications" | "emailNotificationMode" => "default",
+        _ => "",
+    }
+}
+
 fn label_for(lang: &str, options: &[(&str, &str)], current: &str) -> String {
     options
         .iter()
@@ -294,7 +311,16 @@ pub fn rows(
         {
             continue;
         }
-        let current = value(prefs, key);
+        // Missing keys show the 0.74.3 `Accounts_Default_User_Preferences_*`
+        // default, like the official form, instead of a blank control.
+        let current = {
+            let shown = value(prefs, key);
+            if shown.is_empty() {
+                default_value(key).to_string()
+            } else {
+                shown
+            }
+        };
         let mut row = PrefRow {
             kind: "".into(),
             key: (*key).into(),
@@ -653,6 +679,18 @@ mod tests {
     };
     use serde_json::json;
     use slint::Model;
+
+    #[test]
+    #[test]
+    fn missing_preferences_show_official_defaults() {
+        let prefs = json!({});
+        let rows = rows(prefs.as_object().unwrap(), "ja", true, "", "granted", &[]);
+        let get = |key: &str| rows.iter().find(|row| row.key == key).unwrap().value.to_string();
+        assert_eq!(get("enableAutoAway"), "true");
+        assert_eq!(get("idleTimeLimit"), "300");
+        assert_eq!(get("useEmojis"), "true");
+        assert_eq!(get("hideRoles"), "false");
+    }
 
     #[test]
     fn form_follows_the_0743_template() {
