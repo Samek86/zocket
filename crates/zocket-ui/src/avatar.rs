@@ -42,15 +42,18 @@ pub fn data(key: &str, image: Option<&slint::Image>) -> crate::AvatarData {
 /// Decodes a downloaded avatar off the UI thread. The generated SVG returns
 /// `None`: the native square is the same picture.
 ///
-/// `long_px` is the largest place the picture is drawn (the 120px user-info
-/// avatar) times the window scale. Smaller files are Lanczos-scaled up to
-/// that edge so the software renderer never nearest-samples a tiny bitmap
-/// into the 120px square. Larger files are capped at 512px on the long side.
+/// `long_px` caps the long side. The picture is never scaled up: an earlier
+/// version Lanczos-upscaled small avatars to 240px, and the renderer then
+/// bilinear-downscaled that to the 36px message avatar, which aliased
+/// visibly next to the web client's high-quality downscale. Keeping the
+/// source size (capped at `long_px`, a Lanczos downscale) leaves the
+/// renderer a short, smooth step. Most avatars draw at 16-48px; the 120px
+/// user-info avatar upscales a little, which reads as soft, not rough.
 pub fn decode(
     content_type: &str,
     bytes: &[u8],
 ) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
-    decode_for(content_type, bytes, 240)
+    decode_for(content_type, bytes, 160)
 }
 
 pub fn decode_for(
@@ -68,9 +71,8 @@ pub fn decode_for(
     }
     let long = width.max(height);
     let target = long_px.clamp(1, 512);
-    let image = if long < target || long > 512 {
-        let edge = if long < target { target } else { 512 };
-        let scale = edge as f32 / long as f32;
+    let image = if long > target {
+        let scale = target as f32 / long as f32;
         let next_w = ((width as f32) * scale).round().max(1.0) as u32;
         let next_h = ((height as f32) * scale).round().max(1.0) as u32;
         crate::emoji::scale_rgba(&image, next_w, next_h)
@@ -104,12 +106,14 @@ mod tests {
     }
 
     #[test]
-    fn tiny_avatar_is_lanczos_scaled_up_to_the_user_info_size() {
-        let bytes = png(16, 16);
-        let decoded = decode_for("image/png", &bytes, 120).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (120, 120));
-        let native = decode_for("image/png", &png(200, 100), 120).unwrap();
-        assert_eq!((native.width(), native.height()), (200, 100));
+    fn avatars_keep_source_size_and_cap_the_long_side() {
+        // Never upscale: the renderer downscaling an upscaled bitmap aliased.
+        let decoded = decode_for("image/png", &png(16, 16), 160).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (16, 16));
+        let native = decode_for("image/png", &png(200, 100), 160).unwrap();
+        assert_eq!((native.width(), native.height()), (160, 80));
+        let exact = decode_for("image/png", &png(128, 128), 160).unwrap();
+        assert_eq!((exact.width(), exact.height()), (128, 128));
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
