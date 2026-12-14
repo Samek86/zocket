@@ -1358,7 +1358,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
-    let lang = i18n::os_language().to_string();
+    let lang = i18n::DEFAULT_LANGUAGE.to_string();
     ui.global::<T>().on_lookup(|key, lang| {
         i18n::shell(&lang, &key)
             .unwrap_or_else(|| i18n::t(&lang, &key))
@@ -1408,9 +1408,8 @@ fn main() -> Result<(), slint::PlatformError> {
             st.hosts.active = st.server.clone();
         }
         if !st.hosts.user_language.is_empty() {
-            let filtered = i18n::filter_language(&st.hosts.user_language);
-            st.user_language = filtered.clone();
-            st.lang = i18n::ui_language(&filtered).into();
+            // Kept for the future settings choice; the UI stays Japanese.
+            st.user_language = i18n::filter_language(&st.hosts.user_language);
         }
         let server = st.server.clone();
         st.desktop_permission = stored_desktop_permission(&st.hosts, &server);
@@ -1539,6 +1538,41 @@ fn main() -> Result<(), slint::PlatformError> {
     result
 }
 
+/// The window just gained focus: whatever unread the open room collected
+/// while it was unfocused has now been seen. Without this the badge and the
+/// unread bar stayed until the next subscription change or room switch,
+/// because the auto-read on subscription changes requires focus at arrival
+/// time. A room the user explicitly marked unread (`unread_hold`) is left.
+fn mark_open_room_read(ui: &App, state: &Shared) {
+    let id = {
+        let st = state.borrow();
+        if st.selected.is_empty()
+            || view::suppress_auto_read(st.unread_hold.as_deref(), &st.selected)
+        {
+            return;
+        }
+        let Some(room) = st.rooms.iter().find(|room| room.id == st.selected) else {
+            return;
+        };
+        if room.unread == 0 && !room.alert && st.unread_bar.is_empty() {
+            return;
+        }
+        st.selected.clone()
+    };
+    if let Some(session) = session(state) {
+        session.mark_read(&id);
+    }
+    {
+        let mut st = state.borrow_mut();
+        if let Some(room) = st.rooms.iter_mut().find(|room| room.id == id) {
+            mark_room_read(room);
+        }
+        st.unread_bar.clear();
+    }
+    ui.set_unread_bar("".into());
+    view::sidebar(ui, state);
+}
+
 fn install_window_keys(ui: &App, state: &Shared) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     let weak = ui.as_weak();
@@ -1580,7 +1614,10 @@ fn install_window_keys(ui: &App, state: &Shared) {
             winit::event::WindowEvent::DroppedFile(path) => {
                 dropfile::dropped(&ui, &shared, path.clone());
             }
-            winit::event::WindowEvent::Focused(true) => away::note_activity(),
+            winit::event::WindowEvent::Focused(true) => {
+                away::note_activity();
+                mark_open_room_read(&ui, &shared);
+            }
             winit::event::WindowEvent::Focused(false) => {
                 set_key_mods(false, false, false, false);
                 if ui.get_ctrl_held() {
@@ -3800,17 +3837,16 @@ fn login_suggestion(st: &State) -> Option<String> {
     i18n::suggested_login_language(current, server)
 }
 
-fn paint_login_language(ui: &App, state: &Shared) {
-    let label = {
-        let st = state.borrow();
-        i18n::login_language_label(login_suggestion(&st).as_deref())
-    };
-    ui.set_login_language_label(label.into());
+fn paint_login_language(ui: &App, _state: &Shared) {
+    // No language switch to offer while Japanese is fixed.
+    ui.set_login_language_label("".into());
 }
 
 fn set_ui_language(ui: &App, state: &Shared, code: &str, picked: bool) {
+    // Japanese is fixed for now (see `i18n::DEFAULT_LANGUAGE`); the requested
+    // code is remembered for the future settings choice, not applied.
     let filtered = i18n::filter_language(code);
-    let ui_lang = i18n::ui_language(&filtered);
+    let ui_lang = i18n::DEFAULT_LANGUAGE;
     {
         let mut st = state.borrow_mut();
         st.user_language = filtered.clone();
@@ -3834,7 +3870,7 @@ fn apply_default_user_language(ui: &App, state: &Shared) {
         let st = state.borrow();
         match st.settings.get("Language").and_then(|value| value.as_str()) {
             Some(server) if !server.is_empty() => i18n::filter_language(server),
-            _ => i18n::os_language().to_string(),
+            _ => i18n::DEFAULT_LANGUAGE.to_string(),
         }
     };
     set_ui_language(ui, state, &code, false);
@@ -4809,15 +4845,17 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
     };
     {
         let mut st = state.borrow_mut();
-        let current = st.lang.clone();
-        st.lang = loaded
+        // The account language is remembered, not applied: Japanese is fixed
+        // for now, with a settings choice to come.
+        if let Some(language) = loaded
             .prefs
             .get("language")
             .and_then(|v| v.as_str())
             .filter(|l| !l.is_empty())
-            .map(|l| i18n::ui_language(l).to_string())
-            .unwrap_or(current);
-        st.user_language = st.lang.clone();
+        {
+            st.user_language = i18n::filter_language(language);
+        }
+        st.lang = i18n::DEFAULT_LANGUAGE.into();
         st.login_lang_picked = true;
         st.session = Some(Arc::new(loaded.session));
         st.rooms = loaded.rooms;
@@ -12274,7 +12312,7 @@ fn reset_app_data(ui: &App, state: &Shared) {
         st.emoji_tone = 0;
         st.zoom_level = 0.0;
         st.clear_user_caches();
-        let lang = i18n::os_language().to_string();
+        let lang = i18n::DEFAULT_LANGUAGE.to_string();
         st.user_language = lang.clone();
         st.lang = lang;
         st.login_lang_picked = false;

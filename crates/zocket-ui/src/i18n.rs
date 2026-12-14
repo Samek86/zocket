@@ -157,6 +157,11 @@ pub fn sprintf(lang: &str, key: &str, args: &[&str]) -> String {
     text
 }
 
+/// The UI language is Japanese for now, whatever the OS, the server, or the
+/// account preference says. A settings choice comes later; until then every
+/// path that would pick a language lands here.
+pub const DEFAULT_LANGUAGE: &str = "ja";
+
 pub fn os_language() -> &'static str {
     if let Ok(value) = std::env::var("ZOCKET_LANG") {
         return if value.to_lowercase().starts_with("ja") {
