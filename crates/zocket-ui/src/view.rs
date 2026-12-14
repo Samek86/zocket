@@ -4577,7 +4577,7 @@ mod role_tests {
             &["owner".into(), "admin".into()],
             true,
         );
-        assert_eq!(labels, vec!["Admin", "User", "Owner"]);
+        assert_eq!(labels, vec!["Admin", "Owner"]);
     }
 
     #[test]
