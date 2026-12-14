@@ -17907,8 +17907,22 @@ mod screens {
                 .unwrap_or_default()
         };
         if let Some(action) = screen.strip_prefix("act-") {
+            // Mark-unread on an own message creates no unread; target the
+            // newest message from someone else.
+            let other = {
+                let st = state.borrow();
+                let me = st.my_username();
+                st.messages
+                    .iter()
+                    .rev()
+                    .find(|m| m.username != me && m.kind.is_empty())
+                    .map(|m| m.id.clone())
+                    .unwrap_or_default()
+            };
             let target = if matches!(action, "edit" | "delete") {
                 mine
+            } else if action == "unread" && !other.is_empty() {
+                other
             } else {
                 last
             };
