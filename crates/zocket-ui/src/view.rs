@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, Model, SharedString};
 use zocket_protocol::{
     admin_emoji_list, admin_room_delete_permission, admin_room_facts, admin_room_lines,
     admin_rooms, admin_sound_list, admin_user_actions, admin_users, attachment_collapsed,
@@ -35,6 +35,15 @@ use crate::{
 };
 
 thread_local! {
+    /// Built message rows by id, with the fingerprint they were built from.
+    /// A repaint (typing, a reaction, one new message) reuses every row
+    /// whose inputs are unchanged instead of re-laying-out the whole room,
+    /// and only changed rows are written back into the list model, so row
+    /// delegates (and a selection drag on them) survive.
+    static MSG_CACHE: RefCell<HashMap<String, (u64, Msg, Option<flow::SelectableBody>)>> =
+        RefCell::new(HashMap::new());
+    /// (id, fingerprint) of the rows last applied to the message model.
+    static MSG_APPLIED: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
     static FAVICONS: RefCell<HashMap<String, Option<slint::Image>>> = RefCell::new(HashMap::new());
     static FAVICON_PENDING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };
@@ -1063,6 +1072,37 @@ pub fn messages(ui: &App, state: &Shared) {
         });
     }
     let room_broadcast = st.room().is_some_and(|room| is_broadcast(&room.room));
+    let column = text_column(ui);
+    // Everything that changes how every row is built. Image/avatar counts
+    // stand in for "some picture arrived": one rebuild, then cached again.
+    let context_fp = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        st.selected.hash(&mut h);
+        column.to_bits().hash(&mut h);
+        scale.to_bits().hash(&mut h);
+        lang.hash(&mut h);
+        real.hash(&mut h);
+        flags.clock_mode.hash(&mut h);
+        period.hash(&mut h);
+        room_broadcast.hash(&mut h);
+        highlights.hash(&mut h);
+        flags.hide_usernames.hash(&mut h);
+        flags.hide_avatars.hash(&mut h);
+        flags.convert_ascii.hash(&mut h);
+        flags.auto_image_load.hash(&mut h);
+        flags.collapse_media.hash(&mut h);
+        flags.use_emojis.hash(&mut h);
+        flags.message_view_mode.hash(&mut h);
+        st.images.values().filter(|image| image.is_some()).count().hash(&mut h);
+        st.avatars.values().filter(|image| image.is_some()).count().hash(&mut h);
+        st.forced_images.len().hash(&mut h);
+        h.finish()
+    };
+    let mut fingerprints: Vec<u64> = Vec::new();
+    if !out.is_empty() {
+        fingerprints.push(if st.history_loading { 1 } else { 2 });
+    }
     let mut previous: Option<&zocket_protocol::ChatMessage> = None;
     let mut previous_day = String::new();
     let mut unread_marked = false;
@@ -1104,6 +1144,48 @@ pub fn messages(ui: &App, state: &Shared) {
         if first_unread {
             unread_marked = true;
         }
+        let roles = visible_roles(&st, &uid);
+        let receipt = receipt_of(&st, &message.raw);
+        let (edited, edited_by, edited_avatar) = editor_of(&st, &message.raw, system);
+        let fingerprint = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            context_fp.hash(&mut h);
+            message.raw.to_string().hash(&mut h);
+            shown.hash(&mut h);
+            sequential.hash(&mut h);
+            if new_day {
+                day.hash(&mut h);
+            }
+            first_unread.hash(&mut h);
+            system.hash(&mut h);
+            roles.hash(&mut h);
+            receipt.hash(&mut h);
+            edited_by.hash(&mut h);
+            otr_mark.hash(&mut h);
+            chrome.translated.hash(&mut h);
+            chrome.translating.hash(&mut h);
+            st.avatars
+                .get(&message.username)
+                .is_some_and(|image| image.is_some())
+                .hash(&mut h);
+            h.finish()
+        };
+        fingerprints.push(fingerprint);
+        let cached = MSG_CACHE.with(|cache| {
+            cache
+                .borrow()
+                .get(&message.id)
+                .filter(|(fp, _, _)| *fp == fingerprint)
+                .map(|(_, row, body)| (row.clone(), body.clone()))
+        });
+        if let Some((row, body)) = cached {
+            if let Some(body) = body {
+                bodies.insert(message.id.clone(), body);
+            }
+            out.push(row);
+            continue;
+        }
         let names: Vec<(String, String)> = message
             .raw
             .get("mentions")
@@ -1135,7 +1217,6 @@ pub fn messages(ui: &App, state: &Shared) {
             emojis: flags.use_emojis,
             at_mentions: true,
         };
-        let column = text_column(ui);
         let (body_text, flowed) = if system {
             (shown.clone(), None)
         } else {
@@ -1159,14 +1240,12 @@ pub fn messages(ui: &App, state: &Shared) {
             Some((markdown, plain)) => (markdown.clone(), plain.clone()),
             None => (markdown::to_styled(&body_text, &mention_ctx), shown.clone()),
         };
-        let roles = visible_roles(&st, &uid);
-        let (edited, edited_by, edited_avatar) = editor_of(&st, &message.raw, system);
         let display = if real && !message.name.is_empty() {
             message.name.clone()
         } else {
             message.username.clone()
         };
-        out.push(Msg {
+        let row = Msg {
             id: message.id.clone().into(),
             name: display.into(),
             username: if real {
@@ -1194,14 +1273,25 @@ pub fn messages(ui: &App, state: &Shared) {
             previews: model(link_previews(&st, message, flags, column)),
             reactions: model(reactions(message, &me, lang, scale)),
             otr: otr_mark.into(),
-            receipt: receipt_of(&st, &message.raw),
+            receipt,
             links: model(link_rows(message, lang)),
             translated: chrome.translated,
             translating: chrome.translating,
             broadcast_reply: broadcast_reply_of(&st, message),
             snippet_label: SharedString::default(),
             ..location_fields(&st, &message.raw)
+        };
+        MSG_CACHE.with(|cache| {
+            cache.borrow_mut().insert(
+                message.id.clone(),
+                (
+                    fingerprint,
+                    row.clone(),
+                    bodies.get(&message.id).cloned(),
+                ),
+            );
         });
+        out.push(row);
     }
     if st.history_next {
         // `.wrapper.has-more-next` pads 24px so the jump bar does not cover the last line.
@@ -1209,8 +1299,14 @@ pub fn messages(ui: &App, state: &Shared) {
             id: "__pad".into(),
             ..Default::default()
         });
+        fingerprints.push(3);
     }
-    ui.set_messages(model(out));
+    // Prune the cache to the room on screen.
+    MSG_CACHE.with(|cache| {
+        let ids: HashSet<&str> = out.iter().map(|row| row.id.as_str()).collect();
+        cache.borrow_mut().retain(|id, _| ids.contains(id.as_str()));
+    });
+    apply_message_rows(ui, out, fingerprints);
     ui.set_history_start(st.history_start);
     ui.set_history_unseen(st.history_unseen);
     ui.set_history_next(st.history_next);
@@ -1222,6 +1318,40 @@ pub fn messages(ui: &App, state: &Shared) {
     paint_reply(ui, state);
     paint_receipts(ui, state);
     refresh_tools(ui, state);
+}
+
+/// Write built rows into the list model touching only what changed: rows
+/// whose fingerprint moved are replaced in place, appended rows are pushed,
+/// and anything else (room switch, older history prepended) replaces the
+/// model wholesale. In-place writes keep the row delegates alive, which is
+/// what a selection drag or a scroll position hangs on to.
+fn apply_message_rows(ui: &App, out: Vec<Msg>, fingerprints: Vec<u64>) {
+    let applied: Vec<(String, u64)> = out
+        .iter()
+        .map(|row| row.id.to_string())
+        .zip(fingerprints.iter().copied())
+        .collect();
+    let previous = MSG_APPLIED.with(|rows| rows.borrow().clone());
+    let model = ui.get_messages();
+    let same_prefix = previous.len() <= applied.len()
+        && previous
+            .iter()
+            .zip(applied.iter())
+            .all(|(old, new)| old.0 == new.0)
+        && model.row_count() == previous.len();
+    if same_prefix && !previous.is_empty() {
+        for (index, ((_, old_fp), row)) in previous.iter().zip(out.iter()).enumerate() {
+            if *old_fp != fingerprints[index] {
+                model.set_row_data(index, row.clone());
+            }
+        }
+        for row in out.iter().skip(previous.len()) {
+            let _ = model.push_row(row.clone());
+        }
+    } else {
+        ui.set_messages(model(out));
+    }
+    MSG_APPLIED.with(|rows| *rows.borrow_mut() = applied);
 }
 
 /// `.reply-preview`: author username and the message text, above the field.
