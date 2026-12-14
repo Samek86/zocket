@@ -177,6 +177,12 @@ pub fn cell_image_at(col: i32, row: i32, logical: u32, scale: f32) -> Image {
         let Some(image) = scaled_cell(col as u32, row as u32, px) else {
             return Image::default();
         };
+        // Bound the cache: a long session scrolling the picker would otherwise
+        // keep every cell at every size. Clearing is cheap; cells re-scale
+        // from the atlas on demand.
+        if cells.len() >= 1024 {
+            cells.clear();
+        }
         cells.insert(key, image.clone());
         image
     })
