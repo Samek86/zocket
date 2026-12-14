@@ -2,10 +2,10 @@
 resolver = "2"
 members = ["crates/zocket-protocol", "crates/zocket-ui"]
 
-# Smaller binary and less resident code: one codegen unit and fat LTO let the
-# linker drop what the two crates do not reach, and symbols stay out of the
-# shipped exe. Panic stays unwind; the UI catches panics at callback edges.
+# Smaller binary and less resident code: thin LTO lets the linker drop what
+# the two crates do not reach, and symbols stay out of the shipped exe.
+# Fat LTO with one codegen unit made the UI test compile crawl, so thin it
+# is. Panic stays unwind; the UI catches panics at callback edges.
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 strip = "symbols"
