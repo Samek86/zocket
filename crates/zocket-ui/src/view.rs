@@ -1332,21 +1332,21 @@ fn apply_message_rows(ui: &App, out: Vec<Msg>, fingerprints: Vec<u64>) {
         .zip(fingerprints.iter().copied())
         .collect();
     let previous = MSG_APPLIED.with(|rows| rows.borrow().clone());
-    let model = ui.get_messages();
+    let current = ui.get_messages();
     let same_prefix = previous.len() <= applied.len()
         && previous
             .iter()
             .zip(applied.iter())
             .all(|(old, new)| old.0 == new.0)
-        && model.row_count() == previous.len();
+        && current.row_count() == previous.len();
     if same_prefix && !previous.is_empty() {
         for (index, ((_, old_fp), row)) in previous.iter().zip(out.iter()).enumerate() {
             if *old_fp != fingerprints[index] {
-                model.set_row_data(index, row.clone());
+                current.set_row_data(index, row.clone());
             }
         }
         for row in out.iter().skip(previous.len()) {
-            let _ = model.push_row(row.clone());
+            let _ = current.push_row(row.clone());
         }
     } else {
         ui.set_messages(model(out));
