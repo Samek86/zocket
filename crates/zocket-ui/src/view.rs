@@ -7254,6 +7254,11 @@ pub fn fetch_avatars(state: &Shared) {
     }
     let wanted: Vec<String> = {
         let mut st = state.borrow_mut();
+        // Bound the cache: a long session visiting many rooms would otherwise
+        // keep every avatar it ever saw. Visible keys survive the trim.
+        if st.avatars.len() > 512 {
+            st.avatars.retain(|key, _| keys.contains(key));
+        }
         let wanted: Vec<String> = keys
             .into_iter()
             .filter(|key| !key.is_empty() && !st.avatars.contains_key(key))
@@ -7377,6 +7382,12 @@ pub fn fetch_images(state: &Shared) {
     };
     let (wanted, previews, maps, pdfs) = {
         let mut st = state.borrow_mut();
+        // Bound the cache: decoded attachment/preview bitmaps are the largest
+        // per-item residents, and nothing evicted them. Past the cap the
+        // visible ones simply re-download.
+        if st.images.len() > 384 {
+            st.images.clear();
+        }
         let flags = prefs::render_flags(&merged_prefs(&st));
         let urls: Vec<String> = st
             .messages
