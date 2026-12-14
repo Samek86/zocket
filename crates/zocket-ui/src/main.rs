@@ -1,5 +1,11 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+/// mimalloc returns freed pages to the OS more eagerly than the system
+/// allocator, which matters for a long-lived chat client whose working set
+/// is mostly caches that come and go.
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod admin_extra;
 mod avatar;
 mod away;
