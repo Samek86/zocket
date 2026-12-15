@@ -284,7 +284,7 @@ export component PreferencesPage inherits Rectangle {
         button: T.tr("Save_changes");
         pressed => { root.save(); }
     }
-    Flickable {
+    flick := Flickable {
         y: 78px;
         height: root.height - 78px;
         content-height: column.preferred-height + 40px;
@@ -296,7 +296,7 @@ export component PreferencesPage inherits Rectangle {
             for row in root.rows: PrefLine {
                 data: row;
                 changed(key, value) => { root.changed(key, value); }
-                open-select(key, x, y) => { root.open-select(key, x + column.x + root.x, y + 78px + 16px + root.y); }
+                open-select(key, x, y) => { root.open-select(key, x + column.x + root.x, y + 78px + 16px + root.y + flick.content-y); }
                 pressed(key) => { root.pressed(key); }
             }
         }
@@ -498,7 +498,7 @@ export component ProfilePage inherits Rectangle {
             }
             if !root.data.email-verified: RcButton {
                 x: 0;
-                y: 466px;
+                y: 485px;
                 width: self.min-width;
                 kind: "outline";
                 text: T.tr("Resend_verification_email");
@@ -506,7 +506,7 @@ export component ProfilePage inherits Rectangle {
             }
             RcButton {
                 x: 0;
-                y: 521px;
+                y: root.data.email-verified ? 485px : 541px;
                 width: 309px;
                 kind: "outline";
                 text: T.tr("Logout_Others");
