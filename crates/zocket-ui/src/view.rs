@@ -44,7 +44,9 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// (id, fingerprint) of the rows last applied to the message model.
     static MSG_APPLIED: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
-    static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };\n    /// Decoded once; `servers` repaints often.\n    static RAIL_LOGO: RefCell<Option<Option<slint::Image>>> = const { RefCell::new(None) };
+    static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Decoded once; `servers` repaints often.
+    static RAIL_LOGO: RefCell<Option<Option<slint::Image>>> = const { RefCell::new(None) };
 }
 
 fn text(value: &Value, pointer: &str) -> String {
