@@ -11230,6 +11230,9 @@ fn apply_paste(ui: &App, state: &Shared, focus: paste::FocusOwner) {
 }
 
 fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) {
+    if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
+        eprintln!("body_pointer {id} phase={phase} x={x} y={y}");
+    }
     let mut st = state.borrow_mut();
     let Some(body) = st.select.body(id).cloned() else {
         return;
