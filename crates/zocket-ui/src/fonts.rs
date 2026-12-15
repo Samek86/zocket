@@ -53,11 +53,11 @@ pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
         builder.push_default(parley::StyleProperty::FontSize(14.0));
         if code {
             builder.push_default(parley::StyleProperty::FontFamily(
-                parley::FontFamily::Generic(parley::GenericFamily::Monospace),
+                parley::FontFamily::named("monospace"),
             ));
         } else {
             builder.push_default(parley::StyleProperty::FontFamily(
-                parley::FontFamily::Source(family.as_str().into()),
+                parley::FontFamily::named(family.as_str()),
             ));
         }
         if bold {
@@ -65,7 +65,7 @@ pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
                 parley::FontWeight::new(700.0),
             ));
         }
-        let mut layout: parley::Layout<()> = builder.build(text);
+        let mut layout = builder.build(text);
         layout.break_all_lines(None);
         layout.width()
     });
