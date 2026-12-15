@@ -99,6 +99,51 @@ pub fn to_styled(text: &str, mentions: &Mentions) -> String {
     out
 }
 
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn link_label(label: &str) -> String {
+    if label.starts_with("http://") || label.starts_with("https://") {
+        percent_decode(label)
+    } else {
+        label.to_string()
+    }
+}
+
+fn link_target_end(rest: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in rest.char_indices().skip_while(|(i, _)| *i < open) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn inline(line: &str, mentions: &Mentions) -> String {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::new();
@@ -171,13 +216,17 @@ fn inline(line: &str, mentions: &Mentions) -> String {
         }
         if c == '[' {
             if let Some(close) = rest.find("](") {
-                if let Some(end) = rest[close..].find(')') {
+                if let Some(end) = link_target_end(&rest, close + 1) {
                     let label = &rest[1..close];
-                    let url = &rest[close + 2..close + end];
+                    let url = &rest[close + 2..end];
                     if url.starts_with("http") {
                         flush(&mut plain, &mut out);
-                        out.push_str(&format!("[{}]({})", escape(label), url.replace(')', "%29")));
-                        i += rest[..close + end + 1].chars().count();
+                        out.push_str(&format!(
+                            "[{}]({})",
+                            escape(&link_label(label)),
+                            url.replace(')', "%29")
+                        ));
+                        i += rest[..end + 1].chars().count();
                         continue;
                     }
                 }
@@ -188,7 +237,7 @@ fn inline(line: &str, mentions: &Mentions) -> String {
                 let inner = &rest[1..end];
                 let (url, label) = inner.split_once('|').unwrap_or((inner, inner));
                 flush(&mut plain, &mut out);
-                out.push_str(&format!("[{}]({})", escape(label), url.replace(')', "%29")));
+                out.push_str(&format!("[{}]({})", escape(&link_label(label)), url.replace(')', "%29")));
                 i += rest[..end + 1].chars().count();
                 continue;
             }
@@ -196,7 +245,7 @@ fn inline(line: &str, mentions: &Mentions) -> String {
         if boundary && (rest.starts_with("http://") || rest.starts_with("https://")) {
             let url: String = rest.chars().take_while(|x| !x.is_whitespace()).collect();
             flush(&mut plain, &mut out);
-            out.push_str(&format!("[{}]({})", escape(&url), url.replace(')', "%29")));
+            out.push_str(&format!("[{}]({})", escape(&percent_decode(&url)), url.replace(')', "%29")));
             i += url.chars().count();
             continue;
         }

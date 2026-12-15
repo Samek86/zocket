@@ -1851,7 +1851,7 @@ component MessageView inherits Rectangle {
         // `.read-receipt`: top 2px, right 0.5rem. Hidden while the row is hovered
         // or active, because the action buttons sit in that corner.
         if root.msg.receipt != "" && !(hover.has-hover || root.force-hover) && !root.is-banner: Icon {
-            x: root.width - 8px - 13px;
+            x: root.width - 16px - 13px;
             y: 2px;
             width: 13px;
             height: 13px;

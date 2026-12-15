@@ -510,6 +510,57 @@ fn code_spans(line: &str, mode: &Mode) -> Vec<Span> {
     out
 }
 
+
+/// Percent-decode a URL for display, like the web client: a SharePoint link
+/// shows its Japanese path instead of %E3%82... escapes. Invalid sequences
+/// stay literal; the href itself is never decoded.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Display text for a link label: decode when the label is itself a URL.
+fn link_label(label: &str) -> String {
+    if label.starts_with("http://") || label.starts_with("https://") {
+        percent_decode(label)
+    } else {
+        label.to_string()
+    }
+}
+
+/// Byte index of the `)` closing a markdown link target, balancing nested
+/// parentheses so URLs like `...(Win11...).pdf` stay whole.
+fn link_target_end(rest: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in rest.char_indices().skip_while(|(i, _)| *i < open) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn parse_line(
     line: &str,
     mentions: &Mentions,
@@ -607,16 +658,16 @@ fn parse_line(
         }
         if c == '[' && !mode.code {
             if let Some(close) = rest.find("](") {
-                if let Some(end) = rest[close..].find(')') {
+                if let Some(end) = link_target_end(&rest, close + 1) {
                     let label = &rest[1..close];
-                    let url = &rest[close + 2..close + end];
+                    let url = &rest[close + 2..end];
                     if url.starts_with("http") {
                         flush(&mut plain, &mut out);
                         let mut inner_mode = mode.clone();
                         inner_mode.mentions = false;
                         inner_mode.link = Some(url.to_string());
-                        out.extend(parse_line(label, mentions, &inner_mode, maths));
-                        i += rest[..close + end + 1].chars().count();
+                        out.extend(parse_line(&link_label(label), mentions, &inner_mode, maths));
+                        i += rest[..end + 1].chars().count();
                         continue;
                     }
                 }
@@ -631,7 +682,7 @@ fn parse_line(
                 linked.mentions = false;
                 linked.emoji = false;
                 linked.link = Some(url.to_string());
-                out.push(Span::text(label.to_string(), linked));
+                out.push(Span::text(link_label(label), linked));
                 i += rest[..end + 1].chars().count();
                 continue;
             }
@@ -643,7 +694,7 @@ fn parse_line(
             linked.mentions = false;
             linked.emoji = false;
             linked.link = Some(url.clone());
-            out.push(Span::text(url.clone(), linked));
+            out.push(Span::text(percent_decode(&url), linked));
             i += url.chars().count();
             continue;
         }
@@ -1886,6 +1937,19 @@ mod tests {
         assert_eq!(body.text, "docs");
         assert_eq!(href_at(&body, 0), "https://example.com");
         assert_eq!(href_at(&body, body.text.len()), "");
+    }
+
+    #[test]
+    fn sharepoint_link_decodes_and_keeps_parentheses() {
+        let url = "https://example.com/PC%E3%82%A2%E3%83%97%E3%83%AA(Win11).pdf?CT=1";
+        let text = format!("[{url}]({url})");
+        let lines = layout(&text, &mentions(&[], false), 300.0).unwrap();
+        let body = body_from_lines(&lines, 300.0);
+        assert!(body.text.contains("PCアプリ(Win11).pdf"), "{}", body.text);
+        assert!(!body.text.contains("%E3"), "{}", body.text);
+        assert!(!body.text.contains("]("), "{}", body.text);
+        assert_eq!(href_at(&body, 0), url);
+        assert!(lines.len() > 1, "long link wraps");
     }
 
     #[test]
