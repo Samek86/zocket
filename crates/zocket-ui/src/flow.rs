@@ -1056,6 +1056,8 @@ fn finish_line(spans: &[Span]) -> Line {
                     Kind::Emoji => if span.big { 48.0 } else { 26.0 },
                     Kind::Mention => text_width(&span.text, true, false) + 8.0,
                     Kind::Math => span.math.as_ref().map(|scene| scene.width).unwrap_or(0.0),
+                    _ if span.code_block => text_width(&shown, span.bold, span.code)
+                        .max(shown.chars().count() as f32 * 8.4),
                     _ => text_width(&shown, span.bold, span.code),
                 },
             color: span.color,
