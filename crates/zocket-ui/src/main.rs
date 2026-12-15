@@ -18009,6 +18009,24 @@ mod screens {
                 st.my_username(),
             )
         };
+        if screen == "act-unread" {
+            // Mark-unread navigates Home and clears the target; check the
+            // #zocket subscription itself.
+            let ok = session
+                .get_json("/api/v1/subscriptions.get")
+                .ok()
+                .and_then(|body| body.get("update").and_then(|v| v.as_array()).cloned())
+                .map(|subs| {
+                    subs.iter().any(|sub| {
+                        sub.get("name").and_then(|v| v.as_str()) == Some("zocket")
+                            && (sub.get("unread").and_then(|v| v.as_i64()).unwrap_or(0) > 0
+                                || sub.get("alert").and_then(|v| v.as_bool()).unwrap_or(false))
+                    })
+                })
+                .unwrap_or(false);
+            println!("ACT {} {screen} {id}", if ok { "ok" } else { "fail" });
+            return;
+        }
         let message = session
             .get_json(&format!("/api/v1/chat.getMessage?msgId={id}"))
             .ok()
