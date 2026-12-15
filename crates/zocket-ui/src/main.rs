@@ -6674,7 +6674,8 @@ fn push_local(ui: &App, state: &Shared, message: ChatMessage) {
 }
 
 pub(crate) fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
-    let follow = ui.invoke_is_at_bottom();
+    // Own send always lands on the new message, even a tall multi-line one.
+    let follow = true;
     let shown = {
         let mut st = state.borrow_mut();
         if let Some(room) = st.rooms.iter_mut().find(|room| room.id == message.room_id) {
@@ -12781,12 +12782,16 @@ fn poll(ui: &App, state: &Shared) {
 }
 
 pub fn schedule_scroll(ui: &App) {
-    let weak = ui.as_weak();
-    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.invoke_scroll_to_end();
-        }
-    });
+    // Twice: a tall row's height settles after the first layout pass, and a
+    // single early scroll stops partway through a multi-line message.
+    for delay in [60, 300] {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_scroll_to_end();
+            }
+        });
+    }
 }
 
 /// Re-apply the pre-prepend anchor after the list has finished laying out.
