@@ -952,7 +952,7 @@ fn measure(span: &Span) -> f32 {
         // so a face slightly wider than the Segoe table wraps the next word
         // before that word is drawn on top of the pill.
         Kind::Mention => text_width(&span.text, true, false) + 12.0,
-        Kind::Text => text_width(&span.text, span.bold, span.code) + span.text.chars().count() as f32 * 0.25,
+        Kind::Text => text_width(&span.text, span.bold, span.code),
         Kind::Break => 0.0,
         Kind::Math => span
             .math
@@ -963,19 +963,20 @@ fn measure(span: &Span) -> f32 {
 }
 
 fn text_width(text: &str, bold: bool, code: bool) -> f32 {
+    // Real shaped advances from the renderer's own font stack. Approximated
+    // tables drifted a fraction of a pixel per glyph, so selection rects sat
+    // visibly off the characters in Japanese text. The table below is only
+    // the pre-install fallback for headless unit tests.
+    if let Some(width) = crate::fonts::shaped_width(text, bold, code) {
+        return width;
+    }
     text.chars()
         .map(|ch| {
             if is_wide(ch) {
-                // Meiryo UI is proportional: kana/kanji advance about
-                // 0.92em at 14px, not a full em. A full em made selection
-                // rects overshoot every Japanese line end.
-                12.9
+                14.0
             } else if code {
                 8.4
             } else {
-                // No slack: selection mapping must match the rendered
-                // advances, or the offset drifts across emoji/mention runs
-                // and the copy truncates before the mention.
                 ascii_width(ch, bold)
             }
         })

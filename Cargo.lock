@@ -7721,6 +7721,7 @@ dependencies = [
  "image",
  "notify-rust",
  "opener",
+ "parley",
  "png",
  "qrcode",
  "rand 0.8.8",

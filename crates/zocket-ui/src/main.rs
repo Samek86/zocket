@@ -1865,13 +1865,12 @@ pub(crate) fn bundled_logo() -> Option<slint::Image> {
 }
 
 /// The login card always shows the bundled zocket mark, never the
-/// server's Rocket.Chat logo. The rail logo is fetched
-/// separately for every saved server.
-fn load_branding(ui: &App, state: &Shared) {
+/// server's Rocket.Chat logo. The server rail uses monograms for the
+/// same reason.
+fn load_branding(ui: &App, _state: &Shared) {
     if let Some(logo) = bundled_logo() {
         ui.set_login_logo(logo);
     }
-    view::fetch_server_icons(state);
 }
 
 pub fn notice(ui: &App, text: impl Into<slint::SharedString>) {
@@ -12270,7 +12269,6 @@ fn reload_ignoring_cache(ui: &App, state: &Shared) {
         st.forced_images.clear();
         st.sound_cache.clear();
     }
-    view::clear_server_icons();
     reload(ui, state);
     view::fetch_avatars(state);
     view::servers(ui, state);

@@ -44,8 +44,6 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// (id, fingerprint) of the rows last applied to the message model.
     static MSG_APPLIED: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
-    static FAVICONS: RefCell<HashMap<String, Option<slint::Image>>> = RefCell::new(HashMap::new());
-    static FAVICON_PENDING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -55,70 +53,6 @@ fn text(value: &Value, pointer: &str) -> String {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string()
-}
-
-/// Download a logo for every saved server. The first path in
-/// [`crate::brand::CANDIDATES`] that decodes is kept. A miss stays a monogram.
-pub fn fetch_server_icons(state: &Shared) {
-    let urls: Vec<String> = {
-        let st = state.borrow();
-        let mut urls: Vec<String> = st.hosts.hosts.iter().map(|host| host.url.clone()).collect();
-        if !st.server.is_empty() && !urls.iter().any(|url| url == &st.server) {
-            urls.push(st.server.clone());
-        }
-        urls
-    };
-    for url in urls {
-        if url.is_empty() {
-            continue;
-        }
-        let known = FAVICONS.with(|cell| cell.borrow().contains_key(&url));
-        let pending = FAVICON_PENDING.with(|cell| cell.borrow().contains(&url));
-        if known || pending {
-            continue;
-        }
-        FAVICON_PENDING.with(|cell| cell.borrow_mut().insert(url.clone()));
-        background(
-            move || {
-                let icon = fetch_icon(&url);
-                (url, icon)
-            },
-            |ui, state, (url, icon)| {
-                FAVICON_PENDING.with(|cell| cell.borrow_mut().remove(&url));
-                let image = match icon {
-                    Some(crate::brand::IconFile::Svg(bytes)) => {
-                        slint::Image::load_from_svg_data(&bytes).ok()
-                    }
-                    Some(crate::brand::IconFile::Raster(image)) => {
-                        Some(slint::Image::from_rgba8(pixels_from(&image)))
-                    }
-                    None => None,
-                };
-                FAVICONS.with(|cell| cell.borrow_mut().insert(url, image));
-                servers(ui, state);
-            },
-        );
-    }
-}
-
-fn fetch_icon(server: &str) -> Option<crate::brand::IconFile> {
-    for path in crate::brand::CANDIDATES {
-        let Ok((kind, bytes)) = zocket_protocol::public_get(server, path) else {
-            continue;
-        };
-        if let Some(icon) = crate::brand::decode_icon(&kind, &bytes) {
-            return Some(icon);
-        }
-    }
-    None
-}
-
-fn pixels_from(image: &image::RgbaImage) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
-    slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
-}
-
-pub fn clear_server_icons() {
-    FAVICONS.with(|cell| cell.borrow_mut().clear());
 }
 
 pub fn servers(ui: &App, state: &Shared) {
@@ -149,21 +83,22 @@ pub fn servers(ui: &App, state: &Shared) {
     let signed_in = st.server.clone();
     let loaded = st.loaded;
     drop(st);
-    fetch_server_icons(state);
+    // The rail never shows the server's own favicon/logo (a stock
+    // Rocket.Chat server would put the Rocket.Chat mark in zocket's rail);
+    // servers are told apart by monogram initials instead.
+    let _ = state;
     let entries: Vec<ServerEntry> = records
         .iter()
         .enumerate()
         .map(|(index, (url, title))| {
             let on = url == &active;
             let mine = loaded && url == &signed_in;
-            let favicon =
-                FAVICONS.with(|cell| cell.borrow().get(url).and_then(|image| image.clone()));
-            let face = crate::brand::rail_face(title, url, favicon.is_some(), index, ctrl);
+            let face = crate::brand::rail_face(title, url, false, index, ctrl);
             ServerEntry {
                 title: title.clone().into(),
                 initials: face.initials.into(),
-                has_favicon: face.has_favicon,
-                favicon: favicon.unwrap_or_default(),
+                has_favicon: false,
+                favicon: Default::default(),
                 unread: if mine { unread } else { 0 },
                 active: on,
                 shortcut: face.shortcut.into(),

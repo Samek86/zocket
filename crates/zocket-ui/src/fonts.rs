@@ -13,6 +13,71 @@
 //! preedit in the same `TextInput`; only the face used for kana and kanji changes.
 
 use slint::fontique_012::fontique::{self, FallbackKey, FamilyId, Script};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+static BODY_FAMILY: OnceLock<String> = OnceLock::new();
+
+thread_local! {
+    static MEASURE: RefCell<Option<(parley::FontContext, parley::LayoutContext)>> =
+        const { RefCell::new(None) };
+    static WIDTHS: RefCell<HashMap<(String, bool, bool), f32>> = RefCell::new(HashMap::new());
+}
+
+/// Shaped width of `text` at the 14px message size, measured with the same
+/// parley shaping and shared font collection the renderer draws with, so
+/// selection geometry matches the glyphs on screen. `None` before
+/// [`install`] ran (unit tests without a window fall back to tables).
+pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
+    let family = BODY_FAMILY.get()?;
+    if text.is_empty() {
+        return Some(0.0);
+    }
+    let key = (text.to_string(), bold, code);
+    if let Some(width) = WIDTHS.with(|cell| cell.borrow().get(&key).copied()) {
+        return Some(width);
+    }
+    let width = MEASURE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let (font_cx, layout_cx) = slot.get_or_insert_with(|| {
+            (
+                parley::FontContext {
+                    collection: slint::fontique_012::shared_collection(),
+                    source_cache: Default::default(),
+                },
+                parley::LayoutContext::new(),
+            )
+        });
+        let mut builder = layout_cx.ranged_builder(font_cx, text, 1.0, false);
+        builder.push_default(parley::StyleProperty::FontSize(14.0));
+        if code {
+            builder.push_default(parley::StyleProperty::FontFamily(
+                parley::FontFamily::Generic(parley::GenericFamily::Monospace),
+            ));
+        } else {
+            builder.push_default(parley::StyleProperty::FontFamily(
+                parley::FontFamily::Source(family.as_str().into()),
+            ));
+        }
+        if bold {
+            builder.push_default(parley::StyleProperty::FontWeight(
+                parley::FontWeight::new(700.0),
+            ));
+        }
+        let mut layout: parley::Layout<()> = builder.build(text);
+        layout.break_all_lines(None);
+        layout.width()
+    });
+    WIDTHS.with(|cell| {
+        let mut widths = cell.borrow_mut();
+        if widths.len() > 8192 {
+            widths.clear();
+        }
+        widths.insert(key, width);
+    });
+    Some(width)
+}
 #[cfg(test)]
 use slint::fontique_012::fontique::{QueryFamily, QueryStatus};
 
@@ -137,6 +202,7 @@ pub fn install() -> String {
         register_katex(&mut live);
         prefer_japanese(&mut live);
     }
+    let _ = BODY_FAMILY.set(latin.clone());
     latin
 }
 
@@ -397,6 +463,20 @@ mod tests {
     fn linux_keeps_noto_cjk_jp_when_the_windows_faces_are_missing() {
         let present = has(&["Noto Sans CJK JP", "Noto Sans"]);
         assert_eq!(japanese_names(present), vec!["Noto Sans CJK JP"]);
+    }
+
+    #[test]
+    fn shaped_width_matches_rendered_japanese_advances() {
+        super::install();
+        let full = super::shaped_width("新しいサンプルストアです）", false, false).expect("shaped");
+        let prefix = super::shaped_width("新しい半", false, false).expect("shaped");
+        let one = super::shaped_width("田", false, false).expect("shaped");
+        assert!(full > prefix && prefix > one, "{full} {prefix} {one}");
+        // One wide glyph at 14px is roughly one em, never the old 12.9px
+        // approximation that left selection rects off the glyphs.
+        assert!((12.0..=16.0).contains(&one), "wide advance {one}");
+        let latin = super::shaped_width("handa", false, false).expect("shaped");
+        assert!(latin > 20.0 && latin < 60.0, "latin {latin}");
     }
 
     #[test]
