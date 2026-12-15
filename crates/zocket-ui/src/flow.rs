@@ -1132,6 +1132,12 @@ fn measure(span: &Span) -> f32 {
         // so a face slightly wider than the Segoe table wraps the next word
         // before that word is drawn on top of the pill.
         Kind::Mention => text_width(&span.text, true, false) + 12.0,
+        Kind::Text if span.code_block => {
+            // Consolas advance at 14px; shaped fallback fonts measure
+            // narrower and clipped glyphs at piece boundaries.
+            text_width(&span.text, span.bold, span.code)
+                .max(span.text.chars().count() as f32 * 8.4)
+        }
         Kind::Text => text_width(&span.text, span.bold, span.code),
         Kind::Break => 0.0,
         Kind::Math => span
