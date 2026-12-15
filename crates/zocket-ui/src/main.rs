@@ -1864,13 +1864,12 @@ pub(crate) fn bundled_logo() -> Option<slint::Image> {
     Some(slint::Image::from_rgba8(buffer))
 }
 
-/// The login card and sidebar footer always show the bundled zocket
-/// mark, never the server's Rocket.Chat logo. The rail logo is fetched
+/// The login card always shows the bundled zocket mark, never the
+/// server's Rocket.Chat logo. The rail logo is fetched
 /// separately for every saved server.
 fn load_branding(ui: &App, state: &Shared) {
     if let Some(logo) = bundled_logo() {
-        ui.set_login_logo(logo.clone());
-        ui.set_sidebar_logo(logo);
+        ui.set_login_logo(logo);
     }
     view::fetch_server_icons(state);
 }

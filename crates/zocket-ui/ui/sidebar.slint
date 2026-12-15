@@ -148,7 +148,6 @@ export component Sidebar inherits Rectangle {
     in property <bool> hide-avatar;
     in property <AvatarData> me;
     in property <string> my-status: "online";
-    in property <image> footer-logo;
     in property <bool> searching;
     in-out property <string> search-text;
     in property <string> search-placeholder;
@@ -322,7 +321,7 @@ export component Sidebar inherits Rectangle {
         y: 71px;
         width: 100%;
         // The spotlight list covers the footer (`rooms-list__toolbar-search`).
-        height: root.searching ? root.height - 71px : root.height - 71px - 48px;
+        height: root.height - 71px;
         content-height: list.preferred-height;
         if root.searching && root.rows.length == 0 && root.search-empty != "": Text {
             x: 24px;
@@ -383,16 +382,4 @@ export component Sidebar inherits Rectangle {
         }
     }
 
-    // sidebar__footer: 48px, padding 12px 24px; the server's sidenav logo.
-    // Hidden while spotlight covers it.
-    Image {
-        visible: !root.searching;
-        x: 24px;
-        y: root.height - 36px;
-        width: 132px;
-        height: 24px;
-        source: root.footer-logo;
-        image-fit: contain;
-        horizontal-alignment: left;
-    }
 }

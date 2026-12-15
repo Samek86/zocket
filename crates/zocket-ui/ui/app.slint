@@ -2753,7 +2753,6 @@ export component App inherits Window {
     in property <string> about-status: "";
     in-out property <bool> about-auto: true;
     in property <string> about-version: "0.1.0";
-    in property <image> sidebar-logo;
     in-out property <bool> show-menu-bar: true;
     in-out property <bool> show-servers: true;
     in-out property <bool> show-tray: true;
@@ -3698,7 +3697,6 @@ export component App inherits Window {
             hide-avatar: root.hide-avatar;
             me: root.me;
             my-status: root.my-status;
-            footer-logo: root.sidebar-logo;
             searching: root.searching;
             search-text <=> root.search-text;
             search-placeholder: root.search-placeholder;
