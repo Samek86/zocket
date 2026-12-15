@@ -2316,19 +2316,20 @@ export component Composer inherits Rectangle {
                 opacity: root.emoji-enabled ? 1 : 0.5;
             }
         }
-        text-view := Rectangle {
+        // Flickable so the mouse wheel scrolls a long draft inside the
+        // composer instead of doing nothing (or scrolling the room).
+        text-view := Flickable {
             x: 52px;
             y: 14px;
             width: box.width - 52px - root.tools - root.otr-pad;
             height: root.line-h + root.grow;
-            clip: true;
+            viewport-width: self.width;
+            viewport-height: max(self.height, field.preferred-height);
+            interactive: false;
             field := TextInput {
                 x: 0;
                 width: parent.width;
-                height: max(parent.height, self.preferred-height);
-                property <length> caret-y: 0px;
-                // Scrolls up just enough to keep the caret line inside text-view.
-                y: clamp(text-view.height - self.caret-y - root.line-h, text-view.height - self.height, 0px);
+                height: max(text-view.height, self.preferred-height);
                 font-size: 14px;
                 color: Theme.text;
                 single-line: false;
@@ -2337,7 +2338,8 @@ export component Composer inherits Rectangle {
                     root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
                 }
                 cursor-position-changed(pos) => {
-                    self.caret-y = pos.y;
+                    // Keep the caret line inside the viewport.
+                    text-view.viewport-y = clamp(text-view.height - pos.y - root.line-h, text-view.height - text-view.viewport-height, 0px);
                     root.composer-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != "");
                 }
                 changed preedit-text => {
