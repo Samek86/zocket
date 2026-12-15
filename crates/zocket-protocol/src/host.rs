@@ -136,7 +136,9 @@ pub fn server_monogram(title: &str, url: &str) -> String {
         .chars()
         .find(|c| c.is_ascii_alphabetic())
         .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "•".into())
+        // A bare IP host has no letters; the rail must still show a mark,
+        // never a lone dot.
+        .unwrap_or_else(|| "Z".into())
 }
 
 fn source_for_initials(title: &str, url: &str) -> String {
@@ -340,7 +342,7 @@ mod tests {
             !ip.chars().any(|c| c.is_ascii_digit()),
             "ip monogram was {ip}"
         );
-        assert!(ip.chars().count() <= 2);
+        assert_eq!(ip, "Z");
         assert_eq!(
             server_monogram("Rocket.Chat - http://10.0.0.1:3000", "http://10.0.0.1:3000"),
             "RC"

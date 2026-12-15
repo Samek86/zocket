@@ -33,6 +33,7 @@ struct Span {
     italic: bool,
     strike: bool,
     code: bool,
+    code_block: bool,
     link: Option<String>,
     col: u8,
     row: u8,
@@ -58,6 +59,7 @@ impl Span {
             italic: mode.italic,
             strike: mode.strike,
             code: mode.code,
+            code_block: mode.code_block,
             link: mode.link.clone(),
             col: 0,
             row: 0,
@@ -84,6 +86,7 @@ impl Span {
             italic: false,
             strike: false,
             code: false,
+            code_block: false,
             link: None,
             col,
             row,
@@ -104,6 +107,7 @@ impl Span {
             italic: false,
             strike: false,
             code: false,
+            code_block: false,
             link: None,
             col: 0,
             row: 0,
@@ -124,6 +128,7 @@ impl Span {
             italic: false,
             strike: false,
             code: false,
+            code_block: false,
             link: None,
             col: 0,
             row: 0,
@@ -160,6 +165,7 @@ struct Mode {
     italic: bool,
     strike: bool,
     code: bool,
+    code_block: bool,
     mentions: bool,
     emoji: bool,
     link: Option<String>,
@@ -172,6 +178,7 @@ impl Mode {
             italic: false,
             strike: false,
             code: false,
+            code_block: false,
             mentions: true,
             emoji: true,
             link: None,
@@ -204,6 +211,7 @@ pub struct Piece {
     pub href: String,
     pub bold: bool,
     pub code: bool,
+    pub code_block: bool,
 }
 
 pub struct Line {
@@ -215,12 +223,16 @@ pub struct Line {
     pub h: f32,
     /// Display math is centered in the column.
     pub center: bool,
+    /// Fenced code block line: drawn on a panel with tight leading.
+    pub code: bool,
 }
 
 /// Body line box. The chip is 18px tall and sits 3px from the top of the line
 /// (`room.slint`), so the box is taller than the pill and the next line cannot
 /// start on it. An emoji-only line keeps the 44px image plus padding.
 pub const TEXT_LINE: f32 = 24.0;
+/// Fenced code leading: contiguous lines on the panel, like `pre`.
+pub const CODE_LINE: f32 = 20.0;
 pub const EMOJI_LINE: f32 = 48.0;
 
 pub fn height(lines: &[Line]) -> f32 {
@@ -359,7 +371,9 @@ fn place(mut lines: Vec<Line>) -> Vec<Line> {
             if math_only {
                 ascent = ascent.max(1.0_f32);
             }
-            line.h = if math_only {
+            line.h = if line.code {
+                CODE_LINE
+            } else if math_only {
                 (ascent + depth).max(1.0_f32)
             } else {
                 (ascent + depth).max(TEXT_LINE)
@@ -391,6 +405,7 @@ fn parse_message(text: &str, mentions: &Mentions, maths: &[crate::katex::Scene])
             if !rest.is_empty() {
                 let mut mode = Mode::normal();
                 mode.code = true;
+                mode.code_block = true;
                 mode.mentions = false;
                 mode.emoji = false;
                 out.push(Span::text(rest.to_string(), mode));
@@ -398,13 +413,12 @@ fn parse_message(text: &str, mentions: &Mentions, maths: &[crate::katex::Scene])
             continue;
         }
         if in_block {
-            if !line.is_empty() {
-                let mut mode = Mode::normal();
-                mode.code = true;
-                mode.mentions = false;
-                mode.emoji = false;
-                out.push(Span::text(line.to_string(), mode));
-            }
+            let mut mode = Mode::normal();
+            mode.code = true;
+            mode.code_block = true;
+            mode.mentions = false;
+            mode.emoji = false;
+            out.push(Span::text(line.to_string(), mode));
             continue;
         }
         let mut mode = Mode::normal();
@@ -882,6 +896,7 @@ fn finish_line(spans: &[Span]) -> Line {
             href: span.link.clone().unwrap_or_default(),
             bold: span.bold,
             code: span.code,
+            code_block: span.code_block,
         });
     }
     if carry > 0.0 {
@@ -891,6 +906,7 @@ fn finish_line(spans: &[Span]) -> Line {
         }
     }
     Line {
+        code: spans.iter().any(|span| span.code_block),
         pieces,
         big,
         y: 0.0,
@@ -1472,6 +1488,21 @@ mod tests {
         assert!(lines[0].pieces.iter().any(|piece| piece.kind == "text"));
     }
 
+    #[test]
+    fn fenced_code_lines_are_panel_lines_with_tight_leading() {
+        let lines = layout(
+            "before\n```\ntry {\n  go();\n}\n```\nafter",
+            &mentions(&[], false),
+            800.0,
+        )
+        .unwrap();
+        let code: Vec<_> = lines.iter().filter(|line| line.code).collect();
+        assert_eq!(code.len(), 3);
+        assert!(code.iter().all(|line| (line.h - super::CODE_LINE).abs() < 0.01));
+        assert!(!lines.first().unwrap().code);
+        assert!(!lines.last().unwrap().code);
+    }
+
     fn stacked(lines: &[super::Line]) {
         let mut y = 0.0;
         for line in lines {
@@ -1480,7 +1511,7 @@ mod tests {
                 "line box y {} overlaps the previous bottom {y}",
                 line.y
             );
-            assert!(line.h >= super::TEXT_LINE - 0.01);
+            assert!(line.h >= super::CODE_LINE - 0.01);
             y += line.h;
         }
         assert!((super::height(lines) - y).abs() < 0.01);

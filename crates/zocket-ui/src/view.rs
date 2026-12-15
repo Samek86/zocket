@@ -44,7 +44,7 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// (id, fingerprint) of the rows last applied to the message model.
     static MSG_APPLIED: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
-    static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };
+    static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };\n    /// Decoded once; `servers` repaints often.\n    static RAIL_LOGO: RefCell<Option<Option<slint::Image>>> = const { RefCell::new(None) };
 }
 
 fn text(value: &Value, pointer: &str) -> String {
@@ -84,21 +84,32 @@ pub fn servers(ui: &App, state: &Shared) {
     let loaded = st.loaded;
     drop(st);
     // The rail never shows the server's own favicon/logo (a stock
-    // Rocket.Chat server would put the Rocket.Chat mark in zocket's rail);
-    // servers are told apart by monogram initials instead.
+    // Rocket.Chat server would put the Rocket.Chat mark in zocket's rail).
+    // A single server gets the bundled zocket mark; several servers are
+    // told apart by monogram initials instead.
     let _ = state;
+    let single = records.len() == 1;
+    let logo = if single {
+        RAIL_LOGO.with(|cell| {
+            cell.borrow_mut()
+                .get_or_insert_with(crate::bundled_logo)
+                .clone()
+        })
+    } else {
+        None
+    };
     let entries: Vec<ServerEntry> = records
         .iter()
         .enumerate()
         .map(|(index, (url, title))| {
             let on = url == &active;
             let mine = loaded && url == &signed_in;
-            let face = crate::brand::rail_face(title, url, false, index, ctrl);
+            let face = crate::brand::rail_face(title, url, logo.is_some(), index, ctrl);
             ServerEntry {
                 title: title.clone().into(),
                 initials: face.initials.into(),
-                has_favicon: false,
-                favicon: Default::default(),
+                has_favicon: logo.is_some(),
+                favicon: logo.clone().unwrap_or_default(),
                 unread: if mine { unread } else { 0 },
                 active: on,
                 shortcut: face.shortcut.into(),
@@ -1986,6 +1997,7 @@ pub(crate) fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> 
             y: line.y,
             h: line.h,
             center: line.center,
+            code: line.code,
             pieces: model(
                 line.pieces
                     .into_iter()

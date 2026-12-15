@@ -74,8 +74,18 @@ pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
                 parley::FontFamily::named("monospace"),
             ));
         } else {
+            // Name the Japanese faces explicitly: relying on collection
+            // script fallbacks measured a different face than the renderer
+            // drew with on Windows, so Japanese selection rects sat off
+            // the glyphs while Latin aligned.
+            let mut families = vec![parley::FontFamilyName::Named(family.as_str().into())];
+            families.extend(
+                JAPANESE
+                    .iter()
+                    .map(|name| parley::FontFamilyName::Named((*name).into())),
+            );
             builder.push_default(parley::StyleProperty::FontFamily(
-                parley::FontFamily::named(family.as_str()),
+                parley::FontFamily::List(families.into()),
             ));
         }
         if bold {
