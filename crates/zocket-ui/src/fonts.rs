@@ -215,15 +215,18 @@ pub fn install() -> String {
     // Math alphabets only. These faces are not added to the Japanese fallback.
     register_katex(&mut collection);
     prefer_japanese(&mut collection);
+    // Keep a clone for shaped_width before handing the collection over;
+    // reading it back via shared_collection() would initialize the Slint
+    // platform, which headless tests must not do.
+    if let Ok(mut slot) = COLLECTION.lock() {
+        *slot = Some(collection.clone());
+    }
     if slint::fontique_012::set_shared_collection(collection).is_err() {
         let mut live = slint::fontique_012::shared_collection();
         register_katex(&mut live);
         prefer_japanese(&mut live);
     }
     let _ = BODY_FAMILY.set(latin.clone());
-    if let Ok(mut slot) = COLLECTION.lock() {
-        *slot = Some(slint::fontique_012::shared_collection());
-    }
     latin
 }
 
