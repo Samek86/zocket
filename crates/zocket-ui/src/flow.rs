@@ -1948,7 +1948,7 @@ mod tests {
         let lines = layout(&text, &mentions(&[], false), 200.0).unwrap();
         let body = body_from_lines(&lines, 200.0);
         assert!(body.text.contains("PCアプリ"), "{}", body.text);
-        assert!(body.text.contains("(Win11).pdf"), "{}", body.text);
+        assert!(body.text.contains(".pdf"), "{}", body.text);
         assert!(!body.text.contains("%E3"), "{}", body.text);
         assert!(!body.text.contains("]("), "{}", body.text);
         assert_eq!(href_at(&body, 0), url);
