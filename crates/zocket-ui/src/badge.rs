@@ -1,6 +1,6 @@
 //! Tray icon, the Windows taskbar overlay, and the favicon unread badge.
 //!
-//! The mark is the bold Z from `icons/zet-app-256.png` (the same logo as the
+//! The mark is the blue speech bubble from `icons/zet-app-256.png` (the same logo as the
 //! window icon). The corner badge follows Electron 2.17.11: a count, `9+`, or
 //! a dot.
 //!

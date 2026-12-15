@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="currentColor">
-  <!-- Zet: constructed block Z. 40px bars, ~45° diagonal, optical 40px margins. -->
-  <path d="M40 28h176v40l-120 120h120v40H40v-40l120-120H40V28z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- zocket mark: speech bubble in zocket blue (#3c5ce0), white dots. -->
+  <path fill="#3c5ce0" d="M65 22h126a47 47 0 0 1 47 47v74a47 47 0 0 1-47 47h-74l-74 47v-47a47 47 0 0 1-25-42V69a47 47 0 0 1 47-47z"/>
+  <circle cx="75" cy="106" r="19" fill="#fff"/>
+  <circle cx="128" cy="106" r="19" fill="#fff"/>
+  <circle cx="181" cy="106" r="19" fill="#fff"/>
 </svg>
