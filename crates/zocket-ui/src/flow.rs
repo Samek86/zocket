@@ -687,7 +687,7 @@ fn parse_line(
                 continue;
             }
         }
-        if boundary && (rest.starts_with("http://") || rest.starts_with("https://")) {
+        if boundary && mode.link.is_none() && (rest.starts_with("http://") || rest.starts_with("https://")) {
             let url: String = rest.chars().take_while(|ch| !ch.is_whitespace()).collect();
             flush(&mut plain, &mut out);
             let mut linked = mode.clone();

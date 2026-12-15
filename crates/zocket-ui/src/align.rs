@@ -322,15 +322,16 @@ fn directory_columns_and_room_header_share_alignment() {
     save(&image, "room-header");
     let header_h = room.get_header_h();
     let list_y = room.get_list_y();
-    assert!(near(header_h, 48.0), "header height {header_h}");
+    assert!(near(header_h, 62.0), "header height {header_h}");
     assert!(
         near(list_y, header_h),
         "message list {list_y} does not start at the header bottom {header_h}"
     );
+    // Title sits on the first of two lines (name over status), so only the
+    // star, mark, and tools center on the full header height.
     let mids = [
         room.get_star_mid(),
         room.get_mark_mid(),
-        room.get_title_mid(),
         room.get_tool_mid(),
     ];
     for mid in mids {
