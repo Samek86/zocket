@@ -47,13 +47,17 @@ pub fn data(key: &str, image: Option<&slint::Image>) -> crate::AvatarData {
 /// bilinear-downscaled that to the 36px message avatar, which aliased
 /// visibly next to the web client's high-quality downscale. Keeping the
 /// source size (capped at `long_px`, a Lanczos downscale) leaves the
-/// renderer a short, smooth step. Most avatars draw at 16-48px; the 120px
-/// user-info avatar upscales a little, which reads as soft, not rough.
+/// renderer a short, smooth step. The cap is 72px, twice the 36px message
+/// avatar: femtovg only bilinear-samples, so handing it a 160px bitmap to
+/// draw at 27px in the sidebar aliased visibly next to the web client's
+/// high-quality downscale. Pre-scaling with Lanczos to near display size
+/// keeps edges smooth; the 120px user-info avatar upscales a little, which
+/// reads as soft, not rough.
 pub fn decode(
     content_type: &str,
     bytes: &[u8],
 ) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
-    decode_for(content_type, bytes, 160)
+    decode_for(content_type, bytes, 72)
 }
 
 pub fn decode_for(
@@ -110,10 +114,10 @@ mod tests {
         // Never upscale: the renderer downscaling an upscaled bitmap aliased.
         let decoded = decode_for("image/png", &png(16, 16), 160).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (16, 16));
-        let native = decode_for("image/png", &png(200, 100), 160).unwrap();
-        assert_eq!((native.width(), native.height()), (160, 80));
-        let exact = decode_for("image/png", &png(128, 128), 160).unwrap();
-        assert_eq!((exact.width(), exact.height()), (128, 128));
+        let native = decode_for("image/png", &png(200, 100), 72).unwrap();
+        assert_eq!((native.width(), native.height()), (72, 36));
+        let exact = decode_for("image/png", &png(64, 64), 72).unwrap();
+        assert_eq!((exact.width(), exact.height()), (64, 64));
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
