@@ -28,10 +28,13 @@ pub fn listen(ui: &crate::App) {
 mod windows_impl {
     use std::sync::OnceLock;
 
+    use slint::ComponentHandle;
+
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
-        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, INFINITE,
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+        INFINITE,
     };
 
     const MUTEX: &str = "Local\\zocket-single-instance";
@@ -53,7 +56,7 @@ mod windows_impl {
                         // Another instance owns the mutex: wake it and exit.
                         let event_name = wide(EVENT);
                         if let Ok(event) =
-                            OpenEventW(EVENT_ALL_ACCESS, false, PCWSTR(event_name.as_ptr()))
+                            OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(event_name.as_ptr()))
                         {
                             let _ = SetEvent(event);
                             let _ = CloseHandle(event);
@@ -75,9 +78,6 @@ mod windows_impl {
             }
         }
     }
-
-    const EVENT_ALL_ACCESS: windows::Win32::System::Threading::EVENT_ACCESS_RIGHTS =
-        windows::Win32::System::Threading::EVENT_ACCESS_RIGHTS(0x1F0003);
 
     pub fn listen(ui: &crate::App) {
         let Some(&raw) = EVENT_HANDLE.get() else {
