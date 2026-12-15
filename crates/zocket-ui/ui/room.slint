@@ -726,7 +726,9 @@ component AttachmentView inherits Rectangle {
                 width: 100%;
                 height: line.h;
                 if line.code: Rectangle {
-                    width: min(parent.width, line.code-w);
+                    x: 0;
+                        y: 0;
+                        width: min(parent.width, line.code-w);
                     height: 100%;
                     background: #f6f8fa;
                     Rectangle { width: 1px; height: 100%; background: #d0d7de; }
@@ -1643,6 +1645,8 @@ component MessageView inherits Rectangle {
                     width: 100%;
                     height: line.h;
                     if line.code: Rectangle {
+                        x: 0;
+                        y: 0;
                         width: min(parent.width, line.code-w);
                         height: 100%;
                         background: #f6f8fa;
