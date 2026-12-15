@@ -2359,7 +2359,7 @@ fn wire(ui: &App, state: &Shared) {
             state,
             "composer",
             x - strip,
-            (y - 210.0).max(0.0),
+            (y - 118.0).max(0.0),
             true,
         );
     });

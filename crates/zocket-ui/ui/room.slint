@@ -2128,7 +2128,7 @@ export component Composer inherits Rectangle {
     // KaTeX toolbar label. Empty hides the link (`katexSyntax()` returned false).
     in property <string> katex-label: "\\[KaTeX\\]";
     in property <bool> otr;
-    property <bool> show-mic: root.audio-enabled && field.text == "" && root.audio-phase == "";
+    property <bool> show-mic: false; // voice input removed: it does not work
     property <bool> show-send: field.text != "" && root.audio-phase == "";
     property <length> tools: root.audio-phase == "recording" ? 200px : ((root.show-mic || root.show-send || root.audio-phase == "uploading") ? 102px : 52px);
     property <length> otr-pad: root.otr && root.audio-phase != "recording" ? 22px : 0px;

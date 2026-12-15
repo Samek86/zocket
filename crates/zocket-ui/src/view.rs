@@ -16,7 +16,7 @@ use zocket_protocol::{
     livechat_sidebar_label, livechat_status, livechat_visitor_status, local_spotlight, member_page,
     merge_spotlight, message_point, message_previews, pdf_canvas_link, poster_key, resolve_prune,
     room_facts, setting_groups, share_available, shared_place, show_members_list, show_save_action,
-    user_role_options, video_box, video_message_visible, AdminActionPerms, AgentGate, Clock,
+    user_role_options, video_box, AdminActionPerms, AgentGate, Clock,
     EditFields, EmbedPolicy, InfoLine, MediaKind, MemberQuery, PreviewKind, PruneError,
     PruneFields, PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms,
     RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
@@ -4857,11 +4857,9 @@ fn title(label: String) -> PopItem {
 fn composer_menu(st: &crate::State) -> Vec<PopItem> {
     let lang = st.lang.as_str();
     let upload = st.setting_bool("FileUpload_Enabled", true);
-    let video = video_message_visible(
-        upload,
-        st.setting_bool("Message_VideoRecorderEnabled", true),
-        &st.setting_str("FileUpload_MediaTypeWhiteList", DEFAULT_WHITELIST),
-    );
+    // Video messages do not work in this client; the menu item is removed
+    // at the user's request instead of offering a broken action.
+    let video = false;
     let location = share_available(
         st.setting_bool("MapView_Enabled", false),
         &st.setting_str("MapView_GMapsAPIKey", ""),
