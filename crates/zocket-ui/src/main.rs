@@ -1445,7 +1445,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     view::servers(&ui, &state);
-    load_branding(&state);
+    load_branding(&ui, &state);
     wire(&ui, &state);
 
     let script = state.borrow().screen_script.clone();
@@ -1864,21 +1864,14 @@ pub(crate) fn bundled_logo() -> Option<slint::Image> {
     Some(slint::Image::from_rgba8(buffer))
 }
 
-/// The server's `assets/logo` for the login card and the sidebar footer.
-/// The rail logo is fetched separately for every saved server.
-fn load_branding(state: &Shared) {
-    let server = state.borrow().server.clone();
-    background(
-        move || zocket_protocol::public_get(&server, "/assets/logo").ok(),
-        |ui, _state, logo| {
-            let logo = logo
-                .and_then(|(_, bytes)| slint::Image::load_from_svg_data(&bytes).ok())
-                .or_else(bundled_logo)
-                .unwrap_or_default();
-            ui.set_login_logo(logo.clone());
-            ui.set_sidebar_logo(logo);
-        },
-    );
+/// The login card and sidebar footer always show the bundled zocket
+/// mark, never the server's Rocket.Chat logo. The rail logo is fetched
+/// separately for every saved server.
+fn load_branding(ui: &App, state: &Shared) {
+    if let Some(logo) = bundled_logo() {
+        ui.set_login_logo(logo.clone());
+        ui.set_sidebar_logo(logo);
+    }
     view::fetch_server_icons(state);
 }
 
@@ -4056,7 +4049,7 @@ fn switch_server(ui: &App, state: &Shared, url: String) {
         ui.set_username_field(username.clone().into());
     }
     view::servers(ui, state);
-    load_branding(state);
+    load_branding(ui, state);
     if let Some(token) = secret::open(&kind, &blob) {
         begin_resume(ui, state, url, username, token);
     } else {
