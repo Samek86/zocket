@@ -5306,6 +5306,11 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     present::clear_room_sound(state, &id);
     publish_open_rooms(state);
     if let Some((scroll, loading)) = restored {
+        let had_unread = state
+            .borrow()
+            .rooms
+            .iter()
+            .any(|room| room.id == id && (room.unread > 0 || room.alert));
         if let Some(session) = session(state) {
             session.mark_read(&id);
         }
@@ -5328,7 +5333,16 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
             return;
         }
         if !loading {
-            schedule_restore_scroll(ui, scroll);
+            // New messages arrived while this room was parked: opening it
+            // lands on the latest message, not the parked offset.
+            let unseen = had_unread || state.borrow().history_unseen;
+            if unseen {
+                state.borrow_mut().history_unseen = false;
+                ui.set_history_unseen(false);
+                schedule_scroll(ui);
+            } else {
+                schedule_restore_scroll(ui, scroll);
+            }
         }
         return;
     }
