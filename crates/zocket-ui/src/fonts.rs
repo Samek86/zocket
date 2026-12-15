@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 static BODY_FAMILY: OnceLock<String> = OnceLock::new();
+static COLLECTION: std::sync::Mutex<Option<fontique::Collection>> = std::sync::Mutex::new(None);
 
 thread_local! {
     static MEASURE: RefCell<Option<(parley::FontContext, parley::LayoutContext)>> =
@@ -30,7 +31,8 @@ thread_local! {
 /// selection geometry matches the glyphs on screen. `None` before
 /// [`install`] ran (unit tests without a window fall back to tables).
 pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
-    let family = BODY_FAMILY.get()?;
+    let family = BODY_FAMILY.get().cloned().unwrap_or_else(|| "Segoe UI".to_string());
+    let family = &family;
     if text.is_empty() {
         return Some(0.0);
     }
@@ -43,7 +45,23 @@ pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
         let (font_cx, layout_cx) = slot.get_or_insert_with(|| {
             (
                 parley::FontContext {
-                    collection: slint::fontique_012::shared_collection(),
+                    // The collection install() registered with the renderer;
+                    // never slint::shared_collection(), which would drag the
+                    // platform into headless tests. Before install (tests),
+                    // build the same collection install() would.
+                    collection: COLLECTION
+                        .lock()
+                        .ok()
+                        .and_then(|slot| slot.clone())
+                        .unwrap_or_else(|| {
+                            let mut collection =
+                                fontique::Collection::new(fontique::CollectionOptions {
+                                    shared: false,
+                                    system_fonts: true,
+                                });
+                            prefer_japanese(&mut collection);
+                            collection
+                        }),
                     source_cache: Default::default(),
                 },
                 parley::LayoutContext::new(),
@@ -203,6 +221,9 @@ pub fn install() -> String {
         prefer_japanese(&mut live);
     }
     let _ = BODY_FAMILY.set(latin.clone());
+    if let Ok(mut slot) = COLLECTION.lock() {
+        *slot = Some(slint::fontique_012::shared_collection());
+    }
     latin
 }
 
@@ -467,7 +488,6 @@ mod tests {
 
     #[test]
     fn shaped_width_matches_rendered_japanese_advances() {
-        super::install();
         let full = super::shaped_width("新しいサンプルストアです）", false, false).expect("shaped");
         let prefix = super::shaped_width("新しい半", false, false).expect("shaped");
         let one = super::shaped_width("田", false, false).expect("shaped");
