@@ -1945,8 +1945,8 @@ mod tests {
     fn sharepoint_link_decodes_and_keeps_parentheses() {
         let url = "https://example.com/PC%E3%82%A2%E3%83%97%E3%83%AA(Win11).pdf?CT=1";
         let text = format!("[{url}]({url})");
-        let lines = layout(&text, &mentions(&[], false), 300.0).unwrap();
-        let body = body_from_lines(&lines, 300.0);
+        let lines = layout(&text, &mentions(&[], false), 200.0).unwrap();
+        let body = body_from_lines(&lines, 200.0);
         assert!(body.text.contains("PCアプリ(Win11).pdf"), "{}", body.text);
         assert!(!body.text.contains("%E3"), "{}", body.text);
         assert!(!body.text.contains("]("), "{}", body.text);
