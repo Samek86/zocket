@@ -42,6 +42,7 @@ mod qr;
 mod record;
 mod rtc;
 mod scroll;
+mod single;
 mod secret;
 mod shell;
 mod shortcut;
@@ -1325,6 +1326,13 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(dir) = value("--render-icons") {
         return render_icons(&dir);
     }
+    // One instance only: a second launch wakes the running window
+    // (tray-hidden or minimized) and exits. Harness modes are exempt so
+    // screen scripts can run beside a live instance.
+    let harness = flag("--screen") || flag("--check") || flag("--bench");
+    if !harness && !single::acquire() {
+        return Ok(());
+    }
     // Before the window exists, so Japanese fallbacks are in the collection
     // the first layout shapes with. The family string is applied once `ui` exists.
     let body_font = fonts::install();
@@ -1335,6 +1343,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let tray = ZocketTray::new()?;
     present::install(&ui, tray);
+    single::listen(&ui);
     let close_ui = ui.as_weak();
     ui.window().on_close_requested(move || {
         let Some(ui) = close_ui.upgrade() else {
