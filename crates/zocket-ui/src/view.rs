@@ -2002,6 +2002,7 @@ pub(crate) fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> 
             code: line.code,
             code_first: line.code_first,
             code_last: line.code_last,
+            code_w: line.code_w,
             pieces: model(
                 line.pieces
                     .into_iter()

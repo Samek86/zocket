@@ -239,6 +239,7 @@ export struct MsgLine {
     code: bool,
     code-first: bool,
     code-last: bool,
+    code-w: length,
 }
 
 // One `message.urls` preview (`oembedUrlWidget` and the other base widgets).
@@ -725,7 +726,7 @@ component AttachmentView inherits Rectangle {
                 width: 100%;
                 height: line.h;
                 if line.code: Rectangle {
-                    width: 100%;
+                    width: min(parent.width, line.code-w);
                     height: 100%;
                     background: #f6f8fa;
                     Rectangle { width: 1px; height: 100%; background: #d0d7de; }
@@ -1642,7 +1643,7 @@ component MessageView inherits Rectangle {
                     width: 100%;
                     height: line.h;
                     if line.code: Rectangle {
-                        width: 100%;
+                        width: min(parent.width, line.code-w);
                         height: 100%;
                         background: #f6f8fa;
                         Rectangle { width: 1px; height: 100%; background: #d0d7de; }

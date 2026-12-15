@@ -235,6 +235,8 @@ pub struct Line {
     pub code: bool,
     pub code_first: bool,
     pub code_last: bool,
+    /// Panel width for code lines: widest line plus padding, capped at column.
+    pub code_w: f32,
 }
 
 /// Body line box. The chip is 18px tall and sits 3px from the top of the line
@@ -243,6 +245,9 @@ pub struct Line {
 pub const TEXT_LINE: f32 = 24.0;
 /// Fenced code leading: contiguous lines on the panel, like `pre`.
 pub const CODE_LINE: f32 = 20.0;
+/// Inner panel padding, like the web client's `pre`.
+pub const CODE_PAD_X: f32 = 12.0;
+pub const CODE_PAD_Y: f32 = 8.0;
 pub const EMOJI_LINE: f32 = 48.0;
 
 pub fn height(lines: &[Line]) -> f32 {
@@ -364,6 +369,24 @@ fn place(mut lines: Vec<Line>) -> Vec<Line> {
             lines[i].code_last = i + 1 == lines.len() || !lines[i + 1].code;
         }
     }
+    // Panel width fits the widest code line plus padding.
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].code {
+            let start = i;
+            let mut widest = 0.0f32;
+            while i < lines.len() && lines[i].code {
+                let w: f32 = lines[i].pieces.iter().map(|piece| piece.w).sum();
+                widest = widest.max(w);
+                i += 1;
+            }
+            for line in &mut lines[start..i] {
+                line.code_w = widest;
+            }
+        } else {
+            i += 1;
+        }
+    }
     let mut y = 0.0;
     for line in &mut lines {
         if line.big {
@@ -389,12 +412,18 @@ fn place(mut lines: Vec<Line>) -> Vec<Line> {
             }
             line.h = if line.code {
                 CODE_LINE
+                    + if line.code_first { CODE_PAD_Y } else { 0.0 }
+                    + if line.code_last { CODE_PAD_Y } else { 0.0 }
             } else if math_only {
                 (ascent + depth).max(1.0_f32)
             } else {
                 (ascent + depth).max(TEXT_LINE)
             };
             for piece in &mut line.pieces {
+                if line.code && line.code_first {
+                    piece.shift = CODE_PAD_Y;
+                    continue;
+                }
                 piece.shift = if let Some(scene) = &piece.math {
                     ascent - scene.ascent
                 } else {
@@ -880,6 +909,11 @@ fn wrap(spans: &[Span], width: f32) -> Vec<Line> {
 }
 
 fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
+    let width = if spans.iter().any(|span| span.code_block) {
+        (width - CODE_PAD_X * 2.0).max(40.0)
+    } else {
+        width
+    };
     let mut atoms = Vec::new();
     for span in spans {
         atoms.extend(split_atom(span, width));
@@ -1069,10 +1103,42 @@ fn finish_line(spans: &[Span]) -> Line {
             last.copy.push_str(&carry_copy);
         }
     }
+    if spans.iter().any(|span| span.code_block) {
+        if pieces.is_empty() {
+            pieces.push(Piece {
+                kind: "text",
+                text: String::new(),
+                mention: "",
+                col: 0,
+                row: 0,
+                big: false,
+                custom: String::new(),
+                indent: CODE_PAD_X,
+                trail: CODE_PAD_X,
+                highlight: false,
+                math: None,
+                shift: 0.0,
+                copy: String::new(),
+                href: String::new(),
+                bold: false,
+                code: true,
+                code_block: true,
+                w: CODE_PAD_X * 2.0,
+                color: "",
+            });
+        } else {
+            pieces[0].indent += CODE_PAD_X;
+            pieces[0].w += CODE_PAD_X;
+            let last = pieces.last_mut().unwrap();
+            last.trail += CODE_PAD_X;
+            last.w += CODE_PAD_X;
+        }
+    }
     Line {
         code: spans.iter().any(|span| span.code_block),
         code_first: false,
         code_last: false,
+        code_w: 0.0,
         pieces,
         big,
         y: 0.0,
@@ -1663,7 +1729,14 @@ mod tests {
         .unwrap();
         let code: Vec<_> = lines.iter().filter(|line| line.code).collect();
         assert_eq!(code.len(), 3);
-        assert!(code.iter().all(|line| (line.h - super::CODE_LINE).abs() < 0.01));
+        assert!((code[0].h - super::CODE_LINE - super::CODE_PAD_Y).abs() < 0.01);
+        assert!((code[1].h - super::CODE_LINE).abs() < 0.01);
+        assert!((code[2].h - super::CODE_LINE - super::CODE_PAD_Y).abs() < 0.01);
+        // Every code line starts after the panel padding; closing brace too.
+        assert!(code.iter().all(|line| line.pieces[0].indent >= super::CODE_PAD_X));
+        assert!(code[1].pieces[0].indent > super::CODE_PAD_X);
+        // Panel width fits content, not the whole 800px column.
+        assert!(code.iter().all(|line| line.code_w > 0.0 && line.code_w < 400.0));
         assert!(!lines.first().unwrap().code);
         assert!(!lines.last().unwrap().code);
         assert!(code[0].code_first && !code[0].code_last);

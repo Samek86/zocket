@@ -176,6 +176,7 @@ fn piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
             code: line.code,
             code_first: line.code_first,
             code_last: line.code_last,
+            code_w: line.code_w,
             pieces: model(
                 line.pieces
                     .into_iter()
@@ -658,6 +659,7 @@ fn emoji_piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
             code: line.code,
             code_first: line.code_first,
             code_last: line.code_last,
+            code_w: line.code_w,
             pieces: model(
                 line.pieces
                     .into_iter()
