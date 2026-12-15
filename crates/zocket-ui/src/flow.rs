@@ -966,7 +966,10 @@ fn text_width(text: &str, bold: bool, code: bool) -> f32 {
     text.chars()
         .map(|ch| {
             if is_wide(ch) {
-                14.0
+                // Meiryo UI is proportional: kana/kanji advance about
+                // 0.92em at 14px, not a full em. A full em made selection
+                // rects overshoot every Japanese line end.
+                12.9
             } else if code {
                 8.4
             } else {
@@ -1239,7 +1242,9 @@ pub fn selection_rects(body: &SelectableBody, anchor: usize, focus: usize) -> Ve
         } else {
             let prefix = text_width(&run.copy[..from], run.bold, run.code);
             let span = text_width(&run.copy[from..to], run.bold, run.code);
-            (run.x + prefix, span.max(1.0))
+            // Never paint past the run's laid-out width.
+            let x = (run.x + prefix).min(run.x + run.w);
+            (x, span.min(run.x + run.w - x).max(1.0))
         };
         if w > 0.0 {
             rects.push(SelectRect {
