@@ -2000,6 +2000,8 @@ pub(crate) fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> 
             h: line.h,
             center: line.center,
             code: line.code,
+            code_first: line.code_first,
+            code_last: line.code_last,
             pieces: model(
                 line.pieces
                     .into_iter()
@@ -2055,6 +2057,9 @@ pub(crate) fn message_lines(lines: Vec<flow::Line>, scale: f32) -> Vec<MsgLine> 
                                 .into(),
                             pad_x: scene.map(|scene| scene.pad_x).unwrap_or(0.0),
                             pad_y: scene.map(|scene| scene.pad_y).unwrap_or(0.0),
+                            w: piece.w,
+                            code_block: piece.code_block,
+                            color: piece.color.into(),
                         }
                     })
                     .collect(),

@@ -80,6 +80,9 @@ export struct MsgPiece {
     error-text: string,
     pad-x: length,
     pad-y: length,
+    w: length,
+    code-block: bool,
+    color: string,
 }
 
 component MsgPieceView inherits Rectangle {
@@ -89,11 +92,11 @@ component MsgPieceView inherits Rectangle {
     // 24px matches flow::TEXT_LINE (chip is y=3, height=18). 48px is the
     // emoji-only line. Clipping keeps the pill inside this box.
     height: piece.big ? 48px : (piece.kind == "math" ? piece.shift + piece.math-h : 24px + piece.shift);
-    clip: piece.kind != "math";
+    clip: piece.kind == "mention";
     vertical-stretch: 0;
     // `indent` / `trail` are the spaces around the run. The chip itself is the
     // bold label plus 4px of padding on each side.
-    width: piece.indent + piece.trail + (piece.kind == "math" ? piece.math-w : (piece.kind == "emoji" ? (piece.big ? 48px : 26px) : (piece.kind == "mention" ? label.preferred-width + 8px : body.preferred-width)));
+    width: piece.w;
     if piece.kind == "emoji": Image {
         x: piece.indent + 2px;
         y: (parent.height - self.height) / 2;
@@ -135,8 +138,18 @@ component MsgPieceView inherits Rectangle {
         border-radius: 2px;
         background: #89defe;
     }
+    if piece.code-block: Text {
+        x: piece.indent;
+        y: 1px + piece.shift;
+        width: max(0px, piece.w - piece.indent - piece.trail);
+        text: piece.text;
+        font-size: 14px;
+        font-family: "Consolas";
+        color: piece.color == "#008000" ? #008000 : (piece.color == "#a31515" ? #a31515 : (piece.color == "#0000ff" ? #0000ff : (piece.color == "#098658" ? #098658 : (piece.color == "#267f99" ? #267f99 : Theme.text))));
+    }
     body := StyledText {
-        visible: piece.kind == "text";
+        visible: piece.kind == "text" && !piece.code-block;
+        width: max(0px, piece.w - piece.indent - piece.trail);
         x: piece.indent;
         y: 1px + piece.shift;
         text: piece.body;
@@ -224,6 +237,8 @@ export struct MsgLine {
     center: bool,
     // Fenced code block line: panel background, tight leading.
     code: bool,
+    code-first: bool,
+    code-last: bool,
 }
 
 // One `message.urls` preview (`oembedUrlWidget` and the other base widgets).
@@ -701,9 +716,11 @@ component AttachmentView inherits Rectangle {
                 if line.code: Rectangle {
                     width: 100%;
                     height: 100%;
-                    background: #f2f3f5;
-                    border-width: 1px;
-                    border-color: #e1e5e8;
+                    background: #f6f8fa;
+                    Rectangle { width: 1px; height: 100%; background: #d0d7de; }
+                    Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: #d0d7de; }
+                    if line.code-first: Rectangle { width: 100%; height: 1px; background: #d0d7de; }
+                    if line.code-last: Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: #d0d7de; }
                 }
                 HorizontalLayout {
                     width: 100%;
@@ -1616,9 +1633,11 @@ component MessageView inherits Rectangle {
                     if line.code: Rectangle {
                         width: 100%;
                         height: 100%;
-                        background: #f2f3f5;
-                        border-width: 1px;
-                        border-color: #e1e5e8;
+                        background: #f6f8fa;
+                        Rectangle { width: 1px; height: 100%; background: #d0d7de; }
+                        Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: #d0d7de; }
+                        if line.code-first: Rectangle { width: 100%; height: 1px; background: #d0d7de; }
+                        if line.code-last: Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: #d0d7de; }
                     }
                     HorizontalLayout {
                         width: 100%;

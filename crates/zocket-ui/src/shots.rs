@@ -174,6 +174,8 @@ fn piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
             h: line.h,
             center: line.center,
             code: line.code,
+            code_first: line.code_first,
+            code_last: line.code_last,
             pieces: model(
                 line.pieces
                     .into_iter()
@@ -200,6 +202,9 @@ fn piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
                         error_text: String::new().into(),
                         pad_x: 0.0,
                         pad_y: 0.0,
+                        w: piece.w,
+                        code_block: piece.code_block,
+                        color: piece.color.into(),
                     })
                     .collect(),
             ),
@@ -651,6 +656,8 @@ fn emoji_piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
             h: line.h,
             center: line.center,
             code: line.code,
+            code_first: line.code_first,
+            code_last: line.code_last,
             pieces: model(
                 line.pieces
                     .into_iter()
@@ -690,6 +697,9 @@ fn emoji_piece_model(lines: Vec<crate::flow::Line>) -> Vec<crate::MsgLine> {
                         error_text: String::new().into(),
                         pad_x: 0.0,
                         pad_y: 0.0,
+                        w: piece.w,
+                        code_block: piece.code_block,
+                        color: piece.color.into(),
                     })
                     .collect(),
             ),

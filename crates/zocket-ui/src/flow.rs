@@ -42,6 +42,7 @@ struct Span {
     custom: String,
     /// `highlight-words`: this run is a highlight word.
     highlight: bool,
+    color: &'static str,
     math: Option<crate::katex::Scene>,
     /// Clipboard text for this span. Text is the shown characters (no markdown
     /// markers). An emoji is the typed `:shortcode:` or the unicode sequence.
@@ -66,6 +67,7 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            color: "",
             math: None,
             copy: text.clone(),
         }
@@ -93,6 +95,7 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            color: "",
             math: None,
             copy: String::new(),
         }
@@ -114,6 +117,7 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            color: "",
             math: None,
             copy,
         }
@@ -135,6 +139,7 @@ impl Span {
             big: false,
             custom: String::new(),
             highlight: false,
+            color: "",
             math: None,
             copy: String::new(),
         }
@@ -212,6 +217,9 @@ pub struct Piece {
     pub bold: bool,
     pub code: bool,
     pub code_block: bool,
+    /// Laid-out width shared by rendering and selection geometry.
+    pub w: f32,
+    pub color: &'static str,
 }
 
 pub struct Line {
@@ -225,6 +233,8 @@ pub struct Line {
     pub center: bool,
     /// Fenced code block line: drawn on a panel with tight leading.
     pub code: bool,
+    pub code_first: bool,
+    pub code_last: bool,
 }
 
 /// Body line box. The chip is 18px tall and sits 3px from the top of the line
@@ -348,6 +358,12 @@ fn mark_highlights(spans: &mut Vec<Span>, words: &[String]) {
 }
 
 fn place(mut lines: Vec<Line>) -> Vec<Line> {
+    for i in 0..lines.len() {
+        if lines[i].code {
+            lines[i].code_first = i == 0 || !lines[i - 1].code;
+            lines[i].code_last = i + 1 == lines.len() || !lines[i + 1].code;
+        }
+    }
     let mut y = 0.0;
     for line in &mut lines {
         if line.big {
@@ -418,12 +434,78 @@ fn parse_message(text: &str, mentions: &Mentions, maths: &[crate::katex::Scene])
             mode.code_block = true;
             mode.mentions = false;
             mode.emoji = false;
-            out.push(Span::text(line.to_string(), mode));
+            out.extend(code_spans(line, &mode));
             continue;
         }
         let mut mode = Mode::normal();
         mode.emoji = mentions.emojis;
         out.extend(parse_line(line, mentions, &mode, maths));
+    }
+    out
+}
+
+
+/// Split a fenced-code line into syntax-colored spans (comment, string,
+/// keyword, number), preserving every character including indentation.
+fn code_spans(line: &str, mode: &Mode) -> Vec<Span> {
+    const KEYWORDS: &[&str] = &[
+        "if", "else", "for", "foreach", "while", "return", "var", "let", "const", "fn", "func",
+        "function", "class", "struct", "enum", "impl", "trait", "pub", "private", "public",
+        "static", "void", "int", "bool", "string", "new", "null", "true", "false", "try",
+        "catch", "throw", "throws", "import", "from", "package", "namespace", "using", "async",
+        "await", "match", "switch", "case", "break", "continue", "in", "of", "typeof", "sizeof",
+        "this", "self", "super", "extends", "interface", "final", "abstract", "override",
+    ];
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut push = |out: &mut Vec<Span>, text: String, color: &'static str| {
+        if !text.is_empty() {
+            let mut span = Span::text(text, mode.clone());
+            span.color = color;
+            out.push(span);
+        }
+    };
+    while i < chars.len() {
+        let rest: String = chars[i..].iter().collect();
+        if rest.starts_with("//") || rest.starts_with('#') && i == 0 {
+            push(&mut out, rest, "#008000");
+            break;
+        }
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != c {
+                if chars[j] == '\\' { j += 1; }
+                j += 1;
+            }
+            let end = (j + 1).min(chars.len());
+            push(&mut out, chars[i..end].iter().collect(), "#a31515");
+            i = end;
+            continue;
+        }
+        if c.is_alphanumeric() || c == '_' {
+            let mut j = i;
+            while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') { j += 1; }
+            let word: String = chars[i..j].iter().collect();
+            let color = if KEYWORDS.contains(&word.as_str()) {
+                "#0000ff"
+            } else if word.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+                "#098658"
+            } else if word.chars().next().is_some_and(|ch| ch.is_ascii_uppercase()) {
+                "#267f99"
+            } else {
+                ""
+            };
+            push(&mut out, word, color);
+            i = j;
+            continue;
+        }
+        push(&mut out, c.to_string(), "");
+        i += 1;
+    }
+    if out.is_empty() {
+        out.push(Span::text(String::new(), mode.clone()));
     }
     out
 }
@@ -754,10 +836,11 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
     let mut lines: Vec<Vec<Span>> = Vec::new();
     let mut line: Vec<Span> = Vec::new();
     let mut used = 0.0;
-    for mut atom in atoms {
+    let mut atoms: std::collections::VecDeque<Span> = atoms.into();
+    while let Some(mut atom) = atoms.pop_front() {
         let mut size = measure(&atom);
         if line.is_empty() {
-            if atom.kind == Kind::Text {
+            if atom.kind == Kind::Text && !atom.code_block {
                 let trimmed = atom.text.trim_start().to_string();
                 if trimmed.len() != atom.text.len() {
                     atom = with_text(&atom, trimmed);
@@ -771,7 +854,7 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
         if used > 0.0 && used + size > width {
             lines.push(std::mem::take(&mut line));
             used = 0.0;
-            if atom.kind == Kind::Text {
+            if atom.kind == Kind::Text && !atom.code_block {
                 let trimmed = atom.text.trim_start().to_string();
                 if trimmed.len() != atom.text.len() {
                     atom = with_text(&atom, trimmed);
@@ -780,6 +863,25 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
             }
             if atom.text.is_empty() && atom.kind == Kind::Text {
                 continue;
+            }
+        }
+        // A wide-char run wider than the remaining column splits at the
+        // column edge instead of moving whole to the next line.
+        if atom.kind == Kind::Text && used + size > width && size > 0.0 {
+            let room = width - used;
+            if room > 0.0 {
+                let mut buf = String::new();
+                for ch in atom.text.chars() {
+                    let probe = with_text(&atom, format!("{buf}{ch}"));
+                    if measure(&probe) > room && !buf.is_empty() { break; }
+                    buf.push(ch);
+                }
+                if !buf.is_empty() && buf.len() < atom.text.len() {
+                    let rest = atom.text[buf.len()..].to_string();
+                    atoms.push_front(with_text(&atom, rest));
+                    atom = with_text(&atom, buf);
+                    size = measure(&atom);
+                }
             }
         }
         used += size;
@@ -813,12 +915,11 @@ fn split_atom(span: &Span, width: f32) -> Vec<Span> {
         }
         atoms.push(with_text(span, std::mem::take(word)));
     };
+    // Wide characters stay in one run: one rendered piece per character
+    // rounds each piece to whole physical pixels at fractional display
+    // scales, so glyph positions drifted away from selection geometry
+    // toward the line end. wrap_chunk splits a run at the column edge.
     for ch in span.text.chars() {
-        if is_wide(ch) {
-            flush_word(&mut word, &mut atoms);
-            atoms.push(with_text(span, ch.to_string()));
-            continue;
-        }
         word.push(ch);
         if ch.is_whitespace() {
             flush_word(&mut word, &mut atoms);
@@ -879,6 +980,7 @@ fn finish_line(spans: &[Span]) -> Line {
                 _ => "text",
             },
             text: match span.kind {
+                Kind::Text if span.code_block => shown.clone(),
                 Kind::Text => styled(&shown, span),
                 _ => span.text.clone(),
             },
@@ -897,6 +999,15 @@ fn finish_line(spans: &[Span]) -> Line {
             bold: span.bold,
             code: span.code,
             code_block: span.code_block,
+            w: indent
+                + trail
+                + match span.kind {
+                    Kind::Emoji => if span.big { 48.0 } else { 26.0 },
+                    Kind::Mention => text_width(&span.text, true, false) + 8.0,
+                    Kind::Math => span.math.as_ref().map(|scene| scene.width).unwrap_or(0.0),
+                    _ => text_width(&shown, span.bold, span.code),
+                },
+            color: span.color,
         });
     }
     if carry > 0.0 {
@@ -907,6 +1018,8 @@ fn finish_line(spans: &[Span]) -> Line {
     }
     Line {
         code: spans.iter().any(|span| span.code_block),
+        code_first: false,
+        code_last: false,
         pieces,
         big,
         y: 0.0,
@@ -1145,14 +1258,7 @@ pub fn body_from_lines(lines: &[Line], column: f32) -> SelectableBody {
 }
 
 fn piece_span(piece: &Piece) -> f32 {
-    match piece.kind {
-        "emoji" => piece.indent + if piece.big { 48.0 } else { 26.0 } + piece.trail,
-        "mention" => piece.indent + text_width(&piece.text, true, false) + 8.0 + piece.trail,
-        "math" => {
-            piece.indent + piece.math.as_ref().map(|scene| scene.width).unwrap_or(0.0) + piece.trail
-        }
-        _ => text_width(&piece.copy, piece.bold, piece.code),
-    }
+    piece.w
 }
 
 /// Byte offset into [`SelectableBody::text`] under a pointer in body coordinates.
@@ -1501,6 +1607,39 @@ mod tests {
         assert!(code.iter().all(|line| (line.h - super::CODE_LINE).abs() < 0.01));
         assert!(!lines.first().unwrap().code);
         assert!(!lines.last().unwrap().code);
+        assert!(code[0].code_first && !code[0].code_last);
+        assert!(!code[1].code_first && !code[1].code_last);
+        assert!(!code[2].code_first && code[2].code_last);
+        // Indentation is reserved as indent width, not trimmed away.
+        assert!(code[1].pieces[0].indent > 0.0);
+    }
+
+    #[test]
+    fn code_block_colors_comments_strings_and_keywords() {
+        let lines = layout(
+            "```\n// note\nvar s = \"x\";\n```",
+            &mentions(&[], false),
+            800.0,
+        )
+        .unwrap();
+        let colors: Vec<_> = lines
+            .iter()
+            .flat_map(|line| line.pieces.iter().map(|piece| piece.color))
+            .collect();
+        assert!(colors.contains(&"#008000"), "{colors:?}");
+        assert!(colors.contains(&"#0000ff"), "{colors:?}");
+        assert!(colors.contains(&"#a31515"), "{colors:?}");
+    }
+
+    #[test]
+    fn japanese_run_is_one_piece_with_shared_width() {
+        let lines = layout("画面の上端にしまっておける", &mentions(&[], false), 800.0).unwrap();
+        assert_eq!(lines[0].pieces.len(), 1);
+        let piece = &lines[0].pieces[0];
+        assert!(piece.w > 100.0, "{}", piece.w);
+        let body = super::body_from_lines(&lines, 800.0);
+        assert_eq!(body.runs.len(), 1);
+        assert!((body.runs[0].w - piece.w).abs() < 0.01);
     }
 
     fn stacked(lines: &[super::Line]) {
