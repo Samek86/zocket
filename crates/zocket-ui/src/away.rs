@@ -74,7 +74,19 @@ impl AwayClock {
         }
         let Some(limit_ms) = limit_ms else {
             self.armed_at = None;
-            self.activity = None;
+            // Auto-away off still returns an auto-away user to online on
+            // activity; only the away timer stops.
+            if let Some(at) = self.activity {
+                if now.saturating_sub(at) >= 1_000 {
+                    self.activity = None;
+                    if self.reported != "online" {
+                        self.reported = "online";
+                        if default_online {
+                            return AwayStep::Online;
+                        }
+                    }
+                }
+            }
             return AwayStep::None;
         };
         if let Some(at) = self.activity {
@@ -132,14 +144,12 @@ pub fn note_activity() {
 }
 
 fn default_online(me: &serde_json::Value) -> bool {
+    // `statusDefault` is the manual choice. Its absence means online;
+    // falling back to the live `status` would read the auto-away value
+    // itself and never restore online after reopening the app.
     match me.get("statusDefault").and_then(|value| value.as_str()) {
         Some(status) => status == "online",
-        None => {
-            me.get("status")
-                .and_then(|value| value.as_str())
-                .unwrap_or("online")
-                == "online"
-        }
+        None => true,
     }
 }
 
@@ -229,6 +239,19 @@ mod tests {
         // Still reported online, so the debounce only restarts the timer.
         assert_eq!(clock.tick(31_000, Some(5_000), true), AwayStep::None);
         assert_eq!(clock.tick(36_000, Some(5_000), true), AwayStep::Away);
+    }
+
+    #[test]
+    fn away_status_without_a_manual_default_restores_online() {
+        let me = serde_json::json!({"status": "away"});
+        assert!(super::default_online(&me));
+        let manual = serde_json::json!({"status": "away", "statusDefault": "away"});
+        assert!(!super::default_online(&manual));
+        // Even with auto-away off, activity restores online.
+        let mut clock = AwayClock::new();
+        clock.start(0, false);
+        clock.activity(100);
+        assert_eq!(clock.tick(1_100, None, true), AwayStep::Online);
     }
 
     #[test]
