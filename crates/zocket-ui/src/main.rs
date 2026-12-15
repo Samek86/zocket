@@ -3607,7 +3607,7 @@ struct Loaded {
 }
 
 /// `Theme.room-header`. The message list starts under this band.
-const ROOM_HEADER_PX: f32 = 48.0;
+const ROOM_HEADER_PX: f32 = 62.0;
 
 const PUBLIC_SETTINGS: &[&str] = &[
     "Site_Name",

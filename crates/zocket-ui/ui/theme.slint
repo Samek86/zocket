@@ -40,7 +40,7 @@ export global Theme {
     out property <length> s32: 32px;
     out property <length> s48: 48px;
     // One room-header row. The message list starts at this y.
-    out property <length> room-header: root.s48;
+    out property <length> room-header: 62px;
 
     pure public function status-color(status: string) -> color {
         if status == "online" { return root.success; }

@@ -451,8 +451,8 @@ export component RoomHeader inherits Rectangle {
     // The nested action row reported no preferred width, so the topic slot
     // took the whole bar and the icons were clipped. Size the strip explicitly.
     property <int> tool-n: root.actions.length + (root.has-more ? 1 : 0);
-    property <length> tool-stride: Theme.s16 + Theme.s8;
-    property <length> tools-w: root.tool-n == 0 ? 0px : root.tool-stride * root.tool-n - Theme.s8;
+    property <length> tool-stride: 38px;
+    property <length> tools-w: root.tool-n == 0 ? 0px : root.tool-stride * root.tool-n - 18px;
 
     out property <length> star-mid: star.absolute-position.y + star.height / 2 - root.absolute-position.y;
     out property <length> mark-mid: mark.absolute-position.y + mark.height / 2 - root.absolute-position.y;
@@ -464,12 +464,12 @@ export component RoomHeader inherits Rectangle {
         y: 0px;
         width: parent.width;
         height: parent.height;
-        padding-left: Theme.s16;
+        padding-left: 20px;
         padding-right: Theme.s16 + root.tools-w + (root.tool-n > 0 ? Theme.s8 : 0px);
-        spacing: Theme.s8;
+        spacing: 12px;
         alignment: start;
         star-slot := Rectangle {
-            width: Theme.s16;
+            width: 22px;
             height: 100%;
             TouchArea {
                 mouse-cursor: pointer;
@@ -477,27 +477,27 @@ export component RoomHeader inherits Rectangle {
             }
             star := Icon {
                 y: (parent.height - self.height) / 2;
-                width: Theme.s16;
-                height: Theme.s16;
+                width: 22px;
+                height: 22px;
                 name: "star";
                 tint: root.data.favorite ? Theme.alert-light : Theme.gray-medium;
             }
         }
         kind-slot := Rectangle {
-            width: root.direct ? Theme.s32 : Theme.s16;
+            width: root.direct ? 38px : 20px;
             height: 100%;
             if root.direct: Avatar {
                 y: (parent.height - self.height) / 2;
-                width: Theme.s32;
-                height: Theme.s32;
-                size: Theme.s32;
+                width: 38px;
+                height: 38px;
+                size: 38px;
                 data: root.data.avatar;
             }
             mark := Icon {
                 visible: !root.direct;
                 y: (parent.height - self.height) / 2;
-                width: Theme.s16;
-                height: Theme.s16;
+                width: 20px;
+                height: 20px;
                 name: root.data.kind == "p" ? "lock" : (root.data.kind == "l" ? "livechat" : "hashtag");
                 tint: Theme.dark;
             }
@@ -513,51 +513,62 @@ export component RoomHeader inherits Rectangle {
                 tint: #008000;
             }
         }
-        title := Text {
-            height: 100%;
-            min-width: Theme.s16;
-            max-width: Theme.s16 * 16;
-            text: root.data.name;
-            font-size: 16px;
-            color: Theme.dark;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if root.direct && root.data.username != "": Text {
-            height: 100%;
-            text: " @" + root.data.username;
-            font-size: 16px;
-            color: Theme.gray;
-            vertical-alignment: center;
-        }
-        if root.direct: Rectangle {
-            width: Theme.s8;
-            height: 100%;
-            Rectangle {
-                y: (parent.height - self.height) / 2;
-                width: Theme.s8;
-                height: Theme.s8;
-                border-radius: Theme.s4;
-                background: Theme.status-color(root.data.status);
+        title-block := VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                title := Text {
+                    height: 24px;
+                    min-width: Theme.s16;
+                    max-width: Theme.s16 * 16;
+                    text: root.data.name;
+                    font-size: 17px;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.direct && root.data.username != "": Text {
+                    height: 24px;
+                    text: "@" + root.data.username;
+                    font-size: 15px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+            }
+            if root.direct: HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+                Rectangle {
+                    width: 9px;
+                    height: 18px;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 9px;
+                        height: 9px;
+                        border-radius: 4.5px;
+                        background: Theme.status-color(root.data.status);
+                    }
+                }
+                Text {
+                    height: 18px;
+                    text: root.data.status-label;
+                    font-size: 13px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                }
+            }
+            if !root.direct && root.data.topic != "": Text {
+                height: 18px;
+                text: root.data.topic;
+                font-size: 13px;
+                color: Theme.gray;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
-        if root.direct: Text {
-            height: 100%;
-            text: root.data.status-label;
-            font-size: 14px;
-            color: Theme.gray;
-            vertical-alignment: center;
-        }
-        topic := Text {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            height: 100%;
-            text: root.direct ? "" : root.data.topic;
-            font-size: 14px;
-            color: Theme.gray;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+        Rectangle { horizontal-stretch: 1; }
     }
     // Anchored to the header. A layout child kept stretch 1 and preferred width
     // 0, so the icons were laid out past the clip.
@@ -569,7 +580,7 @@ export component RoomHeader inherits Rectangle {
         for item[index] in root.actions: TouchArea {
             x: root.tool-stride * index;
             y: 0px;
-            width: Theme.s16;
+            width: 20px;
             height: 100%;
             mouse-cursor: pointer;
             clicked => {
@@ -577,8 +588,8 @@ export component RoomHeader inherits Rectangle {
             }
             Icon {
                 y: (parent.height - self.height) / 2;
-                width: Theme.s16;
-                height: Theme.s16;
+                width: 20px;
+                height: 20px;
                 name: item.icon;
                 tint: root.active == item.id ? Theme.primary : (item.tone == "attention" ? #f5455c : Theme.text);
             }
@@ -595,15 +606,15 @@ export component RoomHeader inherits Rectangle {
             x: root.tool-stride * root.actions.length;
             y: (parent.height - self.height) / 2;
             visible: root.has-more;
-            width: Theme.s16;
-            height: Theme.s16;
+            width: 20px;
+            height: 20px;
             name: "menu";
             tint: Theme.text;
         }
         if root.has-more: TouchArea {
             x: root.tool-stride * root.actions.length;
             y: 0px;
-            width: Theme.s16;
+            width: 20px;
             height: 100%;
             mouse-cursor: pointer;
             clicked => {
