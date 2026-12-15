@@ -1922,8 +1922,10 @@ mod tests {
     fn japanese_selection_stays_on_character_boundaries() {
         let body = selectable_message("d", "日本語", &mentions(&[], false), 400.0, &[]);
         assert_eq!(body.text, "日本語");
-        let hon = body.runs.iter().find(|run| run.copy == "本").expect("本");
-        let offset = offset_at(&body, hon.x + hon.w * 0.25, hon.y + 2.0);
+        // Japanese stays one run (per-character pieces drifted at fractional
+        // display scales); offsets inside it land on character boundaries.
+        let run = body.runs.iter().find(|run| run.copy == "日本語").expect("run");
+        let offset = offset_at(&body, run.x + run.w / 3.0 * 1.25, run.y + 2.0);
         assert!(body.text.is_char_boundary(offset));
         assert_eq!(selected_text(&body, 0, offset), "日");
         assert_eq!(selected_text(&body, 0, body.text.len()), "日本語");
