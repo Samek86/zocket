@@ -3756,25 +3756,74 @@ export component App inherits Window {
             width: parent.width - Theme.sidebar-width;
             height: parent.height;
             background: #ffffff;
+            // Zocket.Chat introduction page.
+            property <length> col: min(640px, parent.width - 80px);
+            property <length> cx: (parent.width - self.col) / 2;
+            Image {
+                x: parent.cx + (parent.col - 96px) / 2;
+                y: 48px;
+                width: 96px;
+                height: 96px;
+                source: root.shell-logo;
+                image-fit: contain;
+                image-rendering: smooth;
+            }
             Text {
-                x: 20px;
-                y: 14px;
-                text: root.home-title;
-                font-size: 16px;
-                color: Theme.text;
+                x: parent.cx; y: 156px; width: parent.col;
+                text: "Zocket.Chat";
+                font-size: 34px; font-weight: 700;
+                color: Theme.text; horizontal-alignment: center;
+            }
+            Text {
+                x: parent.cx; y: 202px; width: parent.col;
+                text: "Rust で作り直した、軽くて速い Rocket.Chat クライアント";
+                font-size: 15px; color: #6b7280; horizontal-alignment: center;
             }
             Rectangle {
-                y: Theme.room-header;
-                height: 1px;
-                background: Theme.gray-light;
+                x: parent.cx; y: 244px; width: parent.col; height: 118px;
+                background: #f3f6fb; border-radius: 12px;
+                Text {
+                    x: 24px; y: 16px;
+                    text: "メモリ使用量（実測）";
+                    font-size: 14px; font-weight: 700; color: Theme.text;
+                }
+                Text { x: 24px; y: 44px; text: "公式クライアント"; font-size: 12px; color: #6b7280; }
+                Rectangle { x: 150px; y: 44px; width: parent.width - 240px; height: 14px; background: #c9ced6; border-radius: 7px; }
+                Text { x: parent.width - 82px; y: 43px; text: "約 580 MB"; font-size: 12px; color: #6b7280; }
+                Text { x: 24px; y: 72px; text: "Zocket.Chat"; font-size: 12px; font-weight: 700; color: #1d74f5; }
+                Rectangle { x: 150px; y: 72px; width: (parent.width - 240px) * 68 / 580; height: 14px; background: #1d74f5; border-radius: 7px; }
+                Text { x: parent.width - 82px; y: 71px; text: "約 68 MB"; font-size: 12px; font-weight: 700; color: #1d74f5; }
+                Text {
+                    x: 24px; y: 94px;
+                    text: "Electron を使わず Rust ネイティブ実装。メモリは約 1/8 です。";
+                    font-size: 12px; color: #6b7280;
+                }
+            }
+            for card[i] in [
+                { t: "軽量・高速", d: "起動も動作も軽く、常駐しても負担になりません" },
+                { t: "単一インスタンス", d: "二重起動せず、既存のウィンドウを復元します" },
+                { t: "トレイ常駐", d: "閉じてもトレイに残り、通知を受け取れます" },
+                { t: "日本語 IME", d: "日本語入力にしっかり対応しています" },
+            ]: Rectangle {
+                x: parent.cx + mod(i, 2) * (parent.col / 2 + 6px);
+                y: 378px + floor(i / 2) * 92px;
+                width: parent.col / 2 - 6px;
+                height: 80px;
+                background: #ffffff;
+                border-width: 1px; border-color: #e2e6ec; border-radius: 12px;
+                Text { x: 18px; y: 14px; text: card.t; font-size: 15px; font-weight: 700; color: Theme.text; }
+                Text {
+                    x: 18px; y: 40px; width: parent.width - 36px;
+                    text: card.d; font-size: 12px; color: #6b7280; wrap: word-wrap;
+                }
             }
             StyledText {
-                x: 20px;
-                y: Theme.room-header + 16px;
-                width: parent.width - 40px;
+                x: parent.cx;
+                y: 574px;
+                width: parent.col;
                 text: root.home-body;
-                default-color: Theme.text;
-                default-font-size: 14px;
+                default-color: #9aa1ab;
+                default-font-size: 12px;
                 link-color: Theme.link;
             }
         }
