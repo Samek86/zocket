@@ -1801,6 +1801,24 @@ mod tests {
     }
 
     #[test]
+    fn code_block_text_drag_selects_and_copies() {
+        let lines = layout(
+            "```\nvar field = GetField();\nif (field != null) go();\n```",
+            &mentions(&[], false),
+            800.0,
+        )
+        .unwrap();
+        let body = body_from_lines(&lines, 800.0);
+        let first = lines.iter().find(|line| line.code).unwrap();
+        let anchor = offset_at(&body, CODE_PAD_X + 1.0, first.y + 2.0);
+        let focus = offset_at(&body, 400.0, first.y + first.h + 4.0);
+        let text = selected_text(&body, anchor, focus);
+        assert!(text.contains("var field"), "{text:?}");
+        assert!(text.contains("if (field"), "{text:?}");
+        assert!(!selection_rects(&body, anchor, focus).is_empty());
+    }
+
+    #[test]
     fn code_block_colors_comments_strings_and_keywords() {
         let lines = layout(
             "```\n// note\nvar s = \"x\";\n```",
