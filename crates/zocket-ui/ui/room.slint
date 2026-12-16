@@ -1911,11 +1911,24 @@ component MessageView inherits Rectangle {
     // Selection overlay above the message content: the flow-box TouchArea
     // inside the hover/context-menu ancestors never received down/move
     // (live debug log showed only the up phase), so drags never started.
-    if root.msg.flow: TouchArea {
+    if root.msg.flow: ContextMenuArea {
         x: root.flow-x;
         y: root.flow-top;
         width: root.text-width;
         height: root.flow-h;
+        Menu {
+            MenuItem {
+                title: "メッセージをコピー";
+                activated => { root.copy-message(root.msg); }
+            }
+            MenuItem {
+                title: "すべてのテキストをコピー";
+                activated => { root.copy-all(); }
+            }
+        }
+        TouchArea {
+        width: 100%;
+        height: 100%;
         mouse-cursor: text;
         changed pressed => {
             if self.pressed {
@@ -1933,6 +1946,7 @@ component MessageView inherits Rectangle {
             if event.kind == PointerEventKind.cancel {
                 root.body-pointer(root.msg.id, 3, self.mouse-x, self.mouse-y);
             }
+        }
         }
     }
     // Sequential rows hide the name line. 0.74.3 still draws `.edited` in the
