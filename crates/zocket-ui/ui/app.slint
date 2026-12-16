@@ -2134,6 +2134,16 @@ component OtrPanel inherits Rectangle {
             color: Theme.dark;
             wrap: word-wrap;
         }
+        // English on purpose. T.tr would show a missing key as the key itself
+        // (the 0.74.3 catalogs have no string for this). Canonical wording is
+        // zocket_protocol::OTR_TRUST_NOTE.
+        Text {
+            width: 100%;
+            text: "Session keys are exchanged through the server without fingerprint verification, so a malicious or compromised server could intercept them. OTR here protects against passive reading of stored messages, not against the server itself.";
+            font-size: 12px;
+            color: Theme.gray;
+            wrap: word-wrap;
+        }
         if root.phase == "offline" || root.phase == "unavailable" || root.phase == "wait": Text {
             text: root.phase == "wait" ? T.tr("Please_wait_while_OTR_is_being_established") : (root.phase == "unavailable" ? T.tr("Off_the_record_conversation_is_not_available_for_your_browser_or_device") : T.tr("OTR_is_only_available_when_both_users_are_online"));
             font-size: 16px;

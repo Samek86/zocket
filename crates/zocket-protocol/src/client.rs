@@ -258,8 +258,12 @@ pub fn run_iframe_login(
     }
     let outcome = match crate::iframe_login::api_endpoint(server, &settings.api_url) {
         Some(endpoint) => {
-            let data =
-                crate::iframe_login::call_iframe_api(&settings.api_method, &endpoint, jar_cookie);
+            let data = crate::iframe_login::call_iframe_api(
+                server,
+                &settings.api_method,
+                &endpoint,
+                jar_cookie,
+            );
             crate::iframe_login::classify_api_body(&settings.page_url, data.as_ref())
         }
         None => crate::iframe_login::classify_api_body(&settings.page_url, None),

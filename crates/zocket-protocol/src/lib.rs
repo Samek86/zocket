@@ -186,7 +186,7 @@ pub use host::{
     validate_server, AddedHost, HostFailure, InfoRequest,
 };
 pub use iframe_login::{
-    api_endpoint, call_iframe_api, classify_api_body, electron_page_url,
+    api_endpoint, call_iframe_api, classify_api_body, electron_page_url, iframe_api_url_allowed,
     iframe_settings_from_public, iframe_settings_path, login_body, should_try_login,
     try_login_ready, IframeApiOutcome, IframeMoment, IframeSettings, IFRAME_PAGE_BLOCK,
 };
@@ -295,6 +295,7 @@ pub use oembed::{
 };
 pub use otr::{
     both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
+    OTR_TRUST_NOTE,
 };
 pub use presence::{
     apply_presence, parse_user_profile, parse_users_presence, presence_status, read_status,

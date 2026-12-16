@@ -7,6 +7,12 @@
 //! prepended, then wrapped as Meteor EJSON binary (`{$binary}` base64). The
 //! server stores that string with `t: "otr"` and never the plaintext.
 //! `deleteOldOTRMessages` and `updateOTRAck` are the only OTR methods.
+//!
+//! The peer public key is whatever the server relays. Nothing here checks a
+//! fingerprint, so a malicious or compromised server can substitute its own
+//! key and read the conversation. OTR protects stored messages from passive
+//! reading. It does not protect against the server itself. [`OTR_TRUST_NOTE`]
+//! is that limitation in the words shown on the OTR panel.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,6 +31,11 @@ use crate::Error;
 
 const ID_CHARS: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
+
+/// Disclosure for the OTR panel. Duplicated as plain text in `OtrPanel`
+/// (`app.slint`): the panel looks strings up with `T.tr`, a missing key is
+/// shown as the key itself, and the 0.74.3 catalogs have no string for this.
+pub const OTR_TRUST_NOTE: &str = "Session keys are exchanged through the server without fingerprint verification, so a malicious or compromised server could intercept them. OTR here protects against passive reading of stored messages, not against the server itself.";
 
 /// One `stream-notify-user` `<uid>/otr` argument list: kind, then the payload.
 #[derive(Debug, Clone, PartialEq)]
@@ -570,6 +581,16 @@ mod tests {
 
     fn room(user: &str, id: &str) -> OtrRoom {
         OtrRoom::new(user, id)
+    }
+
+    #[test]
+    fn trust_note_names_the_server_and_the_missing_fingerprint_check() {
+        let note = OTR_TRUST_NOTE.to_ascii_lowercase();
+        assert!(note.contains("server"), "{OTR_TRUST_NOTE}");
+        assert!(
+            note.contains("fingerprint") || note.contains("verification"),
+            "{OTR_TRUST_NOTE}"
+        );
     }
 
     #[test]

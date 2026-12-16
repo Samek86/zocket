@@ -26,13 +26,24 @@
 //! the page.
 //!
 //! Logout wraps `Accounts._unstoreLoginToken` and calls `tryLogin` again.
+//!
+//! This client only GETs or POSTs that API, and only when the URL is the
+//! Rocket.Chat origin or a public http(s) host. See [`iframe_api_url_allowed`].
+
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use serde_json::{json, Value};
+use url::Url;
 
 const ENABLED: &str = "Accounts_iframe_enabled";
 const PAGE: &str = "Accounts_iframe_url";
 const API: &str = "Accounts_Iframe_api_url";
 const METHOD: &str = "Accounts_Iframe_api_method";
+
+/// Login JSON is a token, not a download. Stop past 1 MiB.
+const IFRAME_BODY_CAP: usize = 1024 * 1024;
+/// Redirects followed by hand. The client is built with `Policy::none`.
+const IFRAME_MAX_REDIRECTS: usize = 5;
 
 /// The four public iframe settings, with the defaults from `settings.add`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,36 +183,202 @@ pub fn classify_api_body(page_url: &str, data: Option<&Value>) -> IframeApiOutco
     }
 }
 
-/// `HTTP.call` with `withCredentials`. `jar_cookie` is the cookie jar's
-/// `Cookie` header for this host. `None` or `""` sends no `Cookie` header.
-/// This client has no jar, so callers pass `None` rather than inventing
-/// `rc_uid` / `rc_token`. A non-JSON body is `None`: Meteor leaves
-/// `result.data` as a string, and `.token` on that string is unset.
-pub fn call_iframe_api(method: &str, url: &str, jar_cookie: Option<&str>) -> Option<Value> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return None;
+/// `true` when an iframe API request may use `url`.
+///
+/// `server` is the Rocket.Chat origin. A URL on that origin is allowed even
+/// when the host is loopback or a LAN address, so `http://127.0.0.1:3000`
+/// can still call its own iframe API. Every other target must be http(s),
+/// with a host, without userinfo, and not a private or internal name.
+///
+/// DNS rebinding is not stopped. A public name can still resolve to a
+/// private address, and this check does not pin DNS. `2002::/16` (6to4) and
+/// NAT64 addresses that embed a private IPv4 address are not rewritten
+/// either. Literal private addresses, IPv4-mapped IPv6, and internal names
+/// are refused. Each redirect hop is checked with this same function.
+pub fn iframe_api_url_allowed(server: &str, url: &str) -> bool {
+    let Ok(target) = Url::parse(url) else {
+        return false;
+    };
+    if !is_http(&target) || !has_host(&target) || has_userinfo(&target) {
+        return false;
     }
-    let method = normalized_method(method)?;
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .ok()?;
-    let mut request = client.request(method, url);
-    if let Some(cookie) = jar_cookie.filter(|value| !value.is_empty()) {
-        request = request.header(reqwest::header::COOKIE, cookie);
+    if crate::net::session_auth_allowed(server, url) {
+        return true;
     }
-    let response = request.send().ok()?;
-    parse_json_body(response)
+    host_is_public(&target)
 }
 
-fn normalized_method(raw: &str) -> Option<reqwest::Method> {
-    let mut bytes = raw.as_bytes().to_vec();
-    for byte in &mut bytes {
-        if byte.is_ascii_lowercase() {
-            *byte = byte.to_ascii_uppercase();
-        }
+/// `HTTP.call` with `withCredentials`. `jar_cookie` is the cookie jar's
+/// `Cookie` header for the first host. `None` or `""` sends no `Cookie`
+/// header, and a redirect to another origin drops it. Only GET and POST are
+/// issued, and only when [`iframe_api_url_allowed`] says the URL (and each
+/// hop) is safe. This client has no jar, so callers pass `None` rather than
+/// inventing `rc_uid` / `rc_token`. A non-JSON body is `None`: Meteor leaves
+/// `result.data` as a string, and `.token` on that string is unset.
+pub fn call_iframe_api(
+    server: &str,
+    method: &str,
+    url: &str,
+    jar_cookie: Option<&str>,
+) -> Option<Value> {
+    let mut method = normalized_method(method)?;
+    if !iframe_api_url_allowed(server, url) {
+        return None;
     }
-    reqwest::Method::from_bytes(&bytes).ok()
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let mut current = Url::parse(url).ok()?;
+    // The jar cookie is for the iframe host, which is this first URL.
+    let mut cookie = jar_cookie.filter(|value| !value.is_empty());
+    let mut followed = 0usize;
+    loop {
+        let mut request = client.request(method.clone(), current.clone());
+        if let Some(value) = cookie {
+            request = request.header(reqwest::header::COOKIE, value);
+        }
+        let response = request.send().ok()?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if followed == IFRAME_MAX_REDIRECTS {
+                return None;
+            }
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())?;
+            let next = current.join(location).ok()?;
+            if !iframe_api_url_allowed(server, next.as_str()) {
+                return None;
+            }
+            if !crate::net::same_origin(&current, &next) {
+                cookie = None;
+            }
+            // 307 and 308 keep the method. 301, 302, and 303 become GET.
+            // There is no request body either way.
+            if matches!(status, 301 | 302 | 303) {
+                method = reqwest::Method::GET;
+            }
+            current = next;
+            followed += 1;
+            continue;
+        }
+        return parse_json_body(response);
+    }
+}
+
+/// GET and POST only, after trimming and ignoring ASCII case.
+fn normalized_method(raw: &str) -> Option<reqwest::Method> {
+    let method = raw.trim();
+    if method.eq_ignore_ascii_case("GET") {
+        Some(reqwest::Method::GET)
+    } else if method.eq_ignore_ascii_case("POST") {
+        Some(reqwest::Method::POST)
+    } else {
+        None
+    }
+}
+
+fn is_http(url: &Url) -> bool {
+    url.scheme() == "http" || url.scheme() == "https"
+}
+
+fn has_host(url: &Url) -> bool {
+    match url.host_str() {
+        Some(host) if !host.is_empty() => true,
+        _ => false,
+    }
+}
+
+fn has_userinfo(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
+fn host_is_public(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(addr)) => !ipv4_is_blocked(addr),
+        Some(url::Host::Ipv6(addr)) => !ipv6_is_blocked(addr),
+        Some(url::Host::Domain(name)) => domain_is_public(name),
+        None => false,
+    }
+}
+
+/// Private, loopback, link-local, multicast, unspecified, broadcast,
+/// documentation (TEST-NET), CGNAT, benchmarking, protocol assignments, and
+/// the reserved class-E block. `is_shared`, `is_benchmarking`, and
+/// `is_reserved` are still unstable on this toolchain, so those ranges are
+/// written out. `0.0.0.0/8` ("this network") is blocked with the unspecified
+/// address.
+fn ipv4_is_blocked(addr: Ipv4Addr) -> bool {
+    if addr.is_unspecified()
+        || addr.is_loopback()
+        || addr.is_private()
+        || addr.is_link_local()
+        || addr.is_multicast()
+        || addr.is_broadcast()
+        || addr.is_documentation()
+    {
+        return true;
+    }
+    let [a, b, c, _] = addr.octets();
+    if a == 0 {
+        return true;
+    }
+    // 100.64.0.0/10 CGNAT.
+    if a == 100 && (b & 0xc0) == 0x40 {
+        return true;
+    }
+    // 192.0.0.0/24 IETF protocol assignments.
+    if a == 192 && b == 0 && c == 0 {
+        return true;
+    }
+    // 198.18.0.0/15 network benchmark tests.
+    if a == 198 && (b & 0xfe) == 18 {
+        return true;
+    }
+    // 240.0.0.0/4 reserved. 255.255.255.255 is also `is_broadcast`.
+    a >= 240
+}
+
+fn ipv6_is_blocked(addr: Ipv6Addr) -> bool {
+    if let Some(v4) = addr.to_ipv4_mapped() {
+        return ipv4_is_blocked(v4);
+    }
+    if addr.is_unspecified()
+        || addr.is_loopback()
+        || addr.is_unicast_link_local()
+        || addr.is_unique_local()
+        || addr.is_multicast()
+    {
+        return true;
+    }
+    // 2001:db8::/32 documentation. `Ipv6Addr::is_documentation` is unstable.
+    let o = addr.octets();
+    o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8
+}
+
+/// A trailing dot is the DNS root and is ignored. A single label is an
+/// intranet name. `localhost` and the internal suffixes are refused in any
+/// ASCII case.
+fn domain_is_public(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+    if name.is_empty() || !name.contains('.') {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    const BLOCKED: &[&str] = &[
+        ".localhost",
+        ".local",
+        ".internal",
+        ".lan",
+        ".home",
+        ".corp",
+    ];
+    !BLOCKED.iter().any(|suffix| lower.ends_with(suffix))
 }
 
 fn parse_json_body(response: reqwest::blocking::Response) -> Option<Value> {
@@ -213,7 +390,7 @@ fn parse_json_body(response: reqwest::blocking::Response) -> Option<Value> {
     if !is_application_json(content_type) {
         return None;
     }
-    let bytes = response.bytes().ok()?;
+    let bytes = crate::net::read_capped(response, IFRAME_BODY_CAP, "iframe api").ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -273,7 +450,8 @@ fn percent_encode(text: &str) -> String {
 mod tests {
     use super::{
         api_endpoint, call_iframe_api, classify_api_body, electron_page_url,
-        iframe_settings_from_public, iframe_settings_path, login_body, should_try_login,
+        iframe_api_url_allowed, iframe_settings_from_public, iframe_settings_path, login_body,
+        should_try_login,
         try_login_ready, IframeApiOutcome, IframeMoment, IframeSettings, IFRAME_PAGE_BLOCK,
     };
     use serde_json::json;
@@ -549,7 +727,7 @@ mod tests {
             ]
         }));
         assert_eq!(settings.api_method, "POST");
-        let data = call_iframe_api(&settings.api_method, &url, None).expect("json");
+        let data = call_iframe_api(&origin, &settings.api_method, &url, None).expect("json");
         assert_eq!(login_body(Some(&data)), Some(json!({"resume": "resume-1"})));
         let hit = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let head = hit.head.to_ascii_lowercase();
@@ -576,7 +754,7 @@ mod tests {
             br#"{"token":"iframe-1"}"#,
         );
         let url = format!("{origin}/sso");
-        let data = call_iframe_api("get", &url, Some("sso=1")).expect("json");
+        let data = call_iframe_api(&origin, "get", &url, Some("sso=1")).expect("json");
         assert_eq!(
             login_body(Some(&data)),
             Some(json!({"iframe": true, "token": "iframe-1"}))
@@ -600,8 +778,69 @@ mod tests {
     #[test]
     fn a_non_json_body_does_not_become_a_token() {
         let (origin, _rx) = serve("200 OK", "text/plain", br#"{"token":"iframe-1"}"#);
-        assert!(call_iframe_api("POST", &format!("{origin}/sso"), None).is_none());
-        assert!(call_iframe_api(" ", "http://127.0.0.1:9/nope", None).is_none());
-        assert!(call_iframe_api("POST", "javascript:alert(1)", Some("sso=1")).is_none());
+        assert!(call_iframe_api(&origin, "POST", &format!("{origin}/sso"), None).is_none());
+        assert!(call_iframe_api(&origin, " ", "http://127.0.0.1:9/nope", None).is_none());
+        assert!(
+            call_iframe_api(&origin, "POST", "javascript:alert(1)", Some("sso=1")).is_none()
+        );
+    }
+
+    #[test]
+    fn only_get_and_post_reach_the_iframe_api() {
+        // A refused method returns before any request, so the dead port
+        // below is never dialed. GET/POST case and padding are accepted
+        // by the same check the live tests above exercise.
+        for method in ["PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "BREW", ""] {
+            assert!(
+                call_iframe_api(
+                    "https://chat.example.com",
+                    method,
+                    "https://auth.example.com/api",
+                    None,
+                )
+                .is_none(),
+                "{method}"
+            );
+        }
+    }
+
+    #[test]
+    fn private_and_internal_iframe_targets_are_refused() {
+        let server = "https://chat.example.com";
+        for url in [
+            "http://127.0.0.1:3000/api",
+            "http://10.0.0.5/api",
+            "http://172.16.0.5/api",
+            "http://192.168.1.5/api",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.5/api",
+            "http://[::1]/api",
+            "http://[fe80::1]/api",
+            "http://[fd00::1]/api",
+            "http://[::ffff:127.0.0.1]/api",
+            "http://localhost/api",
+            "http://foo.localhost/api",
+            "http://printer.local/api",
+            "http://intranet/api",
+            "https://user:pass@auth.example.com/api",
+            "ftp://auth.example.com/api",
+        ] {
+            assert!(!iframe_api_url_allowed(server, url), "{url}");
+        }
+        for url in [
+            "https://auth.example.com/api",
+            "http://8.8.8.8/api",
+            "https://chat.example.com/iframe-api",
+        ] {
+            assert!(iframe_api_url_allowed(server, url), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_servers_own_origin_may_be_loopback() {
+        let server = "http://127.0.0.1:3000";
+        assert!(iframe_api_url_allowed(server, "http://127.0.0.1:3000/iframe-api"));
+        assert!(!iframe_api_url_allowed(server, "http://127.0.0.1:9999/iframe-api"));
+        assert!(!iframe_api_url_allowed(server, "http://192.168.1.5/iframe-api"));
     }
 }
