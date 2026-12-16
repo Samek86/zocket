@@ -1908,7 +1908,6 @@ component MessageView inherits Rectangle {
                 Icon { y: 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
             }
         }
-    }
     // Sequential rows hide the name line. 0.74.3 still draws `.edited` in the
     // left gutter, and hides it while the row is hovered.
     if root.msg.sequential && root.msg.edited && !(hover.has-hover || root.force-hover): Icon {
