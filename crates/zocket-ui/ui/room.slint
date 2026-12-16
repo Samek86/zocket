@@ -1908,6 +1908,33 @@ component MessageView inherits Rectangle {
                 Icon { y: 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
             }
         }
+    // Selection overlay above the message content: the flow-box TouchArea
+    // inside the hover/context-menu ancestors never received down/move
+    // (live debug log showed only the up phase), so drags never started.
+    if root.msg.flow: TouchArea {
+        x: root.flow-x;
+        y: root.flow-top;
+        width: root.text-width;
+        height: root.flow-h;
+        mouse-cursor: text;
+        changed pressed => {
+            if self.pressed {
+                root.body-pointer(root.msg.id, 0, self.mouse-x, self.mouse-y);
+            } else {
+                root.body-pointer(root.msg.id, 2, self.mouse-x, self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.body-pointer(root.msg.id, 1, self.mouse-x, self.mouse-y);
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.cancel {
+                root.body-pointer(root.msg.id, 3, self.mouse-x, self.mouse-y);
+            }
+        }
+    }
     // Sequential rows hide the name line. 0.74.3 still draws `.edited` in the
     // left gutter, and hides it while the row is hovered.
     if root.msg.sequential && root.msg.edited && !(hover.has-hover || root.force-hover): Icon {
