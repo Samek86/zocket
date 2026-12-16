@@ -45,6 +45,9 @@ pub enum LiveEvent {
         payload: Value,
     },
     Disconnected(String),
+    /// DDP `login` was rejected (an expired resume token, typically).
+    /// The session does not retry, and the socket is closed.
+    LoginFailed(String),
     /// The socket was online, dropped, and connected again.
     /// `RoomManager` then calls `loadMissedMessages` for each open room.
     Reconnected,

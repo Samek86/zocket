@@ -12436,6 +12436,8 @@ fn poll(ui: &App, state: &Shared) {
     let mut sounds_dirty = false;
     let mut avatar_names: Vec<String> = Vec::new();
     let mut emoji_events = Vec::new();
+    let mut disconnected = Vec::new();
+    let mut login_failed: Option<String> = None;
     for event in events {
         let mut st = state.borrow_mut();
         match event {
@@ -12445,7 +12447,8 @@ fn poll(ui: &App, state: &Shared) {
             LiveEvent::Otr(event) => otr_events.push(event),
             LiveEvent::WebRtc(frame) => webrtc_frames.push(frame),
             LiveEvent::Subscription(change) => subs.push(change),
-            LiveEvent::Disconnected(_) => {}
+            LiveEvent::Disconnected(reason) => disconnected.push(reason),
+            LiveEvent::LoginFailed(reason) => login_failed = Some(reason),
             LiveEvent::Reconnected => reconnected = true,
             LiveEvent::Presence(update) => {
                 let mine = st.my_username();
@@ -12603,6 +12606,30 @@ fn poll(ui: &App, state: &Shared) {
                     typing = true;
                 }
             }
+        }
+    }
+    for reason in disconnected {
+        if !matches!(ui.get_screen().as_str(), "login" | "add-server") {
+            notice(ui, format!("Disconnected: {reason}"));
+        }
+    }
+    if let Some(reason) = login_failed {
+        if ui.get_screen().as_str() != "login" {
+            let server = state.borrow().server.clone();
+            let ended = {
+                let mut st = state.borrow_mut();
+                st.hosts.clear_token(&server);
+                if st.persist_hosts {
+                    st.hosts.save();
+                }
+                st.session.take()
+            };
+            if let Some(ended) = ended {
+                ended.shutdown();
+            }
+            ui.set_screen("login".into());
+            notice(ui, reason);
+            return;
         }
     }
     for notice in emoji_events {

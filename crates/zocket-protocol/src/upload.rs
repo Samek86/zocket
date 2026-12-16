@@ -1154,8 +1154,7 @@ mod tests {
             Duration::from_secs(5),
         )
         .unwrap_err();
-        let Error::Message(text) = err;
-        assert_eq!(text, "error-invalid-file-type");
+        assert_eq!(err.to_string(), "error-invalid-file-type");
     }
 
     #[test]
@@ -1210,8 +1209,7 @@ mod tests {
             "cancel took {:?}",
             started.elapsed()
         );
-        let Error::Message(text) = err;
-        assert_eq!(text, CANCELLED);
+        assert_eq!(err.to_string(), CANCELLED);
     }
 
     #[test]
@@ -1305,8 +1303,7 @@ mod tests {
             spawn_server(response_stream("200 OK", "application/octet-stream", &body));
         let err =
             fetch_file_capped(&no_redirect_client(), &auth_for(&server), "/file", 8).unwrap_err();
-        let Error::Message(text) = err;
-        assert_eq!(text, "download is too large");
+        assert_eq!(err.to_string(), "download is too large");
     }
 
     #[test]
@@ -1315,8 +1312,7 @@ mod tests {
         let (server, _rx) = spawn_server(response("200 OK", "application/octet-stream", &body));
         let err =
             fetch_file_capped(&no_redirect_client(), &auth_for(&server), "/file", 8).unwrap_err();
-        let Error::Message(text) = err;
-        assert_eq!(text, "download is too large");
+        assert_eq!(err.to_string(), "download is too large");
     }
 
     #[test]

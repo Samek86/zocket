@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -46,6 +46,9 @@ pub struct Rc0743Session {
     auth: Auth,
     commands: Mutex<Sender<Command>>,
     events: Mutex<Receiver<LiveEvent>>,
+    /// Ids whose waiter gave up. The DDP thread drops a matching command
+    /// instead of sending it. Shared so `call` can cancel after it returns.
+    cancelled: Arc<Mutex<CancelledIds>>,
     next_call: std::sync::atomic::AtomicU64,
 }
 
@@ -282,10 +285,12 @@ fn spawn_session(http: reqwest::blocking::Client, auth: Auth) -> Result<Rc0743Se
     let fetch = fetch_client()?;
     let (commands_tx, commands_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
+    let cancelled = Arc::new(Mutex::new(CancelledIds::new()));
     let ddp_auth = auth.clone();
+    let ddp_cancelled = Arc::clone(&cancelled);
     std::thread::Builder::new()
         .name("zocket-ddp".into())
-        .spawn(move || ddp_thread(ddp_auth, commands_rx, events_tx))
+        .spawn(move || ddp_thread(ddp_auth, commands_rx, events_tx, ddp_cancelled))
         .map_err(|err| Error::Message(err.to_string()))?;
     Ok(Rc0743Session {
         http,
@@ -293,6 +298,7 @@ fn spawn_session(http: reqwest::blocking::Client, auth: Auth) -> Result<Rc0743Se
         auth,
         commands: Mutex::new(commands_tx),
         events: Mutex::new(events_rx),
+        cancelled,
         next_call: std::sync::atomic::AtomicU64::new(1),
     })
 }
@@ -406,6 +412,12 @@ impl Rc0743Session {
     fn send_command(&self, command: Command) {
         if let Ok(sender) = self.commands.lock() {
             let _ = sender.send(command);
+        }
+    }
+
+    fn cancel_id(&self, id: &str) {
+        if let Ok(mut set) = self.cancelled.lock() {
+            set.cancel(id);
         }
     }
 
@@ -1008,7 +1020,7 @@ impl Session for Rc0743Session {
         let sub_id = format!("flex-{id}");
         let (tx, rx) = mpsc::channel();
         self.send_command(Command::Subscribe {
-            id: sub_id,
+            id: sub_id.clone(),
             name: name.into(),
             params,
             events: tx,
@@ -1018,7 +1030,8 @@ impl Session for Rc0743Session {
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                return Err(Error::Message(format!("{name} timed out")));
+                self.cancel_id(&sub_id);
+                return Err(Error::Timeout(format!("{name} timed out")));
             }
             match rx.recv_timeout(left) {
                 Ok(PubEvent::Added { id, fields }) | Ok(PubEvent::Changed { id, fields }) => {
@@ -1038,7 +1051,13 @@ impl Session for Rc0743Session {
                 Ok(PubEvent::Ready { error: None }) => {
                     return Ok(docs.into_values().collect());
                 }
-                Err(_) => return Err(Error::Message(format!("{name} timed out"))),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.cancel_id(&sub_id);
+                    return Err(Error::Timeout(format!("{name} timed out")));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(Error::Message("disconnected".into()));
+                }
             }
         }
     }
@@ -1047,9 +1066,10 @@ impl Session for Rc0743Session {
         let id = self
             .next_call
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let call_id = format!("call-{id}");
         let (tx, rx) = mpsc::channel();
         self.send_command(Command::Method {
-            id: format!("call-{id}"),
+            id: call_id.clone(),
             method: method.into(),
             params,
             reply: Some(tx),
@@ -1057,7 +1077,13 @@ impl Session for Rc0743Session {
         match rx.recv_timeout(Duration::from_secs(30)) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(err)) => Err(Error::Message(err)),
-            Err(_) => Err(Error::Message(format!("{method} timed out"))),
+            Err(RecvTimeoutError::Timeout) => {
+                // Not sent yet: the DDP thread drops it. Already sent: the
+                // server may still run it. See [`Session::call`].
+                self.cancel_id(&call_id);
+                Err(Error::Timeout(format!("{method} timed out")))
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(Error::Message("disconnected".into())),
         }
     }
 
@@ -1261,6 +1287,48 @@ impl Session for Rc0743Session {
     }
 }
 
+/// Commands parked while the socket is down. Past this, the newest call
+/// fails instead of the queue growing. `Watch` still replaces an older one.
+const MAX_BUFFERED_COMMANDS: usize = 256;
+
+/// Cancelled call and subscription ids. Oldest entries are dropped so a
+/// stuck socket cannot grow this without bound.
+const MAX_CANCELLED_IDS: usize = 4096;
+
+/// Insertion-ordered set of ids whose waiter gave up.
+struct CancelledIds {
+    ids: VecDeque<String>,
+}
+
+impl CancelledIds {
+    fn new() -> Self {
+        Self {
+            ids: VecDeque::new(),
+        }
+    }
+
+    fn cancel(&mut self, id: impl Into<String>) {
+        let id = id.into();
+        if self.ids.iter().any(|existing| existing == &id) {
+            return;
+        }
+        if self.ids.len() >= MAX_CANCELLED_IDS {
+            self.ids.pop_front();
+        }
+        self.ids.push_back(id);
+    }
+
+    fn is_cancelled(&self, id: &str) -> bool {
+        self.ids.iter().any(|existing| existing == id)
+    }
+
+    fn forget(&mut self, id: &str) {
+        if let Some(index) = self.ids.iter().position(|existing| existing == id) {
+            self.ids.remove(index);
+        }
+    }
+}
+
 /// Commands that arrived while the socket was down, replayed on the next connect.
 struct Resume {
     /// Room on screen. Typing is subscribed for this id only.
@@ -1273,7 +1341,12 @@ struct Resume {
     buffered: Vec<Command>,
 }
 
-fn ddp_thread(auth: Auth, commands: Receiver<Command>, events: Sender<LiveEvent>) {
+fn ddp_thread(
+    auth: Auth,
+    commands: Receiver<Command>,
+    events: Sender<LiveEvent>,
+    cancelled: Arc<Mutex<CancelledIds>>,
+) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1284,18 +1357,40 @@ fn ddp_thread(auth: Auth, commands: Receiver<Command>, events: Sender<LiveEvent>
             return;
         }
     };
-    let result = runtime.block_on(ddp_session(auth, commands, events.clone()));
+    let result = runtime.block_on(ddp_session(auth, commands, events.clone(), cancelled));
     if let Err(err) = result {
         let _ = events.send(LiveEvent::Disconnected(err));
     }
 }
 
+/// Why one socket attempt ended. `LoginFailed` stops the session.
+/// `Transient` is retried with backoff.
+enum DdpFailure {
+    LoginFailed(String),
+    Transient(String),
+}
+
+impl From<String> for DdpFailure {
+    fn from(reason: String) -> Self {
+        DdpFailure::Transient(reason)
+    }
+}
+
+impl From<&str> for DdpFailure {
+    fn from(reason: &str) -> Self {
+        DdpFailure::Transient(reason.to_string())
+    }
+}
+
 /// Meteor's DDP client retries after the socket drops. `Stop` (logout) ends it.
-/// A connect that follows an online session emits [`LiveEvent::Reconnected`].
+/// A connect that follows an online session emits [`LiveEvent::Reconnected`]
+/// only after `login` succeeds. A rejected resume token emits
+/// [`LiveEvent::LoginFailed`] and does not retry.
 async fn ddp_session(
     auth: Auth,
     mut commands: Receiver<Command>,
     events: Sender<LiveEvent>,
+    cancelled: Arc<Mutex<CancelledIds>>,
 ) -> Result<(), String> {
     let mut resume = Resume {
         visible: String::new(),
@@ -1305,15 +1400,20 @@ async fn ddp_session(
     };
     let mut backoff = 1u64;
     loop {
-        match ddp_loop(&auth, &mut commands, &events, &mut resume).await {
+        match ddp_loop(&auth, &mut commands, &events, &mut resume, &cancelled).await {
             Ok(()) => {
-                release_commands(std::mem::take(&mut resume.buffered));
+                release_commands(std::mem::take(&mut resume.buffered), "disconnected");
                 return Ok(());
             }
-            Err(err) => {
+            Err(DdpFailure::LoginFailed(reason)) => {
+                let _ = events.send(LiveEvent::LoginFailed(reason));
+                release_commands(std::mem::take(&mut resume.buffered), "disconnected");
+                return Ok(());
+            }
+            Err(DdpFailure::Transient(err)) => {
                 let _ = events.send(LiveEvent::Disconnected(err));
-                if !backoff_or_stop(&mut commands, &mut resume, backoff).await {
-                    release_commands(std::mem::take(&mut resume.buffered));
+                if !backoff_or_stop(&mut commands, &mut resume, backoff, &cancelled).await {
+                    release_commands(std::mem::take(&mut resume.buffered), "disconnected");
                     return Ok(());
                 }
                 backoff = (backoff * 2).min(30);
@@ -1328,6 +1428,7 @@ async fn backoff_or_stop(
     commands: &mut Receiver<Command>,
     resume: &mut Resume,
     seconds: u64,
+    cancelled: &Mutex<CancelledIds>,
 ) -> bool {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
     loop {
@@ -1336,7 +1437,16 @@ async fn backoff_or_stop(
         }
         match commands.try_recv() {
             Ok(Command::Stop) => return false,
-            Ok(command) => resume.buffered.push(command),
+            Ok(command) => {
+                if let Some(id) = command_id(&command) {
+                    if take_cancelled(cancelled, id) {
+                        continue;
+                    }
+                }
+                if let Some(rejected) = push_buffered(&mut resume.buffered, command) {
+                    release_commands(vec![rejected], "disconnected: too many queued commands");
+                }
+            }
             Err(TryRecvError::Empty) => {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -1345,20 +1455,95 @@ async fn backoff_or_stop(
     }
 }
 
-fn release_commands(commands: Vec<Command>) {
+fn release_commands(commands: Vec<Command>, reason: &str) {
     for command in commands {
         match command {
             Command::Method { reply, .. } => {
                 if let Some(reply) = reply {
-                    let _ = reply.send(Err("disconnected".into()));
+                    let _ = reply.send(Err(reason.to_string()));
                 }
             }
             Command::Subscribe { events, .. } => {
                 let _ = events.send(crate::ddp::PubEvent::Ready {
-                    error: Some("disconnected".into()),
+                    error: Some(reason.to_string()),
                 });
             }
             Command::Watch { .. } | Command::Stop => {}
+        }
+    }
+}
+
+/// Park `command` while the socket is down.
+/// `Watch` replaces any buffered `Watch`. `Stop` is always kept.
+/// When the buffer is already at [`MAX_BUFFERED_COMMANDS`], the command is
+/// returned so the caller can fail it instead of queueing.
+fn push_buffered(buffer: &mut Vec<Command>, command: Command) -> Option<Command> {
+    if matches!(command, Command::Stop) {
+        buffer.push(command);
+        return None;
+    }
+    if matches!(command, Command::Watch { .. }) {
+        if let Some(slot) = buffer
+            .iter_mut()
+            .find(|item| matches!(item, Command::Watch { .. }))
+        {
+            *slot = command;
+            return None;
+        }
+    }
+    if buffer.len() >= MAX_BUFFERED_COMMANDS {
+        return Some(command);
+    }
+    buffer.push(command);
+    None
+}
+
+fn command_id(command: &Command) -> Option<&str> {
+    match command {
+        Command::Method { id, .. } | Command::Subscribe { id, .. } => Some(id),
+        Command::Watch { .. } | Command::Stop => None,
+    }
+}
+
+/// `true` when `id` was cancelled. The id is removed so the set does not keep it.
+fn take_cancelled(cancelled: &Mutex<CancelledIds>, id: &str) -> bool {
+    let Ok(mut set) = cancelled.lock() else {
+        return false;
+    };
+    if set.is_cancelled(id) {
+        set.forget(id);
+        true
+    } else {
+        false
+    }
+}
+
+fn forget_cancelled(cancelled: &Mutex<CancelledIds>, id: &str) {
+    if let Ok(mut set) = cancelled.lock() {
+        set.forget(id);
+    }
+}
+
+/// Commands already written on this socket. Tell their waiters the socket
+/// died and do not replay them: a method may have run.
+fn abandon_inflight(
+    pending: &mut HashMap<String, Sender<Result<Value, String>>>,
+    publications: &mut HashMap<String, Sender<PubEvent>>,
+    cancelled: &Mutex<CancelledIds>,
+) {
+    let mut set = cancelled.lock().ok();
+    for (id, reply) in pending.drain() {
+        let _ = reply.send(Err("disconnected".into()));
+        if let Some(set) = set.as_mut() {
+            set.forget(&id);
+        }
+    }
+    for (id, events) in publications.drain() {
+        let _ = events.send(PubEvent::Ready {
+            error: Some("disconnected".into()),
+        });
+        if let Some(set) = set.as_mut() {
+            set.forget(&id);
         }
     }
 }
@@ -1405,7 +1590,8 @@ async fn ddp_loop(
     commands: &mut Receiver<Command>,
     events: &Sender<LiveEvent>,
     resume: &mut Resume,
-) -> Result<(), String> {
+    cancelled: &Mutex<CancelledIds>,
+) -> Result<(), DdpFailure> {
     let url = ws_url(&auth.server)?;
     let (mut socket, _) = connect_async(url).await.map_err(|err| err.to_string())?;
     send(
@@ -1419,6 +1605,9 @@ async fn ddp_loop(
         json!({"msg":"method","method":"login","id":"login","params":[{ "resume": auth.token }]}),
     )
     .await?;
+    // Subscriptions wait until `login` returns. A rejected resume token
+    // stops the session; a timeout is a transient drop and retries.
+    wait_for_login(&mut socket, events).await?;
     let user = &auth.user_id;
     for (id, event) in [
         ("sub-user", format!("{user}/subscriptions-changed")),
@@ -1486,129 +1675,149 @@ async fn ddp_loop(
     let mut publications: HashMap<String, Sender<PubEvent>> = HashMap::new();
     let mut next_id = 0u32;
     let mut booted = false;
-    let buffered = std::mem::take(&mut resume.buffered);
-    for command in &buffered {
+    let mut queued: VecDeque<Command> = std::mem::take(&mut resume.buffered).into();
+    for command in &queued {
         if let Command::Watch { visible, open } = command {
             resume.visible.clone_from(visible);
             resume.open.clone_from(open);
         }
     }
-    let mut buffered = buffered.into_iter();
-    loop {
-        let command = if let Some(command) = buffered.next() {
-            Some(command)
-        } else {
-            match commands.try_recv() {
-                Ok(command) => Some(command),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => return Ok(()),
+    // Every exit after this point tells sent-but-unanswered waiters the
+    // socket is gone. Commands still in `queued` were not written, so they
+    // go back on the buffer and replay if the session retries.
+    let loop_result: Result<(), DdpFailure> = async {
+        loop {
+            let command = if let Some(command) = queued.pop_front() {
+                Some(command)
+            } else {
+                match commands.try_recv() {
+                    Ok(command) => Some(command),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                }
+            };
+            if let Some(command) = command {
+                match command {
+                    Command::Stop => return Ok(()),
+                    Command::Watch { visible, open } => {
+                        resume.visible.clone_from(&visible);
+                        resume.open.clone_from(&open);
+                        sync_room_streams(&mut socket, &mut held, &mut next_id, &visible, &open)
+                            .await?;
+                    }
+                    Command::Method {
+                        id,
+                        method,
+                        params,
+                        reply,
+                    } => {
+                        if take_cancelled(cancelled, &id) {
+                            continue;
+                        }
+                        if let Some(reply) = reply {
+                            pending.insert(id.clone(), reply);
+                        }
+                        send(&mut socket, method_call(&id, &method, params)).await?;
+                    }
+                    Command::Subscribe {
+                        id,
+                        name,
+                        params,
+                        events: sub_events,
+                    } => {
+                        if take_cancelled(cancelled, &id) {
+                            continue;
+                        }
+                        publications.insert(id.clone(), sub_events);
+                        send(
+                            &mut socket,
+                            json!({"msg":"sub","id":id,"name":name,"params":params}),
+                        )
+                        .await?;
+                    }
+                }
+                continue;
             }
-        };
-        if let Some(command) = command {
-            match command {
-                Command::Stop => return Ok(()),
-                Command::Watch { visible, open } => {
-                    resume.visible.clone_from(&visible);
-                    resume.open.clone_from(&open);
+            if !booted {
+                booted = true;
+                if held.rooms.is_empty() && !resume.open.is_empty() {
+                    let visible = resume.visible.clone();
+                    let open = resume.open.clone();
                     sync_room_streams(&mut socket, &mut held, &mut next_id, &visible, &open)
                         .await?;
                 }
-                Command::Method {
-                    id,
-                    method,
-                    params,
-                    reply,
-                } => {
-                    if let Some(reply) = reply {
-                        pending.insert(id.clone(), reply);
+                // First connect leaves this false until the subscriptions are up,
+                // matching `connectionWasOnline` starting true (no missed load).
+                // A later connect is the offline → connected edge. Login has
+                // already succeeded: this is the reconnect the UI reloads for.
+                if resume.online {
+                    let _ = events.send(LiveEvent::Reconnected);
+                }
+                resume.online = true;
+            }
+            let next = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
+            let message = match next {
+                Err(_) => continue,
+                Ok(None) => return Err("ddp closed".into()),
+                Ok(Some(Err(err))) => return Err(err.to_string().into()),
+                Ok(Some(Ok(message))) => message,
+            };
+            match message {
+                Message::Ping(payload) => {
+                    socket
+                        .send(Message::Pong(payload))
+                        .await
+                        .map_err(|err| err.to_string())?;
+                }
+                Message::Text(text) => {
+                    if is_ping(&text) {
+                        send(&mut socket, json!({"msg":"pong"})).await?;
+                        continue;
                     }
-                    send(&mut socket, method_call(&id, &method, params)).await?;
-                }
-                Command::Subscribe {
-                    id,
-                    name,
-                    params,
-                    events: sub_events,
-                } => {
-                    publications.insert(id.clone(), sub_events);
-                    send(
-                        &mut socket,
-                        json!({"msg":"sub","id":id,"name":name,"params":params}),
-                    )
-                    .await?;
-                }
-            }
-            continue;
-        }
-        if !booted {
-            booted = true;
-            if held.rooms.is_empty() && !resume.open.is_empty() {
-                let visible = resume.visible.clone();
-                let open = resume.open.clone();
-                sync_room_streams(&mut socket, &mut held, &mut next_id, &visible, &open).await?;
-            }
-            // First connect leaves this false until the subscriptions are up,
-            // matching `connectionWasOnline` starting true (no missed load).
-            // A later connect is the offline → connected edge.
-            if resume.online {
-                let _ = events.send(LiveEvent::Reconnected);
-            }
-            resume.online = true;
-        }
-        let next = tokio::time::timeout(Duration::from_millis(100), socket.next()).await;
-        let message = match next {
-            Err(_) => continue,
-            Ok(None) => return Err("ddp closed".into()),
-            Ok(Some(Err(err))) => return Err(err.to_string()),
-            Ok(Some(Ok(message))) => message,
-        };
-        match message {
-            Message::Ping(payload) => {
-                socket
-                    .send(Message::Pong(payload))
-                    .await
-                    .map_err(|err| err.to_string())?;
-            }
-            Message::Text(text) => {
-                if is_ping(&text) {
-                    send(&mut socket, json!({"msg":"pong"})).await?;
-                    continue;
-                }
-                if let Some(update) = parse_users_presence(&text) {
-                    let _ = events.send(LiveEvent::Presence(update));
-                    continue;
-                }
-                if let Some((id, result)) = parse_result(&text) {
-                    if let Some(reply) = pending.remove(&id) {
-                        let _ = reply.send(result);
+                    if let Some(update) = parse_users_presence(&text) {
+                        let _ = events.send(LiveEvent::Presence(update));
+                        continue;
                     }
-                    continue;
-                }
-                let mut finished: Option<String> = None;
-                for id in publications.keys() {
-                    if let Some(event) = parse_publication(&text, id) {
-                        if matches!(event, PubEvent::Ready { .. }) {
-                            finished = Some(id.clone());
+                    if let Some((id, result)) = parse_result(&text) {
+                        forget_cancelled(cancelled, &id);
+                        if let Some(reply) = pending.remove(&id) {
+                            let _ = reply.send(result);
                         }
-                        if let Some(sender) = publications.get(id) {
-                            let _ = sender.send(event);
+                        continue;
+                    }
+                    let mut finished: Option<String> = None;
+                    for id in publications.keys() {
+                        if let Some(event) = parse_publication(&text, id) {
+                            if matches!(event, PubEvent::Ready { .. }) {
+                                finished = Some(id.clone());
+                            }
+                            if let Some(sender) = publications.get(id) {
+                                let _ = sender.send(event);
+                            }
+                            break;
                         }
-                        break;
+                    }
+                    if let Some(id) = finished {
+                        publications.remove(&id);
+                        forget_cancelled(cancelled, &id);
+                        send(&mut socket, json!({"msg":"unsub","id":id})).await?;
+                        continue;
+                    }
+                    if let Some(event) = parse_frame(&text) {
+                        let _ = events.send(event);
                     }
                 }
-                if let Some(id) = finished {
-                    publications.remove(&id);
-                    send(&mut socket, json!({"msg":"unsub","id":id})).await?;
-                    continue;
-                }
-                if let Some(event) = parse_frame(&text) {
-                    let _ = events.send(event);
-                }
+                Message::Close(_) => return Err("ddp closed".into()),
+                _ => {}
             }
-            Message::Close(_) => return Err("ddp closed".into()),
-            _ => {}
         }
     }
+    .await;
+    let mut restored = Vec::from(queued);
+    restored.append(&mut resume.buffered);
+    resume.buffered = restored;
+    abandon_inflight(&mut pending, &mut publications, cancelled);
+    loop_result
 }
 
 /// A DDP `result` frame: `{"msg":"result","id":…,"result":…}` or with `error`.
@@ -1628,6 +1837,66 @@ fn parse_result(text: &str) -> Option<(String, Result<Value, String>)> {
         return Some((id, Err(reason)));
     }
     Some((id, Ok(value.get("result").cloned().unwrap_or(Value::Null))))
+}
+
+/// The `login` method's `result` frame, if this text is that frame.
+/// Other ids and non-results are `None`.
+fn classify_login_frame(text: &str) -> Option<Result<Value, String>> {
+    let (id, result) = parse_result(text)?;
+    if id == "login" {
+        Some(result)
+    } else {
+        None
+    }
+}
+
+/// Read until the `login` result. Ping is answered. Presence and other
+/// live frames are forwarded. Anything else is ignored.
+async fn wait_for_login(socket: &mut Socket, events: &Sender<LiveEvent>) -> Result<(), DdpFailure> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(DdpFailure::Transient("login timed out".into()));
+        }
+        let message = match tokio::time::timeout(left, socket.next()).await {
+            Err(_) => return Err(DdpFailure::Transient("login timed out".into())),
+            Ok(None) => return Err(DdpFailure::Transient("ddp closed".into())),
+            Ok(Some(Err(err))) => return Err(DdpFailure::Transient(err.to_string())),
+            Ok(Some(Ok(message))) => message,
+        };
+        match message {
+            Message::Ping(payload) => {
+                socket
+                    .send(Message::Pong(payload))
+                    .await
+                    .map_err(|err| DdpFailure::Transient(err.to_string()))?;
+            }
+            Message::Text(text) => {
+                if is_ping(&text) {
+                    send(socket, json!({"msg":"pong"}))
+                        .await
+                        .map_err(DdpFailure::Transient)?;
+                    continue;
+                }
+                if let Some(result) = classify_login_frame(&text) {
+                    return match result {
+                        Ok(_) => Ok(()),
+                        Err(reason) => Err(DdpFailure::LoginFailed(reason)),
+                    };
+                }
+                if let Some(update) = parse_users_presence(&text) {
+                    let _ = events.send(LiveEvent::Presence(update));
+                    continue;
+                }
+                if let Some(event) = parse_frame(&text) {
+                    let _ = events.send(event);
+                }
+            }
+            Message::Close(_) => return Err(DdpFailure::Transient("ddp closed".into())),
+            _ => {}
+        }
+    }
 }
 
 async fn public_method_call(server: &str, method: &str, params: Value) -> Result<Value, String> {
@@ -1672,6 +1941,37 @@ async fn public_method_call(server: &str, method: &str, params: Value) -> Result
     Err("method timed out".into())
 }
 
+/// `true` when `text` is a DDP `connected` handshake.
+/// A document that merely mentions the word is not.
+fn is_connected_frame(text: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    value.get("msg").and_then(|value| value.as_str()) == Some("connected")
+}
+
+/// DDP `failed` during the handshake: reason and version when the server sent them.
+fn failed_connect_frame(text: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("msg").and_then(|value| value.as_str()) != Some("failed") {
+        return None;
+    }
+    let reason = value
+        .get("reason")
+        .and_then(|value| value.as_str())
+        .filter(|text| !text.is_empty());
+    let version = value
+        .get("version")
+        .and_then(|value| value.as_str())
+        .filter(|text| !text.is_empty());
+    Some(match (reason, version) {
+        (Some(reason), Some(version)) => format!("ddp failed: {reason} ({version})"),
+        (Some(reason), None) => format!("ddp failed: {reason}"),
+        (None, Some(version)) => format!("ddp failed: {version}"),
+        (None, None) => "ddp failed".to_string(),
+    })
+}
+
 async fn wait_connected(socket: &mut Socket) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     while tokio::time::Instant::now() < deadline {
@@ -1681,8 +1981,11 @@ async fn wait_connected(socket: &mut Socket) -> Result<(), String> {
             .ok_or_else(|| "ddp closed".to_string())?
             .map_err(|err| err.to_string())?;
         if let Message::Text(text) = message {
-            if text.contains("\"connected\"") {
+            if is_connected_frame(&text) {
                 return Ok(());
+            }
+            if let Some(reason) = failed_connect_frame(&text) {
+                return Err(reason);
             }
         }
     }
@@ -1702,8 +2005,11 @@ pub fn ws_url(server: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{auth_from_login, parse_result, ws_url};
-    use crate::{connect, Session};
+    use super::{
+        auth_from_login, classify_login_frame, is_connected_frame, parse_result, push_buffered,
+        ws_url, CancelledIds, Command, MAX_BUFFERED_COMMANDS, MAX_CANCELLED_IDS,
+    };
+    use crate::{connect, Error, Session};
     use serde_json::json;
 
     #[test]
@@ -1740,7 +2046,7 @@ mod tests {
     fn rejected_resume_body_is_an_error() {
         let body = json!({ "status": "error", "error": "Your session has expired" });
         let err = auth_from_login("https://chat.example.com", "alice", &body).unwrap_err();
-        let crate::Error::Message(text) = err;
+        let text = err.to_string();
         assert_eq!(text, "Your session has expired");
         assert!(!text.contains("authToken"));
     }
@@ -1756,6 +2062,133 @@ mod tests {
         .unwrap();
         assert_eq!(err.unwrap_err(), "Not allowed");
         assert!(parse_result(r#"{"msg":"changed"}"#).is_none());
+    }
+
+    #[test]
+    fn connected_frame_is_the_handshake_msg() {
+        assert!(is_connected_frame(r#"{"msg":"connected","session":"x"}"#));
+        assert!(!is_connected_frame(
+            r#"{"msg":"changed","fields":{"connected":true}}"#
+        ));
+        assert!(!is_connected_frame(
+            r#"{"msg":"result","result":"connected"}"#
+        ));
+        assert!(!is_connected_frame("garbage"));
+    }
+
+    #[test]
+    fn login_results_are_classified_and_other_frames_are_not() {
+        let ok = classify_login_frame(r#"{"msg":"result","id":"login","result":{"id":"user-1"}}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok["id"], "user-1");
+        let err = classify_login_frame(
+            r#"{"msg":"result","id":"login","error":{"error":403,"reason":"Your session has expired"}}"#,
+        )
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err, "Your session has expired");
+        assert!(classify_login_frame(r#"{"msg":"result","id":"call-1","result":"ok"}"#).is_none());
+        assert!(classify_login_frame(r#"{"msg":"changed","fields":{"connected":true}}"#).is_none());
+    }
+
+    fn queued_method(id: impl Into<String>) -> Command {
+        Command::Method {
+            id: id.into(),
+            method: "sendMessage".into(),
+            params: json!([]),
+            reply: None,
+        }
+    }
+
+    #[test]
+    fn push_buffered_coalesces_watch_and_rejects_when_full() {
+        let mut buffer = vec![Command::Watch {
+            visible: "a".into(),
+            open: vec!["a".into()],
+        }];
+        assert!(push_buffered(
+            &mut buffer,
+            Command::Watch {
+                visible: "b".into(),
+                open: vec!["b".into()],
+            },
+        )
+        .is_none());
+        assert_eq!(buffer.len(), 1);
+        match &buffer[0] {
+            Command::Watch { visible, open } => {
+                assert_eq!(visible, "b");
+                assert_eq!(open.as_slice(), ["b"]);
+            }
+            _ => panic!("watch was not replaced"),
+        }
+
+        let mut buffer = Vec::new();
+        assert!(push_buffered(
+            &mut buffer,
+            Command::Watch {
+                visible: "a".into(),
+                open: Vec::new(),
+            },
+        )
+        .is_none());
+        for i in 0..MAX_BUFFERED_COMMANDS - 1 {
+            assert!(push_buffered(&mut buffer, queued_method(i.to_string())).is_none());
+        }
+        assert_eq!(buffer.len(), MAX_BUFFERED_COMMANDS);
+        assert!(push_buffered(
+            &mut buffer,
+            Command::Watch {
+                visible: "z".into(),
+                open: vec!["z".into()],
+            },
+        )
+        .is_none());
+        assert_eq!(buffer.len(), MAX_BUFFERED_COMMANDS);
+        match &buffer[0] {
+            Command::Watch { visible, .. } => assert_eq!(visible, "z"),
+            _ => panic!("full buffer did not coalesce watch"),
+        }
+        let rejected = push_buffered(&mut buffer, queued_method("extra")).unwrap();
+        match rejected {
+            Command::Method { id, .. } => assert_eq!(id, "extra"),
+            _ => panic!("full buffer did not reject the method"),
+        }
+        assert!(push_buffered(&mut buffer, Command::Stop).is_none());
+        assert!(matches!(buffer.last(), Some(Command::Stop)));
+    }
+
+    #[test]
+    fn cancelled_ids_forget_and_drop_the_oldest() {
+        let mut set = CancelledIds::new();
+        set.cancel("a");
+        set.cancel("a");
+        assert!(set.is_cancelled("a"));
+        set.forget("a");
+        assert!(!set.is_cancelled("a"));
+
+        for i in 0..MAX_CANCELLED_IDS {
+            set.cancel(format!("id-{i}"));
+        }
+        assert!(set.is_cancelled("id-0"));
+        assert!(set.is_cancelled("id-1"));
+        set.cancel("overflow");
+        assert!(!set.is_cancelled("id-0"));
+        assert!(set.is_cancelled("id-1"));
+        assert!(set.is_cancelled("overflow"));
+        set.forget("overflow");
+        assert!(!set.is_cancelled("overflow"));
+    }
+
+    #[test]
+    fn timeout_error_matches_message_display() {
+        let err = Error::Timeout("sendMessage timed out".into());
+        assert!(err.is_timeout());
+        assert_eq!(err.to_string(), "sendMessage timed out");
+        let other = Error::Message("sendMessage timed out".into());
+        assert!(!other.is_timeout());
+        assert_eq!(other.to_string(), err.to_string());
     }
 
     #[test]

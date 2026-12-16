@@ -420,6 +420,10 @@ pub trait Session: Send + Sync {
         msg: &str,
     ) -> Result<Value, Error>;
     /// A DDP method call that waits for its `result` frame.
+    ///
+    /// [`Error::Timeout`] means the wait ended. The command was cancelled if
+    /// it had not been sent yet, but it may already have run if it was sent.
+    /// The UI must not blindly resend.
     fn call(&self, method: &str, params: Value) -> Result<Value, Error>;
     /// Subscribe, collect every `added` document, unsubscribe on `ready`.
     /// The 0.74.3 flex tab loads starred, pinned, mentions and files this way.
@@ -515,17 +519,29 @@ pub struct Member {
 #[derive(Debug)]
 pub enum Error {
     Message(String),
+    /// The DDP call or subscription waited out its deadline.
+    /// Display text matches [`Error::Message`].
+    ///
+    /// The command was cancelled if it had not been sent. If it was already
+    /// sent, the server may still run it. Callers must not blindly resend.
+    Timeout(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Message(text) => f.write_str(text),
+            Error::Message(text) | Error::Timeout(text) => f.write_str(text),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Error::Timeout(_))
+    }
+}
 
 pub fn connect(server: &str, username: &str, password: &str) -> Result<Rc0743Session, Error> {
     Rc0743Session::login(server, username, password)

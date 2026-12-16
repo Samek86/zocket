@@ -314,7 +314,6 @@ mod tests {
             "download",
         )
         .unwrap_err();
-        let Error::Message(text) = err;
-        assert_eq!(text, "too many redirects");
+        assert_eq!(err.to_string(), "too many redirects");
     }
 }
