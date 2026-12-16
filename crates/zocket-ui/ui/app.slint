@@ -195,7 +195,8 @@ component ServerStrip inherits Rectangle {
             height: 42px;
             border-radius: 4px;
             clip: true;
-            background: #394049;
+            // Logo tiles sit directly on the rail; only monogram tiles get a fill.
+            background: server.has-favicon ? transparent : #394049;
             opacity: server.active ? 1 : (server-touch.has-hover ? 0.8 : 0.6);
             if server.has-favicon: Image {
                 width: 42px;
