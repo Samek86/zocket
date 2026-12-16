@@ -41,6 +41,27 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
+/// Percent-encode characters that CommonMark treats as link-destination
+/// syntax. Encoding only `)` leaves a raw `(`, the destination is
+/// unbalanced, and Slint rejects the link and draws the markdown source.
+pub(crate) fn encode_link_destination(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for c in url.chars() {
+        match c {
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '[' => out.push_str("%5B"),
+            ']' => out.push_str("%5D"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            '\\' => out.push_str("%5C"),
+            ' ' => out.push_str("%20"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Emoji shortnames (`:thumbsup:`) to the character the emoji font draws.
 pub fn emoji(shortname: &str) -> Option<&'static str> {
     let name = shortname.trim_matches(':');
@@ -224,7 +245,7 @@ fn inline(line: &str, mentions: &Mentions) -> String {
                         out.push_str(&format!(
                             "[{}]({})",
                             escape(&link_label(label)),
-                            url.replace(')', "%29")
+                            encode_link_destination(&url)
                         ));
                         i += rest[..end + 1].chars().count();
                         continue;
@@ -237,7 +258,11 @@ fn inline(line: &str, mentions: &Mentions) -> String {
                 let inner = &rest[1..end];
                 let (url, label) = inner.split_once('|').unwrap_or((inner, inner));
                 flush(&mut plain, &mut out);
-                out.push_str(&format!("[{}]({})", escape(&link_label(label)), url.replace(')', "%29")));
+                out.push_str(&format!(
+                    "[{}]({})",
+                    escape(&link_label(label)),
+                    encode_link_destination(&url)
+                ));
                 i += rest[..end + 1].chars().count();
                 continue;
             }
@@ -245,7 +270,11 @@ fn inline(line: &str, mentions: &Mentions) -> String {
         if boundary && (rest.starts_with("http://") || rest.starts_with("https://")) {
             let url: String = rest.chars().take_while(|x| !x.is_whitespace()).collect();
             flush(&mut plain, &mut out);
-            out.push_str(&format!("[{}]({})", escape(&percent_decode(&url)), url.replace(')', "%29")));
+            out.push_str(&format!(
+                "[{}]({})",
+                escape(&percent_decode(&url)),
+                encode_link_destination(&url)
+            ));
             i += url.chars().count();
             continue;
         }
@@ -399,5 +428,50 @@ mod tests {
             system("<em>admin</em> がユーザー"),
             "***admin** がユーザー*"
         );
+    }
+
+    fn assert_balanced_destination(styled: &str) {
+        let mut rest = styled;
+        let mut links = 0;
+        while let Some(start) = rest.find("](") {
+            let dest = &rest[start + 2..];
+            let end = dest
+                .find(')')
+                .unwrap_or_else(|| panic!("unbalanced paren in {styled}"));
+            let destination = &dest[..end];
+            assert!(
+                !destination
+                    .chars()
+                    .any(|c| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '\\')),
+                "destination {destination}"
+            );
+            links += 1;
+            rest = &dest[end + 1..];
+        }
+        assert!(links > 0, "no link in {styled}");
+        // A rejected link is drawn as the source, `](` included. After the
+        // destinations close, nothing literal remains.
+        assert!(!rest.contains("]("), "literal ]( in {styled}");
+    }
+
+    #[test]
+    fn parenthesized_urls_keep_a_balanced_destination() {
+        let bare = to_styled("https://example.com/a_(b)", &plain());
+        assert_eq!(
+            bare,
+            "[https://example\\.com/a_\\(b\\)](https://example.com/a_%28b%29)"
+        );
+        assert_balanced_destination(&bare);
+        let marked = to_styled("https://example.com/a_(b)[c]<d>\\e", &plain());
+        assert_balanced_destination(&marked);
+        let dest = marked.rsplit_once("](").unwrap().1.trim_end_matches(')');
+        assert_eq!(dest, "https://example.com/a_%28b%29%5Bc%5D%3Cd%3E%5Ce");
+        let share =
+            "https://contoso.sharepoint.com/sites/dept/Shared%20Documents/PC%E3%82%A2%E3%83%97%E3%83%AA(Win11)%E6%97%A5%E6%9C%AC%E8%AA%9E/%E5%A0%B1%E5%91%8A%E6%9B%B8(final).pdf?CT=1234567890&web=1";
+        let styled = to_styled(share, &plain());
+        assert_balanced_destination(&styled);
+        assert!(styled.contains("アプリ"), "{styled}");
+        assert!(styled.contains("%E3%82%A2"), "{styled}");
+        assert!(!styled.contains("(Win11)"), "{styled}");
     }
 }

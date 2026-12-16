@@ -212,6 +212,12 @@ export component Sidebar inherits Rectangle {
                 tint: touch.has-hover ? #ffffff : Theme.gray;
             }
             touch := TouchArea {
+                // The full stride, not just the 23x18 glyph: gaps read
+                // as dead, and wider would steal the neighbour's edge.
+                x: -root.gap / 2;
+                y: -8px;
+                width: 23px + root.gap;
+                height: 37px;
                 mouse-cursor: pointer;
                 clicked => { root.tool(tool.id, parent.x); }
             }

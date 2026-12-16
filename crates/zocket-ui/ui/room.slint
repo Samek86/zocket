@@ -477,7 +477,9 @@ export component RoomHeader inherits Rectangle {
                 clicked => { root.favorite(); }
             }
             star := Icon {
-                y: (parent.height - self.height) / 2;
+                // With a topic/status line the title sits above center;
+                // the star and hash sit on the title row, not mid-bar.
+                y: root.data.topic != "" || root.direct ? (parent.height - 43px) / 2 + 1px : (parent.height - self.height) / 2;
                 width: 22px;
                 height: 22px;
                 name: "star";
@@ -496,7 +498,7 @@ export component RoomHeader inherits Rectangle {
             }
             mark := Icon {
                 visible: !root.direct;
-                y: (parent.height - self.height) / 2;
+                y: root.data.topic != "" ? (parent.height - 43px) / 2 + 2px : (parent.height - self.height) / 2;
                 width: 20px;
                 height: 20px;
                 name: root.data.kind == "p" ? "lock" : (root.data.kind == "l" ? "livechat" : "hashtag");
@@ -579,15 +581,18 @@ export component RoomHeader inherits Rectangle {
         width: root.tools-w;
         height: parent.height;
         for item[index] in root.actions: TouchArea {
-            x: root.tool-stride * index;
+            // Full stride, not just the 20px glyph: the icons read as
+            // dead when a click lands in the 18px gap between them.
+            x: root.tool-stride * index - 9px;
             y: 0px;
-            width: 20px;
+            width: root.tool-stride;
             height: 100%;
             mouse-cursor: pointer;
             clicked => {
-                root.action(item.id, self.absolute-position.x + self.width - root.absolute-position.x);
+                root.action(item.id, self.absolute-position.x + self.width - 9px - root.absolute-position.x);
             }
             Icon {
+                x: 9px;
                 y: (parent.height - self.height) / 2;
                 width: 20px;
                 height: 20px;
@@ -595,7 +600,7 @@ export component RoomHeader inherits Rectangle {
                 tint: root.active == item.id ? Theme.primary : (item.tone == "attention" ? #f5455c : Theme.text);
             }
             if item.tone == "live": Rectangle {
-                x: Theme.s8;
+                x: 9px + Theme.s8;
                 y: (parent.height - Theme.s16) / 2 + Theme.s8;
                 width: Theme.s8;
                 height: Theme.s8;
@@ -613,13 +618,13 @@ export component RoomHeader inherits Rectangle {
             tint: Theme.text;
         }
         if root.has-more: TouchArea {
-            x: root.tool-stride * root.actions.length;
+            x: root.tool-stride * root.actions.length - 9px;
             y: 0px;
-            width: 20px;
+            width: root.tool-stride;
             height: 100%;
             mouse-cursor: pointer;
             clicked => {
-                root.action("more", self.absolute-position.x + self.width - root.absolute-position.x);
+                root.action("more", self.absolute-position.x + self.width - 9px - root.absolute-position.x);
             }
         }
     }
@@ -732,6 +737,7 @@ component AttachmentView inherits Rectangle {
                     height: parent.height;
                     background: #f6f8fa;
                     Rectangle { x: 0; y: 0; width: 1px; height: 100%; background: #d0d7de; }
+                    Rectangle { x: parent.width - 1px; y: 0; width: 1px; height: 100%; background: #d0d7de; }
                     if line.code-first: Rectangle { x: 0; y: 0; width: 100%; height: 1px; background: #d0d7de; }
                     if line.code-last: Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: #d0d7de; }
                 }
@@ -763,19 +769,18 @@ component AttachmentView inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+            // Download, like the official file row. The chevron beside
+            // it is only the collapse switch.
             Rectangle {
                 y: 1px;
                 width: 26px;
                 height: 22px;
-                border-width: 1px;
-                border-color: Theme.text;
-                border-radius: 4px;
                 Icon {
-                    x: 6px;
-                    y: 4px;
-                    width: 14px;
-                    height: 14px;
-                    name: "arrow-down";
+                    x: 2px;
+                    y: 0px;
+                    width: 22px;
+                    height: 22px;
+                    name: "circled-arrow-down";
                     tint: Theme.text;
                 }
                 TouchArea {
@@ -1580,11 +1585,11 @@ component MessageView inherits Rectangle {
                     tint: Theme.primary;
                 }
                 if root.msg.edited: Icon {
-                    y: 4px;
-                    width: 16px;
-                    height: 13px;
+                    y: 3px;
+                    width: 18px;
+                    height: 15px;
                     name: "edit";
-                    tint: Theme.text-light;
+                    tint: Theme.gray;
                 }
                 if root.msg.edited && root.msg.edited-by != "": Avatar {
                     y: 1px;
@@ -1650,6 +1655,7 @@ component MessageView inherits Rectangle {
                         height: parent.height;
                         background: #f6f8fa;
                         Rectangle { x: 0; y: 0; width: 1px; height: 100%; background: #d0d7de; }
+                        Rectangle { x: parent.width - 1px; y: 0; width: 1px; height: 100%; background: #d0d7de; }
                         if line.code-first: Rectangle { x: 0; y: 0; width: 100%; height: 1px; background: #d0d7de; }
                         if line.code-last: Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: #d0d7de; }
                     }
@@ -1898,12 +1904,12 @@ component MessageView inherits Rectangle {
     // Sequential rows hide the name line. 0.74.3 still draws `.edited` in the
     // left gutter, and hides it while the row is hovered.
     if root.msg.sequential && root.msg.edited && !(hover.has-hover || root.force-hover): Icon {
-        x: 32px;
-        y: root.top-gap + 6px;
-        width: 16px;
-        height: 13px;
+        x: 31px;
+        y: root.top-gap + 5px;
+        width: 18px;
+        height: 15px;
         name: "edit";
-        tint: Theme.text-light;
+        tint: Theme.gray;
     }
     if root.msg.id == "__more": TouchArea {
         width: 100%;
@@ -2024,6 +2030,11 @@ export component MessageList inherits Rectangle {
         changed content-height => {
             if root.hold-scroll {
                 root.apply-hold();
+            } else if root.pin-bottom {
+                // A tall last message (many line breaks) is measured
+                // after scroll-to-end ran; re-pin so its last line is
+                // not left under the composer.
+                self.content-y = min(0px, self.height - self.content-height);
             }
         }
         for msg in root.messages: MessageView {
@@ -2115,6 +2126,8 @@ export component Composer inherits Rectangle {
     in property <string> popup-title;
     in property <[PopupRow]> popup-rows;
     out property <string> text: field.text;
+    // A caret with no selection does not own Ctrl+C (drag copy wins).
+    out property <bool> selection-empty: field.anchor-position-byte-offset == field.cursor-position-byte-offset;
     callback cancel-edit();
     // Key text, Shift, Ctrl, Alt, Meta, whether a preedit is open, the caret,
     // and the selection anchor. Both offsets are UTF-8 bytes. 0.74.3 reads
@@ -2459,7 +2472,7 @@ export component Composer inherits Rectangle {
                 y: 32px + index * 32px;
                 height: 32px;
                 width: 100%;
-                background: row.selected ? Theme.gray-lightest : transparent;
+                background: row.selected ? Theme.primary : transparent;
                 TouchArea {
                     clicked => { root.popup-pick(index); }
                     changed has-hover => {
@@ -2491,7 +2504,7 @@ export component Composer inherits Rectangle {
                     width: 16px;
                     height: 16px;
                     name: row.icon;
-                    tint: Theme.text;
+                    tint: row.selected ? #ffffff : Theme.text;
                 }
                 // `messagePopupEmoji`: the emojione glyph, then `:shortcode:`.
                 if row.kind == "emoji": Image {
@@ -2513,20 +2526,20 @@ export component Composer inherits Rectangle {
                         text: "/" + row.username;
                         font-size: 14px;
                         font-weight: 700;
-                        color: Theme.text;
+                        color: row.selected ? #ffffff : Theme.text;
                         vertical-alignment: center;
                     }
                     if row.hint != "": Text {
                         text: " " + row.hint;
                         font-size: 14px;
-                        color: Theme.text;
+                        color: row.selected ? #ffffff : Theme.text;
                         vertical-alignment: center;
                     }
                     if row.name != "": Text {
                         text: row.name;
                         font-size: 14px;
                         font-italic: true;
-                        color: Theme.text;
+                        color: row.selected ? #ffffff : Theme.text;
                         vertical-alignment: center;
                         horizontal-alignment: right;
                         horizontal-stretch: 1;
@@ -2543,13 +2556,13 @@ export component Composer inherits Rectangle {
                         text: row.username;
                         font-size: 14px;
                         font-weight: 700;
-                        color: Theme.text;
+                        color: row.selected ? #ffffff : Theme.text;
                         vertical-alignment: center;
                     }
                     if row.name != "": Text {
                         text: row.name;
                         font-size: 14px;
-                        color: Theme.text;
+                        color: row.selected ? #ffffff : Theme.text;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;

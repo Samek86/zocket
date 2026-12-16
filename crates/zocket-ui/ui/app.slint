@@ -559,19 +559,21 @@ component AddServerScreen inherits Rectangle {
     property <string> error-text: root.failure == "timeout" ? T.tr("shell.timeout") : root.failure == "auth" ? T.tr("shell.auth") : root.failure == "offline" ? T.tr("shell.offline") : root.failure == "invalid" ? T.tr("shell.invalid-host") : "";
     property <string> button-text: root.phase == "validating" ? T.tr("shell.validating") : root.phase == "invalid" ? T.tr("shell.invalid") : T.tr("shell.connect");
     property <length> card-h: 22px + 40px + 14px + 44px + (root.error-text == "" ? 0px : 40px) + 14px + 40px + 30px;
-    property <length> top: max(24px, (root.height - 100px - root.card-h - 36px) / 2);
+    property <length> top: max(24px, (root.height - 140px - root.card-h - 36px) / 2);
 
+    // Blue logo kept, drawn at official wordmark scale. The URL stays
+    // blank on purpose (no open.rocket.chat prefill).
     Image {
         x: (root.width - 440px) / 2;
         y: root.top;
         width: 440px;
-        height: 80px;
+        height: 120px;
         source: root.logo;
         image-fit: contain;
     }
     Rectangle {
         x: (root.width - 520px) / 2;
-        y: root.top + 100px;
+        y: root.top + 140px;
         width: 520px;
         height: root.card-h;
         background: #fafafa;
@@ -649,9 +651,11 @@ component AddServerScreen inherits Rectangle {
             wrap: word-wrap;
         }
         Rectangle {
-            x: 30px;
+            // Small CONNECT like the official add-server view, not a
+            // full-width bar.
+            x: (parent.width - 180px) / 2;
             y: root.card-h - 70px;
-            width: parent.width - 60px;
+            width: 180px;
             height: 40px;
             border-radius: 2px;
             background: root.phase == "idle" ? (connect-touch.has-hover ? Theme.primary-light : Theme.primary) : #cbced1;
@@ -671,23 +675,8 @@ component AddServerScreen inherits Rectangle {
             }
         }
     }
-    TouchArea {
-        x: (root.width - 120px) / 2;
-        y: root.top + 100px + root.card-h + 16px;
-        width: 120px;
-        height: 20px;
-        mouse-cursor: pointer;
-        clicked => { root.switch-language(); }
-        Text {
-            width: 100%;
-            height: 100%;
-            text: T.lang == "ja" ? "English Version" : "日本語版";
-            font-size: 13px;
-            color: #ffffff99;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
+    // No language link here: it appears on the server login screen,
+    // once a server is chosen, like the official client.
     init => {
         field.focus();
     }
@@ -3490,6 +3479,7 @@ export component App inherits Window {
     callback notify-cancel();
 
     out property <string> composer-text: composer.text;
+    out property <bool> composer-selection-empty: composer.selection-empty;
     out property <string> last-body: root.messages.length > 0 ? root.messages[root.messages.length - 1].plain : "";
     out property <length> message-box-x: composer.absolute-position.x;
     out property <length> message-box-y: composer.absolute-position.y;

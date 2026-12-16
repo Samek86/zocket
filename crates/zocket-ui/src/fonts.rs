@@ -23,20 +23,25 @@ static COLLECTION: std::sync::Mutex<Option<fontique::Collection>> = std::sync::M
 thread_local! {
     static MEASURE: RefCell<Option<(parley::FontContext, parley::LayoutContext)>> =
         const { RefCell::new(None) };
-    static WIDTHS: RefCell<HashMap<(String, bool, bool), f32>> = RefCell::new(HashMap::new());
+    static WIDTHS: RefCell<HashMap<(String, bool, bool, bool), f32>> = RefCell::new(HashMap::new());
 }
 
 /// Shaped width of `text` at the 14px message size, measured with the same
 /// parley shaping and shared font collection the renderer draws with, so
 /// selection geometry matches the glyphs on screen. `None` before
 /// [`install`] ran (unit tests without a window fall back to tables).
-pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
-    let family = BODY_FAMILY.get().cloned().unwrap_or_else(|| "Segoe UI".to_string());
+/// `italic` has to be part of the measure: an italic run is wider than the
+/// roman advances, and the piece box was clipping the last glyph.
+pub fn shaped_width(text: &str, bold: bool, italic: bool, code: bool) -> Option<f32> {
+    let family = BODY_FAMILY
+        .get()
+        .cloned()
+        .unwrap_or_else(|| "Segoe UI".to_string());
     let family = &family;
     if text.is_empty() {
         return Some(0.0);
     }
-    let key = (text.to_string(), bold, code);
+    let key = (text.to_string(), bold, italic, code);
     if let Some(width) = WIDTHS.with(|cell| cell.borrow().get(&key).copied()) {
         return Some(width);
     }
@@ -70,9 +75,17 @@ pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
         let mut builder = layout_cx.ranged_builder(font_cx, text, 1.0, false);
         builder.push_default(parley::StyleProperty::FontSize(14.0));
         if code {
-            builder.push_default(parley::StyleProperty::FontFamily(
-                parley::FontFamily::named("monospace"),
-            ));
+            // The code panel sets `font-family: Consolas` (room.slint).
+            // Generic monospace here is DejaVu, ~8.4px, which is wider
+            // than Consolas (~7.7px) and left a gap between tokens.
+            // Monospace is only the fallback when Consolas is absent.
+            builder.push_default(parley::StyleProperty::FontFamily(parley::FontFamily::List(
+                vec![
+                    parley::FontFamilyName::Named("Consolas".into()),
+                    parley::FontFamilyName::Generic(parley::GenericFamily::Monospace),
+                ]
+                .into(),
+            )));
         } else {
             // Name the Japanese faces explicitly: relying on collection
             // script fallbacks measured a different face than the renderer
@@ -84,14 +97,17 @@ pub fn shaped_width(text: &str, bold: bool, code: bool) -> Option<f32> {
                     .iter()
                     .map(|name| parley::FontFamilyName::Named((*name).into())),
             );
-            builder.push_default(parley::StyleProperty::FontFamily(
-                parley::FontFamily::List(families.into()),
-            ));
+            builder.push_default(parley::StyleProperty::FontFamily(parley::FontFamily::List(
+                families.into(),
+            )));
+        }
+        if italic {
+            builder.push_default(parley::StyleProperty::FontStyle(parley::FontStyle::Italic));
         }
         if bold {
-            builder.push_default(parley::StyleProperty::FontWeight(
-                parley::FontWeight::new(700.0),
-            ));
+            builder.push_default(parley::StyleProperty::FontWeight(parley::FontWeight::new(
+                700.0,
+            )));
         }
         let mut layout = builder.build(text);
         layout.break_all_lines(None);
@@ -501,14 +517,15 @@ mod tests {
 
     #[test]
     fn shaped_width_matches_rendered_japanese_advances() {
-        let full = super::shaped_width("新しいサンプルストアです）", false, false).expect("shaped");
-        let prefix = super::shaped_width("新しい半", false, false).expect("shaped");
-        let one = super::shaped_width("田", false, false).expect("shaped");
+        let full =
+            super::shaped_width("新しいサンプルストアです）", false, false, false).expect("shaped");
+        let prefix = super::shaped_width("新しい半", false, false, false).expect("shaped");
+        let one = super::shaped_width("田", false, false, false).expect("shaped");
         assert!(full > prefix && prefix > one, "{full} {prefix} {one}");
         // One wide glyph at 14px is roughly one em, never the old 12.9px
         // approximation that left selection rects off the glyphs.
         assert!((12.0..=16.0).contains(&one), "wide advance {one}");
-        let latin = super::shaped_width("handa", false, false).expect("shaped");
+        let latin = super::shaped_width("handa", false, false, false).expect("shaped");
         assert!(latin > 20.0 && latin < 60.0, "latin {latin}");
     }
 

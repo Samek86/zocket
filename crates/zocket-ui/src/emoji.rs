@@ -1184,6 +1184,15 @@ mod tests {
     };
     use zocket_protocol::CustomEmoji;
 
+    #[test]
+    fn emoji_autocomplete_offers_candidates_for_ta() {
+        let hits = popup_emoji("ta", true, &[]);
+        assert!(!hits.is_empty(), ":ta offers no emoji");
+        assert!(hits.iter().all(|hit| hit.id.contains("ta")));
+        assert!(popup_emoji("t", true, &[]).is_empty());
+        assert!(popup_emoji("ta", false, &[]).is_empty());
+    }
+
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {

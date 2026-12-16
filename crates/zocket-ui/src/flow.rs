@@ -215,6 +215,7 @@ pub struct Piece {
     /// Link target. Empty when the run is not a link.
     pub href: String,
     pub bold: bool,
+    pub italic: bool,
     pub code: bool,
     pub code_block: bool,
     /// Laid-out width shared by rendering and selection geometry.
@@ -1082,17 +1083,24 @@ fn finish_line(spans: &[Span]) -> Line {
             copy,
             href: span.link.clone().unwrap_or_default(),
             bold: span.bold,
+            italic: span.italic,
             code: span.code,
             code_block: span.code_block,
             w: indent
                 + trail
                 + match span.kind {
-                    Kind::Emoji => if span.big { 48.0 } else { 26.0 },
-                    Kind::Mention => text_width(&span.text, true, false) + 8.0,
+                    Kind::Emoji => {
+                        if span.big {
+                            48.0
+                        } else {
+                            26.0
+                        }
+                    }
+                    Kind::Mention => text_width(&span.text, true, false, false) + 8.0,
                     Kind::Math => span.math.as_ref().map(|scene| scene.width).unwrap_or(0.0),
-                    _ if span.code_block => text_width(&shown, span.bold, span.code)
-                        .max(shown.chars().count() as f32 * 8.4),
-                    _ => text_width(&shown, span.bold, span.code),
+                    // No floor above the glyph advance: Consolas is ~7.7px
+                    // and an 8.4px floor opened a gap between tokens.
+                    _ => text_width(&shown, span.bold, span.italic, span.code),
                 },
             color: span.color,
         });
@@ -1121,6 +1129,7 @@ fn finish_line(spans: &[Span]) -> Line {
                 copy: String::new(),
                 href: String::new(),
                 bold: false,
+                italic: false,
                 code: true,
                 code_block: true,
                 w: CODE_PAD_X * 2.0,
@@ -1167,8 +1176,8 @@ fn edges(span: &Span) -> (String, f32, f32) {
     let trail_text: String = chars[end..].iter().collect();
     (
         shown,
-        text_width(&lead_text, span.bold, span.code),
-        text_width(&trail_text, span.bold, span.code),
+        text_width(&lead_text, span.bold, span.italic, span.code),
+        text_width(&trail_text, span.bold, span.italic, span.code),
     )
 }
 
@@ -1187,7 +1196,9 @@ fn styled(text: &str, span: &Span) -> String {
         body = format!("**{body}**");
     }
     if let Some(url) = &span.link {
-        body = format!("[{body}]({})", url.replace(')', "%29"));
+        // The href stored on the piece stays the original URL. Only the
+        // markdown destination is encoded, or Slint draws this source.
+        body = format!("[{body}]({})", markdown::encode_link_destination(url));
     }
     body
 }
@@ -1199,14 +1210,8 @@ fn measure(span: &Span) -> f32 {
         // The chip is the bold label plus 8px of padding. The extra 4px is slack
         // so a face slightly wider than the Segoe table wraps the next word
         // before that word is drawn on top of the pill.
-        Kind::Mention => text_width(&span.text, true, false) + 12.0,
-        Kind::Text if span.code_block => {
-            // Consolas advance at 14px; shaped fallback fonts measure
-            // narrower and clipped glyphs at piece boundaries.
-            text_width(&span.text, span.bold, span.code)
-                .max(span.text.chars().count() as f32 * 8.4)
-        }
-        Kind::Text => text_width(&span.text, span.bold, span.code),
+        Kind::Mention => text_width(&span.text, true, false, false) + 12.0,
+        Kind::Text => text_width(&span.text, span.bold, span.italic, span.code),
         Kind::Break => 0.0,
         Kind::Math => span
             .math
@@ -1216,12 +1221,36 @@ fn measure(span: &Span) -> f32 {
     }
 }
 
-fn text_width(text: &str, bold: bool, code: bool) -> f32 {
+fn text_width(text: &str, bold: bool, italic: bool, code: bool) -> f32 {
+    if code && text.chars().any(is_wide) {
+        // Consolas has no fullwidth glyphs. The panel still draws those
+        // from a CJK face at one em (14px); a mono fallback is not 14.
+        let mut width = 0.0;
+        let mut latin = String::new();
+        for ch in text.chars() {
+            if is_wide(ch) {
+                width += face_width(&latin, bold, italic, true);
+                latin.clear();
+                width += 14.0;
+            } else {
+                latin.push(ch);
+            }
+        }
+        width += face_width(&latin, bold, italic, true);
+        return width;
+    }
+    face_width(text, bold, italic, code)
+}
+
+fn face_width(text: &str, bold: bool, italic: bool, code: bool) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
     // Real shaped advances from the renderer's own font stack. Approximated
     // tables drifted a fraction of a pixel per glyph, so selection rects sat
     // visibly off the characters in Japanese text. The table below is only
     // the pre-install fallback for headless unit tests.
-    if let Some(width) = crate::fonts::shaped_width(text, bold, code) {
+    if let Some(width) = crate::fonts::shaped_width(text, bold, italic, code) {
         return width;
     }
     text.chars()
@@ -1229,7 +1258,9 @@ fn text_width(text: &str, bold: bool, code: bool) -> f32 {
             if is_wide(ch) {
                 14.0
             } else if code {
-                8.4
+                // Consolas cell at 14px. 8.4 is DejaVu and was wider than
+                // the glyphs, so each token box grew a visible gap.
+                7.7
             } else {
                 ascii_width(ch, bold)
             }
@@ -1285,6 +1316,7 @@ pub struct SelectableRun {
     /// Emoji, mentions, and math snap to either edge.
     pub atomic: bool,
     pub bold: bool,
+    pub italic: bool,
     pub code: bool,
 }
 
@@ -1357,23 +1389,38 @@ pub fn body_from_lines(lines: &[Line], column: f32) -> SelectableBody {
         } else {
             0.0
         };
-        for (piece, w) in line.pieces.iter().zip(widths) {
+        for (index, (piece, w)) in line.pieces.iter().zip(widths).enumerate() {
             let start = text.len();
             text.push_str(&piece.copy);
             if piece.copy.is_empty() && w <= 0.0 {
                 x += w;
                 continue;
             }
+            // Panel padding is in the piece box but not in `copy`. The first
+            // piece's indent is CODE_PAD_X plus leading spaces, and those
+            // spaces are the start of `copy`. Hit testing from the box edge
+            // lands a pad-width early and skips glyphs.
+            let pad_left = if line.code && index == 0 {
+                CODE_PAD_X
+            } else {
+                0.0
+            };
+            let pad_right = if line.code && index + 1 == line.pieces.len() {
+                CODE_PAD_X
+            } else {
+                0.0
+            };
             runs.push(SelectableRun {
                 copy: piece.copy.clone(),
-                x,
+                x: x + pad_left,
                 y: line.y,
-                w: w.max(0.0),
+                w: (w - pad_left - pad_right).max(0.0),
                 h: line.h,
                 href: piece.href.clone(),
                 start,
                 atomic: piece.kind != "text",
                 bold: piece.bold,
+                italic: piece.italic,
                 code: piece.code,
             });
             x += w;
@@ -1454,7 +1501,7 @@ fn offset_in_run(run: &SelectableRun, x: f32) -> usize {
     let mut acc = 0.0;
     let mut bytes = 0;
     for ch in run.copy.chars() {
-        let width = text_width(&ch.to_string(), run.bold, run.code);
+        let width = text_width(&ch.to_string(), run.bold, run.italic, run.code);
         if acc + width * 0.5 > local {
             break;
         }
@@ -1488,8 +1535,8 @@ pub fn selection_rects(body: &SelectableBody, anchor: usize, focus: usize) -> Ve
         let (x, w) = if run.atomic {
             (run.x, run.w)
         } else {
-            let prefix = text_width(&run.copy[..from], run.bold, run.code);
-            let span = text_width(&run.copy[from..to], run.bold, run.code);
+            let prefix = text_width(&run.copy[..from], run.bold, run.italic, run.code);
+            let span = text_width(&run.copy[from..to], run.bold, run.italic, run.code);
             // Never paint past the run's laid-out width.
             let x = (run.x + prefix).min(run.x + run.w);
             (x, span.min(run.x + run.w - x).max(1.0))
@@ -2034,6 +2081,186 @@ mod tests {
         assert!(!body.text.contains("]("), "{}", body.text);
         assert_eq!(href_at(&body, 0), url);
         assert!(lines.len() > 1, "long link wraps");
+    }
+
+    fn assert_balanced_destination(styled: &str) {
+        let mut rest = styled;
+        let mut links = 0;
+        while let Some(start) = rest.find("](") {
+            let dest = &rest[start + 2..];
+            let end = dest
+                .find(')')
+                .unwrap_or_else(|| panic!("unbalanced paren in {styled}"));
+            let destination = &dest[..end];
+            assert!(
+                !destination
+                    .chars()
+                    .any(|c| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '\\')),
+                "destination {destination}"
+            );
+            links += 1;
+            rest = &dest[end + 1..];
+        }
+        assert!(links > 0, "no link in {styled}");
+        assert!(!rest.contains("]("), "literal ]( in {styled}");
+    }
+
+    #[test]
+    fn parenthesized_urls_wrap_without_literal_markdown() {
+        let bare = "https://example.com/a_(b)";
+        let lines = layout(bare, &mentions(&[], false), 400.0).unwrap();
+        assert_eq!(lines.len(), 1);
+        let piece = &lines[0].pieces[0];
+        assert_eq!(piece.href, bare);
+        assert_eq!(
+            piece.text,
+            "[https://example\\.com/a_\\(b\\)](https://example.com/a_%28b%29)"
+        );
+        assert_balanced_destination(&piece.text);
+        assert!(piece.w <= 400.0, "{}", piece.w);
+
+        let url = "https://contoso.sharepoint.com/sites/dept/Shared%20Documents/PC%E3%82%A2%E3%83%97%E3%83%AA(Win11)%E6%97%A5%E6%9C%AC%E8%AA%9E/%E5%A0%B1%E5%91%8A%E6%9B%B8(final).pdf?CT=1234567890&web=1";
+        let column = 180.0;
+        let lines = layout(url, &mentions(&[], false), column).unwrap();
+        assert!(lines.len() > 1, "long link wraps");
+        let body = body_from_lines(&lines, column);
+        assert!(body.text.contains("アプリ"), "{}", body.text);
+        assert!(body.text.contains('('), "{}", body.text);
+        assert!(!body.text.contains("]("), "{}", body.text);
+        assert_eq!(href_at(&body, 0), url);
+        for line in &lines {
+            let width: f32 = line.pieces.iter().map(|piece| piece.w).sum();
+            assert!(width <= column + 0.5, "line width {width}");
+            for piece in &line.pieces {
+                assert_eq!(piece.href, url);
+                assert_balanced_destination(&piece.text);
+            }
+        }
+    }
+
+    #[test]
+    fn italic_piece_uses_italic_advances() {
+        let italic = layout("_MMMM_", &mentions(&[], false), 400.0).unwrap();
+        let roman = layout("MMMM", &mentions(&[], false), 400.0).unwrap();
+        let italic_w = italic[0].pieces[0].w;
+        let roman_w = roman[0].pieces[0].w;
+        assert!(
+            italic_w + 0.05 >= roman_w,
+            "italic {italic_w} roman {roman_w}"
+        );
+        let shaped = crate::fonts::shaped_width("MMMM", false, true, false).unwrap();
+        assert!(
+            (italic_w - shaped).abs() < 0.05,
+            "piece {italic_w} shaped {shaped}"
+        );
+        let body = body_from_lines(&italic, 400.0);
+        assert!(body.runs.iter().any(|run| run.italic && run.copy == "MMMM"));
+        assert!(body_from_lines(&roman, 400.0)
+            .runs
+            .iter()
+            .all(|run| !run.italic));
+    }
+
+    #[test]
+    fn fenced_code_tokens_match_consolas_advances() {
+        let line_text = "typeof(Foo).GetField(\"_bar\");";
+        let lines = layout(
+            &format!("```\n{line_text}\n```"),
+            &mentions(&[], false),
+            800.0,
+        )
+        .unwrap();
+        let line = lines.iter().find(|line| line.code).expect("code line");
+        let text: String = line
+            .pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect();
+        assert_eq!(text, line_text);
+        let mut content = 0.0;
+        for piece in &line.pieces {
+            if piece.text.is_empty() {
+                continue;
+            }
+            let glyph = piece.w - piece.indent - piece.trail;
+            let shaped =
+                crate::fonts::shaped_width(&piece.text, piece.bold, piece.italic, true).unwrap();
+            assert!(
+                (glyph - shaped).abs() < 0.51,
+                "{} glyph {glyph} shaped {shaped}",
+                piece.text
+            );
+            content += glyph;
+        }
+        let chars = line_text.chars().count() as f32;
+        let per = content / chars;
+        // Consolas at 14px is ~7.7. A missing Consolas uses the monospace
+        // substitute (DejaVu is ~8.4); either way there is no per-token floor.
+        assert!(
+            (per - 7.7).abs() < 0.85,
+            "advance {per} content {content} chars {chars}"
+        );
+        let shaped = crate::fonts::shaped_width(line_text, false, false, true).unwrap();
+        assert!(
+            (content - shaped).abs() < 1.0,
+            "content {content} shaped {shaped}"
+        );
+        let wide = layout("```\nあ漢\n```", &mentions(&[], false), 400.0).unwrap();
+        let wide_line = wide.iter().find(|line| line.code).expect("wide");
+        let wide_w: f32 = wide_line
+            .pieces
+            .iter()
+            .map(|piece| piece.w - piece.indent - piece.trail)
+            .sum();
+        assert!((wide_w - 28.0).abs() < 0.6, "cjk code {wide_w}");
+    }
+
+    #[test]
+    fn fenced_code_selection_hits_glyphs_and_keeps_the_source() {
+        let block = "typeof(Foo).GetField(\"_bar\");\n  indented";
+        let lines = layout(&format!("```\n{block}\n```"), &mentions(&[], false), 800.0).unwrap();
+        let body = body_from_lines(&lines, 800.0);
+        assert_eq!(body.text, block);
+        let start = offset_at(&body, 0.0, body.runs[0].y + 1.0);
+        let end = offset_at(&body, 100_000.0, body.runs.last().unwrap().y + 1.0);
+        assert_eq!(selected_text(&body, start, end), block);
+
+        let head = body
+            .runs
+            .iter()
+            .find(|run| run.copy == "typeof")
+            .expect("typeof");
+        let at_type = offset_at(&body, head.x + head.w * 4.0 / 6.0, head.y + 1.0);
+        assert_eq!(selected_text(&body, head.start, at_type), "type");
+
+        let field = body
+            .runs
+            .iter()
+            .find(|run| run.copy == "GetField")
+            .expect("GetField");
+        let at_get = offset_at(&body, field.x + field.w * 3.0 / 8.0, field.y + 1.0);
+        assert_eq!(selected_text(&body, field.start, at_get), "Get");
+
+        let line_end = offset_at(&body, 100_000.0, head.y + 1.0);
+        let indented = body
+            .runs
+            .iter()
+            .find(|run| run.copy.contains("indented"))
+            .expect("indented");
+        let at_word = offset_at(
+            &body,
+            indented.x + indented.w * 2.0 / indented.copy.chars().count() as f32,
+            indented.y + 1.0,
+        );
+        assert_eq!(selected_text(&body, line_end, at_word), "\n  ");
+        assert_eq!(
+            selected_text(&body, at_word, indented.start + indented.copy.len()),
+            "indented"
+        );
+        assert_eq!(
+            selected_text(&body, indented.start, indented.start + indented.copy.len()),
+            "  indented"
+        );
     }
 
     #[test]

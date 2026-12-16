@@ -57,21 +57,29 @@ fn text(value: &Value, pointer: &str) -> String {
         .to_string()
 }
 
+/// Rail badge total: unread across rooms, minus rooms that hide their
+/// unread status (the sidebar badge hides those too).
+fn rail_unread(rooms: impl Iterator<Item = (i32, bool)>) -> i32 {
+    rooms
+        .filter(|(_, hidden)| !hidden)
+        .map(|(unread, _)| unread.max(0))
+        .sum()
+}
+
 pub fn servers(ui: &App, state: &Shared) {
     let st = state.borrow();
     let ctrl = ui.get_ctrl_held();
-    // Rocket.Chat.Electron 2.17.11 badges each server with that webview's mention count.
-    // One signed-in session can only badge its own server.
-    let unread: i32 = st
-        .rooms
-        .iter()
-        .map(|room| {
+    // Rocket.Chat.Electron 2.17.11 badges each server with that webview's
+    // unread count. One signed-in session can only badge its own server.
+    let unread: i32 = rail_unread(st.rooms.iter().map(|room| {
+        (
+            room.unread,
             room.sub
-                .get("userMentions")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0) as i32
-        })
-        .sum();
+                .get("hideUnreadStatus")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        )
+    }));
     let mut records: Vec<(String, String)> = st
         .hosts
         .hosts
@@ -529,11 +537,19 @@ fn home_body_styled(html: &str) -> String {
     while let Some(start) = rest.find('\u{E010}') {
         resolved.push_str(&rest[..start]);
         let after = &rest[start + '\u{E010}'.len_utf8()..];
-        let Some(mid) = after.find('\u{E011}') else { break };
+        let Some(mid) = after.find('\u{E011}') else {
+            break;
+        };
         let url = &after[..mid];
         let after = &after[mid + '\u{E011}'.len_utf8()..];
-        let Some(close) = after.find('\u{E012}') else { break };
-        resolved.push_str(&format!("[{}]({})", &after[..close], url.replace(')', "%29")));
+        let Some(close) = after.find('\u{E012}') else {
+            break;
+        };
+        resolved.push_str(&format!(
+            "[{}]({})",
+            &after[..close],
+            markdown::encode_link_destination(url)
+        ));
         rest = &after[close + '\u{E012}'.len_utf8()..];
     }
     resolved.push_str(rest);
@@ -1047,6 +1063,33 @@ fn room_subscribed(st: &crate::State, room_id: &str) -> bool {
         .any(|room| room.id == id && room.sub.is_object())
 }
 
+/// Same-author grouping inside `Message_GroupingPeriod` (seconds, server
+/// setting; 300 by default, so a 4-minute gap still groups). A file or
+/// attachment message keeps its header, like the official client: an
+/// upload grouped under the previous row reads as part of that message.
+fn is_sequential(
+    new_day: bool,
+    system: bool,
+    prev: &zocket_protocol::ChatMessage,
+    message: &zocket_protocol::ChatMessage,
+    uid: &str,
+    period: i64,
+) -> bool {
+    // Only an upload breaks grouping. Link previews and quotes also live
+    // in `attachments`, and those group like plain text.
+    fn has_file(message: &zocket_protocol::ChatMessage) -> bool {
+        message.raw.get("file").is_some()
+    }
+    !new_day
+        && !system
+        && prev.kind.is_empty()
+        && message.kind.is_empty()
+        && !has_file(prev)
+        && !has_file(message)
+        && text(&prev.raw, "/u/_id") == uid
+        && (minutes(&message.ts) - minutes(&prev.ts)).abs() < period
+}
+
 pub fn messages(ui: &App, state: &Shared) {
     if defer_repaint(state) {
         return;
@@ -1143,13 +1186,7 @@ pub fn messages(ui: &App, state: &Shared) {
         // its avatar. That is where `js-reply-broadcast` sits.
         let sequential = !room_broadcast
             && match previous {
-                Some(prev) => {
-                    !new_day
-                        && !system
-                        && prev.kind.is_empty()
-                        && text(&prev.raw, "/u/_id") == uid
-                        && (minutes(&message.ts) - minutes(&prev.ts)).abs() < period
-                }
+                Some(prev) => is_sequential(new_day, system, prev, message, &uid, period),
                 None => false,
             };
         previous = Some(message);
@@ -4333,7 +4370,53 @@ pub fn paint_selection(ui: &App, state: &Shared) {
 
 #[cfg(test)]
 mod info_tests {
-    use super::is_broadcast;
+    use super::{is_broadcast, is_sequential, rail_unread};
+
+    fn chat(ts: &str, raw: serde_json::Value) -> zocket_protocol::ChatMessage {
+        zocket_protocol::ChatMessage {
+            id: "m".into(),
+            room_id: "r".into(),
+            text: String::new(),
+            username: "me".into(),
+            name: String::new(),
+            ts: ts.into(),
+            kind: String::new(),
+            raw,
+        }
+    }
+
+    #[test]
+    fn grouping_uses_server_period_and_uploads_keep_a_header() {
+        let prev = chat(
+            "2026-12-16T10:00:00.000Z",
+            serde_json::json!({"u": {"_id": "u1"}}),
+        );
+        let four_min = chat(
+            "2026-12-16T10:04:00.000Z",
+            serde_json::json!({"u": {"_id": "u1"}}),
+        );
+        // Default period 300s: 4 minutes still groups (official 0.74 rule).
+        assert!(is_sequential(false, false, &prev, &four_min, "u1", 300));
+        assert!(!is_sequential(false, false, &prev, &four_min, "u1", 60));
+        let upload = chat(
+            "2026-12-16T10:01:00.000Z",
+            serde_json::json!({"u": {"_id": "u1"}, "file": {"_id": "f1"}}),
+        );
+        assert!(!is_sequential(false, false, &prev, &upload, "u1", 300));
+        assert!(!is_sequential(false, false, &upload, &four_min, "u1", 300));
+        let preview = chat(
+            "2026-12-16T10:01:00.000Z",
+            serde_json::json!({"u": {"_id": "u1"}, "attachments": [{"title": "x"}]}),
+        );
+        assert!(is_sequential(false, false, &prev, &preview, "u1", 300));
+    }
+
+    #[test]
+    fn rail_badge_counts_unread_not_mentions() {
+        assert_eq!(rail_unread([(2, false), (0, false)].into_iter()), 2);
+        assert_eq!(rail_unread([(2, false), (5, true)].into_iter()), 2);
+        assert_eq!(rail_unread([(0, false)].into_iter()), 0);
+    }
     use serde_json::json;
 
     #[test]
