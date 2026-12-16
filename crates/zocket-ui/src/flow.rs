@@ -1810,7 +1810,7 @@ mod tests {
         .unwrap();
         let body = body_from_lines(&lines, 800.0);
         let first = lines.iter().find(|line| line.code).unwrap();
-        let anchor = offset_at(&body, CODE_PAD_X + 1.0, first.y + 2.0);
+        let anchor = offset_at(&body, super::CODE_PAD_X + 1.0, first.y + 2.0);
         let focus = offset_at(&body, 400.0, first.y + first.h + 4.0);
         let text = selected_text(&body, anchor, focus);
         assert!(text.contains("var field"), "{text:?}");
