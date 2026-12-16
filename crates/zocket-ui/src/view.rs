@@ -7300,8 +7300,9 @@ pub fn fetch_avatars(state: &Shared) {
                 .into_iter()
                 .filter_map(|key| {
                     let path = format!("/avatar/{}", crate::url_encode(&key));
-                    let (kind, bytes) = session.get_bytes(&path).ok()?;
-                    avatar::decode(&kind, &bytes).map(|pixels| (key, pixels))
+                    let fetched = session.get_bytes(&path).ok()?;
+                    avatar::decode(&fetched.content_type, &fetched.bytes)
+                        .map(|pixels| (key, pixels))
                 })
                 .collect::<Vec<(String, Pixels)>>()
         },
@@ -7502,7 +7503,7 @@ pub fn fetch_images(state: &Shared) {
             let mut found = wanted
                 .into_iter()
                 .filter_map(|url| {
-                    let (_, bytes) = session.get_bytes(&url).ok()?;
+                    let bytes = session.get_bytes(&url).ok()?.bytes;
                     let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
                     let (w, h) = image.dimensions();
                     let long = w.max(h);
@@ -7550,8 +7551,8 @@ pub fn fetch_images(state: &Shared) {
             let pdfs = pdfs
                 .into_iter()
                 .map(|url| {
-                    let page = session.get_bytes(&url).ok().and_then(|(_, bytes)| {
-                        let png = zocket_protocol::render_pdf_first_page(&bytes).ok()?;
+                    let page = session.get_bytes(&url).ok().and_then(|fetched| {
+                        let png = zocket_protocol::render_pdf_first_page(&fetched.bytes).ok()?;
                         let image = image::load_from_memory(&png).ok()?.into_rgba8();
                         let (w, h) = image.dimensions();
                         if w == 0 || h == 0 || w as u64 * h as u64 > 8_000_000 {
@@ -7634,10 +7635,10 @@ fn load_custom_emoji(
             continue;
         }
         let path = zocket_protocol::emoji_asset_path(emoji);
-        let Ok((content_type, bytes)) = session.get_bytes(&path) else {
+        let Ok(fetched) = session.get_bytes(&path) else {
             continue;
         };
-        if let Some(pixels) = emoji::decode_custom(&content_type, &bytes) {
+        if let Some(pixels) = emoji::decode_custom(&fetched.content_type, &fetched.bytes) {
             images.push((emoji.name.clone(), pixels));
         }
     }

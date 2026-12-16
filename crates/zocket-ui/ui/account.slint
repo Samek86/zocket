@@ -16,6 +16,8 @@ export component AccountNav inherits Rectangle {
     callback close();
     width: Theme.sidebar-width;
     background: Theme.gray-lightest;
+    // Gaps in this nav used to hit the sidebar underneath.
+    TouchArea {}
     Text {
         x: 24px;
         y: 24px;
@@ -27,14 +29,16 @@ export component AccountNav inherits Rectangle {
         vertical-alignment: center;
     }
     TouchArea {
-        x: 234px;
-        y: 24px;
-        width: 23px;
-        height: 21px;
+        // 36px target. The cross stays at the old 23×18 glyph (was x:234 y:25).
+        x: 228px;
+        y: 14px;
+        width: 36px;
+        height: 36px;
         mouse-cursor: pointer;
         clicked => { root.close(); }
         Icon {
-            y: 1px;
+            x: 6px;
+            y: 11px;
             width: 23px;
             height: 18px;
             name: "cross";

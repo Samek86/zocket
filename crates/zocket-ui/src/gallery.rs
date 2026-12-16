@@ -194,15 +194,263 @@ pub fn step(len: usize, index: usize, delta: i32) -> Option<usize> {
     Some((index as i32 + delta).rem_euclid(len) as usize)
 }
 
-pub fn file_name(link: &str) -> String {
-    let name = link.rsplit('/').next().unwrap_or("image");
-    let name = name.split('?').next().unwrap_or(name);
-    let name = name.replace("%20", " ");
-    if name.is_empty() {
-        "image".into()
-    } else {
-        name
+/// How long a saved name may be, in UTF-8 bytes. The cut is on a char boundary
+/// so a Japanese or Korean character is never split in half.
+const MAX_FILE_NAME_BYTES: usize = 200;
+
+/// Extensions that must not be handed to the OS opener. The check is the final
+/// extension only (`notes.pdf.exe` counts, `notes.exe.pdf` does not).
+const EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "scr",
+    "pif",
+    "msi",
+    "msp",
+    "cpl",
+    "jar",
+    "jse",
+    "vbe",
+    "vbs",
+    "js",
+    "wsf",
+    "wsh",
+    "ps1",
+    "psm1",
+    "reg",
+    "lnk",
+    "url",
+    "hta",
+    "ins",
+    "isp",
+    "msc",
+    "gadget",
+    "application",
+    "xbap",
+    "dll",
+    "sys",
+    "drv",
+    "ocx",
+    "inf",
+    "scf",
+    "wsc",
+    "sct",
+    "sh",
+    "bash",
+    "zsh",
+    "app",
+    "dmg",
+    "pkg",
+    "deb",
+    "rpm",
+    "run",
+    "bin",
+];
+
+/// Decode `%XX` as a path segment. Invalid `%` sequences stay as written, and
+/// `+` stays `+` (this is not `application/x-www-form-urlencoded`).
+pub fn percent_decode_utf8(text: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(text)).into_owned()
+}
+
+fn percent_decode_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some((byte, next)) = take_percent_byte(rest) {
+            out.push(byte);
+            rest = next;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        let width = ch.len_utf8();
+        out.extend_from_slice(&rest.as_bytes()[..width]);
+        rest = &rest[width..];
     }
+    out
+}
+
+fn take_percent_byte(text: &str) -> Option<(u8, &str)> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'%' {
+        return None;
+    }
+    let hi = hex_nibble(bytes[1])?;
+    let lo = hex_nibble(bytes[2])?;
+    Some(((hi << 4) | lo, &text[3..]))
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// A single path component safe to join onto a directory.
+///
+/// Unicode letters, including Japanese and Korean, are kept. Characters that
+/// are illegal in a Windows file name, and ASCII controls, become `_`.
+/// Trailing dots and spaces are stripped because Windows deletes them and a
+/// name like `setup.exe.` would otherwise hide its extension. Reserved device
+/// names (`CON`, `COM1`, …) get a `_` prefix so they can be saved. An empty
+/// or dot-only result is `file`.
+pub fn sanitize_file_name(name: &str) -> String {
+    let mut cleaned = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            cleaned.push('_');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let trimmed = trim_file_tail(&cleaned);
+    if trimmed.is_empty() {
+        return "file".into();
+    }
+    let named = if is_reserved_device(trimmed) {
+        let mut with_prefix = String::with_capacity(trimmed.len() + 1);
+        with_prefix.push('_');
+        with_prefix.push_str(trimmed);
+        with_prefix
+    } else {
+        trimmed.to_string()
+    };
+    let capped = cap_file_name(&named);
+    if capped.is_empty() {
+        "file".into()
+    } else {
+        capped
+    }
+}
+
+fn trim_file_tail(name: &str) -> &str {
+    name.trim().trim_end_matches(['.', ' '])
+}
+
+/// Windows device names, compared case-insensitively against the stem (the
+/// text before the first `.`). `CON.txt` and `CON` are both reserved; `COM10`
+/// and `file.CON` are not.
+fn is_reserved_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let stem = stem.trim_end_matches(['.', ' ']);
+    if stem.is_empty() {
+        return false;
+    }
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
+}
+
+fn cap_file_name(name: &str) -> String {
+    if name.len() <= MAX_FILE_NAME_BYTES {
+        return name.to_string();
+    }
+    if let Some((stem, ext)) = split_extension(name) {
+        if !ext.is_empty() && ext.len() < MAX_FILE_NAME_BYTES {
+            let budget = MAX_FILE_NAME_BYTES - ext.len();
+            let stem = truncate_on_boundary(stem, budget);
+            let stem = stem.trim_end_matches(['.', ' ']);
+            if !stem.is_empty() {
+                let mut out = String::with_capacity(stem.len() + ext.len());
+                out.push_str(stem);
+                out.push_str(ext);
+                return out;
+            }
+        }
+    }
+    let trimmed = truncate_on_boundary(name, MAX_FILE_NAME_BYTES);
+    trimmed.trim_end_matches(['.', ' ']).to_string()
+}
+
+fn split_extension(name: &str) -> Option<(&str, &str)> {
+    let index = name.rfind('.')?;
+    if index == 0 || index + 1 >= name.len() {
+        return None;
+    }
+    Some((&name[..index], &name[index..]))
+}
+
+fn truncate_on_boundary(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Last segment of a file URL, safe to use as one file name.
+///
+/// The query and fragment are dropped before the split, and both `/` and `\`
+/// are separators, so a `%2F` or `%5C` that survives into the segment is
+/// decoded and then turned into `_` by [`sanitize_file_name`]. It cannot
+/// introduce another directory. The previous empty-segment fallback was
+/// `"image"`. Nothing asserted that string, so a missing name is `"file"`,
+/// the same placeholder [`sanitize_file_name`] uses.
+pub fn file_name(link: &str) -> String {
+    let path = strip_url_tail(link);
+    let segment = path.rsplit(['/', '\\']).next().unwrap_or("");
+    if segment.is_empty() {
+        return "file".into();
+    }
+    sanitize_file_name(&percent_decode_utf8(segment))
+}
+
+fn strip_url_tail(link: &str) -> &str {
+    let without_fragment = link.split_once('#').map(|(head, _)| head).unwrap_or(link);
+    without_fragment
+        .split_once('?')
+        .map(|(head, _)| head)
+        .unwrap_or(without_fragment)
+}
+
+/// `title` (already a display name, not a URL) wins, then a Content-Disposition
+/// filename, then [`file_name`] of the link. Each candidate is sanitized.
+/// Whitespace-only candidates are skipped. Nothing here percent-decodes: the
+/// disposition string is already decoded, and a title may contain a literal `%`.
+pub fn download_name(title: &str, disposition: Option<&str>, link: &str) -> String {
+    if let Some(name) = preferred_name(title) {
+        return name;
+    }
+    if let Some(raw) = disposition {
+        if let Some(name) = preferred_name(raw) {
+            return name;
+        }
+    }
+    file_name(link)
+}
+
+fn preferred_name(raw: &str) -> Option<String> {
+    if raw.trim().is_empty() {
+        None
+    } else {
+        Some(sanitize_file_name(raw))
+    }
+}
+
+/// Final extension, after the same trailing-dot and trailing-space trim a
+/// saved name gets. `setup.exe.` is still an executable. A name with no
+/// extension is not.
+pub fn is_executable_name(name: &str) -> bool {
+    let trimmed = trim_file_tail(name);
+    let Some((_, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    if ext.is_empty() {
+        return false;
+    }
+    EXECUTABLE_EXTENSIONS
+        .iter()
+        .any(|item| ext.eq_ignore_ascii_case(item))
 }
 
 /// Full-file URL. `title_link` is the original upload; `image_url` is the preview.
@@ -424,8 +672,9 @@ fn finite(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        activate, drag_by, file_name, fit_scale, image_paint, paint, room_images, show_nav, step,
-        toggled_zoom, wheel_zoom, Activate, Frame, ImagePaint, ImageSource, ViewGeom, MARGIN,
+        activate, download_name, drag_by, file_name, fit_scale, image_paint, is_executable_name,
+        paint, percent_decode_utf8, room_images, sanitize_file_name, show_nav, step, toggled_zoom,
+        wheel_zoom, Activate, Frame, ImagePaint, ImageSource, ViewGeom, MARGIN,
     };
     use image::{Rgba, RgbaImage};
     use serde_json::json;
@@ -640,5 +889,85 @@ mod tests {
         );
         assert!(zoomed.w > painted.w);
         assert_eq!(zoomed.image.width(), zoomed.w.round() as u32);
+    }
+
+    #[test]
+    fn file_names_keep_japanese_and_korean_and_stay_one_component() {
+        assert_eq!(
+            file_name("/file-upload/abc/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt"),
+            "日本語.txt"
+        );
+        assert_eq!(
+            file_name("/file-upload/abc/%ED%95%9C%EA%B8%80.txt?download=1#top"),
+            "한글.txt"
+        );
+        assert_eq!(sanitize_file_name("日本語.txt"), "日本語.txt");
+        assert_eq!(sanitize_file_name("한글 파일.txt"), "한글 파일.txt");
+        assert_eq!(
+            sanitize_file_name("日本語/ファイル\\b:c.txt"),
+            "日本語_ファイル_b_c.txt"
+        );
+
+        let slipped = file_name("/file-upload/a/..%2F..%2Fetc%2Fpasswd");
+        assert_eq!(slipped, ".._.._etc_passwd");
+        assert!(!slipped.contains('/'));
+        assert!(!slipped.contains('\\'));
+        let back = file_name("/file-upload/a/..%5C..%5CWindows%5CSystem32");
+        assert_eq!(back, ".._.._Windows_System32");
+        assert!(!back.contains('/'));
+        assert!(!back.contains('\\'));
+        assert_eq!(file_name("/file-upload/a/.."), "file");
+        assert_eq!(file_name("/file-upload/a/%2e%2e"), "file");
+        assert_eq!(file_name(r"C:\fakepath\写真.png"), "写真.png");
+
+        assert_eq!(sanitize_file_name("CON"), "_CON");
+        assert_eq!(sanitize_file_name("con.txt"), "_con.txt");
+        assert_eq!(file_name("/a/COM1.tar.gz"), "_COM1.tar.gz");
+        assert_eq!(sanitize_file_name("LPT9"), "_LPT9");
+        assert_eq!(sanitize_file_name("COM10"), "COM10");
+        assert_eq!(sanitize_file_name("file.CON"), "file.CON");
+        assert_eq!(sanitize_file_name("..."), "file");
+        assert_eq!(sanitize_file_name(" . "), "file");
+        assert_eq!(file_name(""), "file");
+        assert_eq!(file_name("/dir/"), "file");
+
+        assert!(is_executable_name("setup.exe."));
+        assert!(is_executable_name("setup.EXE. "));
+        assert!(is_executable_name("notes.pdf.exe"));
+        assert!(!is_executable_name("notes.exe.pdf"));
+        assert!(!is_executable_name("readme"));
+        assert!(!is_executable_name("photo.png"));
+
+        assert_eq!(percent_decode_utf8("100%done"), "100%done");
+        assert_eq!(percent_decode_utf8("%"), "%");
+        assert_eq!(percent_decode_utf8("%2"), "%2");
+        assert_eq!(percent_decode_utf8("%GG"), "%GG");
+        assert_eq!(percent_decode_utf8("a+b%20c"), "a+b c");
+        assert_eq!(file_name("/a/100%done.txt"), "100%done.txt");
+        assert_eq!(file_name("/a/a+b.txt"), "a+b.txt");
+
+        assert_eq!(
+            download_name("日本語.txt", Some("other.bin"), "/file-upload/a/x.exe"),
+            "日本語.txt"
+        );
+        assert_eq!(
+            download_name("  ", Some("写真.png"), "/file-upload/a/x.bin"),
+            "写真.png"
+        );
+        assert_eq!(
+            download_name("", None, "/file-upload/a/My%20photo.png"),
+            "My photo.png"
+        );
+        // A title is not a URL, so `%20` stays three characters.
+        assert_eq!(
+            download_name("My%20photo.png", None, "/a/other.bin"),
+            "My%20photo.png"
+        );
+        assert_eq!(download_name("a/../../b.png", None, "/x"), "a_.._.._b.png");
+
+        let capped = sanitize_file_name(&format!("{}.png", "あ".repeat(80)));
+        assert!(capped.len() <= 200, "{}", capped.len());
+        assert!(capped.ends_with(".png"), "{capped}");
+        assert!(capped.contains('あ'));
     }
 }

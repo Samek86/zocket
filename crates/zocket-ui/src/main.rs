@@ -61,6 +61,7 @@ mod shots;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1206,21 +1207,46 @@ fn set_key_mods(ctrl: bool, meta: bool, shift: bool, alt: bool) {
 }
 
 /// Runs `work` on a worker thread and `done` on the UI thread with its result.
+///
+/// A panic in `work` is logged and `done` is skipped: there is no `R` to pass.
+/// A panic in `done` is logged and shown as a notice. The `CONTEXT` borrow is
+/// dropped before `done` runs, because `done` may call `background` again and
+/// would otherwise re-enter the same `RefCell`.
 pub fn background<R: Send + 'static>(
     work: impl FnOnce() -> R + Send + 'static,
     done: fn(&App, &Shared, R),
 ) {
     std::thread::spawn(move || {
-        let value = work();
+        let value = match catch_unwind(AssertUnwindSafe(work)) {
+            Ok(value) => value,
+            Err(payload) => {
+                eprintln!(
+                    "zocket: background work panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                return;
+            }
+        };
         let _ = slint::invoke_from_event_loop(move || {
-            CONTEXT.with(|context| {
-                let context = context.borrow();
-                if let Some((weak, state)) = context.as_ref() {
-                    if let Some(ui) = weak.upgrade() {
-                        done(&ui, state, value);
-                    }
-                }
+            let upgraded = CONTEXT.with(|context| {
+                context
+                    .borrow()
+                    .as_ref()
+                    .map(|(weak, state)| (weak.clone(), state.clone()))
             });
+            let Some((weak, state)) = upgraded else {
+                return;
+            };
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| done(&ui, &state, value))) {
+                eprintln!(
+                    "zocket: background completion panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                notice(&ui, INTERNAL_ERROR);
+            }
         });
     });
 }
@@ -1349,32 +1375,73 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(ui) = close_ui.upgrade() else {
             return slint::CloseRequestResponse::HideWindow;
         };
-        // `mainWindow.js`: a visible tray hides on close. Without it, Windows
-        // minimizes and Linux quits. File > Quit and the tray Quit item quit.
-        match present::close_choice(ui.get_show_tray()) {
-            zocket_protocol::CloseAction::Hide => {
-                present::mark_hidden();
-                present::refresh_words(&ui);
-                slint::CloseRequestResponse::HideWindow
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            // `mainWindow.js`: a visible tray hides on close. Without it, Windows
+            // minimizes and Linux quits. File > Quit and the tray Quit item quit.
+            match present::close_choice(ui.get_show_tray()) {
+                zocket_protocol::CloseAction::Hide => {
+                    present::mark_hidden();
+                    present::refresh_words(&ui);
+                    slint::CloseRequestResponse::HideWindow
+                }
+                zocket_protocol::CloseAction::Minimize => {
+                    ui.window().set_minimized(true);
+                    slint::CloseRequestResponse::KeepWindowShown
+                }
+                zocket_protocol::CloseAction::Quit => {
+                    let _ = slint::quit_event_loop();
+                    slint::CloseRequestResponse::HideWindow
+                }
             }
-            zocket_protocol::CloseAction::Minimize => {
-                ui.window().set_minimized(true);
-                slint::CloseRequestResponse::KeepWindowShown
-            }
-            zocket_protocol::CloseAction::Quit => {
-                let _ = slint::quit_event_loop();
+        }));
+        match caught {
+            Ok(response) => response,
+            Err(payload) => {
+                eprintln!(
+                    "zocket: on_close_requested panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                // Hide is the fallback already used when the window is gone.
+                // KeepWindowShown would ignore the close after a panic.
                 slint::CloseRequestResponse::HideWindow
             }
         }
     });
     let lang = i18n::DEFAULT_LANGUAGE.to_string();
+    // Pure callbacks run during layout. A notice would touch the tree from
+    // inside the lookup, so a panic only logs and returns a safe string.
     ui.global::<T>().on_lookup(|key, lang| {
-        i18n::shell(&lang, &key)
-            .unwrap_or_else(|| i18n::t(&lang, &key))
-            .into()
+        let caught = catch_unwind(AssertUnwindSafe(|| -> slint::SharedString {
+            i18n::shell(&lang, &key)
+                .unwrap_or_else(|| i18n::t(&lang, &key))
+                .into()
+        }));
+        match caught {
+            Ok(text) => text,
+            Err(payload) => {
+                eprintln!(
+                    "zocket: T.on_lookup panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                key
+            }
+        }
     });
-    ui.global::<T>()
-        .on_fill(|lang, key, name, value| i18n::tf(&lang, &key, &[(&name, &value)]).into());
+    ui.global::<T>().on_fill(|lang, key, name, value| {
+        let caught = catch_unwind(AssertUnwindSafe(
+            || -> slint::SharedString { i18n::tf(&lang, &key, &[(&name, &value)]).into() },
+        ));
+        match caught {
+            Ok(text) => text,
+            Err(payload) => {
+                eprintln!(
+                    "zocket: T.on_fill panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                slint::SharedString::default()
+            }
+        }
+    });
     ui.global::<T>().set_lang(lang.clone().into());
     present::refresh_words(&ui);
     ui.global::<Theme>().set_font(body_font.into());
@@ -1422,6 +1489,15 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let server = st.server.clone();
         st.desktop_permission = stored_desktop_permission(&st.hosts, &server);
+    }
+    // `notice` clears itself after a few seconds, so the same text also goes
+    // to stderr where it can still be found after the toast is gone.
+    if manual {
+        let load_error = state.borrow().hosts.load_error.clone();
+        if !load_error.is_empty() {
+            eprintln!("zocket: {load_error}");
+            notice(&ui, load_error);
+        }
     }
     ui.global::<T>()
         .set_lang(state.borrow().lang.clone().into());
@@ -1515,18 +1591,20 @@ fn main() -> Result<(), slint::PlatformError> {
         std::time::Duration::from_millis(100),
         move || {
             if let Some(ui) = weak.upgrade() {
-                poll(&ui, &poller);
-                call::tick(&ui, &poller);
-                away::tick(&ui, &poller);
-                upload::tick(&ui, &poller);
-                dropfile::sync(&ui, &poller);
-                location::ensure_watch(&poller);
-                vrec::tick(&ui, &poller);
-                bcast::tick(&ui, &poller);
-                view::reflow(&ui, &poller);
-                if ui.get_lightbox_open() {
-                    paint_lightbox(&ui, &poller);
-                }
+                guarded(&ui, "poll", || {
+                    poll(&ui, &poller);
+                    call::tick(&ui, &poller);
+                    away::tick(&ui, &poller);
+                    upload::tick(&ui, &poller);
+                    dropfile::sync(&ui, &poller);
+                    location::ensure_watch(&poller);
+                    vrec::tick(&ui, &poller);
+                    bcast::tick(&ui, &poller);
+                    view::reflow(&ui, &poller);
+                    if ui.get_lightbox_open() {
+                        paint_lightbox(&ui, &poller);
+                    }
+                });
             }
         },
     );
@@ -1892,6 +1970,30 @@ pub fn notice(ui: &App, text: impl Into<slint::SharedString>) {
     });
 }
 
+/// Shown when a callback panics. One English sentence; the payload stays on stderr.
+const INTERNAL_ERROR: &str = "An internal error occurred. Details were written to the log.";
+
+/// Runs `f` and keeps a panic inside one callback from aborting the process.
+///
+/// Release builds stay on unwind so `catch_unwind` can see it. The closure is
+/// not required to be `'static`: it may borrow the `App` for this call only.
+pub(crate) fn guarded(ui: &App, what: &str, f: impl FnOnce()) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+        eprintln!("zocket: {what} panicked: {}", panic_payload(payload.as_ref()));
+        notice(ui, INTERNAL_ERROR);
+    }
+}
+
+fn panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".into()
+    }
+}
+
 macro_rules! on {
     ($ui:expr, $state:expr, $setter:ident, |$app:ident, $st:ident $(, $arg:ident)*| $body:block) => {{
         let weak = $ui.as_weak();
@@ -1899,7 +2001,10 @@ macro_rules! on {
         $ui.$setter(move |$($arg),*| {
             let Some($app) = weak.upgrade() else { return };
             let $st = &shared;
-            $body
+            // Not `move`: `$app` is borrowed here and inside `$body`. An
+            // argument the body moves is still captured by move (Rust 2021).
+            // `return` leaves this closure, which is the rest of the callback.
+            crate::guarded(&$app, stringify!($setter), || $body);
         });
     }};
 }
@@ -1913,6 +2018,7 @@ fn wire(ui: &App, state: &Shared) {
                 let Some(app) = weak.upgrade() else {
                     return 0;
                 };
+                let caught = catch_unwind(AssertUnwindSafe(|| {
                 if !composing {
                     if let Some(command) = compose::format_shortcut(
                         key.as_str(),
@@ -1985,6 +2091,18 @@ fn wire(ui: &App, state: &Shared) {
                         2
                     }
                 }
+                }));
+                match caught {
+                    Ok(code) => code,
+                    Err(payload) => {
+                        eprintln!(
+                            "zocket: on_composer_key panicked: {}",
+                            panic_payload(payload.as_ref())
+                        );
+                        notice(&app, INTERNAL_ERROR);
+                        0
+                    }
+                }
             },
         );
     }
@@ -2007,10 +2125,23 @@ fn wire(ui: &App, state: &Shared) {
         popup::hover(&ui, state, index);
     });
     ui.on_splice_composer(|text, cursor, chunk| {
-        let (text, caret) = compose::insert_at_caret(&text, cursor, &chunk);
-        CaretEdit {
-            text: text.into(),
-            caret,
+        // Borrow `text` inside the guard so a panic can still return it.
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            let (edited, caret) = compose::insert_at_caret(&text, cursor, &chunk);
+            CaretEdit {
+                text: edited.into(),
+                caret,
+            }
+        }));
+        match caught {
+            Ok(edit) => edit,
+            Err(payload) => {
+                eprintln!(
+                    "zocket: on_splice_composer panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                CaretEdit { text, caret: cursor }
+            }
         }
     });
     on!(ui, state, on_submit_login, |ui, state| {
@@ -2122,8 +2253,8 @@ fn wire(ui: &App, state: &Shared) {
         let weak = ui.as_weak();
         let shared = state.clone();
         ui.global::<LiveForm>().on_play(move || {
-            let Some(_ui) = weak.upgrade() else { return };
-            live::play(&shared);
+            let Some(ui) = weak.upgrade() else { return };
+            guarded(&ui, "LiveForm.on_play", || live::play(&shared));
         });
     }
     {
@@ -2131,7 +2262,9 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<LiveForm>().on_begin_edit(move || {
             let Some(ui) = weak.upgrade() else { return };
-            live::begin_edit(&ui, &shared);
+            guarded(&ui, "LiveForm.on_begin_edit", || {
+                live::begin_edit(&ui, &shared);
+            });
         });
     }
     {
@@ -2139,15 +2272,15 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<LiveForm>().on_cancel(move || {
             let Some(ui) = weak.upgrade() else { return };
-            live::cancel(&ui, &shared);
+            guarded(&ui, "LiveForm.on_cancel", || live::cancel(&ui, &shared));
         });
     }
     {
         let weak = ui.as_weak();
         let shared = state.clone();
         ui.global::<LiveForm>().on_clear(move || {
-            let Some(_ui) = weak.upgrade() else { return };
-            live::clear(&shared);
+            let Some(ui) = weak.upgrade() else { return };
+            guarded(&ui, "LiveForm.on_clear", || live::clear(&shared));
         });
     }
     {
@@ -2155,8 +2288,10 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<LiveForm>()
             .on_save(move |message, source, audio| {
-                let Some(_ui) = weak.upgrade() else { return };
-                live::save(&shared, message.to_string(), source.to_string(), audio);
+                let Some(ui) = weak.upgrade() else { return };
+                guarded(&ui, "LiveForm.on_save", || {
+                    live::save(&shared, message.to_string(), source.to_string(), audio);
+                });
             });
     }
     {
@@ -2164,13 +2299,19 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<LiveForm>().on_broadcast(move || {
             let Some(ui) = weak.upgrade() else { return };
-            bcast::click(&ui, &shared);
+            guarded(&ui, "LiveForm.on_broadcast", || bcast::click(&ui, &shared));
         });
     }
     {
+        // Weak is new so a panic can show the same notice as the other forms.
+        // The callback only runs while the window is up, so the upgrade holds.
+        let weak = ui.as_weak();
         let shared = state.clone();
         ui.global::<LiveForm>().on_oauth_cancel(move || {
-            bcast::cancel_oauth(&shared);
+            let Some(ui) = weak.upgrade() else { return };
+            guarded(&ui, "LiveForm.on_oauth_cancel", || {
+                bcast::cancel_oauth(&shared);
+            });
         });
     }
     on!(ui, state, on_broadcast_record, |ui, state| {
@@ -2410,10 +2551,23 @@ fn wire(ui: &App, state: &Shared) {
         }
         view::paint_selection(&ui, state);
     });
-    ui.on_copy_message(|msg| {
-        let text = copy::copy_message(&msg.name, &msg.time, &msg.plain);
-        let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
-    });
+    {
+        let weak = ui.as_weak();
+        ui.on_copy_message(move |msg| {
+            let Some(app) = weak.upgrade() else { return };
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                let text = copy::copy_message(&msg.name, &msg.time, &msg.plain);
+                let _ = arboard::Clipboard::new().and_then(|mut clip| clip.set_text(text));
+            }));
+            if let Err(payload) = caught {
+                eprintln!(
+                    "zocket: on_copy_message panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                notice(&app, INTERNAL_ERROR);
+            }
+        });
+    }
     on!(ui, state, on_copy_all, |ui, state| {
         let _ = state;
         let lines: Vec<(String, String, String)> = ui
@@ -2867,7 +3021,9 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<RoomForm>().on_name_edited(move |text| {
             let Some(ui) = weak.upgrade() else { return };
-            room_name_edited(&ui, &shared, text.to_string());
+            guarded(&ui, "RoomForm.on_name_edited", || {
+                room_name_edited(&ui, &shared, text.to_string());
+            });
         });
     }
     {
@@ -2875,7 +3031,7 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<RoomForm>().on_save(move || {
             let Some(ui) = weak.upgrade() else { return };
-            save_room_edit(&ui, &shared);
+            guarded(&ui, "RoomForm.on_save", || save_room_edit(&ui, &shared));
         });
     }
     {
@@ -2883,7 +3039,7 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<RoomForm>().on_cancel(move || {
             let Some(ui) = weak.upgrade() else { return };
-            close_room_forms(&ui, &shared);
+            guarded(&ui, "RoomForm.on_cancel", || close_room_forms(&ui, &shared));
         });
     }
     {
@@ -2891,8 +3047,10 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<RoomForm>().on_retention_menu(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let width = ui.window().size().width as f32 / ui.window().scale_factor();
-            view::open_popover(&ui, &shared, "retention", width - 280.0, 220.0, true);
+            guarded(&ui, "RoomForm.on_retention_menu", || {
+                let width = ui.window().size().width as f32 / ui.window().scale_factor();
+                view::open_popover(&ui, &shared, "retention", width - 280.0, 220.0, true);
+            });
         });
     }
     {
@@ -2900,7 +3058,9 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<InviteForm>().on_edited(move |text| {
             let Some(ui) = weak.upgrade() else { return };
-            invite_edited(&ui, &shared, text.to_string());
+            guarded(&ui, "InviteForm.on_edited", || {
+                invite_edited(&ui, &shared, text.to_string());
+            });
         });
     }
     {
@@ -2908,7 +3068,9 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<InviteForm>().on_pick(move |username| {
             let Some(ui) = weak.upgrade() else { return };
-            invite_pick(&ui, &shared, username.to_string());
+            guarded(&ui, "InviteForm.on_pick", || {
+                invite_pick(&ui, &shared, username.to_string());
+            });
         });
     }
     {
@@ -2916,7 +3078,9 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<InviteForm>().on_remove(move |username| {
             let Some(ui) = weak.upgrade() else { return };
-            invite_remove(&ui, &shared, username.to_string());
+            guarded(&ui, "InviteForm.on_remove", || {
+                invite_remove(&ui, &shared, username.to_string());
+            });
         });
     }
     {
@@ -2924,7 +3088,9 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<InviteForm>().on_backspace(move || {
             let Some(ui) = weak.upgrade() else { return };
-            invite_backspace(&ui, &shared);
+            guarded(&ui, "InviteForm.on_backspace", || {
+                invite_backspace(&ui, &shared);
+            });
         });
     }
     {
@@ -2932,7 +3098,7 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<InviteForm>().on_add(move || {
             let Some(ui) = weak.upgrade() else { return };
-            invite_add(&ui, &shared);
+            guarded(&ui, "InviteForm.on_add", || invite_add(&ui, &shared));
         });
     }
     {
@@ -2940,9 +3106,11 @@ fn wire(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<InviteForm>().on_cancel(move || {
             let Some(ui) = weak.upgrade() else { return };
-            close_room_forms(&ui, &shared);
-            shared.borrow_mut().flex.clear();
-            ui.set_flex_open(false);
+            guarded(&ui, "InviteForm.on_cancel", || {
+                close_room_forms(&ui, &shared);
+                shared.borrow_mut().flex.clear();
+                ui.set_flex_open(false);
+            });
         });
     }
     wire_prune_mail(ui, state);
@@ -3125,16 +3293,31 @@ fn wire(ui: &App, state: &Shared) {
             let Some(app) = weak.upgrade() else {
                 return 0;
             };
-            let clip = clipboard_contents();
-            if paste::decide_paste(paste::FocusOwner::Composer, clip.kind())
-                == paste::PasteDecision::ComposerImage
-            {
-                if let Clip::Image(bytes) = clip {
-                    upload::enqueue_png(&app, &shared, bytes);
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                let clip = clipboard_contents();
+                if paste::decide_paste(paste::FocusOwner::Composer, clip.kind())
+                    == paste::PasteDecision::ComposerImage
+                {
+                    if let Clip::Image(bytes) = clip {
+                        upload::enqueue_png(&app, &shared, bytes);
+                    }
+                    1
+                } else {
+                    0
                 }
-                1
-            } else {
-                0
+            }));
+            match caught {
+                Ok(code) => code,
+                Err(payload) => {
+                    eprintln!(
+                        "zocket: on_composer_paste panicked: {}",
+                        panic_payload(payload.as_ref())
+                    );
+                    notice(&app, INTERNAL_ERROR);
+                    // 0 lets the field keep the key. 1 would swallow a paste
+                    // that never reached the queue.
+                    0
+                }
             }
         });
     }
@@ -3404,12 +3587,47 @@ fn wire(ui: &App, state: &Shared) {
             let Some(app) = weak.upgrade() else {
                 return 0;
             };
-            livechat_ui::office_act(&app, &shared, action.as_str(), key.as_str(), value.as_str())
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                livechat_ui::office_act(
+                    &app,
+                    &shared,
+                    action.as_str(),
+                    key.as_str(),
+                    value.as_str(),
+                )
+            }));
+            match caught {
+                Ok(code) => code,
+                Err(payload) => {
+                    eprintln!(
+                        "zocket: on_livechat_office panicked: {}",
+                        panic_payload(payload.as_ref())
+                    );
+                    notice(&app, INTERNAL_ERROR);
+                    // 0 is the clock "reject" / no-op that `office_act` already uses.
+                    0
+                }
+            }
         });
     }
-    ui.on_livechat_hex(|text| match zocket_protocol::css_color(text.as_str()) {
-        Some((red, green, blue)) => slint::Color::from_rgb_u8(red, green, blue),
-        None => slint::Color::from_argb_u8(0, 0, 0, 0),
+    // Pure: used from color bindings. A notice during layout is unsafe,
+    // so a panic returns the same transparent color as an unparsable value.
+    ui.on_livechat_hex(|text| {
+        let caught = catch_unwind(AssertUnwindSafe(|| match zocket_protocol::css_color(text.as_str())
+        {
+            Some((red, green, blue)) => slint::Color::from_rgb_u8(red, green, blue),
+            None => slint::Color::from_argb_u8(0, 0, 0, 0),
+        }));
+        match caught {
+            Ok(color) => color,
+            Err(payload) => {
+                eprintln!(
+                    "zocket: on_livechat_hex panicked: {}",
+                    panic_payload(payload.as_ref())
+                );
+                slint::Color::from_argb_u8(0, 0, 0, 0)
+            }
+        }
     });
     on!(ui, state, on_past_open, |ui, state, id| {
         livechat_ui::open_past(&ui, state, id.as_str());
@@ -6561,18 +6779,90 @@ fn send_message(ui: &App, state: &Shared, text: String) {
     }
 }
 
+/// Put a failed send back without wiping anything typed since the field was cleared.
+///
+/// The room that is on screen is updated in the composer. Any other room is
+/// merged into `messagebox_${rid}` so switching back shows the text. The failed
+/// text goes first. A reply permalink that `send_message` already prepended is
+/// kept: that is the text that would have been sent.
+fn restore_failed_draft(ui: &App, state: &Shared, room_id: &str, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let selected = state.borrow().selected.clone();
+    if selected == room_id {
+        let current = ui.get_composer_text().to_string();
+        let restored = if current.is_empty() {
+            text.to_string()
+        } else {
+            format!("{text}\n{current}")
+        };
+        // Same guards as `restore_composer_draft`. This write is not a keyup,
+        // so the mention popup must stay shut and typing must not start.
+        RESTORING_DRAFT.with(|flag| flag.set(true));
+        let _restore = DraftRestore;
+        let _hold = hold_composer(state);
+        show_composer(ui, &restored, true);
+        return;
+    }
+    let mut st = state.borrow_mut();
+    let existing = zocket_protocol::load_messagebox(&st.messagebox, room_id);
+    let merged = if existing.is_empty() {
+        text.to_string()
+    } else {
+        format!("{text}\n{existing}")
+    };
+    zocket_protocol::store_messagebox(&mut st.messagebox, room_id, &merged);
+}
+
+/// `background` skips `done` when `work` panics, which would skip draft restore.
+/// Turn that panic into `Err` so `done` still runs.
+fn map_panic<T>(what: &str, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(result) => result,
+        Err(payload) => {
+            eprintln!(
+                "zocket: {what} panicked: {}",
+                panic_payload(payload.as_ref())
+            );
+            Err(INTERNAL_ERROR.to_string())
+        }
+    }
+}
+
+fn not_signed_in(lang: &str) -> &'static str {
+    if lang == "ja" {
+        "ログインしていないため、送信できませんでした。"
+    } else {
+        "Not signed in, so the message was not sent."
+    }
+}
+
 fn send_text(ui: &App, state: &Shared, text: String) {
     let Some(session) = session(state) else {
+        // The composer was already cleared. Put the draft back.
+        let (room_id, lang) = {
+            let st = state.borrow();
+            (st.selected.clone(), st.lang.clone())
+        };
+        restore_failed_draft(ui, state, &room_id, &text);
+        notice(ui, not_signed_in(&lang));
         return;
     };
     let room_id = state.borrow().selected.clone();
     match otr::seal(state, &room_id, &text) {
         Ok(Some((id, cipher))) => {
             background(
-                move || otr::send(&session, &room_id, &id, &cipher),
-                |ui, state, result| match result {
+                move || {
+                    let result = map_panic("send", || otr::send(&session, &room_id, &id, &cipher));
+                    (room_id, text, result)
+                },
+                |ui, state, (room_id, text, result)| match result {
                     Ok(message) => push_sent(ui, state, message),
-                    Err(err) => notice(ui, err),
+                    Err(err) => {
+                        notice(ui, err);
+                        restore_failed_draft(ui, state, &room_id, &text);
+                    }
                 },
             );
             return;
@@ -6580,37 +6870,57 @@ fn send_text(ui: &App, state: &Shared, text: String) {
         Ok(None) => {}
         Err(err) => {
             notice(ui, err);
+            restore_failed_draft(ui, state, &room_id, &text);
             return;
         }
     }
     background(
-        move || session.send(&room_id, &text).map_err(|e| e.to_string()),
-        |ui, state, result| match result {
+        move || {
+            let result = map_panic("send", || {
+                session.send(&room_id, &text).map_err(|e| e.to_string())
+            });
+            (room_id, text, result)
+        },
+        |ui, state, (room_id, text, result)| match result {
             Ok(message) => push_sent(ui, state, message),
-            Err(err) => notice(ui, err),
+            Err(err) => {
+                notice(ui, err);
+                restore_failed_draft(ui, state, &room_id, &text);
+            }
         },
     );
 }
 
-fn run_slash(_ui: &App, state: &Shared, cmd: String, params: String, text: String) {
+fn run_slash(ui: &App, state: &Shared, cmd: String, params: String, text: String) {
     let Some(session) = session(state) else {
+        let (room_id, lang) = {
+            let st = state.borrow();
+            (st.selected.clone(), st.lang.clone())
+        };
+        restore_failed_draft(ui, state, &room_id, &text);
+        notice(ui, not_signed_in(&lang));
         return;
     };
+    let room_id = state.borrow().selected.clone();
     let msg = SlashMessage {
         id: zocket_protocol::meteor_id(),
-        room_id: state.borrow().selected.clone(),
-        text,
+        room_id: room_id.clone(),
+        text: text.clone(),
     };
     background(
         move || {
-            session
-                .slash_command(&cmd, &params, &msg)
-                .map(|_| ())
-                .map_err(|err| err.to_string())
+            let result = map_panic("slash command", || {
+                session
+                    .slash_command(&cmd, &params, &msg)
+                    .map(|_| ())
+                    .map_err(|err| err.to_string())
+            });
+            (room_id, text, result)
         },
-        |ui, _state, result| {
+        |ui, state, (room_id, text, result)| {
             if let Err(err) = result {
                 notice(ui, err);
+                restore_failed_draft(ui, state, &room_id, &text);
             }
         },
     );
@@ -8068,7 +8378,7 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<PruneForm>().on_changed(move || {
             let Some(ui) = weak.upgrade() else { return };
-            view::paint_prune(&ui, &shared);
+            guarded(&ui, "PruneForm.on_changed", || view::paint_prune(&ui, &shared));
         });
     }
     {
@@ -8076,7 +8386,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<PruneForm>().on_user_edited(move |text| {
             let Some(ui) = weak.upgrade() else { return };
-            prune_user_edited(&ui, &shared, text.to_string());
+            guarded(&ui, "PruneForm.on_user_edited", || {
+                prune_user_edited(&ui, &shared, text.to_string());
+            });
         });
     }
     {
@@ -8084,7 +8396,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<PruneForm>().on_pick(move |username| {
             let Some(ui) = weak.upgrade() else { return };
-            prune_pick(&ui, &shared, username.to_string());
+            guarded(&ui, "PruneForm.on_pick", || {
+                prune_pick(&ui, &shared, username.to_string());
+            });
         });
     }
     {
@@ -8092,7 +8406,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<PruneForm>().on_remove(move |username| {
             let Some(ui) = weak.upgrade() else { return };
-            prune_remove(&ui, &shared, username.to_string());
+            guarded(&ui, "PruneForm.on_remove", || {
+                prune_remove(&ui, &shared, username.to_string());
+            });
         });
     }
     {
@@ -8100,7 +8416,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<PruneForm>().on_backspace(move || {
             let Some(ui) = weak.upgrade() else { return };
-            prune_backspace(&ui, &shared);
+            guarded(&ui, "PruneForm.on_backspace", || {
+                prune_backspace(&ui, &shared);
+            });
         });
     }
     {
@@ -8108,7 +8426,7 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<PruneForm>().on_prune(move || {
             let Some(ui) = weak.upgrade() else { return };
-            ask_prune(&ui, &shared);
+            guarded(&ui, "PruneForm.on_prune", || ask_prune(&ui, &shared));
         });
     }
     {
@@ -8116,7 +8434,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_user_edited(move |text| {
             let Some(ui) = weak.upgrade() else { return };
-            mail_user_edited(&ui, &shared, text.to_string());
+            guarded(&ui, "MailForm.on_user_edited", || {
+                mail_user_edited(&ui, &shared, text.to_string());
+            });
         });
     }
     {
@@ -8124,7 +8444,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_pick(move |username| {
             let Some(ui) = weak.upgrade() else { return };
-            mail_pick(&ui, &shared, username.to_string());
+            guarded(&ui, "MailForm.on_pick", || {
+                mail_pick(&ui, &shared, username.to_string());
+            });
         });
     }
     {
@@ -8132,7 +8454,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_remove(move |username| {
             let Some(ui) = weak.upgrade() else { return };
-            mail_remove(&ui, &shared, username.to_string());
+            guarded(&ui, "MailForm.on_remove", || {
+                mail_remove(&ui, &shared, username.to_string());
+            });
         });
     }
     {
@@ -8140,7 +8464,7 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_backspace(move || {
             let Some(ui) = weak.upgrade() else { return };
-            mail_backspace(&ui, &shared);
+            guarded(&ui, "MailForm.on_backspace", || mail_backspace(&ui, &shared));
         });
     }
     {
@@ -8150,7 +8474,22 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
             let Some(ui) = weak.upgrade() else {
                 return false;
             };
-            mail_commit(&ui, &shared, text.to_string())
+            // False leaves the key in the field. True would drop a commit
+            // that panicked before the address was stored.
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                mail_commit(&ui, &shared, text.to_string())
+            }));
+            match caught {
+                Ok(accepted) => accepted,
+                Err(payload) => {
+                    eprintln!(
+                        "zocket: MailForm.on_commit panicked: {}",
+                        panic_payload(payload.as_ref())
+                    );
+                    notice(&ui, INTERNAL_ERROR);
+                    false
+                }
+            }
         });
     }
     {
@@ -8158,7 +8497,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_email_backspace(move || {
             let Some(ui) = weak.upgrade() else { return };
-            mail_email_backspace(&ui, &shared);
+            guarded(&ui, "MailForm.on_email_backspace", || {
+                mail_email_backspace(&ui, &shared);
+            });
         });
     }
     {
@@ -8166,7 +8507,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_email_remove(move |email| {
             let Some(ui) = weak.upgrade() else { return };
-            mail_email_remove(&ui, &shared, email.to_string());
+            guarded(&ui, "MailForm.on_email_remove", || {
+                mail_email_remove(&ui, &shared, email.to_string());
+            });
         });
     }
     {
@@ -8174,7 +8517,9 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_toggle(move |id| {
             let Some(ui) = weak.upgrade() else { return };
-            mail_toggle(&ui, &shared, id.to_string());
+            guarded(&ui, "MailForm.on_toggle", || {
+                mail_toggle(&ui, &shared, id.to_string());
+            });
         });
     }
     {
@@ -8182,7 +8527,7 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_clear(move || {
             let Some(ui) = weak.upgrade() else { return };
-            mail_reset_lists(&ui, &shared);
+            guarded(&ui, "MailForm.on_clear", || mail_reset_lists(&ui, &shared));
         });
     }
     {
@@ -8190,7 +8535,7 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_cancel(move || {
             let Some(ui) = weak.upgrade() else { return };
-            mail_reset_lists(&ui, &shared);
+            guarded(&ui, "MailForm.on_cancel", || mail_reset_lists(&ui, &shared));
         });
     }
     {
@@ -8198,7 +8543,7 @@ fn wire_prune_mail(ui: &App, state: &Shared) {
         let shared = state.clone();
         ui.global::<MailForm>().on_send(move || {
             let Some(ui) = weak.upgrade() else { return };
-            mail_send(&ui, &shared);
+            guarded(&ui, "MailForm.on_send", || mail_send(&ui, &shared));
         });
     }
 }
@@ -8760,7 +9105,7 @@ pub fn play_named(state: &Shared, id: &str, volume: u8) {
             let bytes = session
                 .get_bytes(&path)
                 .ok()
-                .map(|(_, bytes)| bytes)
+                .map(|fetched| fetched.bytes)
                 .filter(|bytes| !bytes.is_empty());
             (path, extension, volume, fallback, bytes)
         },
@@ -9459,7 +9804,7 @@ fn save_webdav_pick(ui: &App, state: &Shared, account_id: String) {
             }
             let bytes = session
                 .get_bytes(&save.url)
-                .map(|(_, bytes)| bytes)
+                .map(|fetched| fetched.bytes)
                 .map_err(|err| err.to_string())?;
             session
                 .call(
@@ -9916,7 +10261,10 @@ fn download_snippet(_ui: &App, state: &Shared) {
     background(
         move || {
             let path = zocket_protocol::snippet_download_path(&open.id, &open.name);
-            let (_, bytes) = session.get_bytes(&path).map_err(|err| err.to_string())?;
+            let bytes = session
+                .get_bytes(&path)
+                .map_err(|err| err.to_string())?
+                .bytes;
             Ok::<_, String>((open.name, bytes))
         },
         |ui, _state, result| match result {
@@ -10501,7 +10849,7 @@ fn finish_message_call(
     }
 }
 
-fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, String)> {
+fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, String, String)> {
     let st = state.borrow();
     let attachment = st
         .messages
@@ -10519,7 +10867,12 @@ fn attachment_fields(state: &Shared, id: &str, index: usize) -> Option<(String, 
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    Some((image_url, title_link))
+    let title = attachment
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some((image_url, title_link, title))
 }
 
 fn preview_action(ui: &App, state: &Shared, id: String, index: usize, action: String) {
@@ -10795,7 +11148,7 @@ fn patch_attachment_collapse(
 }
 
 fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
-    let Some((image_url, title_link)) = attachment_fields(state, &id, index) else {
+    let Some((image_url, title_link, title)) = attachment_fields(state, &id, index) else {
         return;
     };
     let load_now = {
@@ -10844,11 +11197,11 @@ fn open_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     if title_link.is_empty() {
         return;
     }
-    open_external(state, title_link);
+    open_external(ui, state, title_link, title);
 }
 
 fn save_attachment(ui: &App, state: &Shared, id: String, index: usize) {
-    let Some((image_url, title_link)) = attachment_fields(state, &id, index) else {
+    let Some((image_url, title_link, title)) = attachment_fields(state, &id, index) else {
         return;
     };
     let link = gallery::full_url(&title_link, &image_url).to_string();
@@ -10868,8 +11221,9 @@ fn save_attachment(ui: &App, state: &Shared, id: String, index: usize) {
     };
     background(
         move || {
-            let (_, bytes) = session.get_bytes(&link).map_err(|e| e.to_string())?;
-            Ok::<_, String>((gallery::file_name(&link), bytes))
+            let fetched = session.get_bytes(&link).map_err(|e| e.to_string())?;
+            let name = gallery::download_name(&title, fetched.filename.as_deref(), &link);
+            Ok::<_, String>((name, fetched.bytes))
         },
         |ui, _state, result| match result {
             Ok((name, bytes)) => save_bytes(ui, name, bytes),
@@ -10879,15 +11233,17 @@ fn save_attachment(ui: &App, state: &Shared, id: String, index: usize) {
 }
 
 /// Write `bytes` through a save dialog. This does not open another program.
+/// `name` is the sanitized download name, including CJK, and is the dialog default.
+///
+/// Called from UI-thread `background` done callbacks. The dialog itself has
+/// to stay on that thread; only the write moves off it. Cancel does nothing.
 fn save_bytes(ui: &App, name: String, bytes: Vec<u8>) {
     let _ = ui;
+    let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
+        return;
+    };
     background(
-        move || {
-            let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
-                return Ok(());
-            };
-            std::fs::write(path, bytes).map_err(|err| err.to_string())
-        },
+        move || std::fs::write(path, bytes).map_err(|err| err.to_string()),
         |ui, _state, result| {
             if let Err(err) = result {
                 notice(ui, err);
@@ -10896,21 +11252,82 @@ fn save_bytes(ui: &App, name: String, bytes: Vec<u8>) {
     );
 }
 
-fn open_external(state: &Shared, link: String) {
+enum ExternalOpen {
+    Opened,
+    /// Looks like a program. Do not hand it to the OS; ask where to save it.
+    Save { name: String, bytes: Vec<u8> },
+}
+
+fn program_save_warning(lang: &str) -> &'static str {
+    if lang == "ja" {
+        "このファイルはプログラムの可能性があるため、開かずに保存先を選んでください。"
+    } else {
+        "This file looks like a program, so it was not opened. Choose where to save it."
+    }
+}
+
+/// A new directory under the temp dir. Pid, a counter, and the clock keep two
+/// opens from sharing a path. `create_dir` fails if that directory already
+/// exists, and the caller retries instead of writing into it.
+fn fresh_open_dir() -> Result<std::path::PathBuf, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TICK: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::temp_dir();
+    for _ in 0..16 {
+        let n = TICK.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let dir = base.join(format!("zocket-open-{}-{n}-{nanos}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not create a temporary folder".into())
+}
+
+fn open_external(ui: &App, state: &Shared, link: String, title: String) {
+    let _ = ui;
     let Some(session) = session(state) else {
         return;
     };
     background(
-        move || {
-            let (_, bytes) = session.get_bytes(&link).map_err(|e| e.to_string())?;
-            let path = std::env::temp_dir().join(gallery::file_name(&link));
-            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-            opener::open(&path).map_err(|e| e.to_string())
-        },
-        |ui, _state, result| {
-            if let Err(err) = result {
-                notice(ui, err);
+        move || -> Result<ExternalOpen, String> {
+            use std::io::Write;
+            let fetched = session.get_bytes(&link).map_err(|e| e.to_string())?;
+            let name = gallery::download_name(&title, fetched.filename.as_deref(), &link);
+            let link_name = gallery::file_name(&link);
+            // A title can hide the real extension (`report.pdf` on a `.exe` link).
+            if gallery::is_executable_name(&name) || gallery::is_executable_name(&link_name) {
+                return Ok(ExternalOpen::Save {
+                    name,
+                    bytes: fetched.bytes,
+                });
             }
+            let dir = fresh_open_dir()?;
+            let path = dir.join(&name);
+            // The directory is new. `create_new` still refuses to replace a file.
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|err| err.to_string())?;
+            file.write_all(&fetched.bytes)
+                .map_err(|err| err.to_string())?;
+            opener::open(&path).map_err(|err| err.to_string())?;
+            Ok(ExternalOpen::Opened)
+        },
+        |ui, state, result| match result {
+            Ok(ExternalOpen::Opened) => {}
+            Ok(ExternalOpen::Save { name, bytes }) => {
+                let lang = state.borrow().lang.clone();
+                notice(ui, program_save_warning(&lang));
+                save_bytes(ui, name, bytes);
+            }
+            Err(err) => notice(ui, err),
         },
     );
 }
@@ -11080,7 +11497,7 @@ fn load_lightbox_full(ui: &App, state: &Shared) {
     let Some(session) = session(state) else {
         return;
     };
-    let (gen, url, name) = {
+    let (gen, url, title) = {
         let st = state.borrow();
         let Some(item) = st.gallery.items.get(st.gallery.index) else {
             return;
@@ -11088,17 +11505,18 @@ fn load_lightbox_full(ui: &App, state: &Shared) {
         (
             st.gallery.gen,
             gallery::full_url(&item.title_link, &item.image_url).to_string(),
-            gallery::file_name(gallery::full_url(&item.title_link, &item.image_url)),
+            item.title.clone(),
         )
     };
     let _ = ui;
     background(
         move || {
-            let (_, bytes) = session.get_bytes(&url).map_err(|err| err.to_string())?;
-            let image = image::load_from_memory(&bytes)
+            let fetched = session.get_bytes(&url).map_err(|err| err.to_string())?;
+            let name = gallery::download_name(&title, fetched.filename.as_deref(), &url);
+            let image = image::load_from_memory(&fetched.bytes)
                 .map_err(|err| err.to_string())?
                 .into_rgba8();
-            Ok::<_, String>((gen, name, bytes, image))
+            Ok::<_, String>((gen, name, fetched.bytes, image))
         },
         |ui, state, result| {
             let Ok((gen, name, bytes, image)) = result else {
@@ -11992,6 +12410,19 @@ fn profile_action(ui: &App, state: &Shared, action: String) {
         return;
     };
     let url = ui.get_profile_avatar_url().to_string();
+    // Dialog on the UI thread. Cancel stays a no-op, which is what the old
+    // empty `Err` did in the done callback (no notice).
+    let avatar_path = if action == "upload-avatar" {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("image", &["png", "jpg", "jpeg", "gif"])
+            .pick_file()
+        else {
+            return;
+        };
+        Some(path)
+    } else {
+        None
+    };
     background(
         move || {
             let result = match action.as_str() {
@@ -12000,10 +12431,7 @@ fn profile_action(ui: &App, state: &Shared, action: String) {
                     session.post_json("/api/v1/users.setAvatar", json!({"avatarUrl": url}))
                 }
                 "upload-avatar" => {
-                    let Some(path) = rfd::FileDialog::new()
-                        .add_filter("image", &["png", "jpg", "jpeg", "gif"])
-                        .pick_file()
-                    else {
+                    let Some(path) = avatar_path else {
                         return (action, Err(String::new()));
                     };
                     match std::fs::read(&path) {
@@ -12436,6 +12864,14 @@ fn poll(ui: &App, state: &Shared) {
     let mut sounds_dirty = false;
     let mut avatar_names: Vec<String> = Vec::new();
     let mut emoji_events = Vec::new();
+    // `on_progress` / `on_app_stream` borrow `state` themselves. `st` below is
+    // already `borrow_mut`, so calling them in the match panics. They run
+    // after the loop, in the order the events arrived.
+    enum AdminLive {
+        Import(Value),
+        App { event: String, payload: Value },
+    }
+    let mut admin_live: Vec<AdminLive> = Vec::new();
     for event in events {
         let mut st = state.borrow_mut();
         match event {
@@ -12577,10 +13013,10 @@ fn poll(ui: &App, state: &Shared) {
                 other => emoji_events.push(other),
             },
             LiveEvent::ImportProgress(progress) => {
-                admin_extra::on_progress(ui, state, &progress);
+                admin_live.push(AdminLive::Import(progress));
             }
             LiveEvent::AppStream { event, payload } => {
-                admin_extra::on_app_stream(ui, state, &event, &payload);
+                admin_live.push(AdminLive::App { event, payload });
             }
             LiveEvent::CustomSound(change) => {
                 let id = change.id().to_string();
@@ -12602,6 +13038,14 @@ fn poll(ui: &App, state: &Shared) {
                     }
                     typing = true;
                 }
+            }
+        }
+    }
+    for event in admin_live {
+        match event {
+            AdminLive::Import(progress) => admin_extra::on_progress(ui, state, &progress),
+            AdminLive::App { event, payload } => {
+                admin_extra::on_app_stream(ui, state, &event, &payload);
             }
         }
     }
@@ -15830,22 +16274,21 @@ fn pick_admin_emoji_file(_ui: &App, state: &Shared) {
     if !matches!(panel.as_str(), "emoji-add" | "emoji-edit") {
         return;
     }
+    // Dialog on the UI thread. Cancel leaves the form alone.
+    let Some(path) = rfd::FileDialog::new().pick_file() else {
+        return;
+    };
     background(
-        || {
-            rfd::FileDialog::new()
-                .pick_file()
-                .map(|path| load_emoji_file(&path))
-        },
+        move || load_emoji_file(&path),
         |ui, state, picked| match picked {
-            None => {}
-            Some(Ok(file)) => {
+            Ok(file) => {
                 let panel = state.borrow().admin.panel.clone();
                 if matches!(panel.as_str(), "emoji-add" | "emoji-edit") {
                     state.borrow_mut().admin.emoji_file = Some(file);
                     view::admin(ui, state);
                 }
             }
-            Some(Err(err)) => notice(ui, err),
+            Err(err) => notice(ui, err),
         },
     );
 }
@@ -16050,23 +16493,24 @@ fn pick_admin_sound_file(_ui: &App, state: &Shared) {
     if !matches!(panel.as_str(), "sound-add" | "sound-edit") {
         return;
     }
+    // Same as the emoji picker: the dialog belongs on the UI thread.
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("MP3", &["mp3"])
+        .pick_file()
+    else {
+        return;
+    };
     background(
-        || {
-            rfd::FileDialog::new()
-                .add_filter("MP3", &["mp3"])
-                .pick_file()
-                .map(|path| load_sound_file(&path))
-        },
+        move || load_sound_file(&path),
         |ui, state, picked| match picked {
-            None => {}
-            Some(Ok(file)) => {
+            Ok(file) => {
                 let panel = state.borrow().admin.panel.clone();
                 if matches!(panel.as_str(), "sound-add" | "sound-edit") {
                     state.borrow_mut().admin.sound_file = Some(file);
                     view::admin(ui, state);
                 }
             }
-            Some(Err(err)) => notice(ui, err),
+            Err(err) => notice(ui, err),
         },
     );
 }
@@ -16217,7 +16661,7 @@ fn play_admin_sound(state: &Shared, id: String) {
             session
                 .get_bytes(&path)
                 .ok()
-                .map(|(_kind, bytes)| (extension, bytes))
+                .map(|fetched| (extension, fetched.bytes))
         },
         |_ui, _state, loaded| {
             if let Some((extension, bytes)) = loaded {
@@ -17686,10 +18130,10 @@ fn queue_emoji_images(state: &Shared) {
             let mut images = Vec::new();
             for emoji in &needed {
                 let path = zocket_protocol::emoji_asset_path(emoji);
-                let Ok((content_type, bytes)) = session.get_bytes(&path) else {
+                let Ok(fetched) = session.get_bytes(&path) else {
                     continue;
                 };
-                if let Some(pixels) = emoji::decode_custom(&content_type, &bytes) {
+                if let Some(pixels) = emoji::decode_custom(&fetched.content_type, &fetched.bytes) {
                     images.push((emoji.name.clone(), pixels));
                 }
             }

@@ -13,7 +13,9 @@ use crate::ddp::{
 use crate::directory::{self, BrowsePage, BrowseQuery};
 use crate::group::activity_stamp;
 use crate::presence::{parse_user_profile, parse_users_presence, user_info_path, UserProfile};
-use crate::{Auth, ChatMessage, Error, Member, Room, Session, SlashCommand, SlashMessage};
+use crate::{
+    Auth, ChatMessage, Error, FetchedFile, Member, Room, Session, SlashCommand, SlashMessage,
+};
 
 enum Command {
     /// Visible room plus every room `RoomManager` still has open.
@@ -940,7 +942,7 @@ impl Session for Rc0743Session {
         read_json(response)
     }
 
-    fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error> {
+    fn get_bytes(&self, path: &str) -> Result<FetchedFile, Error> {
         // `/file-upload/:fileId/:name` is authorized by the rc_uid / rc_token
         // cookies or the same X-User-Id / X-Auth-Token headers.
         crate::upload::fetch_file(&self.http, &self.auth, path)

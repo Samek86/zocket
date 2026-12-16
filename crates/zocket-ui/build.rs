@@ -27,6 +27,9 @@ fn main() {
             res.set_ar_path("x86_64-w64-mingw32-ar");
         }
         res.set_icon("icons/zocket.ico");
+        // Task Manager's Apps list shows FileDescription, not the exe name.
+        res.set("FileDescription", "Zocket.Chat");
+        res.set("ProductName", "Zocket.Chat");
         res.compile().expect("embed Windows icon");
         // The MinGW linker drops libresource.a because nothing references it.
         if target.contains("gnu") {

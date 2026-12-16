@@ -5,9 +5,10 @@
 //! file to `POST /api/v1/rooms.upload/:rid`, which calls `sendFileMessage`.
 //! Playback is the `<audio controls>` attachment: play, a track, and the time.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use zocket_protocol::{file_name, format_elapsed, wav_duration_ms, Session, AUDIO_MIME};
 
@@ -235,7 +236,7 @@ fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video:
             } else {
                 session
                     .get_bytes(&link)
-                    .map(|(_kind, bytes)| bytes)
+                    .map(|fetched| fetched.bytes)
                     .map_err(|err| err.to_string())?
             };
             let name = link.rsplit('/').next().unwrap_or("audio");
@@ -332,7 +333,7 @@ fn encode_mp3(wav: PathBuf) -> Result<Vec<u8>, String> {
         return Err("the recording was empty".into());
     }
     let mp3 = wav.with_extension("mp3");
-    let status = Command::new("ffmpeg")
+    let mut child = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-i"])
         .arg(&wav)
         .args([
@@ -347,9 +348,25 @@ fn encode_mp3(wav: PathBuf) -> Result<Vec<u8>, String> {
             "5",
         ])
         .arg(&mp3)
-        .status()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
         .map_err(|err| err.to_string())?;
+    // The user's own recording. 120s is long enough for a voice message
+    // and still bounds a stuck ffmpeg.
+    let status = match zocket_protocol::wait_child_timeout(&mut child, Duration::from_secs(120)) {
+        Ok(status) => status,
+        Err(err) => {
+            let _ = std::fs::remove_file(&mp3);
+            return Err(err.to_string());
+        }
+    };
+    let Some(status) = status else {
+        let _ = std::fs::remove_file(&mp3);
+        return Err("ffmpeg timed out".into());
+    };
     if !status.success() {
+        let _ = std::fs::remove_file(&mp3);
         return Err("could not encode the recording".into());
     }
     let bytes = std::fs::read(&mp3).map_err(|err| err.to_string())?;
@@ -374,26 +391,37 @@ fn spawn_player(path: &PathBuf) -> Result<Child, String> {
 
 /// First frame of a video, scaled to the `.inline-video` max width.
 pub(crate) fn poster_png(path: &PathBuf) -> Option<Vec<u8>> {
-    let output = Command::new("ffmpeg")
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let stamp = SEQ.fetch_add(1, Ordering::Relaxed);
+    // A piped PNG larger than the pipe buffer deadlocks if it is read
+    // only after `wait`. The frame is written to a file instead.
+    let png_path = std::env::temp_dir().join(format!(
+        "zocket-poster-{}-{stamp}.png",
+        std::process::id()
+    ));
+    let mut child = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-ss", "0", "-i"])
         .arg(path)
-        .args([
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale=480:-2",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "png",
-            "pipe:1",
-        ])
-        .output()
+        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-vcodec", "png"])
+        .arg(&png_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    if !output.status.success() || output.stdout.len() < 32 {
+    let status = zocket_protocol::wait_child_timeout(&mut child, Duration::from_secs(10)).ok();
+    let bytes = if status.is_some_and(|status| status.is_some_and(|status| status.success())) {
+        std::fs::read(&png_path).ok()
+    } else {
+        None
+    };
+    let _ = std::fs::remove_file(&png_path);
+    let bytes = bytes?;
+    if bytes.len() < 32 {
         return None;
     }
-    Some(output.stdout)
+    Some(bytes)
 }
 
 fn poster_image(png: &[u8]) -> Option<slint::Image> {
@@ -407,7 +435,7 @@ fn poster_image(png: &[u8]) -> Option<slint::Image> {
 }
 
 fn probe_seconds(path: &PathBuf) -> Option<f32> {
-    let output = Command::new("ffprobe")
+    let mut child = Command::new("ffprobe")
         .args([
             "-v",
             "error",
@@ -417,8 +445,20 @@ fn probe_seconds(path: &PathBuf) -> Option<f32> {
             "default=nw=1:nk=1",
         ])
         .arg(path)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
+    // The duration is a few bytes, under the pipe buffer, so reading it
+    // after the wait cannot deadlock the way a PNG pipe can.
+    let status = zocket_protocol::wait_child_timeout(&mut child, Duration::from_secs(5)).ok()?;
+    if !status.is_some_and(|status| status.success()) {
+        return None;
+    }
+    let mut stdout = child.stdout.take()?;
+    let mut bytes = Vec::new();
+    stdout.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
     text.trim().parse().ok()
 }

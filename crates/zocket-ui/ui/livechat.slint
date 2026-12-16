@@ -71,6 +71,8 @@ export component LivechatNav inherits Rectangle {
     callback close();
     width: Theme.sidebar-width;
     background: Theme.gray-lightest;
+    // Gaps in this nav used to hit the sidebar underneath.
+    TouchArea {}
 
     VerticalLayout {
         width: parent.width;
@@ -89,15 +91,18 @@ export component LivechatNav inherits Rectangle {
                 vertical-alignment: center;
             }
             TouchArea {
-                x: 234px;
-                y: 8px;
-                width: 24px;
-                height: 24px;
+                // 36px target. The × stays in the old 24×24 box (was x:234 y:8).
+                x: 228px;
+                y: 2px;
+                width: 36px;
+                height: 36px;
                 mouse-cursor: pointer;
                 clicked => { root.close(); }
                 Text {
-                    width: 100%;
-                    height: 100%;
+                    x: 6px;
+                    y: 6px;
+                    width: 24px;
+                    height: 24px;
                     text: "\u{00d7}";
                     font-size: 18px;
                     color: Theme.text;

@@ -57,24 +57,22 @@ pub fn pick(ui: &App, state: &Shared) {
         notice(ui, t(&lang, "File_not_allowed_direct_messages"));
         return;
     }
+    // The dialog has to run on the UI thread. `rfd` on a worker never
+    // opens on the desktops where the admin import picker (UI thread) works.
+    let Some(paths) = rfd::FileDialog::new().pick_files() else {
+        return;
+    };
     background(
-        || match rfd::FileDialog::new().pick_files() {
-            None => Pick::Cancelled,
-            Some(paths) => load_paths(&paths),
-        },
-        |ui, state, pick| {
-            if let Pick::Files(files) = pick {
-                // `fileUpload` does `files.pop()`: last selected file first.
-                enqueue(ui, state, queue_picked(files));
-            } else if let Pick::Failed(err) = pick {
-                notice(ui, err);
-            }
+        move || load_paths(&paths),
+        |ui, state, pick| match pick {
+            // `fileUpload` does `files.pop()`: last selected file first.
+            Pick::Files(files) => enqueue(ui, state, queue_picked(files)),
+            Pick::Failed(err) => notice(ui, err),
         },
     );
 }
 
 enum Pick {
-    Cancelled,
     Files(Vec<Picked>),
     Failed(String),
 }

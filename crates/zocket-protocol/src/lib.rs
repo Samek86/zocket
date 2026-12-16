@@ -353,11 +353,12 @@ pub use typing::{
 };
 pub use upload::{
     apply_collapse_switch, attachment_collapsed, attachment_media, attachment_video_url,
-    check_upload, content_type_allowed, encode_uri, fetch_file, file_upload_path,
-    format_upload_bytes, keep_local_attachment_state, max_file_bytes, mime_from_name,
-    pdf_canvas_link, percent, post_rooms_upload, progress_label, render_pdf_first_page,
-    upload_mime, Media, MediaKind, Transfer, UploadBlock, UploadPolicy, UploadSpec, CANCELLED,
-    DEFAULT_WHITELIST, PDF_CANVAS_DPI, PDF_CANVAS_SCALE,
+    check_upload, content_disposition_filename, content_type_allowed, encode_uri, fetch_file,
+    file_upload_path, format_upload_bytes, keep_local_attachment_state, max_file_bytes,
+    mime_from_name, pdf_canvas_link, percent, post_rooms_upload, progress_label,
+    render_pdf_first_page, upload_mime, wait_child_timeout, FetchedFile, Media, MediaKind,
+    Transfer, UploadBlock, UploadPolicy, UploadSpec, CANCELLED, DEFAULT_WHITELIST, PDF_CANVAS_DPI,
+    PDF_CANVAS_SCALE,
 };
 pub use video::{
     composer_actions, file_name as video_file_name, is_webm, place_dialog, video_message_visible,
@@ -392,8 +393,12 @@ pub trait Session: Send + Sync {
     fn get_json(&self, path: &str) -> Result<Value, Error>;
     /// `POST` JSON to a REST path with the session headers.
     fn post_json(&self, path: &str, body: Value) -> Result<Value, Error>;
-    /// `GET` raw bytes and the content type (avatars, assets, file downloads).
-    fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error>;
+    /// `GET` raw bytes (avatars, assets, file downloads).
+    ///
+    /// `content_type` is the Content-Type header, or empty when the server
+    /// sent none. `filename` is parsed from Content-Disposition when present,
+    /// so a Japanese or Korean upload name is not lost.
+    fn get_bytes(&self, path: &str) -> Result<FetchedFile, Error>;
     /// GET an oEmbed image. External hosts are fetched with no session headers.
     fn fetch_preview_image(&self, url: &str) -> Result<Vec<u8>, Error>;
     /// GET a video or audio file for the inline player. Same cookie rule as an image.
