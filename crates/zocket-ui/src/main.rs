@@ -20,6 +20,7 @@ mod hosts;
 mod i18n;
 mod i18n_catalog;
 mod icons;
+mod import_official;
 mod katex;
 #[path = "katex_metrics.rs"]
 mod katex_metrics;
@@ -1402,10 +1403,17 @@ fn main() -> Result<(), slint::PlatformError> {
         && !flag("--check")
         && !flag("--bench")
         && user.is_empty();
+    // First launch only: pull the server list (and any resumable
+    // session) out of the official Rocket.Chat client. An existing
+    // zocket config is never overwritten; see import_official.
+    let mut imported = None;
     if manual {
         let mut st = state.borrow_mut();
         st.persist_hosts = true;
         st.hosts = hosts::Book::load();
+        if value("--server").is_none() {
+            imported = import_official::import_first_run(&mut st.hosts);
+        }
         if value("--server").is_none() {
             if let Some(active) = preferred_host(&st.hosts) {
                 st.server = active.clone();
@@ -1499,6 +1507,19 @@ fn main() -> Result<(), slint::PlatformError> {
         screens::arm(&ui, &state);
     }
     prepare_login_language(&ui, &state);
+    if let Some(imported) = imported {
+        // Shown after the resume above starts, so it stays up over the
+        // login card and the main screen alike.
+        let lang = state.borrow().lang.clone();
+        let key = if imported.sessions > 0 {
+            "shell.imported-session"
+        } else {
+            "shell.imported-servers"
+        };
+        if let Some(text) = i18n::shell(&lang, key) {
+            notice_for(&ui, text, 8);
+        }
+    }
     if flag("--check") {
         arm_check(&ui, &state);
     }
@@ -1883,9 +1904,13 @@ fn load_branding(ui: &App, _state: &Shared) {
 }
 
 pub fn notice(ui: &App, text: impl Into<slint::SharedString>) {
+    notice_for(ui, text, 4);
+}
+
+pub fn notice_for(ui: &App, text: impl Into<slint::SharedString>, secs: u64) {
     ui.set_app_notice(text.into());
     let weak = ui.as_weak();
-    slint::Timer::single_shot(std::time::Duration::from_secs(4), move || {
+    slint::Timer::single_shot(std::time::Duration::from_secs(secs), move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_app_notice("".into());
         }
