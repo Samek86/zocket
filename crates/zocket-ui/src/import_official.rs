@@ -245,7 +245,10 @@ fn parse_config_json(path: &Path) -> Vec<(String, String)> {
 /// yields `None` and the server imports without a session.
 fn unseal_official_token(dir: &Path, raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if is_resume_token(raw) {
+    // Chromium safeStorage blobs start with `v10`. That prefix is not a
+    // plaintext resume token, even when the rest is alphanumeric. A blob
+    // that does not decrypt imports the server with no session.
+    if !raw.starts_with("v10") && is_resume_token(raw) {
         return Some(raw.to_string());
     }
     // safeStorage output is a Buffer; stored as text it is either the raw

@@ -477,9 +477,9 @@ export component RoomHeader inherits Rectangle {
                 clicked => { root.favorite(); }
             }
             star := Icon {
-                // With a topic/status line the title sits above center;
-                // the star and hash sit on the title row, not mid-bar.
-                y: root.data.topic != "" || root.direct ? (parent.height - 43px) / 2 + 1px : (parent.height - self.height) / 2;
+                // Name and topic are two lines. The star, hash, and tools
+                // stay on the vertical center of the header band.
+                y: (parent.height - self.height) / 2;
                 width: 22px;
                 height: 22px;
                 name: "star";
@@ -498,7 +498,7 @@ export component RoomHeader inherits Rectangle {
             }
             mark := Icon {
                 visible: !root.direct;
-                y: root.data.topic != "" ? (parent.height - 43px) / 2 + 2px : (parent.height - self.height) / 2;
+                y: (parent.height - self.height) / 2;
                 width: 20px;
                 height: 20px;
                 name: root.data.kind == "p" ? "lock" : (root.data.kind == "l" ? "livechat" : "hashtag");

@@ -30,8 +30,9 @@ thread_local! {
 /// parley shaping and shared font collection the renderer draws with, so
 /// selection geometry matches the glyphs on screen. `None` before
 /// [`install`] ran (unit tests without a window fall back to tables).
-/// `italic` has to be part of the measure: an italic run is wider than the
-/// roman advances, and the piece box was clipping the last glyph.
+/// `italic` has to be part of the measure. Segoe UI italic is wider than
+/// roman and was clipping; Noto Sans italic M is narrower. The piece box
+/// follows the italic face either way.
 pub fn shaped_width(text: &str, bold: bool, italic: bool, code: bool) -> Option<f32> {
     let family = BODY_FAMILY
         .get()

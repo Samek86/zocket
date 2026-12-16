@@ -459,8 +459,14 @@ mod tests {
         let bare = to_styled("https://example.com/a_(b)", &plain());
         assert_eq!(
             bare,
-            "[https://example\\.com/a_\\(b\\)](https://example.com/a_%28b%29)"
+            "[https://example\\.com/a\\_\\(b\\)](https://example.com/a_%28b%29)"
         );
+        // `_` is emphasis. Leaving it raw turns `a_b_c` into italic and drops
+        // the underscores; `\_` is a CommonMark escape and draws `_`.
+        let rendered = slint::StyledText::from_markdown(&bare).expect("link markdown");
+        let debug = format!("{rendered:?}");
+        assert!(debug.contains("https://example.com/a_(b)"), "{debug}");
+        assert!(!debug.contains('\\'), "{debug}");
         assert_balanced_destination(&bare);
         let marked = to_styled("https://example.com/a_(b)[c]<d>\\e", &plain());
         assert_balanced_destination(&marked);

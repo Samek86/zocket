@@ -441,11 +441,16 @@ fn place(mut lines: Vec<Line>) -> Vec<Line> {
 fn parse_message(text: &str, mentions: &Mentions, maths: &[crate::katex::Scene]) -> Vec<Span> {
     let mut out = Vec::new();
     let mut in_block = false;
+    // The newline after an opening ``` is the fence, not a blank line of
+    // the block. Emitting it makes a selection of the block start with `\n`.
+    let mut skip_break = false;
     for (index, line) in text.split('\n').enumerate() {
-        if index > 0 {
+        if index > 0 && !skip_break {
             out.push(Span::brk());
         }
+        skip_break = false;
         if line.trim_start().starts_with("```") {
+            let opening = !in_block;
             in_block = !in_block;
             let rest = line.trim_start().trim_start_matches("```").trim();
             if !rest.is_empty() {
@@ -455,6 +460,8 @@ fn parse_message(text: &str, mentions: &Mentions, maths: &[crate::katex::Scene])
                 mode.mentions = false;
                 mode.emoji = false;
                 out.push(Span::text(rest.to_string(), mode));
+            } else if opening {
+                skip_break = true;
             }
             continue;
         }
@@ -2114,7 +2121,7 @@ mod tests {
         assert_eq!(piece.href, bare);
         assert_eq!(
             piece.text,
-            "[https://example\\.com/a_\\(b\\)](https://example.com/a_%28b%29)"
+            "[https://example\\.com/a\\_\\(b\\)](https://example.com/a_%28b%29)"
         );
         assert_balanced_destination(&piece.text);
         assert!(piece.w <= 400.0, "{}", piece.w);
@@ -2144,15 +2151,24 @@ mod tests {
         let roman = layout("MMMM", &mentions(&[], false), 400.0).unwrap();
         let italic_w = italic[0].pieces[0].w;
         let roman_w = roman[0].pieces[0].w;
-        assert!(
-            italic_w + 0.05 >= roman_w,
-            "italic {italic_w} roman {roman_w}"
-        );
         let shaped = crate::fonts::shaped_width("MMMM", false, true, false).unwrap();
+        let shaped_roman = crate::fonts::shaped_width("MMMM", false, false, false).unwrap();
         assert!(
             (italic_w - shaped).abs() < 0.05,
             "piece {italic_w} shaped {shaped}"
         );
+        assert!(
+            (roman_w - shaped_roman).abs() < 0.05,
+            "roman piece {roman_w} shaped {shaped_roman}"
+        );
+        // Segoe UI italic is wider than roman. Noto Sans italic M is narrower.
+        // The piece has to follow the italic face either way.
+        if (shaped - shaped_roman).abs() >= 0.05 {
+            assert!(
+                (italic_w - shaped_roman).abs() >= 0.05,
+                "italic piece {italic_w} used roman {shaped_roman}"
+            );
+        }
         let body = body_from_lines(&italic, 400.0);
         assert!(body.runs.iter().any(|run| run.italic && run.copy == "MMMM"));
         assert!(body_from_lines(&roman, 400.0)
