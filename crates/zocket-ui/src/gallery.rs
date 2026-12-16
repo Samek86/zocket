@@ -485,13 +485,14 @@ pub fn toggled_zoom(zoom: f32) -> f32 {
     }
 }
 
-/// Wheel zoom. A negative `delta_y` (scroll up) zooms in. `1.0` is contain-fit.
+/// Wheel zoom. Slint reports wheel-up as a positive `delta_y`; that zooms
+/// in, wheel-down zooms out. `1.0` is contain-fit.
 pub fn wheel_zoom(zoom: f32, delta_y: f32) -> f32 {
     if delta_y == 0.0 || !delta_y.is_finite() {
         return clamp_zoom(zoom);
     }
     let steps = (delta_y / 30.0).clamp(-4.0, 4.0);
-    clamp_zoom(clamp_zoom(zoom) * 1.1_f32.powf(-steps))
+    clamp_zoom(clamp_zoom(zoom) * 1.1_f32.powf(steps))
 }
 
 /// Image and viewport sizes the zoom math shares.
@@ -825,7 +826,10 @@ mod tests {
     fn zoom_and_pan_stay_on_the_full_bitmap() {
         let fit = fit_scale(400.0, 200.0, 440.0, 280.0, MARGIN);
         assert!((fit - 0.86).abs() < 0.02 || (fit - (344.0 / 400.0)).abs() < 0.001);
-        assert!((wheel_zoom(1.0, -30.0) - 1.1).abs() < 0.02);
+        // Wheel up (positive Slint delta) zooms in, down zooms out.
+        assert!((wheel_zoom(1.0, 30.0) - 1.1).abs() < 0.02);
+        assert!(wheel_zoom(2.0, -30.0) < 2.0);
+        assert!((wheel_zoom(2.0, -30.0) - 2.0 / 1.1).abs() < 0.02);
         assert_eq!(wheel_zoom(1.0, 0.0), 1.0);
         assert_eq!(toggled_zoom(1.0), 2.0);
         assert_eq!(toggled_zoom(2.0), 1.0);

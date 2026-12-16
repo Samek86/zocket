@@ -12,6 +12,8 @@ pub enum AppShortcut {
     Pass,
     /// Open the sidebar search field.
     Spotlight,
+    /// Open the room message search (Ctrl/Cmd+F), like the official client.
+    RoomSearch,
     /// Confirm, then `readMessages` for every open unread room.
     MarkAllRead,
 }
@@ -133,6 +135,9 @@ pub fn app_shortcut(
     if command && !shift && (key.eq_ignore_ascii_case("p") || key.eq_ignore_ascii_case("k")) {
         return AppShortcut::Spotlight;
     }
+    if command && !shift && key.eq_ignore_ascii_case("f") {
+        return AppShortcut::RoomSearch;
+    }
     if key == "Escape" && (shift || ctrl) && !editing {
         return AppShortcut::MarkAllRead;
     }
@@ -169,6 +174,30 @@ mod tests {
         );
         assert_eq!(
             app_shortcut("p", false, false, false, false, false),
+            AppShortcut::Pass
+        );
+    }
+
+    #[test]
+    fn ctrl_f_opens_room_search() {
+        assert_eq!(
+            app_shortcut("f", true, false, false, false, false),
+            AppShortcut::RoomSearch
+        );
+        assert_eq!(
+            app_shortcut("F", false, true, false, false, false),
+            AppShortcut::RoomSearch
+        );
+        assert_eq!(
+            app_shortcut("f", true, false, true, false, false),
+            AppShortcut::Pass
+        );
+        assert_eq!(
+            app_shortcut("f", false, false, false, false, false),
+            AppShortcut::Pass
+        );
+        assert_eq!(
+            app_shortcut("f", true, false, false, true, false),
             AppShortcut::Pass
         );
     }

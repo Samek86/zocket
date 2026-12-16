@@ -1878,6 +1878,17 @@ fn install_window_keys(ui: &App, state: &Shared) {
                                 open_spotlight(&ui, &shared);
                                 return EventResult::PreventDefault;
                             }
+                            shortcut::AppShortcut::RoomSearch => {
+                                // Already open: Ctrl+F must not toggle it shut.
+                                if ui.get_room_open() {
+                                    if shared.borrow().flex != "rocket-search" {
+                                        open_flex(&ui, &shared, "rocket-search".into());
+                                    }
+                                } else {
+                                    open_spotlight(&ui, &shared);
+                                }
+                                return EventResult::PreventDefault;
+                            }
                             shortcut::AppShortcut::MarkAllRead => {
                                 if ask_mark_all_read(&ui, &shared) {
                                     if ui.get_searching() {
@@ -1909,7 +1920,10 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     && is_c
                     && !composing
                     && !ui.get_lightbox_open()
-                    && matches!(current_focus(&ui), paste::FocusOwner::None)
+                    && paste::copy_body_allowed(
+                        current_focus(&ui),
+                        ui.get_composer_selection_empty(),
+                    )
                     && copy_body_selection(&shared)
                 {
                     return EventResult::PreventDefault;
@@ -5138,20 +5152,16 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
         let permission = stored_desktop_permission(&state.borrow().hosts, &server);
         state.borrow_mut().desktop_permission = permission;
     }
+    // Land on Home like the official client; no room is auto-opened.
+    // Screen scripts drive their own room; only they focus the composer.
     if state.borrow().screen_script.is_none() {
-        let first = {
-            let st = state.borrow();
-            st.rooms
-                .iter()
-                .find(|room| room.name == "general")
-                .or_else(|| st.rooms.first())
-                .map(|room| room.id.clone())
-        };
-        if let Some(id) = first {
-            open_room(ui, state, id);
-        }
+        state.borrow_mut().selected.clear();
+        ui.set_room_open(false);
+        view::sidebar(ui, state);
+        view::header(ui, state);
+    } else {
+        ui.invoke_focus_composer();
     }
-    ui.invoke_focus_composer();
 }
 
 fn register(ui: &App, state: &Shared) {
@@ -13301,9 +13311,11 @@ fn poll(ui: &App, state: &Shared) {
 }
 
 pub fn schedule_scroll(ui: &App) {
-    // Twice: a tall row's height settles after the first layout pass, and a
-    // single early scroll stops partway through a multi-line message.
-    for delay in [60, 300] {
+    // Repeated: a tall row's height settles after the first layout pass,
+    // and a single early scroll stops partway through a multi-line
+    // message. The last pass covers a many-line-break final message
+    // whose row is only measured once it is instantiated.
+    for delay in [60, 300, 700] {
         let weak = ui.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
             if let Some(ui) = weak.upgrade() {

@@ -51,6 +51,17 @@ pub fn clip_kind(has_image: bool, text_empty: bool) -> ClipKind {
     }
 }
 
+/// Ctrl+C copies a drag selection unless a text field owns the key. The
+/// composer only owns it while it has its own selection; a caret alone
+/// must not swallow the copy after a drag (blur does not always land).
+pub fn copy_body_allowed(focus: FocusOwner, composer_selection_empty: bool) -> bool {
+    match focus {
+        FocusOwner::None => true,
+        FocusOwner::Composer => composer_selection_empty,
+        FocusOwner::Field => false,
+    }
+}
+
 pub fn decide_paste(focus: FocusOwner, kind: ClipKind) -> PasteDecision {
     match (focus, kind) {
         (_, ClipKind::Empty) => PasteDecision::Ignore,
@@ -63,7 +74,18 @@ pub fn decide_paste(focus: FocusOwner, kind: ClipKind) -> PasteDecision {
 
 #[cfg(test)]
 mod tests {
-    use super::{clip_kind, decide_paste, focus_owner, ClipKind, FocusOwner, PasteDecision};
+    use super::{
+        clip_kind, copy_body_allowed, decide_paste, focus_owner, ClipKind, FocusOwner,
+        PasteDecision,
+    };
+
+    #[test]
+    fn ctrl_c_copies_drag_selection_unless_a_field_owns_it() {
+        assert!(copy_body_allowed(FocusOwner::None, true));
+        assert!(copy_body_allowed(FocusOwner::Composer, true));
+        assert!(!copy_body_allowed(FocusOwner::Composer, false));
+        assert!(!copy_body_allowed(FocusOwner::Field, true));
+    }
 
     #[test]
     fn focused_field_pastes_text_and_ignores_images() {

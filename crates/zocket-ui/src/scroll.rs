@@ -83,6 +83,18 @@ mod tests {
     }
 
     #[test]
+    fn bottom_accounts_for_a_tall_last_message() {
+        // 30 line breaks at 24px plus the rows above: the offset must
+        // move by the full extra height when the row is measured late,
+        // or the last lines stay under the composer.
+        let before = bottom_offset(600.0, 1200.0);
+        let after = bottom_offset(600.0, 1200.0 + 30.0 * 24.0);
+        assert!((before - after - 720.0).abs() < 0.1);
+        assert!(is_at_bottom(after, 600.0, 1920.0, 1.0));
+        assert!(!is_at_bottom(before, 600.0, 1920.0, 1.0));
+    }
+
+    #[test]
     fn slack_still_counts_as_the_bottom() {
         let bottom = bottom_offset(400.0, 2000.0);
         assert!(is_at_bottom(bottom + 20.0, 400.0, 2000.0, 24.0));
