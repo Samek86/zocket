@@ -7354,9 +7354,29 @@ fn image_should_load(st: &crate::State, attachment: &Value, flags: prefs::Render
     ) == crate::gallery::ImagePaint::Show
 }
 
+/// Decode with the same `ImageReader` limits `decode_preview` uses, at the
+/// caller's width, height, and allocation caps.
+fn decode_limited(
+    bytes: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+) -> Option<image::RgbaImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_width);
+    limits.max_image_height = Some(max_height);
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits);
+    Some(reader.decode().ok()?.into_rgba8())
+}
+
 /// A static map is 250×250. Cap a larger bitmap at 500px on the long edge.
+/// The bytes are already preview-capped; refuse a bitmap past the preview limits.
 fn decode_map(bytes: &[u8]) -> Option<image::RgbaImage> {
-    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let image = decode_limited(bytes, 2048, 2048, 16 * 1024 * 1024)?;
     let (width, height) = image.dimensions();
     let long = width.max(height);
     if long > 500 {
@@ -7502,8 +7522,10 @@ pub fn fetch_images(state: &Shared) {
             let mut found = wanted
                 .into_iter()
                 .filter_map(|url| {
-                    let (_, bytes) = session.get_bytes(&url).ok()?;
-                    let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
+                    // Attachment images are auto-loaded, so the download and
+                    // the decoded bitmap both have a cap.
+                    let (_, bytes) = session.get_bytes_capped(&url, 16 * 1024 * 1024).ok()?;
+                    let image = decode_limited(&bytes, 4096, 4096, 64 * 1024 * 1024)?;
                     let (w, h) = image.dimensions();
                     let long = w.max(h);
                     let image = if long > 960 {
@@ -7550,15 +7572,18 @@ pub fn fetch_images(state: &Shared) {
             let pdfs = pdfs
                 .into_iter()
                 .map(|url| {
-                    let page = session.get_bytes(&url).ok().and_then(|(_, bytes)| {
-                        let png = zocket_protocol::render_pdf_first_page(&bytes).ok()?;
-                        let image = image::load_from_memory(&png).ok()?.into_rgba8();
-                        let (w, h) = image.dimensions();
-                        if w == 0 || h == 0 || w as u64 * h as u64 > 8_000_000 {
-                            return None;
-                        }
-                        Some(Pixels::clone_from_slice(image.as_raw(), w, h))
-                    });
+                    let page = session
+                        .get_bytes_capped(&url, 25 * 1024 * 1024)
+                        .ok()
+                        .and_then(|(_, bytes)| {
+                            let png = zocket_protocol::render_pdf_first_page(&bytes).ok()?;
+                            let image = decode_limited(&png, 4096, 4096, 64 * 1024 * 1024)?;
+                            let (w, h) = image.dimensions();
+                            if w == 0 || h == 0 || w as u64 * h as u64 > 8_000_000 {
+                                return None;
+                            }
+                            Some(Pixels::clone_from_slice(image.as_raw(), w, h))
+                        });
                     (url, page)
                 })
                 .collect::<Vec<(String, Option<Pixels>)>>();

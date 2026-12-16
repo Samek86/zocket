@@ -39,6 +39,10 @@ enum Command {
 
 pub struct Rc0743Session {
     http: reqwest::blocking::Client,
+    /// File, preview, and media GETs. Built with `redirect::Policy::none` so
+    /// [`crate::net::get_capped`] can drop `X-Auth-Token` when a hop leaves
+    /// the Rocket.Chat origin. reqwest 0.12 cannot strip that header itself.
+    fetch: reqwest::blocking::Client,
     auth: Auth,
     commands: Mutex<Sender<Command>>,
     events: Mutex<Receiver<LiveEvent>>,
@@ -46,7 +50,20 @@ pub struct Rc0743Session {
 }
 
 fn http_client() -> Result<reqwest::blocking::Client, Error> {
+    // REST calls send `X-Auth-Token`. Stop a redirect that leaves the origin
+    // or downgrades to http; the policy cannot remove the header.
     reqwest::blocking::Client::builder()
+        .redirect(crate::net::redirect_policy())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|err| Error::Message(err.to_string()))
+}
+
+/// `Policy::none` is required. [`crate::net::get_capped`] follows redirects
+/// and attaches `requestCanAccessFiles` headers only on the session origin.
+fn fetch_client() -> Result<reqwest::blocking::Client, Error> {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|err| Error::Message(err.to_string()))
@@ -141,10 +158,10 @@ pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> 
         .error_for_status()
         .map_err(|err| Error::Message(err.to_string()))?;
     let kind = content_type(&response);
-    let bytes = response
-        .bytes()
-        .map_err(|err| Error::Message(err.to_string()))?;
-    Ok((kind, bytes.to_vec()))
+    // No smaller caller cap: this is the public re-export of an unauthenticated
+    // GET, used for assets rather than a known small document.
+    let bytes = crate::net::read_capped(response, crate::upload::FILE_DOWNLOAD_CAP, "download")?;
+    Ok((kind, bytes))
 }
 
 fn content_type(response: &reqwest::blocking::Response) -> String {
@@ -262,6 +279,7 @@ pub fn run_iframe_login(
 }
 
 fn spawn_session(http: reqwest::blocking::Client, auth: Auth) -> Result<Rc0743Session, Error> {
+    let fetch = fetch_client()?;
     let (commands_tx, commands_rx) = mpsc::channel();
     let (events_tx, events_rx) = mpsc::channel();
     let ddp_auth = auth.clone();
@@ -271,6 +289,7 @@ fn spawn_session(http: reqwest::blocking::Client, auth: Auth) -> Result<Rc0743Se
         .map_err(|err| Error::Message(err.to_string()))?;
     Ok(Rc0743Session {
         http,
+        fetch,
         auth,
         commands: Mutex::new(commands_tx),
         events: Mutex::new(events_rx),
@@ -897,7 +916,9 @@ impl Rc0743Session {
             .mime_str(mime)
             .map_err(|err| Error::Message(err.to_string()))?;
         let form = reqwest::blocking::multipart::Form::new().part(field.to_string(), part);
+        // The Apps zip post sends `X-Auth-Token` on its own client.
         let client = reqwest::blocking::Client::builder()
+            .redirect(crate::net::redirect_policy())
             .timeout(Duration::from_secs(300))
             .build()
             .map_err(|err| Error::Message(err.to_string()))?;
@@ -942,16 +963,21 @@ impl Session for Rc0743Session {
 
     fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error> {
         // `/file-upload/:fileId/:name` is authorized by the rc_uid / rc_token
-        // cookies or the same X-User-Id / X-Auth-Token headers.
-        crate::upload::fetch_file(&self.http, &self.auth, path)
+        // cookies or the same X-User-Id / X-Auth-Token headers. Still capped
+        // at `FILE_DOWNLOAD_CAP`. `fetch` does not follow redirects itself.
+        crate::upload::fetch_file(&self.fetch, &self.auth, path)
+    }
+
+    fn get_bytes_capped(&self, path: &str, cap: usize) -> Result<(String, Vec<u8>), Error> {
+        crate::upload::fetch_file_capped(&self.fetch, &self.auth, path, cap)
     }
 
     fn fetch_preview_image(&self, url: &str) -> Result<Vec<u8>, Error> {
-        crate::oembed::fetch_preview_image(&self.http, &self.auth, url)
+        crate::oembed::fetch_preview_image(&self.fetch, &self.auth, url)
     }
 
     fn fetch_media(&self, url: &str) -> Result<Vec<u8>, Error> {
-        crate::oembed::fetch_media(&self.http, &self.auth, url)
+        crate::oembed::fetch_media(&self.fetch, &self.auth, url)
     }
 
     fn upload(

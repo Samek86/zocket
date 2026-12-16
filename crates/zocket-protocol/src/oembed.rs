@@ -18,7 +18,6 @@
 //! (`ChatMessage` is `new Mongo.Collection(null)`). It is not a DDP method.
 //! `click .image-to-download` likewise sets `urls.$.downloadImages` locally.
 
-use std::io::Read;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -254,20 +253,18 @@ pub fn image_box(pixel_w: u32, pixel_h: u32, cap: u32, max_w: f32) -> (f32, f32)
 
 /// True when the image host is the Rocket.Chat origin, so the request can
 /// carry the same cookies the web client's `<img>` would.
+///
+/// File and preview GETs apply the same rule inside `get_capped` on every
+/// hop. This function is the check a caller makes before that request.
 pub fn preview_uses_session_auth(server: &str, image: &str) -> bool {
-    let Ok(server) = url::Url::parse(server) else {
-        return false;
-    };
-    let Ok(image) = url::Url::parse(image) else {
-        return false;
-    };
-    server.scheme() == image.scheme()
-        && server.host_str() == image.host_str()
-        && server.port_or_known_default() == image.port_or_known_default()
+    crate::net::session_auth_allowed(server, image)
 }
 
 /// GET a preview image. External hosts get no session headers. The read stops
 /// at [`PREVIEW_IMAGE_CAP`].
+///
+/// `http` must use [`reqwest::redirect::Policy::none`]. Redirects are followed
+/// here so a hop that leaves the Rocket.Chat origin does not keep the session.
 pub fn fetch_preview_image(
     http: &reqwest::blocking::Client,
     auth: &Auth,
@@ -276,33 +273,17 @@ pub fn fetch_preview_image(
     if !(image.starts_with("https://") || image.starts_with("http://")) {
         return Err(Error::Message("preview image must be http(s)".into()));
     }
-    let mut request = http.get(image);
-    if preview_uses_session_auth(&auth.server, image) {
-        request = request
-            .header("X-Auth-Token", &auth.token)
-            .header("X-User-Id", &auth.user_id)
-            .header(
-                reqwest::header::COOKIE,
-                format!("rc_uid={}; rc_token={}", auth.user_id, auth.token),
-            );
-    }
-    let response = request
-        .timeout(Duration::from_secs(10))
-        .send()
-        .map_err(|err| Error::Message(err.to_string()))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(Error::Message(format!("HTTP {status}")));
-    }
-    let mut buf = Vec::new();
-    response
-        .take((PREVIEW_IMAGE_CAP as u64) + 1)
-        .read_to_end(&mut buf)
-        .map_err(|err| Error::Message(err.to_string()))?;
-    if buf.len() > PREVIEW_IMAGE_CAP {
-        return Err(Error::Message("preview image is too large".into()));
-    }
-    Ok(buf)
+    // `http` is the no-redirect client. A hop that leaves the origin drops
+    // the session; the read still stops at [`PREVIEW_IMAGE_CAP`].
+    let (_kind, bytes) = crate::net::get_capped(
+        http,
+        auth,
+        image,
+        PREVIEW_IMAGE_CAP,
+        Duration::from_secs(10),
+        "preview image",
+    )?;
+    Ok(bytes)
 }
 
 /// GET the bytes `<video>` or `<audio>` would load.
@@ -310,6 +291,8 @@ pub fn fetch_preview_image(
 /// A relative `/file-upload` path is the Rocket.Chat origin and keeps the
 /// session cookies. Any other host is fetched with no session headers, the
 /// same rule as a preview image. The read stops at [`MEDIA_CAP`].
+///
+/// `http` must use [`reqwest::redirect::Policy::none`], same as a preview image.
 pub fn fetch_media(
     http: &reqwest::blocking::Client,
     auth: &Auth,
@@ -322,33 +305,22 @@ pub fn fetch_media(
     } else {
         return Err(Error::Message("media url must be http(s)".into()));
     };
-    let mut request = http.get(&absolute);
-    if preview_uses_session_auth(&auth.server, &absolute) {
-        request = request
-            .header("X-Auth-Token", &auth.token)
-            .header("X-User-Id", &auth.user_id)
-            .header(
-                reqwest::header::COOKIE,
-                format!("rc_uid={}; rc_token={}", auth.user_id, auth.token),
-            );
+    // Same cookie rule as a preview image. The player-facing error stays
+    // "the video is too large to play" when the body exceeds [`MEDIA_CAP`].
+    match crate::net::get_capped(
+        http,
+        auth,
+        &absolute,
+        MEDIA_CAP,
+        Duration::from_secs(30),
+        "the video",
+    ) {
+        Ok((_kind, bytes)) => Ok(bytes),
+        Err(Error::Message(text)) if text == "the video is too large" => {
+            Err(Error::Message("the video is too large to play".into()))
+        }
+        Err(err) => Err(err),
     }
-    let response = request
-        .timeout(Duration::from_secs(30))
-        .send()
-        .map_err(|err| Error::Message(err.to_string()))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(Error::Message(format!("HTTP {status}")));
-    }
-    let mut buf = Vec::new();
-    response
-        .take((MEDIA_CAP as u64) + 1)
-        .read_to_end(&mut buf)
-        .map_err(|err| Error::Message(err.to_string()))?;
-    if buf.len() > MEDIA_CAP {
-        return Err(Error::Message("the video is too large to play".into()));
-    }
-    Ok(buf)
 }
 
 /// Cache key for the first frame of a video url. It is not an image URL.

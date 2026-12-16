@@ -194,7 +194,11 @@ fn failure_stops_rewrite(failure: HostFailure) -> bool {
 
 fn probe(input: &str, timeout: Duration) -> Result<(), HostFailure> {
     let request = info_request(input).ok_or(HostFailure::Offline)?;
+    // `addHost` may send Basic Authorization. Stop a hop that leaves the
+    // host or downgrades https to http; reqwest would keep Authorization
+    // on a same-port downgrade.
     let client = reqwest::blocking::Client::builder()
+        .redirect(crate::net::redirect_policy())
         .timeout(timeout)
         .build()
         .map_err(|_| HostFailure::Offline)?;

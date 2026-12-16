@@ -34,6 +34,9 @@ pub const DEFAULT_WHITELIST: &str = "image/*,audio/*,video/*,application/zip,app
 /// `FileUpload_MaxFileSize` package default, in bytes. `-1` means no limit.
 pub const DEFAULT_MAX_BYTES: i64 = 104_857_600;
 
+/// Largest body `fetch_file` will buffer. Same 100 MiB as [`DEFAULT_MAX_BYTES`].
+pub const FILE_DOWNLOAD_CAP: usize = DEFAULT_MAX_BYTES as usize;
+
 const CHUNK: usize = 8192;
 
 /// Byte counter and cancel flag shared with the composer bar.
@@ -557,38 +560,32 @@ fn number(value: Option<&Value>) -> f64 {
 }
 
 /// `GET /file-upload/:fileId/:name` with both auth forms `requestCanAccessFiles` accepts.
+///
+/// `http` must use [`reqwest::redirect::Policy::none`]. The read stops at
+/// [`FILE_DOWNLOAD_CAP`]. A relative path is this server; an absolute URL on
+/// another host is fetched with no session headers.
 pub fn fetch_file(
     http: &reqwest::blocking::Client,
     auth: &Auth,
     path: &str,
+) -> Result<(String, Vec<u8>), Error> {
+    fetch_file_capped(http, auth, path, FILE_DOWNLOAD_CAP)
+}
+
+/// [`fetch_file`] with an explicit byte cap. Auto-loaded images and PDF
+/// canvases pass a cap below [`FILE_DOWNLOAD_CAP`].
+pub fn fetch_file_capped(
+    http: &reqwest::blocking::Client,
+    auth: &Auth,
+    path: &str,
+    cap: usize,
 ) -> Result<(String, Vec<u8>), Error> {
     let url = if path.starts_with("http://") || path.starts_with("https://") {
         path.to_string()
     } else {
         format!("{}{path}", auth.server)
     };
-    let response = http
-        .get(url)
-        .header("X-Auth-Token", &auth.token)
-        .header("X-User-Id", &auth.user_id)
-        .header(
-            reqwest::header::COOKIE,
-            format!("rc_uid={}; rc_token={}", auth.user_id, auth.token),
-        )
-        .send()
-        .map_err(|err| Error::Message(err.to_string()))?
-        .error_for_status()
-        .map_err(|err| Error::Message(err.to_string()))?;
-    let kind = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let bytes = response
-        .bytes()
-        .map_err(|err| Error::Message(err.to_string()))?;
-    Ok((kind, bytes.to_vec()))
+    crate::net::get_capped(http, auth, &url, cap, Duration::from_secs(30), "download")
 }
 
 /// Posts `spec` to `rooms.upload`. A `Transfer` reports bytes and aborts on cancel.
@@ -626,7 +623,10 @@ async fn send_upload(
     {
         return Err(Error::Message(CANCELLED.into()));
     }
+    // `rooms.upload` sends `X-Auth-Token`. Stop a redirect that would carry
+    // it off this origin; reqwest cannot remove that header on the hop.
     let client = reqwest::Client::builder()
+        .redirect(crate::net::redirect_policy())
         .timeout(timeout)
         .build()
         .map_err(|err| Error::Message(err.to_string()))?;
@@ -1022,6 +1022,31 @@ mod tests {
         out
     }
 
+    fn no_redirect_client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    /// Body with no `Content-Length`, so the cap is enforced while streaming.
+    fn response_stream(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
+        );
+        let mut out = head.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn redirect_to(location: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes()
+    }
+
     fn spawn_server(reply: Vec<u8>) -> (String, mpsc::Receiver<Captured>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1192,12 +1217,8 @@ mod tests {
     #[test]
     fn file_download_sends_the_cookie_and_the_auth_headers() {
         let (server, rx) = spawn_server(response("200 OK", "image/png", b"PNGDATA"));
-        let http = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .unwrap();
         let path = file_upload_path("abc", "my file.png");
-        let (kind, bytes) = fetch_file(&http, &auth_for(&server), &path).unwrap();
+        let (kind, bytes) = fetch_file(&no_redirect_client(), &auth_for(&server), &path).unwrap();
         assert!(kind.starts_with("image/png"), "{kind}");
         assert_eq!(bytes, b"PNGDATA");
         let captured = rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1212,6 +1233,90 @@ mod tests {
         let cookie = header(&captured.head, "cookie").unwrap();
         assert!(cookie.contains("rc_uid=uid"), "{cookie}");
         assert!(cookie.contains("rc_token=tok"), "{cookie}");
+    }
+
+    #[test]
+    fn a_file_on_another_host_does_not_send_the_session() {
+        let (other, rx) = spawn_server(response("200 OK", "text/plain", b"other"));
+        let (kind, bytes) = fetch_file(
+            &no_redirect_client(),
+            &auth_for("http://chat.example"),
+            &format!("{other}/file-upload/id/a.bin"),
+        )
+        .unwrap();
+        assert!(kind.starts_with("text/plain"), "{kind}");
+        assert_eq!(bytes, b"other");
+        let captured = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            header(&captured.head, "x-auth-token").is_none(),
+            "{}",
+            captured.head
+        );
+        assert!(
+            header(&captured.head, "x-user-id").is_none(),
+            "{}",
+            captured.head
+        );
+        assert!(
+            header(&captured.head, "cookie").is_none(),
+            "{}",
+            captured.head
+        );
+    }
+
+    #[test]
+    fn a_same_origin_redirect_drops_the_session_off_host() {
+        let (other, other_rx) = spawn_server(response("200 OK", "text/plain", b"there"));
+        let (origin, origin_rx) = spawn_server(redirect_to(&format!("{other}/landed")));
+        let (kind, bytes) = fetch_file(
+            &no_redirect_client(),
+            &auth_for(&origin),
+            "/file-upload/id/a.png",
+        )
+        .unwrap();
+        assert!(kind.starts_with("text/plain"), "{kind}");
+        assert_eq!(bytes, b"there");
+        let first = origin_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(header(&first.head, "x-auth-token"), Some("tok"));
+        assert_eq!(header(&first.head, "x-user-id"), Some("uid"));
+        let cookie = header(&first.head, "cookie").unwrap();
+        assert!(cookie.contains("rc_uid=uid"), "{cookie}");
+        assert!(cookie.contains("rc_token=tok"), "{cookie}");
+        let second = other_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let line = second.head.lines().next().unwrap().to_ascii_lowercase();
+        assert!(line.contains("get /landed "), "{}", second.head);
+        assert!(
+            header(&second.head, "x-auth-token").is_none(),
+            "{}",
+            second.head
+        );
+        assert!(
+            header(&second.head, "x-user-id").is_none(),
+            "{}",
+            second.head
+        );
+        assert!(header(&second.head, "cookie").is_none(), "{}", second.head);
+    }
+
+    #[test]
+    fn fetch_file_capped_rejects_a_body_past_the_cap() {
+        let body = vec![1u8; 32];
+        let (server, _rx) =
+            spawn_server(response_stream("200 OK", "application/octet-stream", &body));
+        let err =
+            fetch_file_capped(&no_redirect_client(), &auth_for(&server), "/file", 8).unwrap_err();
+        let Error::Message(text) = err;
+        assert_eq!(text, "download is too large");
+    }
+
+    #[test]
+    fn fetch_file_capped_rejects_a_content_length_past_the_cap() {
+        let body = vec![1u8; 32];
+        let (server, _rx) = spawn_server(response("200 OK", "application/octet-stream", &body));
+        let err =
+            fetch_file_capped(&no_redirect_client(), &auth_for(&server), "/file", 8).unwrap_err();
+        let Error::Message(text) = err;
+        assert_eq!(text, "download is too large");
     }
 
     #[test]

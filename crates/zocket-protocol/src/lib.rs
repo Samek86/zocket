@@ -37,6 +37,7 @@ mod location;
 mod login_services;
 mod logout;
 mod members;
+mod net;
 mod notify;
 mod oauth_app;
 mod oembed;
@@ -288,8 +289,9 @@ pub use oauth_app::{
 pub use oembed::{
     apply_collapse, apply_download_images, can_hide_preview, collapse_update,
     download_images_update, embed_enabled, fetch_media, frame_box, grain_icon_box, image_box,
-    keep_local_url_state, message_previews, poster_key, row_kind, sandstorm_offer_params,
-    video_box, video_player, EmbedPolicy, Preview, PreviewKind, MEDIA_CAP, PREVIEW_IMAGE_CAP,
+    keep_local_url_state, message_previews, poster_key, preview_uses_session_auth, row_kind,
+    sandstorm_offer_params, video_box, video_player, EmbedPolicy, Preview, PreviewKind, MEDIA_CAP,
+    PREVIEW_IMAGE_CAP,
 };
 pub use otr::{
     both_online, notify_params, parse_otr_args, peer_from_room, OtrEffect, OtrEvent, OtrRoom,
@@ -353,11 +355,11 @@ pub use typing::{
 };
 pub use upload::{
     apply_collapse_switch, attachment_collapsed, attachment_media, attachment_video_url,
-    check_upload, content_type_allowed, encode_uri, fetch_file, file_upload_path,
+    check_upload, content_type_allowed, encode_uri, fetch_file, fetch_file_capped, file_upload_path,
     format_upload_bytes, keep_local_attachment_state, max_file_bytes, mime_from_name,
     pdf_canvas_link, percent, post_rooms_upload, progress_label, render_pdf_first_page,
     upload_mime, Media, MediaKind, Transfer, UploadBlock, UploadPolicy, UploadSpec, CANCELLED,
-    DEFAULT_WHITELIST, PDF_CANVAS_DPI, PDF_CANVAS_SCALE,
+    DEFAULT_WHITELIST, FILE_DOWNLOAD_CAP, PDF_CANVAS_DPI, PDF_CANVAS_SCALE,
 };
 pub use video::{
     composer_actions, file_name as video_file_name, is_webm, place_dialog, video_message_visible,
@@ -394,6 +396,16 @@ pub trait Session: Send + Sync {
     fn post_json(&self, path: &str, body: Value) -> Result<Value, Error>;
     /// `GET` raw bytes and the content type (avatars, assets, file downloads).
     fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error>;
+    /// Auto-loaded content (attachment images, a PDF canvas) must pass a cap.
+    /// An explicit user save may use [`Self::get_bytes`], which is still
+    /// capped at [`FILE_DOWNLOAD_CAP`].
+    fn get_bytes_capped(&self, path: &str, cap: usize) -> Result<(String, Vec<u8>), Error> {
+        let (kind, bytes) = self.get_bytes(path)?;
+        if bytes.len() > cap {
+            return Err(Error::Message("download is too large".into()));
+        }
+        Ok((kind, bytes))
+    }
     /// GET an oEmbed image. External hosts are fetched with no session headers.
     fn fetch_preview_image(&self, url: &str) -> Result<Vec<u8>, Error>;
     /// GET a video or audio file for the inline player. Same cookie rule as an image.
