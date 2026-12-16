@@ -3756,9 +3756,12 @@ export component App inherits Window {
             width: parent.width - Theme.sidebar-width;
             height: parent.height;
             background: #ffffff;
-            // Zocket.Chat introduction page.
-            property <length> colw: min(640px, parent.width - 80px);
-            property <length> cx: (parent.width - self.colw) * 0.5;
+            // Zocket.Chat introduction page. Widths are relative to this
+            // pane (self.width excludes the sidebar); using parent.width
+            // here shifted the column right and clipped it.
+            property <length> colw: min(720px, max(260px, self.width - 48px));
+            property <length> cx: (self.width - self.colw) * 0.5;
+            property <bool> narrow: self.colw < 560px;
             Image {
                 x: parent.cx + (parent.colw - 96px) * 0.5;
                 y: 48px;
@@ -3777,7 +3780,7 @@ export component App inherits Window {
             Text {
                 x: parent.cx; y: 202px; width: parent.colw;
                 text: "Rust で作り直した、軽くて速い Rocket.Chat クライアント";
-                font-size: 15px; color: #6b7280; horizontal-alignment: center;
+                font-size: 15px; color: #6b7280; horizontal-alignment: center; wrap: word-wrap;
             }
             Rectangle {
                 x: parent.cx; y: 244px; width: parent.colw; height: 118px;
@@ -3787,16 +3790,16 @@ export component App inherits Window {
                     text: "メモリ使用量（実測）";
                     font-size: 14px; font-weight: 700; color: Theme.text;
                 }
-                Text { x: 24px; y: 44px; text: "公式クライアント"; font-size: 12px; color: #6b7280; }
-                Rectangle { x: 150px; y: 44px; width: parent.width - 240px; height: 14px; background: #c9ced6; border-radius: 7px; }
-                Text { x: parent.width - 82px; y: 43px; text: "約 580 MB"; font-size: 12px; color: #6b7280; }
-                Text { x: 24px; y: 72px; text: "Zocket.Chat"; font-size: 12px; font-weight: 700; color: #1d74f5; }
-                Rectangle { x: 150px; y: 72px; width: (parent.width - 240px) * 68 / 580; height: 14px; background: #1d74f5; border-radius: 7px; }
-                Text { x: parent.width - 82px; y: 71px; text: "約 68 MB"; font-size: 12px; font-weight: 700; color: #1d74f5; }
+                Text { x: 24px; y: 44px; width: 92px; text: "公式クライアント"; font-size: 12px; color: #6b7280; overflow: elide; }
+                Rectangle { x: 120px; y: 44px; width: max(40px, parent.width - 204px); height: 14px; background: #c9ced6; border-radius: 7px; }
+                Text { x: parent.width - 76px; y: 43px; width: 64px; text: "約 580 MB"; font-size: 12px; color: #6b7280; horizontal-alignment: right; }
+                Text { x: 24px; y: 72px; width: 92px; text: "Zocket.Chat"; font-size: 12px; font-weight: 700; color: #1d74f5; overflow: elide; }
+                Rectangle { x: 120px; y: 72px; width: max(10px, (parent.width - 204px) * 68 / 580); height: 14px; background: #1d74f5; border-radius: 7px; }
+                Text { x: parent.width - 76px; y: 71px; width: 64px; text: "約 68 MB"; font-size: 12px; font-weight: 700; color: #1d74f5; horizontal-alignment: right; }
                 Text {
-                    x: 24px; y: 94px;
+                    x: 24px; y: 94px; width: parent.width - 48px;
                     text: "Electron を使わず Rust ネイティブ実装。メモリは約 1/8 です。";
-                    font-size: 12px; color: #6b7280;
+                    font-size: 12px; color: #6b7280; wrap: word-wrap; overflow: elide;
                 }
             }
             for card[i] in [
@@ -3805,9 +3808,9 @@ export component App inherits Window {
                 { t: "トレイ常駐", d: "閉じてもトレイに残り、通知を受け取れます" },
                 { t: "日本語 IME", d: "日本語入力にしっかり対応しています" },
             ]: Rectangle {
-                x: parent.cx + mod(i, 2) * (parent.colw * 0.5 + 6px);
-                y: 378px + floor(i * 0.5) * 92px;
-                width: parent.colw * 0.5 - 6px;
+                x: parent.cx + (parent.narrow ? 0px : mod(i, 2) * (parent.colw * 0.5 + 6px));
+                y: 378px + (parent.narrow ? i * 92px : floor(i * 0.5) * 92px);
+                width: parent.narrow ? parent.colw : parent.colw * 0.5 - 6px;
                 height: 80px;
                 background: #ffffff;
                 border-width: 1px; border-color: #e2e6ec; border-radius: 12px;
@@ -3819,7 +3822,7 @@ export component App inherits Window {
             }
             StyledText {
                 x: parent.cx;
-                y: 574px;
+                y: parent.narrow ? 758px : 574px;
                 width: parent.colw;
                 text: root.home-body;
                 default-color: #9aa1ab;
