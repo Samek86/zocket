@@ -586,6 +586,20 @@ pub fn shell(lang: &str, key: &str) -> Option<String> {
                 "Connect"
             }
         }
+        "shell.imported-session" => {
+            if ja {
+                "公式Rocket.Chatからサーバーとログイン情報をインポートしました"
+            } else {
+                "Imported your servers and sign-in from the official Rocket.Chat app"
+            }
+        }
+        "shell.imported-servers" => {
+            if ja {
+                "公式Rocket.Chatからサーバーをインポートしました。再ログインしてください"
+            } else {
+                "Imported your servers from the official Rocket.Chat app. Please sign in again"
+            }
+        }
         "shell.validating" => {
             if ja {
                 "検証中..."

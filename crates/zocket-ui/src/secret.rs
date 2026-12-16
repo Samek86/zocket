@@ -263,6 +263,14 @@ fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Unseal a DPAPI blob made for the current user. The official-client
+/// import uses this for `safeStorage` keys and bare DPAPI tokens; the
+/// result is re-sealed through [`seal`] before it is stored.
+#[cfg(windows)]
+pub(crate) fn dpapi_unprotect_bytes(blob: &[u8]) -> Option<Vec<u8>> {
+    dpapi_unprotect(blob).ok()
+}
+
 #[cfg(windows)]
 fn dpapi_unprotect(blob: &[u8]) -> Result<Vec<u8>, String> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
