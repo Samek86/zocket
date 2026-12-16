@@ -1679,16 +1679,17 @@ component MessageView inherits Rectangle {
                     // ContextMenuArea consumes down/move pointer events, so
                     // only the up event arrived and drags never started
                     // (verified live: phase=2 only in the debug log).
-                    pressed => {
-                        root.body-pointer(root.msg.id, 0, self.mouse-x, self.mouse-y);
+                    changed pressed => {
+                        if self.pressed {
+                            root.body-pointer(root.msg.id, 0, self.mouse-x, self.mouse-y);
+                        } else {
+                            root.body-pointer(root.msg.id, 2, self.mouse-x, self.mouse-y);
+                        }
                     }
                     moved => {
                         if self.pressed {
                             root.body-pointer(root.msg.id, 1, self.mouse-x, self.mouse-y);
                         }
-                    }
-                    released => {
-                        root.body-pointer(root.msg.id, 2, self.mouse-x, self.mouse-y);
                     }
                     pointer-event(event) => {
                         if event.kind == PointerEventKind.cancel {
