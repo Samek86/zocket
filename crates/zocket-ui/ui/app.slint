@@ -3757,10 +3757,10 @@ export component App inherits Window {
             height: parent.height;
             background: #ffffff;
             // Zocket.Chat introduction page.
-            property <length> col: min(640px, parent.width - 80px);
-            property <length> cx: (parent.width - self.col) / 2;
+            property <length> colw: min(640px, parent.width - 80px);
+            property <length> cx: (parent.width - self.colw) * 0.5;
             Image {
-                x: parent.cx + (parent.col - 96px) / 2;
+                x: parent.cx + (parent.colw - 96px) * 0.5;
                 y: 48px;
                 width: 96px;
                 height: 96px;
@@ -3769,18 +3769,18 @@ export component App inherits Window {
                 image-rendering: smooth;
             }
             Text {
-                x: parent.cx; y: 156px; width: parent.col;
+                x: parent.cx; y: 156px; width: parent.colw;
                 text: "Zocket.Chat";
                 font-size: 34px; font-weight: 700;
                 color: Theme.text; horizontal-alignment: center;
             }
             Text {
-                x: parent.cx; y: 202px; width: parent.col;
+                x: parent.cx; y: 202px; width: parent.colw;
                 text: "Rust で作り直した、軽くて速い Rocket.Chat クライアント";
                 font-size: 15px; color: #6b7280; horizontal-alignment: center;
             }
             Rectangle {
-                x: parent.cx; y: 244px; width: parent.col; height: 118px;
+                x: parent.cx; y: 244px; width: parent.colw; height: 118px;
                 background: #f3f6fb; border-radius: 12px;
                 Text {
                     x: 24px; y: 16px;
@@ -3805,9 +3805,9 @@ export component App inherits Window {
                 { t: "トレイ常駐", d: "閉じてもトレイに残り、通知を受け取れます" },
                 { t: "日本語 IME", d: "日本語入力にしっかり対応しています" },
             ]: Rectangle {
-                x: parent.cx + mod(i, 2) * (parent.col / 2 + 6px);
-                y: 378px + floor(i / 2) * 92px;
-                width: parent.col / 2 - 6px;
+                x: parent.cx + mod(i, 2) * (parent.colw * 0.5 + 6px);
+                y: 378px + floor(i * 0.5) * 92px;
+                width: parent.colw * 0.5 - 6px;
                 height: 80px;
                 background: #ffffff;
                 border-width: 1px; border-color: #e2e6ec; border-radius: 12px;
@@ -3820,7 +3820,7 @@ export component App inherits Window {
             StyledText {
                 x: parent.cx;
                 y: 574px;
-                width: parent.col;
+                width: parent.colw;
                 text: root.home-body;
                 default-color: #9aa1ab;
                 default-font-size: 12px;
