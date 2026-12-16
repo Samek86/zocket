@@ -42,8 +42,12 @@ pub const DISPLAY_PX: u32 = 22;
 pub const JUMBO_PX: u32 = 44;
 
 /// Source cell edge stored in the atlas index (`u16 tile`).
+/// Zero when the index is too short to hold the header field.
 pub fn source_tile() -> u32 {
-    u16::from_le_bytes([INDEX[4], INDEX[5]]) as u32
+    let Some(bytes) = INDEX.get(4..6) else {
+        return 0;
+    };
+    u16::from_le_bytes([bytes[0], bytes[1]]) as u32
 }
 
 /// Physical pixels for a logical size at the window scale. Scale 1 keeps 22 and 44.
@@ -74,6 +78,7 @@ struct Name {
     flags: u8,
 }
 
+#[derive(Default)]
 struct Catalog {
     names: Vec<Name>,
     by_name: HashMap<String, usize>,
@@ -88,18 +93,30 @@ fn catalog() -> &'static Catalog {
 }
 
 fn load_catalog() -> Catalog {
-    let mut cursor = Cursor { data: INDEX, i: 4 };
-    assert_eq!(&INDEX[..4], b"ZEM1", "emoji index");
-    let _tile = cursor.u16();
-    let _grid = cursor.u16();
-    let name_count = cursor.u32() as usize;
+    parse_catalog(INDEX).unwrap_or_default()
+}
+
+/// Read a `ZEM1` index. A short, garbage, or inconsistent buffer is `None`
+/// so a corrupt count cannot allocate from the claimed size or panic.
+fn parse_catalog(data: &[u8]) -> Option<Catalog> {
+    if data.len() < 4 || &data[..4] != b"ZEM1" {
+        return None;
+    }
+    let mut cursor = Cursor { data, i: 4 };
+    let _tile = cursor.u16()?;
+    let _grid = cursor.u16()?;
+    let name_count = cursor.u32()? as usize;
+    // Each name is at least a length byte plus col/row/flags.
+    if name_count > cursor.remaining() / 4 + 1 {
+        return None;
+    }
     let mut names = Vec::with_capacity(name_count);
     let mut by_name = HashMap::with_capacity(name_count);
     for _ in 0..name_count {
-        let text = cursor.str();
-        let col = cursor.u8();
-        let row = cursor.u8();
-        let flags = cursor.u8();
+        let text = cursor.str()?;
+        let col = cursor.u8()?;
+        let row = cursor.u8()?;
+        let flags = cursor.u8()?;
         by_name.insert(text.clone(), names.len());
         names.push(Name {
             text,
@@ -108,30 +125,44 @@ fn load_catalog() -> Catalog {
             flags,
         });
     }
-    let cat_count = cursor.u8() as usize;
+    let cat_count = cursor.u8()? as usize;
+    if cat_count > cursor.remaining() / 3 + 1 {
+        return None;
+    }
     let mut categories = Vec::with_capacity(cat_count);
     for _ in 0..cat_count {
-        let id = cursor.str();
-        let count = cursor.u16() as usize;
+        let id = cursor.str()?;
+        let count = cursor.u16()? as usize;
+        if count > cursor.remaining() / 2 + 1 {
+            return None;
+        }
         let mut idxs = Vec::with_capacity(count);
         for _ in 0..count {
-            idxs.push(cursor.u16() as usize);
+            let idx = cursor.u16()? as usize;
+            if idx < names.len() {
+                idxs.push(idx);
+            }
         }
         categories.push((id, idxs));
     }
-    let uni_count = cursor.u32() as usize;
+    let uni_count = cursor.u32()? as usize;
+    if uni_count > cursor.remaining() / 4 + 1 {
+        return None;
+    }
     let mut unicode = HashMap::with_capacity(uni_count);
     for _ in 0..uni_count {
-        let text = cursor.str();
-        let idx = cursor.u16() as usize;
-        unicode.insert(text, idx);
+        let text = cursor.str()?;
+        let idx = cursor.u16()? as usize;
+        if idx < names.len() {
+            unicode.insert(text, idx);
+        }
     }
-    Catalog {
+    Some(Catalog {
         names,
         by_name,
         categories,
         unicode,
-    }
+    })
 }
 
 struct Cursor<'a> {
@@ -140,26 +171,46 @@ struct Cursor<'a> {
 }
 
 impl Cursor<'_> {
-    fn u8(&mut self) -> u8 {
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.i)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        if self.remaining() < 1 {
+            return None;
+        }
         let value = self.data[self.i];
         self.i += 1;
-        value
+        Some(value)
     }
-    fn u16(&mut self) -> u16 {
+    fn u16(&mut self) -> Option<u16> {
+        if self.remaining() < 2 {
+            return None;
+        }
         let value = u16::from_le_bytes([self.data[self.i], self.data[self.i + 1]]);
         self.i += 2;
-        value
+        Some(value)
     }
-    fn u32(&mut self) -> u32 {
-        let value = u32::from_le_bytes(self.data[self.i..self.i + 4].try_into().unwrap());
+    fn u32(&mut self) -> Option<u32> {
+        if self.remaining() < 4 {
+            return None;
+        }
+        let value = u32::from_le_bytes([
+            self.data[self.i],
+            self.data[self.i + 1],
+            self.data[self.i + 2],
+            self.data[self.i + 3],
+        ]);
         self.i += 4;
-        value
+        Some(value)
     }
-    fn str(&mut self) -> String {
-        let len = self.u8() as usize;
+    fn str(&mut self) -> Option<String> {
+        let len = self.u8()? as usize;
+        if self.remaining() < len {
+            return None;
+        }
         let text = String::from_utf8_lossy(&self.data[self.i..self.i + len]).into_owned();
         self.i += len;
-        text
+        Some(text)
     }
 }
 
@@ -178,10 +229,12 @@ fn with_band<T>(row: u32, f: impl FnOnce(&RgbaImage, u32) -> T) -> Option<T> {
         let at = match bands.iter().position(|(id, _)| *id == band) {
             Some(at) => at,
             None => {
-                let sheet = image::load_from_memory(bytes)
-                    .expect("emoji atlas band")
-                    .to_rgba8();
-                bands.push((band, sheet));
+                // A band that does not decode is skipped. The caller gets no
+                // cell instead of aborting the process.
+                let Ok(sheet) = image::load_from_memory(bytes) else {
+                    return None;
+                };
+                bands.push((band, sheet.to_rgba8()));
                 bands.len() - 1
             }
         };
@@ -1412,5 +1465,59 @@ mod tests {
         )
         .unwrap();
         bytes
+    }
+
+    fn push_str(buf: &mut Vec<u8>, text: &str) {
+        let raw = text.as_bytes();
+        assert!(raw.len() < 256);
+        buf.push(raw.len() as u8);
+        buf.extend_from_slice(raw);
+    }
+
+    #[test]
+    fn parse_catalog_rejects_corrupt_input_and_reads_a_minimal_index() {
+        use super::parse_catalog;
+        assert!(parse_catalog(b"").is_none());
+        assert!(parse_catalog(b"nope").is_none());
+        assert!(parse_catalog(b"ZEM1").is_none());
+        assert!(parse_catalog(&[0, 1, 2, 3, 4, 5, 6, 7]).is_none());
+
+        let mut huge = b"ZEM1".to_vec();
+        huge.extend_from_slice(&65u16.to_le_bytes());
+        huge.extend_from_slice(&8u16.to_le_bytes());
+        huge.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_catalog(&huge).is_none());
+
+        let mut cut = b"ZEM1".to_vec();
+        cut.extend_from_slice(&65u16.to_le_bytes());
+        cut.extend_from_slice(&8u16.to_le_bytes());
+        cut.extend_from_slice(&1u32.to_le_bytes());
+        cut.push(4);
+        cut.extend_from_slice(b"ab");
+        assert!(parse_catalog(&cut).is_none());
+
+        let mut data = b"ZEM1".to_vec();
+        data.extend_from_slice(&65u16.to_le_bytes());
+        data.extend_from_slice(&8u16.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        push_str(&mut data, "wave");
+        data.extend_from_slice(&[3, 4, 0]);
+        data.push(1);
+        push_str(&mut data, "people");
+        data.extend_from_slice(&2u16.to_le_bytes());
+        data.extend_from_slice(&0u16.to_le_bytes());
+        data.extend_from_slice(&9u16.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        push_str(&mut data, "🌊");
+        data.extend_from_slice(&0u16.to_le_bytes());
+
+        let cat = parse_catalog(&data).expect("minimal index");
+        assert_eq!(cat.names.len(), 1);
+        assert_eq!(cat.names[0].text, "wave");
+        assert_eq!((cat.names[0].col, cat.names[0].row), (3, 4));
+        assert_eq!(cat.categories.len(), 1);
+        assert_eq!(cat.categories[0].0, "people");
+        assert_eq!(cat.categories[0].1, vec![0]);
+        assert_eq!(cat.unicode.get("🌊"), Some(&0));
     }
 }

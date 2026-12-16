@@ -16,10 +16,10 @@ use zocket_protocol::{
     livechat_sidebar_label, livechat_status, livechat_visitor_status, local_spotlight, member_page,
     merge_spotlight, message_point, message_previews, pdf_canvas_link, poster_key, resolve_prune,
     room_facts, setting_groups, share_available, shared_place, show_members_list, show_save_action,
-    user_role_options, video_box, AdminActionPerms, AgentGate, Clock,
-    EditFields, EmbedPolicy, InfoLine, MediaKind, MemberQuery, PreviewKind, PruneError,
-    PruneFields, PruneSpan, Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms,
-    RoomPolicy, Session, SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
+    user_role_options, video_box, AdminActionPerms, AgentGate, Clock, EditFields, EmbedPolicy,
+    InfoLine, MediaKind, MemberQuery, PreviewKind, PruneError, PruneFields, PruneSpan,
+    Rc0743Session, Room, RoomDraft, RoomEditCall, RoomFacts, RoomPerms, RoomPolicy, Session,
+    SpotlightHit, SpotlightSub, UserProfile, DEFAULT_WHITELIST,
 };
 
 use crate::i18n::{self, sprintf, t, tf};
@@ -498,13 +498,17 @@ fn home_body_styled(html: &str) -> String {
     let mut rest = html;
     while let Some(start) = rest.find('<') {
         out.push_str(&crate::markdown::escape(&rest[..start]));
-        let Some(end) = rest[start..].find('>') else { break };
+        let Some(end) = rest[start..].find('>') else {
+            break;
+        };
         let tag = &rest[start + 1..start + end];
         let lower = tag.to_ascii_lowercase();
         if lower.starts_with("/p") || lower.starts_with("br") || lower.starts_with("/div") {
             out.push_str("  \n  \n");
-        } else if lower.starts_with("strong") || lower.starts_with("/strong")
-            || lower.starts_with("b>") || lower.starts_with("/b")
+        } else if lower.starts_with("strong")
+            || lower.starts_with("/strong")
+            || lower.starts_with("b>")
+            || lower.starts_with("/b")
         {
             out.push_str("**");
         } else if lower.starts_with("a ") {
@@ -529,11 +533,19 @@ fn home_body_styled(html: &str) -> String {
     while let Some(start) = rest.find('\u{E010}') {
         resolved.push_str(&rest[..start]);
         let after = &rest[start + '\u{E010}'.len_utf8()..];
-        let Some(mid) = after.find('\u{E011}') else { break };
+        let Some(mid) = after.find('\u{E011}') else {
+            break;
+        };
         let url = &after[..mid];
         let after = &after[mid + '\u{E011}'.len_utf8()..];
-        let Some(close) = after.find('\u{E012}') else { break };
-        resolved.push_str(&format!("[{}]({})", &after[..close], url.replace(')', "%29")));
+        let Some(close) = after.find('\u{E012}') else {
+            break;
+        };
+        resolved.push_str(&format!(
+            "[{}]({})",
+            &after[..close],
+            url.replace(')', "%29")
+        ));
         rest = &after[close + '\u{E012}'.len_utf8()..];
     }
     resolved.push_str(rest);
@@ -563,7 +575,10 @@ pub fn header(ui: &App, state: &Shared) {
             .get("Layout_Home_Body")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        ui.set_home_body(slint::StyledText::from_markdown(&home_body_styled(body)).unwrap_or_else(|_| slint::StyledText::from_plain_text(body)));
+        ui.set_home_body(
+            slint::StyledText::from_markdown(&home_body_styled(body))
+                .unwrap_or_else(|_| slint::StyledText::from_plain_text(body)),
+        );
         return;
     };
     let lang = st.lang.as_str();
@@ -1112,8 +1127,16 @@ pub fn messages(ui: &App, state: &Shared) {
         flags.collapse_media.hash(&mut h);
         flags.use_emojis.hash(&mut h);
         flags.message_view_mode.hash(&mut h);
-        st.images.values().filter(|image| image.is_some()).count().hash(&mut h);
-        st.avatars.values().filter(|image| image.is_some()).count().hash(&mut h);
+        st.images
+            .values()
+            .filter(|image| image.is_some())
+            .count()
+            .hash(&mut h);
+        st.avatars
+            .values()
+            .filter(|image| image.is_some())
+            .count()
+            .hash(&mut h);
         st.forced_images.len().hash(&mut h);
         h.finish()
     };
@@ -1302,11 +1325,7 @@ pub fn messages(ui: &App, state: &Shared) {
         MSG_CACHE.with(|cache| {
             cache.borrow_mut().insert(
                 message.id.clone(),
-                (
-                    fingerprint,
-                    row.clone(),
-                    bodies.get(&message.id).cloned(),
-                ),
+                (fingerprint, row.clone(), bodies.get(&message.id).cloned()),
             );
         });
         out.push(row);
@@ -7300,8 +7319,9 @@ pub fn fetch_avatars(state: &Shared) {
                 .into_iter()
                 .filter_map(|key| {
                     let path = format!("/avatar/{}", crate::url_encode(&key));
-                    let (kind, bytes) = session.get_bytes(&path).ok()?;
-                    avatar::decode(&kind, &bytes).map(|pixels| (key, pixels))
+                    let fetched = session.get_bytes(&path).ok()?;
+                    avatar::decode(&fetched.content_type, &fetched.bytes)
+                        .map(|pixels| (key, pixels))
                 })
                 .collect::<Vec<(String, Pixels)>>()
         },
@@ -7524,8 +7544,8 @@ pub fn fetch_images(state: &Shared) {
                 .filter_map(|url| {
                     // Attachment images are auto-loaded, so the download and
                     // the decoded bitmap both have a cap.
-                    let (_, bytes) = session.get_bytes_capped(&url, 16 * 1024 * 1024).ok()?;
-                    let image = decode_limited(&bytes, 4096, 4096, 64 * 1024 * 1024)?;
+                    let fetched = session.get_bytes_capped(&url, 16 * 1024 * 1024).ok()?;
+                    let image = decode_limited(&fetched.bytes, 4096, 4096, 64 * 1024 * 1024)?;
                     let (w, h) = image.dimensions();
                     let long = w.max(h);
                     let image = if long > 960 {
@@ -7575,8 +7595,9 @@ pub fn fetch_images(state: &Shared) {
                     let page = session
                         .get_bytes_capped(&url, 25 * 1024 * 1024)
                         .ok()
-                        .and_then(|(_, bytes)| {
-                            let png = zocket_protocol::render_pdf_first_page(&bytes).ok()?;
+                        .and_then(|fetched| {
+                            let png =
+                                zocket_protocol::render_pdf_first_page(&fetched.bytes).ok()?;
                             let image = decode_limited(&png, 4096, 4096, 64 * 1024 * 1024)?;
                             let (w, h) = image.dimensions();
                             if w == 0 || h == 0 || w as u64 * h as u64 > 8_000_000 {
@@ -7659,10 +7680,10 @@ fn load_custom_emoji(
             continue;
         }
         let path = zocket_protocol::emoji_asset_path(emoji);
-        let Ok((content_type, bytes)) = session.get_bytes(&path) else {
+        let Ok(fetched) = session.get_bytes(&path) else {
             continue;
         };
-        if let Some(pixels) = emoji::decode_custom(&content_type, &bytes) {
+        if let Some(pixels) = emoji::decode_custom(&fetched.content_type, &fetched.bytes) {
             images.push((emoji.name.clone(), pixels));
         }
     }

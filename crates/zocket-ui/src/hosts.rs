@@ -7,9 +7,9 @@
 //! password and never the raw token. A legacy `password` field is dropped on load.
 
 use std::cell::RefCell;
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Value};
 
@@ -39,6 +39,12 @@ pub struct Book {
     pub user_language: String,
     /// `localStorage` key `rc-maxRoomsOpen`. Empty uses the default of 5.
     pub max_rooms_open: String,
+    /// Why the on-disk list could not be read. Empty means the load succeeded.
+    /// Not part of the JSON file; a later successful save writes a fresh list.
+    pub load_error: String,
+    /// Set when a corrupt `servers.json` could not be moved aside. [`Book::save`]
+    /// then does nothing, so the original bytes stay for recovery.
+    pub save_blocked: bool,
 }
 
 impl Default for Book {
@@ -49,6 +55,8 @@ impl Default for Book {
             check_on_start: true,
             user_language: String::new(),
             max_rooms_open: String::new(),
+            load_error: String::new(),
+            save_blocked: false,
         }
     }
 }
@@ -56,18 +64,46 @@ impl Default for Book {
 impl Book {
     pub fn load() -> Self {
         let path = store_path();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        parse(&text)
+        // A missing file is a first launch. Anything else (unreadable bytes,
+        // invalid JSON, a hosts field that is not a list) is kept on disk so
+        // the user's servers are not replaced by an empty book.
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match try_parse(&text) {
+                Ok(book) => book,
+                Err(err) => failed_load(&path, &err),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(err) => failed_load(&path, &err.to_string()),
+        }
     }
 
-    pub fn save(&self) {
-        let path = store_path();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    /// Write the list atomically. Returns false when nothing was written.
+    /// A blocked save (corrupt file left in place) is a silent no-op.
+    pub fn save(&self) -> bool {
+        if self.save_blocked {
+            return false;
         }
-        let _ = std::fs::write(path, self.to_json());
+        let path = store_path();
+        let Some(dir) = path.parent() else {
+            eprintln!("servers.json: missing parent directory");
+            return false;
+        };
+        if let Err(err) = std::fs::create_dir_all(dir) {
+            eprintln!("servers.json: {err}");
+            return false;
+        }
+        // Unique name in the same directory so the rename is atomic and two
+        // saves in one process cannot share a temp file.
+        static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".servers.json.tmp-{}-{seq}", std::process::id()));
+        let body = self.to_json();
+        if let Err(err) = write_atomic(&tmp, &path, dir, body.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("servers.json: {err}");
+            return false;
+        }
+        true
     }
 
     /// Remember a server without touching a stored token. `username` is kept
@@ -198,9 +234,23 @@ impl Book {
 }
 
 pub fn parse(text: &str) -> Book {
-    let Ok(value) = serde_json::from_str::<Value>(text) else {
-        return Book::default();
-    };
+    try_parse(text).unwrap_or_default()
+}
+
+/// Parse a server list. A JSON error, a top-level value that is not an
+/// object, or a `hosts` field that is present but not an array is `Err`.
+/// A missing `hosts` field is an empty list. Callers that want a blank book
+/// on failure use [`parse`]; [`Book::load`] preserves the original file.
+pub fn try_parse(text: &str) -> Result<Book, String> {
+    let value = serde_json::from_str::<Value>(text).map_err(|err| err.to_string())?;
+    if !value.is_object() {
+        return Err("servers.json top-level value is not an object".into());
+    }
+    if let Some(hosts) = value.get("hosts") {
+        if !hosts.is_array() {
+            return Err("servers.json hosts field is not an array".into());
+        }
+    }
     let hosts = value
         .get("hosts")
         .and_then(|v| v.as_array())
@@ -242,7 +292,7 @@ pub fn parse(text: &str) -> Book {
             })
         })
         .collect();
-    Book {
+    Ok(Book {
         hosts,
         active: value
             .get("active")
@@ -263,8 +313,89 @@ pub fn parse(text: &str) -> Book {
             Some(Value::Number(number)) => number.to_string(),
             _ => String::new(),
         },
+        load_error: String::new(),
+        save_blocked: false,
+    })
+}
+
+/// Move a corrupt `servers.json` aside, or refuse future saves if it cannot
+/// be moved. The replacement book is empty either way.
+fn failed_load(path: &Path, detail: &str) -> Book {
+    match preserve_corrupt(path) {
+        Some(name) => Book {
+            load_error: format!(
+                "server list could not be read ({detail}); preserved as {name}"
+            ),
+            ..Book::default()
+        },
+        None => Book {
+            load_error: format!(
+                "server list could not be read ({detail}); file preserved in place and saving disabled"
+            ),
+            save_blocked: true,
+            ..Book::default()
+        },
     }
 }
+
+/// Rename `path` to `servers.json.corrupt-<unix secs>` in the same directory.
+/// If that name is taken, append `-1`, `-2`, and so on. Returns the file name
+/// that now holds the original bytes.
+fn preserve_corrupt(path: &Path) -> Option<String> {
+    let parent = path.parent()?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let stem = format!("servers.json.corrupt-{secs}");
+    for n in 0..1000 {
+        let name = if n == 0 {
+            stem.clone()
+        } else {
+            format!("{stem}-{n}")
+        };
+        let dest = parent.join(&name);
+        if dest.exists() {
+            continue;
+        }
+        if std::fs::rename(path, &dest).is_ok() {
+            return Some(name);
+        }
+        // Lost a race for this name. A different failure (permissions) must
+        // not be reported as a successful preserve.
+        if !dest.exists() {
+            return None;
+        }
+    }
+    None
+}
+
+/// Write `bytes` to `tmp` and rename it over `dest`. `dest` is never opened
+/// for writing, so a crash cannot leave a truncated server list.
+fn write_atomic(tmp: &Path, dest: &Path, dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp, dest)?;
+    sync_parent(dir);
+    Ok(())
+}
+
+/// Make the rename durable. Failure here is ignored: the file data is already
+/// synced and the new name is visible.
+#[cfg(unix)]
+fn sync_parent(dir: &Path) {
+    if let Ok(file) = std::fs::File::open(dir) {
+        let _ = file.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent(_dir: &Path) {}
 
 /// A string token is the legacy plaintext shape and is ignored. Only a
 /// `{kind, blob}` object is kept, and the blob is ciphertext.
@@ -349,7 +480,7 @@ pub fn reset_stored_app_data() {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, Book};
+    use super::{parse, try_parse, Book};
 
     #[test]
     fn round_trip_keeps_servers_username_and_user_id_without_a_password() {
@@ -460,5 +591,99 @@ mod tests {
         let again = parse(&stored.to_json());
         assert_eq!(again.max_rooms_open, "4");
         assert!(!Book::default().to_json().contains("rc-maxRoomsOpen"));
+    }
+
+    fn temp_config(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "zocket-hosts-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn corrupt_servers_file_is_preserved_and_a_later_save_is_fresh() {
+        let dir = temp_config("corrupt");
+        let _guard = super::override_config_dir(&dir);
+        assert!(Book::load().load_error.is_empty());
+        let original = b"{ this is not a server list";
+        std::fs::write(super::store_path(), original).unwrap();
+        let book = Book::load();
+        assert!(!book.load_error.is_empty());
+        assert!(book.load_error.contains("could not be read"));
+        assert!(!book.save_blocked);
+        assert!(!super::store_path().exists());
+        let preserved: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("servers.json.corrupt-"))
+            })
+            .collect();
+        assert_eq!(preserved.len(), 1);
+        assert_eq!(std::fs::read(&preserved[0]).unwrap(), original);
+        let preserved_name = preserved[0].file_name().unwrap().to_string_lossy();
+        assert!(book.load_error.contains(preserved_name.as_ref()));
+        assert!(book.save());
+        let saved = std::fs::read_to_string(super::store_path()).unwrap();
+        let again = parse(&saved);
+        assert!(again.load_error.is_empty());
+        assert_eq!(again, book_without_error(&book));
+        assert_eq!(std::fs::read(&preserved[0]).unwrap(), original);
+        assert!(!saved.contains("this is not a server list"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn book_without_error(book: &Book) -> Book {
+        Book {
+            load_error: String::new(),
+            ..book.clone()
+        }
+    }
+
+    #[test]
+    fn save_blocked_does_not_overwrite_the_file() {
+        let dir = temp_config("blocked");
+        let _guard = super::override_config_dir(&dir);
+        let original = b"leave-this-file";
+        std::fs::write(super::store_path(), original).unwrap();
+        let mut book = Book::default();
+        book.save_blocked = true;
+        book.remember("https://chat.example".into(), "Example".into(), "alice".into());
+        assert!(!book.save());
+        assert_eq!(std::fs::read(super::store_path()).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_parse_rejects_a_non_object_and_a_non_array_hosts_field() {
+        assert!(try_parse("[]").is_err());
+        assert!(try_parse("null").is_err());
+        assert!(try_parse("{").is_err());
+        assert!(try_parse(r#"{"hosts":{"url":"https://chat.example"}}"#).is_err());
+        assert!(try_parse(r#"{"hosts":"https://chat.example"}"#).is_err());
+        let fallback = parse("{");
+        assert!(fallback.hosts.is_empty());
+        assert!(fallback.load_error.is_empty());
+        assert!(!fallback.save_blocked);
+        let book = try_parse(
+            r#"{"active":"https://chat.example","hosts":[{"url":"https://chat.example"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(book.hosts.len(), 1);
+        assert_eq!(book.active, "https://chat.example");
+        assert!(book.load_error.is_empty());
+        assert!(!book.save_blocked);
+        let missing_hosts = try_parse(r#"{"active":"https://chat.example"}"#).unwrap();
+        assert!(missing_hosts.hosts.is_empty());
+        assert_eq!(missing_hosts.active, "https://chat.example");
     }
 }

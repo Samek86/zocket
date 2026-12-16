@@ -108,42 +108,130 @@ fn aes_open(key: &[u8; KEY_LEN], blob: &str) -> Result<Vec<u8>, ()> {
 #[cfg(not(windows))]
 fn file_key() -> Option<[u8; KEY_LEN]> {
     let path = crate::hosts::config_dir().join("token.key");
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(bytes) = std::fs::read(&path) {
-        if bytes.len() == KEY_LEN {
+    let Some(dir) = path.parent().map(|parent| parent.to_path_buf()) else {
+        return None;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            // A key that is already there is never rewritten. A short or long
+            // file is left byte-for-byte so a partial write can be recovered
+            // instead of silently orphaning every sealed token.
+            tighten_mode(&path);
+            if bytes.len() != KEY_LEN {
+                return None;
+            }
             let mut key = [0u8; KEY_LEN];
             key.copy_from_slice(&bytes);
-            return Some(key);
+            Some(key)
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => publish_key(&dir, &path),
+        Err(_) => None,
     }
-    let mut key = [0u8; KEY_LEN];
-    OsRng.fill_bytes(&mut key);
-    write_key(&path, &key).ok()?;
-    Some(key)
 }
 
+/// Best-effort `0600` on a key that already exists. Failure leaves the bytes alone.
+#[cfg(all(not(windows), unix))]
+fn tighten_mode(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(all(not(windows), not(unix)))]
+fn tighten_mode(_path: &std::path::Path) {}
+
+/// Create `token.key` without truncating a file another process just claimed.
 #[cfg(not(windows))]
-fn write_key(path: &std::path::Path, key: &[u8]) -> Result<(), ()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|_| ())?;
-        file.write_all(key).map_err(|_| ())?;
-        Ok(())
+fn publish_key(dir: &std::path::Path, path: &std::path::Path) -> Option<[u8; KEY_LEN]> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let mut key = [0u8; KEY_LEN];
+    OsRng.fill_bytes(&mut key);
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".token.key.tmp-{}-{seq}", std::process::id()));
+    if write_new(&tmp, &key).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, key).map_err(|_| ())
+    match std::fs::hard_link(&tmp, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp);
+            Some(key)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            // Another process published token.key between our read and the link.
+            let _ = std::fs::remove_file(&tmp);
+            read_settled_key(path)
+        }
+        Err(_) => {
+            // hard_link is not available here. Claim the final name directly.
+            let _ = std::fs::remove_file(&tmp);
+            match write_new(path, &key) {
+                Ok(()) => Some(key),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => read_settled_key(path),
+                Err(_) => None,
+            }
+        }
     }
+}
+
+/// Read the key that won the race. A short file is retried briefly in case the
+/// winner's write is not visible yet, then left untouched.
+#[cfg(not(windows))]
+fn read_settled_key(path: &std::path::Path) -> Option<[u8; KEY_LEN]> {
+    const TRIES: usize = 5;
+    for attempt in 0..TRIES {
+        match std::fs::read(path) {
+            Ok(bytes) if bytes.len() == KEY_LEN => {
+                tighten_mode(path);
+                let mut key = [0u8; KEY_LEN];
+                key.copy_from_slice(&bytes);
+                return Some(key);
+            }
+            Ok(_) if attempt + 1 < TRIES => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(_) => return None,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && attempt + 1 < TRIES => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// `create_new` plus a full write and sync. A partial file we created is removed
+/// so a short `token.key` is not stuck in place (that length is never replaced).
+/// An `AlreadyExists` error does not remove anything: that file is not ours.
+#[cfg(not(windows))]
+fn write_new(path: &std::path::Path, key: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = open_new(path)?;
+    let result = file.write_all(key).and_then(|_| file.sync_all());
+    if result.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+#[cfg(all(not(windows), unix))]
+fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(all(not(windows), not(unix)))]
+fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 #[cfg(windows)]
@@ -238,6 +326,54 @@ mod tests {
         assert_eq!(open(&sealed.kind, &sealed.blob).as_deref(), Some(token));
         assert!(open("plain", token).is_none());
         assert!(open(&sealed.kind, "aaaa").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_config(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "zocket-secret-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // Windows seals with DPAPI and never reads token.key.
+    #[cfg(not(windows))]
+    #[test]
+    fn bad_length_token_key_is_left_byte_identical() {
+        let dir = temp_config("short");
+        let _guard = crate::hosts::override_config_dir(&dir);
+        let path = dir.join("token.key");
+        let junk = b"not-a-32-byte-key";
+        std::fs::write(&path, junk).unwrap();
+        assert!(seal("resume-token").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), junk);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn existing_key_is_reused_and_the_file_is_unchanged() {
+        let dir = temp_config("reuse");
+        let _guard = crate::hosts::override_config_dir(&dir);
+        let path = dir.join("token.key");
+        let key = [0xABu8; 32];
+        std::fs::write(&path, key).unwrap();
+        let sealed = seal("resume-token").expect("seal");
+        assert_eq!(std::fs::read(&path).unwrap(), key);
+        assert_eq!(open(&sealed.kind, &sealed.blob).as_deref(), Some("resume-token"));
+        assert_eq!(std::fs::read(&path).unwrap(), key);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("token.key")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

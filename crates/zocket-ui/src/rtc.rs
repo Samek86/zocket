@@ -1246,13 +1246,21 @@ mod engine {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let Ok(mut child) = cmd.spawn() else {
-            while rx.recv().is_ok() {}
+            // Dropping `rx` fails `read_audio`'s `send`, which already ends
+            // that loop. Draining with `recv` would sit forever on a stalled track.
             return;
         };
         if let Some(mut stdin) = child.stdin.take() {
-            while let Ok(bytes) = rx.recv() {
-                if stdin.write_all(&bytes).is_err() {
-                    break;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(15)) {
+                    Ok(bytes) => {
+                        if stdin.write_all(&bytes).is_err() {
+                            break;
+                        }
+                    }
+                    // Timeout: the track stalled, so stop ffmpeg and leave.
+                    // Disconnect is the old `recv` error and takes this same path.
+                    Err(_) => break,
                 }
             }
         }
@@ -1264,12 +1272,20 @@ mod engine {
         let mut stdin = None;
         let mut reader = None;
         let mut pts = 0u64;
-        while let Ok(frame) = rx.recv() {
+        loop {
+            // 15s with no frame means the track stalled. Disconnect is the
+            // old `recv` error. Both stop ffmpeg and end this thread.
+            let frame = match rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(frame) => frame,
+                Err(_) => break,
+            };
             if child.is_none() {
                 let Some((width, height)) = vp8_key_size(&frame) else {
                     continue;
                 };
                 let Some(decoder) = spawn_decoder(&room, &peer) else {
+                    // Dropping `rx` fails `read_video`'s `send`, which ends
+                    // that loop. No drain: a stalled track would never finish.
                     return;
                 };
                 child = Some(decoder.0);

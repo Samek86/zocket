@@ -3699,6 +3699,11 @@ export component App inherits Window {
         height: root.height;
 
         Sidebar {
+            // Account, Admin, and Livechat navs cover this column, but a
+            // covered sidebar still takes clicks through nav gaps (the
+            // account X hit the sort tool). Hide it while a nav shows;
+            // LivechatNav exists only on the main screen.
+            visible: root.screen != "account" && root.screen != "admin" && !(root.livechat-nav && root.screen == "main");
             x: 0;
             height: parent.height;
             rows: root.rooms;

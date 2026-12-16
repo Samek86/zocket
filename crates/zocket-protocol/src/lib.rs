@@ -129,6 +129,16 @@ pub use audio_assets::{
     DesktopPermission, ListedSound, SoundChange, SoundFile,
 };
 
+pub use broadcast::{
+    broadcast_status_params, camera_clear_params, camera_streaming_options,
+    camera_streaming_params, chunk_payload, livestream_get_params, livestream_settings_present,
+    media_socket_url, oauth_popup_url, parse_camera_broadcast, record_press, recorder_mime,
+    set_broadcast_status_params, set_livestream_status_params, show_camera_button,
+    socket_url_accepted, status_label, status_matches, stream_status_params,
+    user_data_has_livestream, CameraBroadcast, MediaFeed, RecordPress, CAPTURE_MIME, CHUNK_MS,
+    POPUP_POLL, PREVIEW_WIDTH, STATUS_BROADCASTING, STATUS_FINISHED, STATUS_POLL, STATUS_PREPARING,
+    STATUS_READY, STATUS_STARTING, STOP_CLOSE,
+};
 pub use client::{fetch_public_json, run_iframe_login, IframeRun, Rc0743Session};
 pub use cloud::{
     cloud_connect_params, cloud_connected, cloud_login_url, cloud_page, cloud_pane, cloud_status,
@@ -207,26 +217,6 @@ pub use livechat::{
     TriggerRow, TriggerSave, UserSuggest,
 };
 pub use livechat::{
-    appearance_after_reset, appearance_committed, appearance_from_docs, appearance_params,
-    appearance_subscription_params, bool_seed, css_color, install_notice, install_script,
-    judge_clock, local_to_utc, office_enabled_seed, office_enabled_value, office_from_docs,
-    office_rows, office_subscription_params, parse_appearance_message, public_setting_value,
-    rtrim_slashes, save_office_hours_params, save_setting_params, seed_bool, utc_to_local,
-    AppearanceValues, OfficeDay, APPEARANCE_IDS, OFFICE_SAVE_ORDER,
-};
-pub use livechat_desk::{
-    agent_table, analytics_agent_params, analytics_chart_params, analytics_groups,
-    analytics_overview_params,
-    chart_by_value, chart_points, composer_notice, custom_range, day_window, default_range,
-    external_notes, external_params, facebook_pages, facebook_params, facebook_state, facebook_step,
-    format_l, format_range_day, group_by_value, hour_labels, monitor_params, monitor_snapshot,
-    overview_metrics, preset_range, seconds_clock, shift_range, show_next, show_prev,
-    subscribe_succeeded, test_disabled_edited, test_disabled_saved, timings_overview,
-    webhook_from_docs, webhook_save_params, AnalyticsGroup, ChartChoice,
-    DateFault, DateRange, ExternalNote, FacebookPage, FacebookStep, Metric, MonitorSnap, Now,
-    Point, WebhookForm, CHART_COLORS, WEBHOOK_DOCS,
-};
-pub use livechat::{
     agent_label, apply_agent_status, can_see_buttons, change_status_params, close_comment_error,
     close_room_params, current_chats, custom_rows, edit_seed, enabled_departments, forward_agents,
     guest_pool, has_subscription, header_icon as livechat_header_icon, manager_visible, moment_ms,
@@ -243,15 +233,24 @@ pub use livechat::{
     EditSeed, NavPage, OptionsItem, ParsedAgent, PastChat, QueueAgent, QueueDepartment, RoomFilter,
     VisitorFace, VisitorMail, CHANGE_STATUS as LIVECHAT_CHANGE_STATUS, CHAT_PAGE, QUEUE_ROW,
 };
-pub use broadcast::{
-    broadcast_status_params, camera_clear_params, camera_streaming_options, camera_streaming_params,
-    chunk_payload, livestream_get_params, livestream_settings_present, media_socket_url,
-    oauth_popup_url, parse_camera_broadcast, record_press, recorder_mime,
-    set_broadcast_status_params, set_livestream_status_params, show_camera_button,
-    socket_url_accepted, status_label, status_matches, stream_status_params,
-    user_data_has_livestream, CameraBroadcast, MediaFeed, RecordPress, CAPTURE_MIME, CHUNK_MS,
-    POPUP_POLL, PREVIEW_WIDTH, STATUS_BROADCASTING, STATUS_FINISHED, STATUS_POLL, STATUS_PREPARING,
-    STATUS_READY, STATUS_STARTING, STOP_CLOSE,
+pub use livechat::{
+    appearance_after_reset, appearance_committed, appearance_from_docs, appearance_params,
+    appearance_subscription_params, bool_seed, css_color, install_notice, install_script,
+    judge_clock, local_to_utc, office_enabled_seed, office_enabled_value, office_from_docs,
+    office_rows, office_subscription_params, parse_appearance_message, public_setting_value,
+    rtrim_slashes, save_office_hours_params, save_setting_params, seed_bool, utc_to_local,
+    AppearanceValues, OfficeDay, APPEARANCE_IDS, OFFICE_SAVE_ORDER,
+};
+pub use livechat_desk::{
+    agent_table, analytics_agent_params, analytics_chart_params, analytics_groups,
+    analytics_overview_params, chart_by_value, chart_points, composer_notice, custom_range,
+    day_window, default_range, external_notes, external_params, facebook_pages, facebook_params,
+    facebook_state, facebook_step, format_l, format_range_day, group_by_value, hour_labels,
+    monitor_params, monitor_snapshot, overview_metrics, preset_range, seconds_clock, shift_range,
+    show_next, show_prev, subscribe_succeeded, test_disabled_edited, test_disabled_saved,
+    timings_overview, webhook_from_docs, webhook_save_params, AnalyticsGroup, ChartChoice,
+    DateFault, DateRange, ExternalNote, FacebookPage, FacebookStep, Metric, MonitorSnap, Now,
+    Point, WebhookForm, CHART_COLORS, WEBHOOK_DOCS,
 };
 pub use livestream::{
     announcement_settings_params, announcement_update, broadcast_announcement,
@@ -356,11 +355,12 @@ pub use typing::{
 };
 pub use upload::{
     apply_collapse_switch, attachment_collapsed, attachment_media, attachment_video_url,
-    check_upload, content_type_allowed, encode_uri, fetch_file, fetch_file_capped, file_upload_path,
-    format_upload_bytes, keep_local_attachment_state, max_file_bytes, mime_from_name,
-    pdf_canvas_link, percent, post_rooms_upload, progress_label, render_pdf_first_page,
-    upload_mime, Media, MediaKind, Transfer, UploadBlock, UploadPolicy, UploadSpec, CANCELLED,
-    DEFAULT_WHITELIST, FILE_DOWNLOAD_CAP, PDF_CANVAS_DPI, PDF_CANVAS_SCALE,
+    check_upload, content_disposition_filename, content_type_allowed, encode_uri, fetch_file,
+    fetch_file_capped, file_upload_path, format_upload_bytes, keep_local_attachment_state,
+    max_file_bytes, mime_from_name, pdf_canvas_link, percent, post_rooms_upload, progress_label,
+    render_pdf_first_page, upload_mime, wait_child_timeout, FetchedFile, Media, MediaKind,
+    Transfer, UploadBlock, UploadPolicy, UploadSpec, CANCELLED, DEFAULT_WHITELIST,
+    FILE_DOWNLOAD_CAP, PDF_CANVAS_DPI, PDF_CANVAS_SCALE,
 };
 pub use video::{
     composer_actions, file_name as video_file_name, is_webm, place_dialog, video_message_visible,
@@ -395,17 +395,22 @@ pub trait Session: Send + Sync {
     fn get_json(&self, path: &str) -> Result<Value, Error>;
     /// `POST` JSON to a REST path with the session headers.
     fn post_json(&self, path: &str, body: Value) -> Result<Value, Error>;
-    /// `GET` raw bytes and the content type (avatars, assets, file downloads).
-    fn get_bytes(&self, path: &str) -> Result<(String, Vec<u8>), Error>;
+    /// `GET` raw bytes (avatars, assets, file downloads).
+    ///
+    /// `content_type` is the Content-Type header, or empty when the server
+    /// sent none. `filename` is parsed from Content-Disposition when present,
+    /// so a Japanese or Korean upload name is not lost. The read stops at
+    /// [`FILE_DOWNLOAD_CAP`].
+    fn get_bytes(&self, path: &str) -> Result<FetchedFile, Error>;
     /// Auto-loaded content (attachment images, a PDF canvas) must pass a cap.
     /// An explicit user save may use [`Self::get_bytes`], which is still
     /// capped at [`FILE_DOWNLOAD_CAP`].
-    fn get_bytes_capped(&self, path: &str, cap: usize) -> Result<(String, Vec<u8>), Error> {
-        let (kind, bytes) = self.get_bytes(path)?;
-        if bytes.len() > cap {
+    fn get_bytes_capped(&self, path: &str, cap: usize) -> Result<FetchedFile, Error> {
+        let fetched = self.get_bytes(path)?;
+        if fetched.bytes.len() > cap {
             return Err(Error::Message("download is too large".into()));
         }
-        Ok((kind, bytes))
+        Ok(fetched)
     }
     /// GET an oEmbed image. External hosts are fetched with no session headers.
     fn fetch_preview_image(&self, url: &str) -> Result<Vec<u8>, Error>;

@@ -26,7 +26,8 @@ pub fn play(kind: &str, volume_percent: u8) {
         }
         #[cfg(windows)]
         {
-            let _ = std::process::Command::new("powershell")
+            // Spawn failure is ignored: there is no second player on Windows.
+            if let Ok(mut child) = std::process::Command::new("powershell")
                 .args([
                     "-NoProfile",
                     "-Command",
@@ -35,17 +36,26 @@ pub fn play(kind: &str, volume_percent: u8) {
                         path.display()
                     ),
                 ])
-                .status();
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                let _ = zocket_protocol::wait_child_timeout(&mut child, SOUND_LIMIT);
+            }
         }
         #[cfg(not(windows))]
         {
             for program in ["pw-play", "paplay", "aplay"] {
-                if std::process::Command::new(program)
-                    .arg(&path)
-                    .status()
-                    .is_ok()
-                {
-                    break;
+                match spawn_sound(program, &[], &path) {
+                    // `.status().is_ok()` stopped the chain on any exit, including
+                    // a non-zero one. A timeout is not an exit: the file is stuck,
+                    // so the next program must not be started on it either.
+                    // Spawn failure (`Err`) still tries the next program.
+                    // `play_file_at` is stricter: only a successful exit stops
+                    // the chain, and a timeout still refuses to fall through.
+                    Ok(Some(_)) | Ok(None) => break,
+                    Err(_) => continue,
                 }
             }
         }
@@ -114,21 +124,41 @@ pub fn play_file_at(bytes: &[u8], extension: &str, volume_percent: u8) {
             ("pw-play", &[]),
         ];
         for (program, args) in attempts {
-            let played = std::process::Command::new(program)
-                .args(*args)
-                .arg(&path)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false);
-            if played {
-                break;
+            match spawn_sound(program, args, &path) {
+                Ok(Some(status)) if status.success() => break,
+                // Timeout kills the player. Trying the next one would play
+                // the same hostile file again. A non-zero exit still falls
+                // through, which is what `status.success()` used to do.
+                Ok(None) => break,
+                _ => continue,
             }
         }
         let _ = std::fs::remove_file(&path);
     });
+}
+
+/// Longer than any notification. Past this the file is stuck or hostile.
+const SOUND_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Spawn `program` on `path` and wait at most [`SOUND_LIMIT`].
+///
+/// `Err` means it did not start (or the wait itself failed): the caller
+/// tries the next program. `Ok(None)` means the limit elapsed and the
+/// process was killed. Stdout and stderr are discarded so a chatty player
+/// cannot fill a pipe and stall the wait.
+fn spawn_sound(
+    program: &str,
+    args: &[&str],
+    path: &std::path::Path,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    zocket_protocol::wait_child_timeout(&mut child, SOUND_LIMIT)
 }
 
 fn chime() -> Vec<f32> {

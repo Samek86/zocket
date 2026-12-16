@@ -275,7 +275,7 @@ pub fn fetch_preview_image(
     }
     // `http` is the no-redirect client. A hop that leaves the origin drops
     // the session; the read still stops at [`PREVIEW_IMAGE_CAP`].
-    let (_kind, bytes) = crate::net::get_capped(
+    let fetched = crate::net::get_capped(
         http,
         auth,
         image,
@@ -283,7 +283,7 @@ pub fn fetch_preview_image(
         Duration::from_secs(10),
         "preview image",
     )?;
-    Ok(bytes)
+    Ok(fetched.bytes)
 }
 
 /// GET the bytes `<video>` or `<audio>` would load.
@@ -315,7 +315,7 @@ pub fn fetch_media(
         Duration::from_secs(30),
         "the video",
     ) {
-        Ok((_kind, bytes)) => Ok(bytes),
+        Ok(fetched) => Ok(fetched.bytes),
         Err(Error::Message(text)) if text == "the video is too large" => {
             Err(Error::Message("the video is too large to play".into()))
         }

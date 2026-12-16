@@ -467,6 +467,42 @@ pub fn pdf_canvas_link<'a>(message: &'a Value, attachment: &'a Value) -> Option<
     Some(link)
 }
 
+/// Poll `child` until it exits or `timeout` elapses.
+///
+/// External parsers and players are not trusted to finish. `Child::wait`
+/// would pin the caller for as long as the process lives. On timeout the
+/// child is killed and reaped, and `Ok(None)` means the limit was hit
+/// rather than an exit status. A real exit is `Ok(Some(status))`.
+pub fn wait_child_timeout(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let start = std::time::Instant::now();
+    let slice = std::time::Duration::from_millis(20);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(err) => {
+                // Still reap. Dropping `Child` does not wait, so a later
+                // exit would leave a zombie for the life of this process.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        }
+        if start.elapsed() >= timeout {
+            // Reap after the kill. A process that exits in the gap still
+            // has to be waited on, or it stays a zombie.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        let left = timeout.saturating_sub(start.elapsed());
+        std::thread::sleep(slice.min(left));
+    }
+}
+
 /// Page 1 of a PDF as a PNG, at [`PDF_CANVAS_DPI`].
 /// `renderPdfToCanvas` uses pdf.js `getPage(1)` and `scale` 0.5.
 /// A file poppler will not open returns an error. The row then stays the
@@ -484,12 +520,16 @@ pub fn render_pdf_first_page(pdf: &[u8]) -> Result<Vec<u8>, String> {
     let pdf_path = dir.join(format!("{stem}.pdf"));
     let prefix = dir.join(&stem);
     let png_path = dir.join(format!("{stem}.png"));
+    // stderr goes to a file. A pipe fills up and `wait` never returns.
+    let err_path = dir.join(format!("{stem}.err"));
     let _guard = PdfTemp {
         pdf: pdf_path.clone(),
         png: png_path.clone(),
+        err: err_path.clone(),
     };
     std::fs::write(&pdf_path, pdf).map_err(|err| err.to_string())?;
-    let output = std::process::Command::new("pdftoppm")
+    let stderr = std::fs::File::create(&err_path).map_err(|err| err.to_string())?;
+    let mut child = std::process::Command::new("pdftoppm")
         .args([
             "-f",
             "1",
@@ -502,10 +542,19 @@ pub fn render_pdf_first_page(pdf: &[u8]) -> Result<Vec<u8>, String> {
         ])
         .arg(&pdf_path)
         .arg(&prefix)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr)
+        .spawn()
         .map_err(|err| err.to_string())?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
+    let status = wait_child_timeout(&mut child, std::time::Duration::from_secs(15))
+        .map_err(|err| err.to_string())?;
+    let Some(status) = status else {
+        return Err("pdftoppm timed out".into());
+    };
+    if !status.success() {
+        let err_bytes = std::fs::read(&err_path).unwrap_or_default();
+        let err = String::from_utf8_lossy(&err_bytes);
         let err = err.trim();
         return Err(if err.is_empty() {
             "pdftoppm failed".into()
@@ -525,12 +574,14 @@ static PDF_RENDER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 struct PdfTemp {
     pdf: std::path::PathBuf,
     png: std::path::PathBuf,
+    err: std::path::PathBuf,
 }
 
 impl Drop for PdfTemp {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.pdf);
         let _ = std::fs::remove_file(&self.png);
+        let _ = std::fs::remove_file(&self.err);
     }
 }
 
@@ -559,16 +610,182 @@ fn number(value: Option<&Value>) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Bytes from `GET /file-upload/...`, plus the name the server asked us to use.
+#[derive(Debug)]
+pub struct FetchedFile {
+    pub content_type: String,
+    /// Parsed `Content-Disposition` filename. `None` when the header is missing
+    /// or does not carry a usable `filename` / `filename*` parameter.
+    pub filename: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// `filename` / `filename*` from a `Content-Disposition` header value.
+///
+/// Parameters are split on `;` outside of quoted strings, so a semicolon
+/// inside a quoted name stays part of the name. `filename*` (RFC 5987) wins
+/// over `filename` when its charset is `utf-8` or `iso-8859-1`. Any other
+/// charset is ignored and the plain `filename` is used instead. An empty
+/// name is `None`.
+pub fn content_disposition_filename(value: &str) -> Option<String> {
+    let mut extended = None;
+    let mut plain = None;
+    for (name, raw) in disposition_parameters(value) {
+        if extended.is_none() && name.eq_ignore_ascii_case("filename*") {
+            extended = decode_extended_filename(&raw);
+        } else if plain.is_none() && name.eq_ignore_ascii_case("filename") {
+            plain = nonempty(unquote_header(&raw));
+        }
+    }
+    extended.or(plain)
+}
+
+fn nonempty(name: String) -> Option<String> {
+    if name.trim().is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+/// `token` or `token=value` pieces. The leading disposition type (`attachment`)
+/// has no `=` and is skipped by the caller.
+fn disposition_parameters(value: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = value.trim();
+    while !rest.is_empty() {
+        let (piece, next) = split_disposition_piece(rest);
+        rest = next.trim_start();
+        let piece = piece.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        let Some((name, raw)) = piece.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        out.push((name.to_string(), raw.trim().to_string()));
+    }
+    out
+}
+
+/// Split on the next `;` that is not inside a quoted string. A backslash
+/// inside quotes escapes the following character, including a quote or a
+/// semicolon, so those do not end the parameter.
+fn split_disposition_piece(input: &str) -> (&str, &str) {
+    let mut in_quotes = false;
+    let mut escape = false;
+    for (index, ch) in input.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if in_quotes && ch == '\\' {
+            escape = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if ch == ';' && !in_quotes {
+            return (&input[..index], &input[index + ch.len_utf8()..]);
+        }
+    }
+    (input, "")
+}
+
+/// Strip one pair of surrounding quotes and RFC 2616 backslash escapes.
+/// Unquoted text is returned unchanged, including raw UTF-8 Japanese or Korean.
+fn unquote_header(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.len() < 2 || !raw.starts_with('"') || !raw.ends_with('"') {
+        return raw.to_string();
+    }
+    let inner = &raw[1..raw.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some(escaped) => out.push(escaped),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// `charset'language'percent-encoded`. `+` is a literal plus, not a space:
+/// this is an RFC 5987 value, not form data.
+fn decode_extended_filename(raw: &str) -> Option<String> {
+    let raw = unquote_header(raw);
+    let (charset, rest) = raw.split_once('\'')?;
+    let (_language, encoded) = rest.split_once('\'')?;
+    let bytes = percent_decode_bytes(encoded);
+    let name = match charset.trim().to_ascii_lowercase().as_str() {
+        "utf-8" => String::from_utf8_lossy(&bytes).into_owned(),
+        "iso-8859-1" => bytes.iter().copied().map(char::from).collect(),
+        _ => return None,
+    };
+    nonempty(name)
+}
+
+fn percent_decode_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some((byte, next)) = take_percent_byte(rest) {
+            out.push(byte);
+            rest = next;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        let width = ch.len_utf8();
+        out.extend_from_slice(&rest.as_bytes()[..width]);
+        rest = &rest[width..];
+    }
+    out
+}
+
+fn take_percent_byte(text: &str) -> Option<(u8, &str)> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || bytes[0] != b'%' {
+        return None;
+    }
+    let hi = hex_nibble(bytes[1])?;
+    let lo = hex_nibble(bytes[2])?;
+    Some(((hi << 4) | lo, &text[3..]))
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// `GET /file-upload/:fileId/:name` with both auth forms `requestCanAccessFiles` accepts.
 ///
 /// `http` must use [`reqwest::redirect::Policy::none`]. The read stops at
 /// [`FILE_DOWNLOAD_CAP`]. A relative path is this server; an absolute URL on
 /// another host is fetched with no session headers.
+///
+/// The filename is taken from `Content-Disposition` when the server sends one.
+/// Header bytes are decoded lossily: a Japanese name may be raw UTF-8, which
+/// `HeaderValue::to_str` would reject.
 pub fn fetch_file(
     http: &reqwest::blocking::Client,
     auth: &Auth,
     path: &str,
-) -> Result<(String, Vec<u8>), Error> {
+) -> Result<FetchedFile, Error> {
     fetch_file_capped(http, auth, path, FILE_DOWNLOAD_CAP)
 }
 
@@ -579,13 +796,21 @@ pub fn fetch_file_capped(
     auth: &Auth,
     path: &str,
     cap: usize,
-) -> Result<(String, Vec<u8>), Error> {
+) -> Result<FetchedFile, Error> {
     let url = if path.starts_with("http://") || path.starts_with("https://") {
         path.to_string()
     } else {
         format!("{}{path}", auth.server)
     };
-    crate::net::get_capped(http, auth, &url, cap, Duration::from_secs(30), "download")
+    let got = crate::net::get_capped(http, auth, &url, cap, Duration::from_secs(30), "download")?;
+    Ok(FetchedFile {
+        content_type: got.content_type,
+        filename: got
+            .content_disposition
+            .as_deref()
+            .and_then(content_disposition_filename),
+        bytes: got.bytes,
+    })
 }
 
 /// Posts `spec` to `rooms.upload`. A `Transfer` reports bytes and aborts on cancel.
@@ -1216,9 +1441,14 @@ mod tests {
     fn file_download_sends_the_cookie_and_the_auth_headers() {
         let (server, rx) = spawn_server(response("200 OK", "image/png", b"PNGDATA"));
         let path = file_upload_path("abc", "my file.png");
-        let (kind, bytes) = fetch_file(&no_redirect_client(), &auth_for(&server), &path).unwrap();
-        assert!(kind.starts_with("image/png"), "{kind}");
-        assert_eq!(bytes, b"PNGDATA");
+        let fetched = fetch_file(&no_redirect_client(), &auth_for(&server), &path).unwrap();
+        assert!(
+            fetched.content_type.starts_with("image/png"),
+            "{}",
+            fetched.content_type
+        );
+        assert_eq!(fetched.bytes, b"PNGDATA");
+        assert!(fetched.filename.is_none());
         let captured = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let line = captured.head.lines().next().unwrap().to_ascii_lowercase();
         assert!(
@@ -1236,14 +1466,18 @@ mod tests {
     #[test]
     fn a_file_on_another_host_does_not_send_the_session() {
         let (other, rx) = spawn_server(response("200 OK", "text/plain", b"other"));
-        let (kind, bytes) = fetch_file(
+        let fetched = fetch_file(
             &no_redirect_client(),
             &auth_for("http://chat.example"),
             &format!("{other}/file-upload/id/a.bin"),
         )
         .unwrap();
-        assert!(kind.starts_with("text/plain"), "{kind}");
-        assert_eq!(bytes, b"other");
+        assert!(
+            fetched.content_type.starts_with("text/plain"),
+            "{}",
+            fetched.content_type
+        );
+        assert_eq!(fetched.bytes, b"other");
         let captured = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(
             header(&captured.head, "x-auth-token").is_none(),
@@ -1263,17 +1497,82 @@ mod tests {
     }
 
     #[test]
+    fn content_disposition_filename_keeps_japanese_and_korean() {
+        // 日本語.txt
+        assert_eq!(
+            content_disposition_filename(
+                "attachment; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.txt"
+            ),
+            Some("日本語.txt".into())
+        );
+        // 한글.txt
+        assert_eq!(
+            content_disposition_filename("attachment; filename*=UTF-8''%ED%95%9C%EA%B8%80.txt"),
+            Some("한글.txt".into())
+        );
+        assert_eq!(
+            content_disposition_filename("attachment; filename=\"日本語.txt\""),
+            Some("日本語.txt".into())
+        );
+        assert_eq!(
+            content_disposition_filename(
+                "attachment; filename=\"fallback.txt\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.txt"
+            ),
+            Some("日本語.txt".into())
+        );
+        assert_eq!(
+            content_disposition_filename(
+                "attachment; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.txt; filename=\"fallback.txt\""
+            ),
+            Some("日本語.txt".into())
+        );
+        assert_eq!(
+            content_disposition_filename("attachment; filename=\"foo;bar.txt\"; size=3"),
+            Some("foo;bar.txt".into())
+        );
+        assert_eq!(
+            content_disposition_filename("attachment; filename=\"say \\\"hi\\\".txt\""),
+            Some("say \"hi\".txt".into())
+        );
+        // Unknown charset is not a name; the plain parameter still is.
+        assert_eq!(
+            content_disposition_filename(
+                "attachment; filename=\"plain.txt\"; filename*=euc-jp''%A4%A2"
+            ),
+            Some("plain.txt".into())
+        );
+        // é in ISO-8859-1 is the single byte 0xE9.
+        assert_eq!(
+            content_disposition_filename("attachment; filename*=iso-8859-1''caf%E9.txt"),
+            Some("caf\u{00e9}.txt".into())
+        );
+        assert_eq!(content_disposition_filename(""), None);
+        assert_eq!(content_disposition_filename("attachment"), None);
+        assert_eq!(content_disposition_filename("filename*=nope"), None);
+        assert_eq!(content_disposition_filename(";;;"), None);
+        assert_eq!(content_disposition_filename("filename=\"\""), None);
+        assert_eq!(
+            content_disposition_filename("attachment; filename*=UTF-8''"),
+            None
+        );
+    }
+
+    #[test]
     fn a_same_origin_redirect_drops_the_session_off_host() {
         let (other, other_rx) = spawn_server(response("200 OK", "text/plain", b"there"));
         let (origin, origin_rx) = spawn_server(redirect_to(&format!("{other}/landed")));
-        let (kind, bytes) = fetch_file(
+        let fetched = fetch_file(
             &no_redirect_client(),
             &auth_for(&origin),
             "/file-upload/id/a.png",
         )
         .unwrap();
-        assert!(kind.starts_with("text/plain"), "{kind}");
-        assert_eq!(bytes, b"there");
+        assert!(
+            fetched.content_type.starts_with("text/plain"),
+            "{}",
+            fetched.content_type
+        );
+        assert_eq!(fetched.bytes, b"there");
         let first = origin_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(header(&first.head, "x-auth-token"), Some("tok"));
         assert_eq!(header(&first.head, "x-user-id"), Some("uid"));
@@ -1313,6 +1612,26 @@ mod tests {
         let err =
             fetch_file_capped(&no_redirect_client(), &auth_for(&server), "/file", 8).unwrap_err();
         assert_eq!(err.to_string(), "download is too large");
+    }
+
+    #[test]
+    fn fetch_file_reads_content_disposition_filename() {
+        let body = b"PNGDATA";
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E.png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut reply = head.into_bytes();
+        reply.extend_from_slice(body);
+        let (server, _rx) = spawn_server(reply);
+        let fetched = fetch_file(
+            &no_redirect_client(),
+            &auth_for(&server),
+            "/file-upload/abc/x",
+        )
+        .unwrap();
+        assert_eq!(fetched.filename.as_deref(), Some("日本語.png"));
+        assert_eq!(fetched.bytes, b"PNGDATA");
     }
 
     #[test]
@@ -1470,5 +1789,24 @@ mod tests {
         assert_eq!((width, height), (306, 396));
         assert!(render_pdf_first_page(b"not a pdf").is_err());
         assert!(render_pdf_first_page(&[]).is_err());
+    }
+
+    // `true` and `sleep` are the short-lived commands available on Unix.
+    // This crate has no other process tests, so Windows is left out.
+    #[cfg(unix)]
+    #[test]
+    fn wait_child_timeout_returns_status_or_none() {
+        let mut quick = std::process::Command::new("true").spawn().unwrap();
+        let status = wait_child_timeout(&mut quick, std::time::Duration::from_secs(2))
+            .unwrap()
+            .expect("true exits immediately");
+        assert!(status.success());
+
+        let mut slow = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let timed = wait_child_timeout(&mut slow, std::time::Duration::from_millis(80)).unwrap();
+        assert!(timed.is_none());
     }
 }

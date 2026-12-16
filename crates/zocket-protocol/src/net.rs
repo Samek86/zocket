@@ -115,6 +115,16 @@ fn announced_len(response: &reqwest::blocking::Response) -> Option<u64> {
     }
 }
 
+/// Body from [`get_capped`], plus the headers a file download needs.
+#[derive(Debug)]
+pub(crate) struct CappedGet {
+    pub content_type: String,
+    /// `Content-Disposition`, decoded lossily. A Japanese name may be raw
+    /// UTF-8, which `HeaderValue::to_str` would reject.
+    pub content_disposition: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
 /// GET `url`, following at most five redirects by hand.
 ///
 /// `http` must be built with [`reqwest::redirect::Policy::none`]. A client
@@ -130,7 +140,7 @@ pub(crate) fn get_capped(
     cap: usize,
     timeout: Duration,
     what: &str,
-) -> Result<(String, Vec<u8>), Error> {
+) -> Result<CappedGet, Error> {
     let mut current = Url::parse(url).map_err(|err| Error::Message(err.to_string()))?;
     require_http(&current, what)?;
     // The first URL decides whether any hop may carry the session. A later
@@ -175,14 +185,22 @@ pub(crate) fn get_capped(
         if !status.is_success() {
             return Err(Error::Message(format!("HTTP {status}")));
         }
-        let kind = response
+        let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .unwrap_or("")
             .to_string();
+        let content_disposition = response
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
         let bytes = read_capped(response, cap, what)?;
-        return Ok((kind, bytes));
+        return Ok(CappedGet {
+            content_type,
+            content_disposition,
+            bytes,
+        });
     }
 }
 
