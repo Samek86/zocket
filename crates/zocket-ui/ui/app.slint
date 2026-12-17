@@ -2880,6 +2880,12 @@ export component App inherits Window {
     in-out property <string> audio-time: "00:00";
     in property <string> playing-id;
     in property <float> play-progress;
+    in property <bool> play-paused;
+    in property <image> video-frame;
+    in property <float> play-volume: 1;
+    in property <string> play-time;
+    callback video-seek(float);
+    callback video-volume(float);
 
     in property <bool> tip-open: false;
     in property <string> tip-people;
@@ -3851,6 +3857,12 @@ export component App inherits Window {
                 hover-id: root.hover-id;
                 playing-id: root.playing-id;
                 play-progress: root.play-progress;
+                play-paused: root.play-paused;
+                video-frame: root.video-frame;
+                play-volume: root.play-volume;
+                play-time: root.play-time;
+                video-seek(f) => { root.video-seek(f); }
+                video-volume(f) => { root.video-volume(f); }
                 copy-message(m) => { root.copy-message(m); }
                 copy-all => { root.copy-all(); }
                 open-attachment(id, index) => { root.open-attachment(id, index); }

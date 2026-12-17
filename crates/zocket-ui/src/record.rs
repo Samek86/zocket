@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use zocket_protocol::{file_name, format_elapsed, wav_duration_ms, Session, AUDIO_MIME};
 
 use crate::i18n;
-use crate::{background, notice, session, App, Shared};
+use crate::{background, mf, notice, session, App, Shared};
 
 pub fn start(ui: &App, state: &Shared) {
     if ui.get_audio_phase() != "" {
@@ -219,6 +219,33 @@ pub fn toggle_preview(ui: &App, state: &Shared, id: String, index: i32) {
 
 fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video: bool) {
     if ui.get_playing_id() == key {
+        // An in-app video session pauses/resumes in place; audio and the
+        // external-player path keep the old stop-on-second-click.
+        let mut st = state.borrow_mut();
+        if st.video_player.is_some() && st.video_key == key {
+            if st.video_ended {
+                st.video_ended = false;
+                st.video_paused = false;
+                if let Some(player) = st.video_player.as_ref() {
+                    player.seek(0.0);
+                    player.play();
+                }
+            } else {
+                st.video_paused = !st.video_paused;
+                if let Some(player) = st.video_player.as_ref() {
+                    if st.video_paused {
+                        player.pause();
+                    } else {
+                        player.play();
+                    }
+                }
+            }
+            let paused = st.video_paused;
+            drop(st);
+            ui.set_play_paused(paused);
+            return;
+        }
+        drop(st);
         stop_playback(ui, state);
         return;
     }
@@ -229,6 +256,12 @@ fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video:
     let Some(link) = link else {
         return;
     };
+    let volume = state.borrow().video_volume as f64;
+    if video {
+        // Marks the pending session so a stale download finishing after
+        // another click cannot hijack the player.
+        state.borrow_mut().video_key = key.clone();
+    }
     background(
         move || -> Result<StartedPlay, String> {
             let bytes = if video {
@@ -243,15 +276,38 @@ fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video:
             let path =
                 std::env::temp_dir().join(format!("zocket-play-{}", name.replace("%20", " ")));
             std::fs::write(&path, &bytes).map_err(|err| err.to_string())?;
-            let poster = if video { poster_png(&path) } else { None };
             let secs = wav_duration_ms(&bytes)
                 .map(|ms| ms as f32 / 1000.0)
                 .unwrap_or(0.0);
+            // Windows video plays in-app through Media Foundation; the
+            // first live frame replaces the poster, so none is extracted.
+            // A setup failure here, or a codec error later (video_tick),
+            // falls back to the default external player.
+            if video && mf::supported() {
+                match mf::Player::open(path.clone(), volume) {
+                    Ok(player) => {
+                        return Ok(StartedPlay {
+                            key,
+                            path,
+                            child: None,
+                            player: Some(player),
+                            secs,
+                            poster: None,
+                            link,
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!("zocket: Media Foundation open failed: {err}");
+                    }
+                }
+            }
+            let poster = if video { poster_png(&path) } else { None };
             let child = spawn_player(&path)?;
             Ok(StartedPlay {
                 key,
                 path,
-                child,
+                child: Some(child),
+                player: None,
                 secs,
                 poster,
                 link,
@@ -259,11 +315,31 @@ fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video:
         },
         |ui, state, result| match result {
             Ok(started) => {
+                if started.player.is_some() && state.borrow().video_key != started.key {
+                    // A newer click superseded this download.
+                    if let Some(player) = started.player {
+                        player.stop();
+                    }
+                    let _ = std::fs::remove_file(&started.path);
+                    return;
+                }
+                let in_app = started.player.is_some();
                 let mut st = state.borrow_mut();
-                st.play_child = Some(started.child);
+                st.play_child = started.child;
                 st.play_path = started.path.display().to_string();
-                st.play_started = Some(Instant::now());
-                st.play_secs = probe_seconds(&started.path).unwrap_or(started.secs);
+                st.play_started = if in_app { None } else { Some(Instant::now()) };
+                st.play_secs = if in_app {
+                    0.0
+                } else {
+                    probe_seconds(&started.path).unwrap_or(started.secs)
+                };
+                st.video_player = started.player;
+                if in_app {
+                    st.video_key = started.key.clone();
+                    st.video_paused = false;
+                    st.video_ended = false;
+                    st.video_duration = 0.0;
+                }
                 let showed = started.poster.is_some();
                 if let Some(png) = started.poster.as_deref().and_then(poster_image) {
                     st.images
@@ -278,6 +354,10 @@ fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video:
                 }
                 ui.set_playing_id(started.key.into());
                 ui.set_play_progress(0.0);
+                ui.set_play_paused(false);
+                ui.set_play_time("".into());
+                ui.set_video_frame(slint::Image::default());
+                ui.set_play_volume(state.borrow().video_volume);
             }
             Err(err) => notice(ui, err),
         },
@@ -287,19 +367,31 @@ fn play_link(ui: &App, state: &Shared, key: String, link: Option<String>, video:
 struct StartedPlay {
     key: String,
     path: PathBuf,
-    child: Child,
+    child: Option<Child>,
+    player: Option<mf::Player>,
     secs: f32,
     poster: Option<Vec<u8>>,
     link: String,
 }
 
 pub(crate) fn stop_playback(ui: &App, state: &Shared) {
-    let (child, path) = {
+    let (child, path, player) = {
         let mut st = state.borrow_mut();
         st.play_started = None;
         st.play_secs = 0.0;
-        (st.play_child.take(), st.play_path.clone())
+        st.video_key.clear();
+        st.video_paused = false;
+        st.video_ended = false;
+        st.video_duration = 0.0;
+        (
+            st.play_child.take(),
+            st.play_path.clone(),
+            st.video_player.take(),
+        )
     };
+    if let Some(player) = player {
+        player.stop();
+    }
     if let Some(mut child) = child {
         let _ = child.kill();
         let _ = child.wait();
@@ -310,6 +402,118 @@ pub(crate) fn stop_playback(ui: &App, state: &Shared) {
     }
     ui.set_playing_id("".into());
     ui.set_play_progress(0.0);
+    ui.set_play_paused(false);
+    ui.set_play_time("".into());
+    ui.set_video_frame(slint::Image::default());
+}
+
+/// ~30fps pull of the newest Media Foundation frame into the inline box.
+/// Runs on its own timer (main.rs); a no-op without a video session.
+pub fn video_tick(ui: &App, state: &Shared) {
+    let snapshot = {
+        let st = state.borrow();
+        let Some(player) = st.video_player.as_ref() else {
+            return;
+        };
+        player.snapshot()
+    };
+    if let Some(err) = snapshot.error {
+        fallback_external(ui, state, &err);
+        return;
+    }
+    if let Some(frame) = snapshot.frame {
+        let pixels =
+            slint::SharedPixelBuffer::clone_from_slice(&frame.rgba, frame.width, frame.height);
+        ui.set_video_frame(slint::Image::from_rgba8(pixels));
+    }
+    {
+        let mut st = state.borrow_mut();
+        if snapshot.duration > 0.0 {
+            st.video_duration = snapshot.duration;
+        }
+        if snapshot.ended && !st.video_ended {
+            st.video_ended = true;
+            st.video_paused = true;
+            ui.set_play_paused(true);
+        }
+    }
+    if snapshot.duration > 0.0 {
+        ui.set_play_progress((snapshot.position / snapshot.duration).clamp(0.0, 1.0) as f32);
+        ui.set_play_time(
+            format!(
+                "{} / {}",
+                format_clock(snapshot.position),
+                format_clock(snapshot.duration)
+            )
+            .into(),
+        );
+    }
+}
+
+fn format_clock(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// Seek track: `fraction` is 0..=1 of the duration.
+pub fn video_seek(ui: &App, state: &Shared, fraction: f32) {
+    let mut st = state.borrow_mut();
+    let duration = st.video_duration;
+    if duration <= 0.0 {
+        return;
+    }
+    if let Some(player) = st.video_player.as_ref() {
+        player.seek(fraction.clamp(0.0, 1.0) as f64 * duration);
+    }
+    if st.video_ended && fraction < 1.0 {
+        st.video_ended = false;
+        st.video_paused = false;
+        if let Some(player) = st.video_player.as_ref() {
+            player.play();
+        }
+        ui.set_play_paused(false);
+    }
+    ui.set_play_progress(fraction.clamp(0.0, 1.0));
+}
+
+/// Volume track: `fraction` is 0..=1, remembered for the next video.
+pub fn video_volume(ui: &App, state: &Shared, fraction: f32) {
+    let volume = fraction.clamp(0.0, 1.0);
+    let mut st = state.borrow_mut();
+    st.video_volume = volume;
+    if let Some(player) = st.video_player.as_ref() {
+        player.set_volume(volume as f64);
+    }
+    ui.set_play_volume(volume);
+}
+
+/// Unsupported codec / decode failure: hand the downloaded file to the
+/// default player. The temp file is kept (the external player may still
+/// be opening it); the next play overwrites it.
+fn fallback_external(ui: &App, state: &Shared, err: &str) {
+    let (player, path) = {
+        let mut st = state.borrow_mut();
+        st.video_key.clear();
+        st.video_paused = false;
+        st.video_ended = false;
+        st.video_duration = 0.0;
+        st.play_started = None;
+        st.play_secs = 0.0;
+        (st.video_player.take(), st.play_path.clone())
+    };
+    if let Some(player) = player {
+        player.stop();
+    }
+    ui.set_playing_id("".into());
+    ui.set_play_progress(0.0);
+    ui.set_play_paused(false);
+    ui.set_play_time("".into());
+    ui.set_video_frame(slint::Image::default());
+    if !path.is_empty() && opener::open(&path).is_ok() {
+        notice(ui, format!("{err} — opened in the default player instead"));
+    } else {
+        notice(ui, err.to_string());
+    }
 }
 
 fn stop_child(child: &mut Child) {
@@ -404,16 +608,31 @@ fn spawn_player(path: &PathBuf) -> Result<Child, String> {
 }
 
 /// First frame of a video, scaled to the `.inline-video` max width.
+/// Windows extracts it with Media Foundation (no ffmpeg dependency);
+/// other platforms shell out to ffmpeg.
 pub(crate) fn poster_png(path: &PathBuf) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        let frame = mf::poster(path)?;
+        let image = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        let bytes = png.into_inner();
+        return (bytes.len() >= 32).then_some(bytes);
+    }
+    #[allow(unreachable_code)]
+    poster_png_ffmpeg(path)
+}
+
+#[cfg(not(windows))]
+fn poster_png_ffmpeg(path: &PathBuf) -> Option<Vec<u8>> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let stamp = SEQ.fetch_add(1, Ordering::Relaxed);
     // A piped PNG larger than the pipe buffer deadlocks if it is read
     // only after `wait`. The frame is written to a file instead.
-    let png_path = std::env::temp_dir().join(format!(
-        "zocket-poster-{}-{stamp}.png",
-        std::process::id()
-    ));
+    let png_path =
+        std::env::temp_dir().join(format!("zocket-poster-{}-{stamp}.png", std::process::id()));
     let mut child = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-ss", "0", "-i"])
         .arg(path)

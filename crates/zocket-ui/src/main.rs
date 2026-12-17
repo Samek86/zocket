@@ -31,6 +31,7 @@ mod live;
 mod livechat_ui;
 mod location;
 mod markdown;
+mod mf;
 mod meet;
 mod memory;
 mod offscreen;
@@ -319,6 +320,14 @@ pub struct State {
     pub play_path: String,
     pub play_started: Option<std::time::Instant>,
     pub play_secs: f32,
+    /// In-app Media Foundation video player (Windows). `video_key` is the
+    /// `playing-id` it owns; empty when no video session is active.
+    pub video_player: Option<mf::Player>,
+    pub video_key: String,
+    pub video_volume: f32,
+    pub video_paused: bool,
+    pub video_ended: bool,
+    pub video_duration: f64,
     pub admin: AdminView,
     pub popup: popup::Popup,
     pub gallery: gallery::Open,
@@ -902,6 +911,12 @@ impl State {
             play_path: String::new(),
             play_started: None,
             play_secs: 0.0,
+            video_player: None,
+            video_key: String::new(),
+            video_volume: 1.0,
+            video_paused: false,
+            video_ended: false,
+            video_duration: 0.0,
             admin: AdminView::new(),
             popup: popup::Popup::default(),
             gallery: gallery::Open::default(),
@@ -1185,6 +1200,13 @@ impl State {
         self.play_path.clear();
         self.play_started = None;
         self.play_secs = 0.0;
+        if let Some(player) = self.video_player.take() {
+            player.stop();
+        }
+        self.video_key.clear();
+        self.video_paused = false;
+        self.video_ended = false;
+        self.video_duration = 0.0;
         self.admin = AdminView::new();
         self.popup = popup::Popup::default();
         self.gallery = gallery::Open::default();
@@ -1667,7 +1689,26 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         },
     );
+    // Video frames advance faster than the 100ms poll; a dedicated
+    // ~30fps tick pulls the newest Media Foundation frame (no-op when
+    // no video session is active).
+    let weak = ui.as_weak();
+    let video_state = state.clone();
+    let video_timer = slint::Timer::default();
+    video_timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(33),
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                guarded(&ui, "video", || record::video_tick(&ui, &video_state));
+            }
+        },
+    );
     let result = ui.run();
+    video_timer.stop();
+    if let Some(player) = state.borrow_mut().video_player.take() {
+        player.stop();
+    }
     timer.stop();
     rtc::shutdown();
     vrec::release(&state);
@@ -2593,6 +2634,12 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_play_audio, |ui, state, id, index| {
         record::toggle(&ui, state, id.to_string(), index);
+    });
+    on!(ui, state, on_video_seek, |ui, state, fraction| {
+        record::video_seek(&ui, state, fraction);
+    });
+    on!(ui, state, on_video_volume, |ui, state, fraction| {
+        record::video_volume(&ui, state, fraction);
     });
     on!(ui, state, on_upload_send, |ui, state| {
         upload::confirm(&ui, state);

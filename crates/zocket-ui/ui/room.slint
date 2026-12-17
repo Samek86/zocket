@@ -272,27 +272,36 @@ export struct LinkPreview {
 }
 
 // `<video controls class="inline-video">`. The box is at most 480×270
-// (150px tall in compact). Play, the track, and a poster frame.
+// (150px tall in compact). Poster frame until playback starts, then the
+// live Media Foundation frame (`live-frame`) with play/pause, a seek
+// track, the time, and a volume track.
 component InlineVideo inherits Rectangle {
     in property <length> box-width;
     in property <length> box-height;
     in property <image> frame;
+    // This box owns the active player (`playing-id` matches).
     in property <bool> playing;
+    in property <bool> paused;
     in property <float> progress;
+    in property <image> live-frame;
+    in property <float> volume: 1;
+    in property <string> time;
     callback play();
+    callback seek(float);
+    callback set-volume(float);
     width: root.box-width;
     height: root.box-height;
     background: @linear-gradient(135deg, #1d3557 0%, #457b9d 100%);
     clip: true;
-    if root.frame.width == 0: Text { width: 100%; y: parent.height / 2 - 44px; text: "動画"; font-size: 20px; font-weight: 700; color: #ffffffcc; horizontal-alignment: center; }
+    if root.frame.width == 0 && root.live-frame.width == 0: Text { width: 100%; y: parent.height / 2 - 44px; text: "動画"; font-size: 20px; font-weight: 700; color: #ffffffcc; horizontal-alignment: center; }
     Image {
         width: 100%;
         height: 100%;
-        source: root.frame;
+        source: root.playing && root.live-frame.width > 0 ? root.live-frame : root.frame;
         image-fit: contain;
         image-rendering: smooth;
     }
-    if !root.playing: Rectangle {
+    if !root.playing || root.paused: Rectangle {
         x: (parent.width - 56px) / 2;
         y: (parent.height - 56px) / 2;
         width: 56px;
@@ -326,14 +335,15 @@ component InlineVideo inherits Rectangle {
                 y: 6px;
                 width: 16px;
                 height: 16px;
-                name: root.playing ? "pause" : "play";
+                name: root.playing && !root.paused ? "pause" : "play";
                 tint: #ffffff;
             }
         }
-        Rectangle {
+        // Seek track. Click or drag; only live while this box plays.
+        seek-track := Rectangle {
             x: 32px;
             y: 12px;
-            width: parent.width - 44px;
+            width: parent.width - 32px - (root.playing ? 168px : 12px);
             height: 4px;
             border-radius: 2px;
             background: #ffffff44;
@@ -343,10 +353,70 @@ component InlineVideo inherits Rectangle {
                 border-radius: 2px;
                 background: #ffffff;
             }
+            TouchArea {
+                y: -8px;
+                width: 100%;
+                height: 20px;
+                mouse-cursor: root.playing ? pointer : default;
+                clicked => {
+                    if root.playing {
+                        root.seek(max(0.0, min(1.0, self.mouse-x / self.width)));
+                    }
+                }
+                moved => {
+                    if root.playing && self.pressed {
+                        root.seek(max(0.0, min(1.0, self.mouse-x / self.width)));
+                    }
+                }
+            }
+        }
+        if root.playing: Text {
+            x: parent.width - 164px;
+            width: 84px;
+            height: 28px;
+            text: root.time;
+            font-size: 11px;
+            color: #ffffff;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        if root.playing: Text {
+            x: parent.width - 76px;
+            width: 24px;
+            height: 28px;
+            text: "Vol";
+            font-size: 10px;
+            color: #ffffffcc;
+            vertical-alignment: center;
+        }
+        if root.playing: Rectangle {
+            x: parent.width - 52px;
+            y: 12px;
+            width: 44px;
+            height: 4px;
+            border-radius: 2px;
+            background: #ffffff44;
+            Rectangle {
+                width: parent.width * root.volume;
+                height: 4px;
+                border-radius: 2px;
+                background: #ffffff;
+            }
+            TouchArea {
+                y: -8px;
+                width: 100%;
+                height: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.set-volume(max(0.0, min(1.0, self.mouse-x / self.width))); }
+                moved => {
+                    if self.pressed {
+                        root.set-volume(max(0.0, min(1.0, self.mouse-x / self.width)));
+                    }
+                }
+            }
         }
     }
 }
-
 export struct Attachment {
     // "file", "image", "quote", "audio", "click", "pdf"
     kind: string,
@@ -685,6 +755,12 @@ component AttachmentView inherits Rectangle {
     callback collapse();
     in property <bool> playing;
     in property <float> progress;
+    in property <bool> paused;
+    in property <image> live-frame;
+    in property <float> volume: 1;
+    in property <string> time;
+    callback seek(float);
+    callback set-volume(float);
     min-height: column.preferred-height;
     Rectangle {
         x: 0;
@@ -832,8 +908,14 @@ component AttachmentView inherits Rectangle {
             box-height: root.data.image-height;
             frame: root.data.image;
             playing: root.playing;
+            paused: root.paused;
             progress: root.progress;
+            live-frame: root.live-frame;
+            volume: root.volume;
+            time: root.time;
             play => { root.play(); }
+            seek(f) => { root.seek(f); }
+            set-volume(f) => { root.set-volume(f); }
         }
         if root.data.kind == "audio": Rectangle {
             height: 36px;
@@ -952,6 +1034,12 @@ component LinkPreviewView inherits Rectangle {
     in property <LinkPreview> data;
     in property <bool> playing: false;
     in property <float> progress: 0;
+    in property <bool> paused;
+    in property <image> live-frame;
+    in property <float> volume: 1;
+    in property <string> time;
+    callback seek(float);
+    callback set-volume(float);
     // "open" | "hide" | "expand" | "load" | "play" | "switch" | "site" | "title" | "author" | "frame" | "offer"
     callback act(string);
     property <bool> collapsed: root.data.kind == "collapsed";
@@ -1049,8 +1137,14 @@ component LinkPreviewView inherits Rectangle {
                         box-height: root.data.image-height;
                         frame: root.data.image;
                         playing: root.playing;
+                        paused: root.paused;
                         progress: root.progress;
+                        live-frame: root.live-frame;
+                        volume: root.volume;
+                        time: root.time;
                         play => { root.act("play"); }
+                        seek(f) => { root.seek(f); }
+                        set-volume(f) => { root.set-volume(f); }
                     }
                 }
             }
@@ -1354,6 +1448,12 @@ component MessageView inherits Rectangle {
     callback open-link(string);
     in property <string> playing-id;
     in property <float> play-progress;
+    in property <bool> play-paused;
+    in property <image> video-frame;
+    in property <float> play-volume: 1;
+    in property <string> play-time;
+    callback video-seek(float);
+    callback video-volume(float);
     // Action id, message id, and the window position of the button for the popover.
     callback action(string, string, length, length);
     in property <string> start-label;
@@ -1756,7 +1856,13 @@ component MessageView inherits Rectangle {
                 data: item;
                 playing: item.play != "" && root.playing-id == item.play;
                 progress: item.play != "" && root.playing-id == item.play ? root.play-progress : 0;
+                paused: item.play != "" && root.playing-id == item.play ? root.play-paused : false;
+                live-frame: root.video-frame;
+                volume: root.play-volume;
+                time: root.play-time;
                 act(action) => { root.preview(root.msg.id, item.index, action); }
+                seek(f) => { root.video-seek(f); }
+                set-volume(f) => { root.video-volume(f); }
             }
             for attachment in root.msg.attachments: VerticalLayout {
                 padding-top: 4px;
@@ -1766,6 +1872,12 @@ component MessageView inherits Rectangle {
                     data: attachment;
                     playing: attachment.file-index >= 0 && root.playing-id == root.msg.id + ":" + attachment.file-index;
                     progress: attachment.file-index >= 0 && root.playing-id == root.msg.id + ":" + attachment.file-index ? root.play-progress : 0;
+                    paused: attachment.file-index >= 0 && root.playing-id == root.msg.id + ":" + attachment.file-index ? root.play-paused : false;
+                    live-frame: root.video-frame;
+                    volume: root.play-volume;
+                    time: root.play-time;
+                    seek(f) => { root.video-seek(f); }
+                    set-volume(f) => { root.video-volume(f); }
                     open-file => {
                         if attachment.file-index >= 0 {
                             root.open-attachment(root.msg.id, attachment.file-index);
@@ -2066,6 +2178,12 @@ export component MessageList inherits Rectangle {
     callback open-link(string);
     in property <string> playing-id;
     in property <float> play-progress;
+    in property <bool> play-paused;
+    in property <image> video-frame;
+    in property <float> play-volume: 1;
+    in property <string> play-time;
+    callback video-seek(float);
+    callback video-volume(float);
     callback load-more();
     callback user-clicked(string);
     in property <string> selection-id;
@@ -2185,6 +2303,12 @@ export component MessageList inherits Rectangle {
             load-more => { root.load-more(); }
             playing-id: root.playing-id;
             play-progress: root.play-progress;
+            play-paused: root.play-paused;
+            video-frame: root.video-frame;
+            play-volume: root.play-volume;
+            play-time: root.play-time;
+            video-seek(f) => { root.video-seek(f); }
+            video-volume(f) => { root.video-volume(f); }
             play-audio(id, index) => { root.play-audio(id, index); }
             react(id, emoji) => { root.react(id, emoji); }
             reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }

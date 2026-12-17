@@ -7729,6 +7729,7 @@ dependencies = [
  "resvg",
  "rfd",
  "serde_json",
+ "sha2",
  "slint",
  "slint-build",
  "tiny-skia-path 0.12.0",
@@ -7736,6 +7737,7 @@ dependencies = [
  "usvg",
  "webrtc",
  "windows 0.58.0",
+ "windows-core 0.58.0",
  "winres",
  "zocket-protocol",
 ]
