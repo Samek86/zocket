@@ -282,8 +282,9 @@ component InlineVideo inherits Rectangle {
     callback play();
     width: root.box-width;
     height: root.box-height;
-    background: #000000;
+    background: @linear-gradient(135deg, #1d3557 0%, #457b9d 100%);
     clip: true;
+    if root.frame.width == 0: Text { width: 100%; y: parent.height / 2 - 44px; text: "動画"; font-size: 20px; font-weight: 700; color: #ffffffcc; horizontal-alignment: center; }
     Image {
         width: 100%;
         height: 100%;
@@ -1706,7 +1707,7 @@ component MessageView inherits Rectangle {
                 if root.msg.flow: TouchArea {
                     width: 100%;
                     height: 100%;
-                    mouse-cursor: text;
+                    mouse-cursor: root.msg.id == root.link-hover-id ? pointer : text;
                     // pressed/moved/released, not pointer-event: the ancestor
                     // ContextMenuArea consumes down/move pointer events, so
                     // only the up event arrived and drags never started
@@ -1980,10 +1981,16 @@ component MessageView inherits Rectangle {
             border-width: 1px;
             border-color: #e4e7ea;
             border-radius: 4px;
-            // Buttons set toolbar-hover on hover: the row/body hover
-            // areas lose hover under the toolbar, which used to hide
-            // it before a click could land. A background TouchArea here
-            // stole the buttons' pointer events, so there is none.
+            // Full-size background first (buttons above it): moving across
+            // the gaps between buttons used to drop hover and flicker the
+            // toolbar. It only holds toolbar-hover; clicks pass to buttons
+            // declared after it.
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                changed has-hover => { if self.has-hover { root.toolbar-hover = true; } }
+            }
             TouchArea {
                 x: 3px;
                 y: 0px;

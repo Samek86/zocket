@@ -735,6 +735,25 @@ fn parse_line(
             i += url.chars().count();
             continue;
         }
+        if boundary && mode.link.is_none() && rest.starts_with("\\\\") {
+            // File-server UNC path: blue link, click opens the folder
+            // (containing folder for a file) in Explorer.
+            let path: String = rest
+                .chars()
+                .take_while(|ch| !ch.is_whitespace() && !matches!(ch, '"' | '<' | '>' | '|'))
+                .collect();
+            let trimmed = path.trim_end_matches(['.', ',', ')', ']', '}', '。', '、']);
+            if trimmed.matches('\\').count() >= 3 && trimmed.len() > 4 {
+                flush(&mut plain, &mut out);
+                let mut linked = mode.clone();
+                linked.mentions = false;
+                linked.emoji = false;
+                linked.link = Some(format!("unc:{trimmed}"));
+                out.push(Span::text(trimmed.to_string(), linked));
+                i += trimmed.chars().count();
+                continue;
+            }
+        }
         if c == '@' && mode.mentions && boundary {
             if let Some((span, len)) = mention_at(&chars, i, mentions) {
                 flush(&mut plain, &mut out);
@@ -2092,6 +2111,13 @@ mod tests {
         assert_eq!(body.text, "docs");
         assert_eq!(href_at(&body, 0), "https://example.com");
         assert_eq!(href_at(&body, body.text.len()), "");
+    }
+
+    #[test]
+    fn unc_path_is_a_link() {
+        let lines = layout(r"see \\fileserver\share\docs\a.pdf end", &mentions(&[], false), 600.0).unwrap();
+        let body = body_from_lines(&lines, 600.0);
+        assert_eq!(href_at(&body, 4), r"unc:\\fileserver\share\docs\a.pdf");
     }
 
     #[test]

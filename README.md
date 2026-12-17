@@ -1,11 +1,22 @@
-# zocket
+# Zocket.Chat
 
-zocket is a from-scratch desktop client for an existing Rocket.Chat server. The server stays untouched. The client targets full feature parity with the official clients of that server, using less RAM, starting faster, and carrying fewer bugs than the official desktop app.
+Rust で作り直した、軽くて速い Rocket.Chat クライアントです。Electron を使わず Rust ネイティブ実装で、メモリ使用量は実測で公式クライアント約 580MB に対して約 68MB（約 1/8）です。
+
+Zocket.Chat is a from-scratch Rust + Slint desktop client for an existing Rocket.Chat server (0.74.3). The server stays untouched. No Electron, Tauri, or WebView.
+
+## Features
+
+- Full chat parity with the official 0.74.3 client: rooms, DMs, threads, reactions, files, search, preferences, admin, livechat
+- 全チャット横断の統合検索 (global search across all chats, jump to message)
+- 予約送信 (scheduled send with missed-send badge; app-local)
+- ファイルサーバー UNC パスのリンク化 (\\server\share paths open the folder in Explorer)
+- Single instance, tray resident, Japanese IME, GitHub-release auto-update
+- First launch imports the official client's server and login session
 
 ## Pinned versions
 
 - Server **0.74.3**, confirmed by `GET /api/info` (`{"version":"0.74.3"}`).
-- The official desktop app users run today is **2.17.11**. It loads the web client bundled in server 0.74.3. That web client is the behavior zocket has to match. `docs/parity-audit.md` is the feature-by-feature status (139 done, 51 partial, 82 missing against the 0.74.3 client). `docs/parity-matrix.md` uses those statuses. Protocol calls are in `docs/protocol-0.74.3.md`.
+- The official desktop app users run today is **2.17.11**. It loads the web client bundled in server 0.74.3. That web client is the behavior zocket has to match. `docs/parity-audit.md` is the feature-by-feature status (273 done, 3 blocked on embedded-browser login paths). `docs/parity-matrix.md` uses those statuses. Protocol calls are in `docs/protocol-0.74.3.md`.
 
 ## Architecture
 
@@ -14,9 +25,8 @@ Rust workspace, split so a second messenger could be added later without rewriti
 - A protocol trait is the boundary. Rocket.Chat 0.74.3 is the first implementation.
 - REST uses `reqwest` (`/api/v1`, plus the few non-v1 HTTP routes the official client actually needs: avatars and file download).
 - Realtime is Meteor DDP over WebSocket, using `tokio-tungstenite` (methods, subscriptions, and the `stream-*` channels).
-- A SQLite cache holds rooms, subscriptions, and recent messages so startup does not wait on a full resync.
 
-The UI is **Slint** (latest 1.x, at least 1.19). Among Slint, GPUI, and Iced it has the most stable Japanese IME, the lowest RAM, a stable 1.x API, a built-in tray, and a virtualized ListView. The royalty-free license is fine for this internal app as long as the About screen shows the AboutSlint widget. Japanese IME support is a hard requirement. The RAM number to beat is the official client at about **460 MB**.
+The UI is **Slint** (latest 1.x, at least 1.19). Among Slint, GPUI, and Iced it has the most stable Japanese IME, the lowest RAM, a stable 1.x API, a built-in tray, and a virtualized ListView. The royalty-free license is fine for this internal app as long as the About screen shows the AboutSlint widget. Japanese IME support is a hard requirement. Measured RAM: official client about **580 MB**, Zocket.Chat about **68 MB**.
 
 Tauri, WebView, and WebView2 are explicitly not used.
 

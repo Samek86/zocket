@@ -2903,6 +2903,11 @@ export component App inherits Window {
     in-out property <string> schedule-text;
     in-out property <string> schedule-when;
     callback schedule-cycle(int);
+    in-out property <string> schedule-query;
+    in property <[ScheduleRow]> schedule-room-rows;
+    callback schedule-search(string);
+    callback schedule-pick(string);
+    callback schedule-step(string, int);
     callback schedule-register();
     callback schedule-act(string, string);
     in property <string> modal-title;
@@ -4881,19 +4886,34 @@ export component App inherits Window {
             clicked => { root.schedule-open = false; }
             Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
         }
-        Text { x: 20px; y: 52px; text: "送信先"; font-size: 12px; color: #6b7280; }
+        Text { x: 20px; y: 52px; text: "送信先（検索）"; font-size: 12px; color: #6b7280; }
         Rectangle {
             x: 20px; y: 72px; width: parent.width - 40px; height: 36px;
             border-width: 1px; border-color: #d6dae0; border-radius: 4px;
-            Text { x: 12px; width: parent.width - 70px; height: 100%; text: root.schedule-room-label; font-size: 14px; color: Theme.text; vertical-alignment: center; overflow: elide; }
-            TouchArea { x: parent.width - 56px; width: 24px; height: 100%; mouse-cursor: pointer; clicked => { root.schedule-cycle(-1); }
-                Text { width: 100%; height: 100%; text: "<"; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; } }
-            TouchArea { x: parent.width - 28px; width: 24px; height: 100%; mouse-cursor: pointer; clicked => { root.schedule-cycle(1); }
-                Text { width: 100%; height: 100%; text: ">"; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; } }
+            TextInput {
+                x: 10px; width: parent.width - 20px; height: 100%;
+                text <=> root.schedule-query;
+                font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
+                edited => { root.schedule-search(self.text); }
+            }
         }
-        Text { x: 20px; y: 118px; text: "メッセージ"; font-size: 12px; color: #6b7280; }
+        Text { x: 20px; y: 112px; text: "選択中: " + root.schedule-room-label; font-size: 13px; font-weight: 700; color: Theme.primary; }
+        Flickable {
+            x: 20px; y: 134px; width: parent.width - 40px; height: 132px;
+            content-height: roomrows.preferred-height;
+            roomrows := VerticalLayout {
+                spacing: 2px;
+                for row in root.schedule-room-rows: Rectangle {
+                    height: 30px; border-radius: 4px;
+                    background: row.room == root.schedule-room-label ? #e8f1fe : #ffffff;
+                    Text { x: 10px; width: parent.width - 20px; height: 100%; text: row.room; font-size: 13px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick(row.id); } }
+                }
+            }
+        }
+        Text { x: 20px; y: 274px; text: "メッセージ"; font-size: 12px; color: #6b7280; }
         Rectangle {
-            x: 20px; y: 138px; width: parent.width - 40px; height: 72px;
+            x: 20px; y: 294px; width: parent.width - 40px; height: 64px;
             border-width: 1px; border-color: #d6dae0; border-radius: 4px;
             TextInput {
                 x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
@@ -4901,24 +4921,31 @@ export component App inherits Window {
                 font-size: 14px; color: Theme.text; wrap: word-wrap;
             }
         }
-        Text { x: 20px; y: 220px; text: "送信日時（YYYY-MM-DD HH:MM）"; font-size: 12px; color: #6b7280; }
-        Rectangle {
-            x: 20px; y: 240px; width: 220px; height: 36px;
-            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
-            TextInput {
-                x: 10px; width: parent.width - 20px; height: 100%;
-                text <=> root.schedule-when;
-                font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
+        Text { x: 20px; y: 366px; text: "送信日時"; font-size: 12px; color: #6b7280; }
+        Text { x: 20px; y: 386px; text: root.schedule-when; font-size: 16px; font-weight: 700; color: Theme.text; }
+        HorizontalLayout {
+            x: 20px; y: 416px; spacing: 6px;
+            for step in [{id: "day", d: -1, label: "-1日"}, {id: "day", d: 1, label: "+1日"}, {id: "hour", d: -1, label: "-1時"}, {id: "hour", d: 1, label: "+1時"}, {id: "min", d: -10, label: "-10分"}, {id: "min", d: 10, label: "+10分"}]: Rectangle {
+                width: 56px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                Text { width: 100%; height: 100%; text: step.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.schedule-step(step.id, step.d); } }
             }
         }
-        Rectangle {
-            x: 252px; y: 240px; width: 128px; height: 36px;
-            background: Theme.primary; border-radius: 4px;
-            Text { width: 100%; height: 100%; text: "登録"; color: #ffffff; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.schedule-register(); } }
+        HorizontalLayout {
+            x: 20px; y: 452px; spacing: 6px;
+            for step in [{id: "hour1", d: 1, label: "1時間後"}, {id: "tomorrow9", d: 0, label: "明日9時"}]: Rectangle {
+                width: 80px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                Text { width: 100%; height: 100%; text: step.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.schedule-step(step.id, step.d); } }
+            }
+            Rectangle {
+                width: 128px; height: 30px; background: Theme.primary; border-radius: 4px;
+                Text { width: 100%; height: 100%; text: "登録"; color: #ffffff; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.schedule-register(); } }
+            }
         }
         Flickable {
-            x: 20px; y: 292px; width: parent.width - 40px; height: parent.height - 312px;
+            x: 20px; y: 494px; width: parent.width - 40px; height: parent.height - 514px;
             content-height: rows.preferred-height;
             rows := VerticalLayout {
                 spacing: 8px;

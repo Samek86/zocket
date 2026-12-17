@@ -2333,6 +2333,36 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_schedule_cycle, |ui, state, delta| {
         cycle_schedule_room(&ui, state, delta);
     });
+    on!(ui, state, on_schedule_search, |ui, state, query| {
+        paint_schedule_rooms(&ui, state, query.as_str());
+    });
+    on!(ui, state, on_schedule_pick, |ui, state, id| {
+        {
+            let mut st = state.borrow_mut();
+            if let Some(index) = st.rooms.iter().position(|room| room.id == id.as_str()) {
+                st.schedule_room = index;
+            }
+        }
+        ui.set_schedule_room_label(schedule_room_label(state).into());
+        paint_schedule_rooms(&ui, state, ui.get_schedule_query().as_str());
+    });
+    on!(ui, state, on_schedule_step, |ui, state, field, delta| {
+        let _ = state;
+        let now = now_secs();
+        let base = schedule::parse_local(ui.get_schedule_when().as_str()).unwrap_or(now + 3600);
+        let next = match field.as_str() {
+            "day" => base + delta as i64 * 86400,
+            "hour" => base + delta as i64 * 3600,
+            "min" => base + delta as i64 * 60,
+            "hour1" => now + 3600,
+            "tomorrow9" => {
+                let date = schedule::format_local(now + 86400);
+                schedule::parse_local(&format!("{} 09:00", &date[..10])).unwrap_or(now + 86400)
+            }
+            _ => base,
+        };
+        ui.set_schedule_when(schedule::format_local(next).into());
+    });
     on!(ui, state, on_schedule_register, |ui, state| {
         register_schedule(&ui, state);
     });
@@ -2707,7 +2737,27 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_open_location, |ui, state, url| {
         let _ = state;
         let url = url.to_string();
-        if url.starts_with("https://") || url.starts_with("http://") {
+        if let Some(path) = url.strip_prefix("unc:") {
+        // Open the folder; for a file path, its containing folder.
+        let target = if std::path::Path::new(path).extension().is_some() {
+            std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string())
+        } else {
+            path.to_string()
+        };
+        background(
+            move || opener::open(&target).map_err(|err| err.to_string()),
+            |ui, _state, result| {
+                if let Err(err) = result {
+                    notice(ui, err);
+                }
+            },
+        );
+        return;
+    }
+    if url.starts_with("https://") || url.starts_with("http://") {
             background(
                 move || opener::open(&url).map_err(|err| err.to_string()),
                 |ui, _state, result| {
@@ -7592,6 +7642,26 @@ fn schedule_room_label(state: &Shared) -> String {
         .unwrap_or_default()
 }
 
+fn paint_schedule_rooms(ui: &App, state: &Shared, query: &str) {
+    let needle = query.to_lowercase();
+    let rows: Vec<ScheduleRow> = state
+        .borrow()
+        .rooms
+        .iter()
+        .filter(|room| needle.is_empty() || room.name.to_lowercase().contains(&needle))
+        .take(60)
+        .map(|room| ScheduleRow {
+            id: room.id.clone().into(),
+            when: "".into(),
+            room: if room.name.is_empty() { room.id.clone() } else { room.name.clone() }.into(),
+            text: "".into(),
+            status: "".into(),
+            missed: false,
+        })
+        .collect();
+    ui.set_schedule_room_rows(model(rows));
+}
+
 fn open_schedule(ui: &App, state: &Shared) {
     {
         let mut st = state.borrow_mut();
@@ -7605,6 +7675,7 @@ fn open_schedule(ui: &App, state: &Shared) {
         ui.set_schedule_when(schedule::format_local(now_secs() + 3600).into());
     }
     paint_schedule(ui, state);
+    paint_schedule_rooms(ui, state, "");
     ui.set_schedule_open(true);
 }
 
