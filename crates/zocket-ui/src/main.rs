@@ -6048,7 +6048,7 @@ struct SurroundLoad {
 
 /// Search, starred, pinned and mentions: `RoomHistoryManager.getSurroundingMessages`.
 fn jump_to_message(ui: &App, state: &Shared) {
-    let (message, open_room, loaded) = {
+    let (message, open_room_id, loaded) = {
         let st = state.borrow();
         let id = st.target.clone();
         let message = st
@@ -6063,7 +6063,7 @@ fn jump_to_message(ui: &App, state: &Shared) {
     let Some(message) = message else {
         return;
     };
-    if !message.room_id.is_empty() && message.room_id != open_room {
+    if !message.room_id.is_empty() && message.room_id != open_room_id {
         if state
             .borrow()
             .rooms
@@ -6077,7 +6077,7 @@ fn jump_to_message(ui: &App, state: &Shared) {
         }
     }
     let loaded_refs: Vec<&str> = loaded.iter().map(String::as_str).collect();
-    match jump_action(&message, &open_room, loaded_refs) {
+    match jump_action(&message, &open_room_id, loaded_refs) {
         Jump::Skip => {}
         Jump::Scroll => {
             let gen = {

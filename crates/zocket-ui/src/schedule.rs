@@ -149,7 +149,7 @@ mod tests {
         let due = parse_local("2030-01-02 03:04").unwrap();
         assert_eq!(format_local(due), "2030-01-02 03:04");
         let parsed = parse(
-            r#"[{"id":"1","roomId":"r","roomLabel":"#g","text":"hi","due":100,"status":"missed"}]"#,
+            r#"[{"id":"1","roomId":"r","roomLabel":"general","text":"hi","due":100,"status":"missed"}]"#,
         );
         assert_eq!(parsed[0].status, "missed");
     }
