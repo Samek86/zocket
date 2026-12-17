@@ -160,6 +160,10 @@ mod windows_impl {
     }
 
     pub fn acquire() -> bool {
+        // Dev verification alongside the user's running instance.
+        if std::env::var_os("ZOCKET_ALLOW_MULTI").is_some() {
+            return true;
+        }
         unsafe {
             let mutex_name = wide(MUTEX);
             let mutex = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr()));

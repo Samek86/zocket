@@ -1222,9 +1222,14 @@ fn styled(text: &str, span: &Span) -> String {
         body = format!("**{body}**");
     }
     if let Some(url) = &span.link {
-        // The href stored on the piece stays the original URL. Only the
-        // markdown destination is encoded, or Slint draws this source.
-        body = format!("[{body}]({})", markdown::encode_link_destination(url));
+        if url.starts_with("unc:") {
+            // Slint rejects non-http link destinations; color it directly.
+            body = format!("<font color=\"#1d74f5\">{body}</font>");
+        } else {
+            // The href stored on the piece stays the original URL. Only the
+            // markdown destination is encoded, or Slint draws this source.
+            body = format!("[{body}]({})", markdown::encode_link_destination(url));
+        }
     }
     body
 }
