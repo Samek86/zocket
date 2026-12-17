@@ -42,6 +42,7 @@ mod present;
 mod qr;
 mod record;
 mod rtc;
+mod schedule;
 mod scroll;
 mod secret;
 mod shell;
@@ -257,6 +258,9 @@ pub struct State {
     pub snippet_gen: u64,
     pub confirm: Option<(String, String)>,
     pub pending_update: Option<update::UpdateInfo>,
+    pub scheduled: Vec<schedule::Entry>,
+    pub schedule_room: usize,
+    pub schedule_edit: String,
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
     pub emoji_category: usize,
@@ -837,6 +841,9 @@ impl State {
             snippet_gen: 0,
             confirm: None,
             pending_update: None,
+            scheduled: Vec::new(),
+            schedule_room: 0,
+            schedule_edit: String::new(),
             emoji_for: String::new(),
             emoji_category: 0,
             emoji_tone: 0,
@@ -1548,6 +1555,28 @@ fn main() -> Result<(), slint::PlatformError> {
     wire(&ui, &state);
     if manual {
         maybe_check_updates(&ui, &state);
+    }
+    {
+        let mut entries = schedule::load();
+        let now = now_secs();
+        if schedule::mark_missed(&mut entries, now) > 0 {
+            schedule::save(&entries);
+        }
+        state.borrow_mut().scheduled = entries;
+        paint_schedule(&ui, &state);
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        let timer = slint::Timer::default();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(15),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    tick_schedule(&ui, &shared);
+                }
+            },
+        );
+        Box::leak(Box::new(timer));
     }
 
     let script = state.borrow().screen_script.clone();
@@ -2296,9 +2325,19 @@ fn wire(ui: &App, state: &Shared) {
             "search" => open_spotlight(&ui, state),
             "directory" => open_directory(&ui, state),
             "global-search" => open_global_search(&ui, state),
+            "schedule-send" => open_schedule(&ui, state),
             "create" => open_create(&ui, state),
             other => view::open_popover(&ui, state, other, x, 56.0, false),
         }
+    });
+    on!(ui, state, on_schedule_cycle, |ui, state, delta| {
+        cycle_schedule_room(&ui, state, delta);
+    });
+    on!(ui, state, on_schedule_register, |ui, state| {
+        register_schedule(&ui, state);
+    });
+    on!(ui, state, on_schedule_act, |ui, state, act, id| {
+        schedule_act(&ui, state, act.as_str(), id.as_str());
     });
     on!(ui, state, on_avatar_clicked, |ui, state| {
         view::open_popover(&ui, state, "user", 24.0, 57.0, false);
@@ -7510,6 +7549,213 @@ fn open_person_click(ui: &App, state: &Shared, username: String) {
             }
         },
     );
+}
+
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn paint_schedule(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    ui.set_schedule_missed(schedule::missed_count(&st.scheduled));
+    let rows: Vec<ScheduleRow> = st
+        .scheduled
+        .iter()
+        .map(|entry| ScheduleRow {
+            id: entry.id.clone().into(),
+            when: schedule::format_local(entry.due).into(),
+            room: entry.room_label.clone().into(),
+            text: entry.text.clone().into(),
+            status: schedule::status_label(&entry.status).into(),
+            missed: entry.status == "missed",
+        })
+        .collect();
+    drop(st);
+    ui.set_schedule_rows(model(rows));
+}
+
+fn schedule_room_label(state: &Shared) -> String {
+    let st = state.borrow();
+    st.rooms
+        .get(st.schedule_room)
+        .map(|room| {
+            if room.name.is_empty() {
+                room.id.clone()
+            } else {
+                room.name.clone()
+            }
+        })
+        .unwrap_or_default()
+}
+
+fn open_schedule(ui: &App, state: &Shared) {
+    {
+        let mut st = state.borrow_mut();
+        if let Some(index) = st.rooms.iter().position(|room| room.id == st.selected) {
+            st.schedule_room = index;
+        }
+        st.schedule_edit.clear();
+    }
+    ui.set_schedule_room_label(schedule_room_label(state).into());
+    if ui.get_schedule_when().is_empty() {
+        ui.set_schedule_when(schedule::format_local(now_secs() + 3600).into());
+    }
+    paint_schedule(ui, state);
+    ui.set_schedule_open(true);
+}
+
+fn cycle_schedule_room(ui: &App, state: &Shared, delta: i32) {
+    {
+        let mut st = state.borrow_mut();
+        if st.rooms.is_empty() {
+            return;
+        }
+        let len = st.rooms.len() as i32;
+        st.schedule_room = ((st.schedule_room as i32 + delta).rem_euclid(len)) as usize;
+    }
+    ui.set_schedule_room_label(schedule_room_label(state).into());
+}
+
+fn register_schedule(ui: &App, state: &Shared) {
+    let text = ui.get_schedule_text().to_string();
+    let when = ui.get_schedule_when().to_string();
+    let Some(due) = schedule::parse_local(&when) else {
+        notice(ui, "送信日時の形式が正しくありません（YYYY-MM-DD HH:MM）");
+        return;
+    };
+    if text.trim().is_empty() {
+        notice(ui, "メッセージを入力してください");
+        return;
+    }
+    {
+        let mut st = state.borrow_mut();
+        let Some(room) = st.rooms.get(st.schedule_room).cloned() else {
+            return;
+        };
+        let label = if room.name.is_empty() { room.id.clone() } else { room.name.clone() };
+        if st.schedule_edit.is_empty() {
+            let id = format!("{}-{}", now_secs(), st.scheduled.len());
+            st.scheduled.push(schedule::Entry {
+                id,
+                room_id: room.id,
+                room_label: label,
+                text,
+                due,
+                status: "pending".into(),
+            });
+        } else {
+            let edit = st.schedule_edit.clone();
+            if let Some(entry) = st.scheduled.iter_mut().find(|entry| entry.id == edit) {
+                entry.room_id = room.id;
+                entry.room_label = label;
+                entry.text = text;
+                entry.due = due;
+                entry.status = "pending".into();
+            }
+            st.schedule_edit.clear();
+        }
+        schedule::save(&st.scheduled);
+    }
+    ui.set_schedule_text("".into());
+    paint_schedule(ui, state);
+    notice(ui, "予約送信を登録しました");
+}
+
+fn schedule_act(ui: &App, state: &Shared, act: &str, id: &str) {
+    match act {
+        "cancel" => {
+            let mut st = state.borrow_mut();
+            st.scheduled.retain(|entry| entry.id != id);
+            schedule::save(&st.scheduled);
+            drop(st);
+            paint_schedule(ui, state);
+        }
+        "edit" => {
+            let entry = state
+                .borrow()
+                .scheduled
+                .iter()
+                .find(|entry| entry.id == id)
+                .cloned();
+            if let Some(entry) = entry {
+                {
+                    let mut st = state.borrow_mut();
+                    st.schedule_edit = entry.id.clone();
+                    if let Some(index) =
+                        st.rooms.iter().position(|room| room.id == entry.room_id)
+                    {
+                        st.schedule_room = index;
+                    }
+                }
+                ui.set_schedule_text(entry.text.into());
+                ui.set_schedule_when(schedule::format_local(entry.due).into());
+                ui.set_schedule_room_label(schedule_room_label(state).into());
+            }
+        }
+        "send-now" => send_scheduled(ui, state, id),
+        _ => {}
+    }
+}
+
+fn send_scheduled(ui: &App, state: &Shared, id: &str) {
+    let Some(session) = session(state) else {
+        notice(ui, "ログインしていないため送信できません");
+        return;
+    };
+    let entry = state
+        .borrow()
+        .scheduled
+        .iter()
+        .find(|entry| entry.id == id)
+        .cloned();
+    let Some(entry) = entry else {
+        return;
+    };
+    let entry_id = entry.id.clone();
+    background(
+        move || {
+            let ok = session.send(&entry.room_id, &entry.text).is_ok();
+            (entry_id, ok)
+        },
+        |ui, state, (entry_id, ok)| {
+            {
+                let mut st = state.borrow_mut();
+                if let Some(entry) =
+                    st.scheduled.iter_mut().find(|entry| entry.id == entry_id)
+                {
+                    entry.status = if ok { "sent" } else { "failed" }.into();
+                }
+                schedule::save(&st.scheduled);
+            }
+            paint_schedule(ui, state);
+            notice(
+                ui,
+                if ok {
+                    "予約メッセージを送信しました"
+                } else {
+                    "予約メッセージの送信に失敗しました"
+                },
+            );
+        },
+    );
+}
+
+fn tick_schedule(ui: &App, state: &Shared) {
+    let now = now_secs();
+    let due: Vec<String> = state
+        .borrow()
+        .scheduled
+        .iter()
+        .filter(|entry| entry.status == "pending" && entry.due <= now)
+        .map(|entry| entry.id.clone())
+        .collect();
+    for id in due {
+        send_scheduled(ui, state, &id);
+    }
 }
 
 fn open_global_search(ui: &App, state: &Shared) {

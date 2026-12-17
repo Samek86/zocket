@@ -1,0 +1,156 @@
+//! Local scheduled sends. Rocket.Chat 0.74.3 has no scheduled-message
+//! API, so entries live in `scheduled.json` in the config directory and
+//! fire while the app runs. Entries that came due while the app was off
+//! become `missed`: they are never auto-sent on launch; the user picks
+//! send-now or a new time in the schedule panel (red badge on the button).
+
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: String,
+    pub room_id: String,
+    pub room_label: String,
+    pub text: String,
+    /// Unix seconds, local wall time chosen by the user.
+    pub due: i64,
+    /// pending | sent | failed | missed
+    pub status: String,
+}
+
+pub fn load() -> Vec<Entry> {
+    let path = crate::hosts::config_dir().join("scheduled.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    parse(&text)
+}
+
+pub fn parse(text: &str) -> Vec<Entry> {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some(Entry {
+                id: item.get("id")?.as_str()?.to_string(),
+                room_id: item.get("roomId")?.as_str()?.to_string(),
+                room_label: item
+                    .get("roomLabel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                text: item.get("text")?.as_str()?.to_string(),
+                due: item.get("due")?.as_i64()?,
+                status: item
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("pending")
+                    .to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn save(entries: &[Entry]) {
+    let dir = crate::hosts::config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let body = Value::Array(
+        entries
+            .iter()
+            .map(|entry| {
+                json!({
+                    "id": entry.id,
+                    "roomId": entry.room_id,
+                    "roomLabel": entry.room_label,
+                    "text": entry.text,
+                    "due": entry.due,
+                    "status": entry.status,
+                })
+            })
+            .collect(),
+    );
+    let _ = std::fs::write(dir.join("scheduled.json"), body.to_string());
+}
+
+/// Pending entries already due at load time were missed while off.
+pub fn mark_missed(entries: &mut [Entry], now: i64) -> usize {
+    let mut missed = 0;
+    for entry in entries {
+        if entry.status == "pending" && entry.due <= now {
+            entry.status = "missed".into();
+            missed += 1;
+        }
+    }
+    missed
+}
+
+pub fn missed_count(entries: &[Entry]) -> i32 {
+    entries.iter().filter(|entry| entry.status == "missed").count() as i32
+}
+
+/// `YYYY-MM-DD HH:MM` local time to unix seconds.
+pub fn parse_local(text: &str) -> Option<i64> {
+    use chrono::TimeZone;
+    let naive = chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M").ok()?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|time| time.timestamp())
+}
+
+pub fn format_local(due: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(due, 0)
+        .single()
+        .map(|time| time.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_default()
+}
+
+pub fn status_label(status: &str) -> &'static str {
+    match status {
+        "sent" => "送信済み",
+        "failed" => "失敗",
+        "missed" => "未送信（期限超過）",
+        _ => "待機中",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_local, mark_missed, missed_count, parse, parse_local, Entry};
+
+    #[test]
+    fn missed_marking_and_round_trip() {
+        let mut entries = vec![
+            Entry {
+                id: "1".into(),
+                room_id: "r".into(),
+                room_label: "#general".into(),
+                text: "hi".into(),
+                due: 100,
+                status: "pending".into(),
+            },
+            Entry {
+                id: "2".into(),
+                room_id: "r".into(),
+                room_label: "#general".into(),
+                text: "later".into(),
+                due: 9_999_999_999,
+                status: "pending".into(),
+            },
+        ];
+        assert_eq!(mark_missed(&mut entries, 200), 1);
+        assert_eq!(missed_count(&entries), 1);
+        let due = parse_local("2030-01-02 03:04").unwrap();
+        assert_eq!(format_local(due), "2030-01-02 03:04");
+        let parsed = parse(
+            r#"[{"id":"1","roomId":"r","roomLabel":"#g","text":"hi","due":100,"status":"missed"}]"#,
+        );
+        assert_eq!(parsed[0].status, "missed");
+    }
+}

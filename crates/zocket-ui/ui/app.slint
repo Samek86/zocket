@@ -31,6 +31,15 @@ export struct UploadBar {
     action: string,
 }
 
+export struct ScheduleRow {
+    id: string,
+    when: string,
+    room: string,
+    text: string,
+    status: string,
+    missed: bool,
+}
+
 export struct FlexRow {
     title: string,
     detail: string,
@@ -2887,6 +2896,15 @@ export component App inherits Window {
     in property <bool> popover-right;
 
     in-out property <bool> modal-open;
+    in property <int> schedule-missed: 0;
+    in-out property <bool> schedule-open: false;
+    in property <[ScheduleRow]> schedule-rows;
+    in property <string> schedule-room-label;
+    in-out property <string> schedule-text;
+    in-out property <string> schedule-when;
+    callback schedule-cycle(int);
+    callback schedule-register();
+    callback schedule-act(string, string);
     in property <string> modal-title;
     in property <string> modal-text;
     in property <string> modal-icon: "modal-warning";
@@ -3681,6 +3699,7 @@ export component App inherits Window {
             search-placeholder: root.search-placeholder;
             search-empty: root.search-empty;
             search-focus: root.search-focus;
+            schedule-missed: root.schedule-missed;
             tool(id, x) => { root.tool(id, x); }
             avatar-clicked => { root.avatar-clicked(); }
             open(id) => { root.open-room(id); }
@@ -4843,6 +4862,82 @@ export component App inherits Window {
         buttons: root.call-buttons;
         tiles: root.call-tiles;
         act(id) => { root.call-act(id); }
+    }
+
+    if root.schedule-open: Rectangle {
+        x: parent.width - 420px;
+        width: 420px;
+        height: parent.height;
+        background: #ffffff;
+        border-width: 1px;
+        border-color: #e4e7ea;
+        Text { x: 20px; y: 16px; text: "予約送信"; font-size: 18px; font-weight: 700; color: Theme.text; }
+        TouchArea {
+            x: parent.width - 44px; y: 12px; width: 32px; height: 32px;
+            mouse-cursor: pointer;
+            clicked => { root.schedule-open = false; }
+            Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+        }
+        Text { x: 20px; y: 52px; text: "送信先"; font-size: 12px; color: #6b7280; }
+        Rectangle {
+            x: 20px; y: 72px; width: parent.width - 40px; height: 36px;
+            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+            Text { x: 12px; width: parent.width - 70px; height: 100%; text: root.schedule-room-label; font-size: 14px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+            TouchArea { x: parent.width - 56px; width: 24px; height: 100%; mouse-cursor: pointer; clicked => { root.schedule-cycle(-1); }
+                Text { width: 100%; height: 100%; text: "<"; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; } }
+            TouchArea { x: parent.width - 28px; width: 24px; height: 100%; mouse-cursor: pointer; clicked => { root.schedule-cycle(1); }
+                Text { width: 100%; height: 100%; text: ">"; horizontal-alignment: center; vertical-alignment: center; color: Theme.text; } }
+        }
+        Text { x: 20px; y: 118px; text: "メッセージ"; font-size: 12px; color: #6b7280; }
+        Rectangle {
+            x: 20px; y: 138px; width: parent.width - 40px; height: 72px;
+            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+            TextInput {
+                x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
+                text <=> root.schedule-text;
+                font-size: 14px; color: Theme.text; wrap: word-wrap;
+            }
+        }
+        Text { x: 20px; y: 220px; text: "送信日時（YYYY-MM-DD HH:MM）"; font-size: 12px; color: #6b7280; }
+        Rectangle {
+            x: 20px; y: 240px; width: 220px; height: 36px;
+            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+            TextInput {
+                x: 10px; width: parent.width - 20px; height: 100%;
+                text <=> root.schedule-when;
+                font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            x: 252px; y: 240px; width: 128px; height: 36px;
+            background: Theme.primary; border-radius: 4px;
+            Text { width: 100%; height: 100%; text: "登録"; color: #ffffff; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.schedule-register(); } }
+        }
+        Flickable {
+            x: 20px; y: 292px; width: parent.width - 40px; height: parent.height - 312px;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                spacing: 8px;
+                for row in root.schedule-rows: Rectangle {
+                    height: 76px;
+                    border-width: 1px;
+                    border-color: row.missed ? #e01e2b : #e2e6ec;
+                    border-radius: 6px;
+                    background: row.missed ? #fff5f5 : #ffffff;
+                    Text { x: 12px; y: 8px; width: parent.width - 24px; text: row.when + "  " + row.room + "  " + row.status; font-size: 12px; font-weight: 700; color: row.missed ? #e01e2b : Theme.text; overflow: elide; }
+                    Text { x: 12px; y: 28px; width: parent.width - 24px; text: row.text; font-size: 13px; color: #444444; overflow: elide; }
+                    HorizontalLayout {
+                        x: 12px; y: 48px; spacing: 12px;
+                        for act in [{id: "send-now", label: "今すぐ送信"}, {id: "edit", label: "編集"}, {id: "cancel", label: "取消"}]: TouchArea {
+                            width: 72px; height: 20px; mouse-cursor: pointer;
+                            clicked => { root.schedule-act(act.id, row.id); }
+                            Text { text: act.label; font-size: 12px; color: Theme.primary; }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if root.modal-open: Modal {
