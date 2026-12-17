@@ -4360,6 +4360,9 @@ pub fn paint_selection(ui: &App, state: &Shared) {
         .map(|body| flow::selection_rects(body, anchor, focus))
         .unwrap_or_default();
     drop(st);
+    if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
+        eprintln!("paint_selection id={id} anchor={anchor} focus={focus} rects={rects:?}");
+    }
     if id.is_empty() || anchor == focus || rects.is_empty() {
         ui.set_selection_id(SharedString::default());
         ui.set_selection_rects(model(Vec::<SelRect>::new()));
