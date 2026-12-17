@@ -2804,7 +2804,6 @@ fn wire(ui: &App, state: &Shared) {
         reply_broadcast(&ui, state, id.to_string());
     });
     on!(ui, state, on_message_action, |ui, state, kind, id, x, y| {
-        eprintln!("message_action {kind} {id} {x} {y}");
         state.borrow_mut().target = id.to_string();
         if kind == "menu" {
             view::open_popover(&ui, state, "message", x, y, true);
