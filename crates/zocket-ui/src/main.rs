@@ -18533,7 +18533,13 @@ mod screens {
                 view::open_emoji(ui, state, 385.0, height - 60.0, None);
             }
             "flex-room-info" => flex("channel-settings"),
-            "flex-search" => flex("rocket-search"),
+            "flex-search" => {
+                flex("rocket-search");
+                if let Ok(query) = std::env::var("ZOCKET_SEARCH_QUERY") {
+                    state.borrow_mut().flex_query = query;
+                    reload_flex(ui, state);
+                }
+            }
             "flex-members" => flex("members-list"),
             "flex-add-users" => flex("addUsers"),
             "flex-files" => flex("uploaded-files-list"),
