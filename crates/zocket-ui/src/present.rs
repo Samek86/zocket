@@ -106,13 +106,9 @@ pub fn refresh(ui: &App, state: &Shared) {
     let (summary, japanese, unread, site) = {
         let st = state.borrow();
         let alert = st.pref_bool("unreadAlert", true);
-        // Logged out, the shell title stays the app name. Signed in, unread.js
-        // uses `settings.get('Site_Name') || ''`.
-        let site = if st.session.is_some() {
-            st.setting_str("Site_Name", "")
-        } else {
-            "zocket".to_string()
-        };
+        // The window title is always the app name (user request
+        // 2026-12-17), never the server's Site_Name.
+        let site = "Zocket.Chat".to_string();
         (
             tray_summary(&st.rooms, alert),
             st.lang == "ja",
@@ -120,7 +116,7 @@ pub fn refresh(ui: &App, state: &Shared) {
             site,
         )
     };
-    let tip = tray_tooltip("zocket", &summary, japanese);
+    let tip = tray_tooltip("Zocket.Chat", &summary, japanese);
     let icon = badge::tray_icon(summary.mark);
     TRAY.with(|slot| {
         if let Some(tray) = slot.borrow().as_ref() {
