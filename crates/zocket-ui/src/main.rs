@@ -1515,6 +1515,9 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_server_url(server_now.clone().into());
         ui.set_about_version(env!("CARGO_PKG_VERSION").into());
         ui.set_about_auto(state.borrow().hosts.check_on_start);
+        if !flag("--no-menu-bar") {
+            ui.set_show_menu_bar(state.borrow().hosts.menu_bar_visible);
+        }
         if let Some(logo) = bundled_logo() {
             ui.set_shell_logo(logo);
         }
@@ -1685,6 +1688,7 @@ fn install_window_keys(ui: &App, state: &Shared) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     let weak = ui.as_weak();
     let shared = state.clone();
+    let alt_alone = std::rc::Rc::new(std::cell::Cell::new(false));
     ui.window().on_winit_window_event(move |_window, event| {
         let Some(ui) = weak.upgrade() else {
             return EventResult::Propagate;
@@ -1758,6 +1762,11 @@ fn install_window_keys(ui: &App, state: &Shared) {
                     if event.state == ElementState::Released {
                         let (mut ctrl, mut meta, mut shift, mut alt) = key_mods();
                         match &event.logical_key {
+                            Key::Named(NamedKey::Alt) if alt_alone.get() => {
+                                alt_alone.set(false);
+                                ui.set_show_menu_bar(!ui.get_show_menu_bar());
+                                alt = false;
+                            }
                             Key::Named(NamedKey::Control) => {
                                 ctrl = false;
                                 ui.set_ctrl_held(false);
@@ -1788,12 +1797,17 @@ fn install_window_keys(ui: &App, state: &Shared) {
                         }
                         Key::Named(NamedKey::Super) => meta = true,
                         Key::Named(NamedKey::Shift) => shift = true,
-                        Key::Named(NamedKey::Alt) => alt = true,
+                        Key::Named(NamedKey::Alt) => {
+                            alt = true;
+                            let (ctrl, meta, shift, _) = key_mods();
+                            alt_alone.set(!ctrl && !meta && !shift);
+                        }
                         _ => {}
                     }
                     set_key_mods(ctrl, meta, shift, alt);
                     return EventResult::Propagate;
                 }
+                alt_alone.set(false);
                 let (ctrl, meta, shift, alt) = key_mods();
                 let composing = ui.global::<InputFocus>().get_composing();
                 if ui.get_vrec_open()
@@ -2241,6 +2255,13 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_about_auto_changed, |_ui, state, on| {
         let mut st = state.borrow_mut();
         st.hosts.check_on_start = on;
+        if st.persist_hosts {
+            st.hosts.save();
+        }
+    });
+    on!(ui, state, on_menu_bar_visibility, |_ui, state, on| {
+        let mut st = state.borrow_mut();
+        st.hosts.menu_bar_visible = on;
         if st.persist_hosts {
             st.hosts.save();
         }

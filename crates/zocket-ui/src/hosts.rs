@@ -43,6 +43,7 @@ pub struct Book {
     pub max_rooms_open: String,
     /// The Zocket.Chat introduction (home) page has been shown once.
     pub intro_shown: bool,
+    pub menu_bar_visible: bool,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -60,6 +61,7 @@ impl Default for Book {
             user_language: String::new(),
             max_rooms_open: String::new(),
             intro_shown: false,
+            menu_bar_visible: true,
             load_error: String::new(),
             save_blocked: false,
         }
@@ -253,6 +255,9 @@ impl Book {
         if self.intro_shown {
             body["introShown"] = json!(true);
         }
+        if !self.menu_bar_visible {
+            body["menuBarVisible"] = json!(false);
+        }
         if !self.max_rooms_open.is_empty() {
             body["rc-maxRoomsOpen"] = json!(self.max_rooms_open);
         }
@@ -349,6 +354,10 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
             .get("introShown")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
+        menu_bar_visible: value
+            .get("menuBarVisible")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
         load_error: String::new(),
         save_blocked: false,
     })

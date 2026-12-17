@@ -2765,6 +2765,8 @@ export component App inherits Window {
     in-out property <bool> show-tray: true;
     in-out property <bool> show-on-unread: false;
     changed show-tray => { root.tray-visibility(root.show-tray); }
+    changed show-menu-bar => { root.menu-bar-visibility(root.show-menu-bar); }
+    callback menu-bar-visibility(bool);
     callback tray-visibility(bool);
 
     in property <bool> toast-open: false;
