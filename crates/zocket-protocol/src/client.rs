@@ -559,8 +559,12 @@ impl Rc0743Session {
                     .flatten()
                     .filter_map(|r| r.get("_id").and_then(|v| v.as_str()).map(str::to_string))
                     .collect();
-                if !ids.is_empty() {
-                    rooms = ids;
+                // rooms.get may omit DMs; the current room must always be
+                // searched (a DM search otherwise finds nothing).
+                for id in ids {
+                    if !rooms.contains(&id) {
+                        rooms.push(id);
+                    }
                 }
             }
         }

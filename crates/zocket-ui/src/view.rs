@@ -2397,7 +2397,21 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
                 let queried = !st.flex_query.trim().is_empty();
                 st.flex_has_more =
                     queried && zocket_protocol::publication_has_more(messages.len(), limit);
-                st.flex_messages = messages;
+                // Visible messages must always be findable, even if the
+                // server index lags or omits this room type.
+                let mut merged = messages;
+                let needle = st.flex_query.trim().to_string();
+                if !needle.is_empty() {
+                    for message in &st.messages {
+                        if message.text.contains(&needle)
+                            && !merged.iter().any(|found| found.id == message.id)
+                        {
+                            merged.push(message.clone());
+                        }
+                    }
+                    merged.sort_by(|a, b| b.ts.cmp(&a.ts));
+                }
+                st.flex_messages = merged;
                 st.search_all
             };
             ui.set_flex_global_search(global);
