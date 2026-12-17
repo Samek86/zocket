@@ -12188,6 +12188,20 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             drop(st);
             ui.set_link_hover_id("".into());
         }
+        6 => {
+            // Drag autoscroll: pointer near the window edge scrolls the
+            // message list so a long selection can extend past the fold.
+            let dragging = st.select.dragging;
+            drop(st);
+            if dragging {
+                let height = ui.window().size().height as f32 / ui.window().scale_factor();
+                if y > height - 140.0 {
+                    ui.invoke_scroll_by(28.0);
+                } else if y < 170.0 {
+                    ui.invoke_scroll_by(-28.0);
+                }
+            }
+        }
         _ => {
             st.select.dragging = false;
             drop(st);

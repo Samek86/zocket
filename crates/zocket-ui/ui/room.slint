@@ -1924,6 +1924,8 @@ component MessageView inherits Rectangle {
         moved => {
             if self.pressed {
                 root.body-pointer(root.msg.id, 1, self.mouse-x, self.mouse-y);
+                // Phase 6: absolute pointer for drag autoscroll at edges.
+                root.body-pointer(root.msg.id, 6, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             } else {
                 // Hover: phase 4 lets Rust set link-hover-id for the cursor.
                 root.body-pointer(root.msg.id, 4, self.mouse-x, self.mouse-y);
@@ -2080,6 +2082,10 @@ export component MessageList inherits Rectangle {
     }
     public function scroll-to-top() {
         list.content-y = 0px;
+    }
+    public function scroll-by(dy: length) {
+        root.pin-bottom = false;
+        list.content-y = max(min(0px, list.height - list.content-height), min(0px, list.content-y - dy));
     }
     public function is-at-bottom() -> bool {
         return root.at-bottom;
