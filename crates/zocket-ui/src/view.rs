@@ -2326,31 +2326,36 @@ pub fn load_flex(
             .map(|value| FlexPayload::Languages(zocket_protocol::parse_languages(&value)))
             .unwrap_or(FlexPayload::Languages(Vec::new())),
         "rocket-search" => {
-            match session.call("rocketchatSearch.getProvider", serde_json::json!([])) {
-                Ok(provider) => {
-                    let setup = zocket_protocol::search_setup(&provider);
-                    let all = zocket_protocol::effective_search_all(setup, search_all);
-                    let used = if limit > 0 { limit } else { setup.page_size };
-                    let messages = if query.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        session
-                            .search_messages(&room.id, query.trim(), all, used)
-                            .unwrap_or_default()
-                    };
-                    FlexPayload::Search {
-                        global: setup.global,
-                        page_size: setup.page_size,
-                        limit: used,
-                        messages,
-                    }
-                }
-                Err(_) => FlexPayload::Search {
+            // Provider setup only tunes page size / global checkbox. Never
+            // gate the search itself on it: if getProvider fails, search
+            // the room history anyway (server-side chat.search).
+            let setup = session
+                .call("rocketchatSearch.getProvider", serde_json::json!([]))
+                .map(|provider| zocket_protocol::search_setup(&provider))
+                .unwrap_or(zocket_protocol::SearchSetup {
                     global: false,
                     page_size: 10,
-                    limit: 10,
-                    messages: Vec::new(),
-                },
+                });
+            let all = zocket_protocol::effective_search_all(setup, search_all);
+            let used = if limit > 0 { limit } else { setup.page_size };
+            let messages = if query.trim().is_empty() {
+                Vec::new()
+            } else {
+                session
+                    .search_messages(&room.id, query.trim(), all, used)
+                    .unwrap_or_default()
+            };
+            if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
+                eprintln!(
+                    "search query={query:?} all={all} limit={used} found={}",
+                    messages.len()
+                );
+            }
+            FlexPayload::Search {
+                global: setup.global,
+                page_size: setup.page_size,
+                limit: used,
+                messages,
             }
         }
         "user-info" => {
