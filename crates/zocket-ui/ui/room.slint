@@ -1366,6 +1366,10 @@ component MessageView inherits Rectangle {
     // Mentions, starred, and pinned keep the loading dots while `hasMore`.
     property <bool> is-flexmore: root.msg.id == "__flexmore";
     property <bool> is-banner: root.is-start || root.is-more || root.is-pad || root.is-flexmore;
+    // Whole-row hover: the selection overlay covers the body, so the row
+    // TouchArea alone only hovered on the name line. Overlay reports too.
+    property <bool> body-hover: false;
+    property <bool> hovered: hover.has-hover || root.body-hover || root.force-hover;
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
     property <bool> compact: root.view-mode == 2;
     property <bool> cozy: root.view-mode == 1;
@@ -1471,7 +1475,7 @@ component MessageView inherits Rectangle {
         y: root.top-gap;
         width: 100%;
         height: content.preferred-height;
-        if (hover.has-hover || root.force-hover) && !root.is-banner: Rectangle {
+        if root.hovered && !root.is-banner: Rectangle {
             x: 0px;
             y: 0px;
             width: 100%;
@@ -1880,38 +1884,6 @@ component MessageView inherits Rectangle {
             }
         }
         }
-        // `.read-receipt`: top 2px, right 0.5rem. Hidden while the row is hovered
-        // or active, because the action buttons sit in that corner.
-        if root.msg.receipt != "" && !(hover.has-hover || root.force-hover) && !root.is-banner: Icon {
-            x: root.width - 16px - 13px;
-            y: 2px;
-            width: 13px;
-            height: 13px;
-            name: "check";
-            // `.read` is `#1d74f5`. `color-component-color` is `#cbced1`.
-            tint: root.msg.receipt == "read" ? Theme.primary : Theme.gray-medium;
-        }
-        // `.message-actions`: add-reaction and the menu, 7px from the right edge.
-        if (hover.has-hover || root.force-hover) && !root.is-banner && !root.msg.system: Rectangle {
-            x: root.width - 53px;
-            y: 2px;
-            width: 46px;
-            height: 24px;
-            TouchArea {
-                x: 3px;
-                width: 20px;
-                mouse-cursor: pointer;
-                clicked => { root.action("reaction", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); }
-                Icon { y: 4px; width: 20px; height: 16px; name: "add-reaction"; tint: Theme.darkest; }
-            }
-            TouchArea {
-                x: 27px;
-                width: 20px;
-                mouse-cursor: pointer;
-                clicked => { root.action("menu", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); }
-                Icon { y: 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
-            }
-        }
     // Selection overlay above the message content: the flow-box TouchArea
     // inside the hover/context-menu ancestors never received down/move
     // (live debug log showed only the up phase), so drags never started.
@@ -1942,6 +1914,7 @@ component MessageView inherits Rectangle {
             }
         }
         changed has-hover => {
+            root.body-hover = self.has-hover;
             if !self.has-hover {
                 root.body-pointer(root.msg.id, 5, self.mouse-x, self.mouse-y);
             }
@@ -1961,9 +1934,45 @@ component MessageView inherits Rectangle {
         }
         }
     }
+        // `.read-receipt`: top 2px, right 0.5rem. Hidden while the row is hovered
+        // or active, because the action buttons sit in that corner.
+        if root.msg.receipt != "" && !root.hovered && !root.is-banner: Icon {
+            x: root.width - 16px - 13px;
+            y: root.top-gap + 6px;
+            width: 13px;
+            height: 13px;
+            name: "check";
+            // `.read` is `#1d74f5`. `color-component-color` is `#cbced1`.
+            tint: root.msg.receipt == "read" ? Theme.primary : Theme.gray-medium;
+        }
+        // `.message-actions`: add-reaction and the menu, 7px from the right edge.
+        if root.hovered && !root.is-banner && !root.msg.system: Rectangle {
+            x: root.width - 56px;
+            y: root.top-gap + 4px;
+            width: 49px;
+            height: 26px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #e4e7ea;
+            border-radius: 4px;
+            TouchArea {
+                x: 3px;
+                width: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.action("reaction", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); }
+                Icon { y: 4px; width: 20px; height: 16px; name: "add-reaction"; tint: Theme.darkest; }
+            }
+            TouchArea {
+                x: 27px;
+                width: 20px;
+                mouse-cursor: pointer;
+                clicked => { root.action("menu", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); }
+                Icon { y: 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
+            }
+        }
     // Sequential rows hide the name line. 0.74.3 still draws `.edited` in the
     // left gutter, and hides it while the row is hovered.
-    if root.msg.sequential && root.msg.edited && !(hover.has-hover || root.force-hover): Icon {
+    if root.msg.sequential && root.msg.edited && !root.hovered: Icon {
         x: 31px;
         y: root.top-gap + 5px;
         width: 18px;
