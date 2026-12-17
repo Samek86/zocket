@@ -44,6 +44,8 @@ pub struct Book {
     /// The Zocket.Chat introduction (home) page has been shown once.
     pub intro_shown: bool,
     pub menu_bar_visible: bool,
+    pub update_last_check: i64,
+    pub update_skip: String,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -62,6 +64,8 @@ impl Default for Book {
             max_rooms_open: String::new(),
             intro_shown: false,
             menu_bar_visible: true,
+            update_last_check: 0,
+            update_skip: String::new(),
             load_error: String::new(),
             save_blocked: false,
         }
@@ -258,6 +262,12 @@ impl Book {
         if !self.menu_bar_visible {
             body["menuBarVisible"] = json!(false);
         }
+        if self.update_last_check > 0 {
+            body["updateLastCheck"] = json!(self.update_last_check);
+        }
+        if !self.update_skip.is_empty() {
+            body["updateSkip"] = json!(self.update_skip);
+        }
         if !self.max_rooms_open.is_empty() {
             body["rc-maxRoomsOpen"] = json!(self.max_rooms_open);
         }
@@ -358,6 +368,15 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
             .get("menuBarVisible")
             .and_then(|v| v.as_bool())
             .unwrap_or(true),
+        update_last_check: value
+            .get("updateLastCheck")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        update_skip: value
+            .get("updateSkip")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         load_error: String::new(),
         save_blocked: false,
     })

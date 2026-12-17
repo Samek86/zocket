@@ -60,6 +60,7 @@ fn http_client() -> Result<reqwest::blocking::Client, Error> {
     reqwest::blocking::Client::builder()
         .redirect(crate::net::redirect_policy())
         .timeout(Duration::from_secs(30))
+        .user_agent("zocket")
         .build()
         .map_err(|err| Error::Message(err.to_string()))
 }
@@ -181,6 +182,26 @@ pub fn public_get(server: &str, path: &str) -> Result<(String, Vec<u8>), Error> 
     // GET, used for assets rather than a known small document.
     let bytes = crate::net::read_capped(response, crate::upload::FILE_DOWNLOAD_CAP, "download")?;
     Ok((kind, bytes))
+}
+
+/// Unauthenticated download of an absolute https URL (update assets).
+/// Redirects are followed; no session headers exist to leak.
+pub fn download_url(url: &str, cap: usize) -> Result<Vec<u8>, Error> {
+    if !url.starts_with("https://") {
+        return Err(Error::Message("download URL must be https".into()));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent("zocket")
+        .build()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|err| Error::Message(err.to_string()))?
+        .error_for_status()
+        .map_err(|err| Error::Message(err.to_string()))?;
+    crate::net::read_capped(response, cap, "download")
 }
 
 fn content_type(response: &reqwest::blocking::Response) -> String {

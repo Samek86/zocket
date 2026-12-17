@@ -49,6 +49,7 @@ mod shortcut;
 mod single;
 mod sound;
 mod taskbar;
+mod update;
 mod upload;
 mod view;
 mod vrec;
@@ -255,6 +256,7 @@ pub struct State {
     pub snippet: Option<SnippetOpen>,
     pub snippet_gen: u64,
     pub confirm: Option<(String, String)>,
+    pub pending_update: Option<update::UpdateInfo>,
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
     pub emoji_category: usize,
@@ -834,6 +836,7 @@ impl State {
             snippet: None,
             snippet_gen: 0,
             confirm: None,
+            pending_update: None,
             emoji_for: String::new(),
             emoji_category: 0,
             emoji_tone: 0,
@@ -1543,6 +1546,9 @@ fn main() -> Result<(), slint::PlatformError> {
     view::servers(&ui, &state);
     load_branding(&ui, &state);
     wire(&ui, &state);
+    if manual {
+        maybe_check_updates(&ui, &state);
+    }
 
     let script = state.borrow().screen_script.clone();
     let logged_out = script
@@ -2793,6 +2799,21 @@ fn wire(ui: &App, state: &Shared) {
                 meet::accept(&ui, state);
             } else {
                 meet::cancel(&ui, state);
+            }
+            return;
+        }
+        if kind == "update-available" {
+            let info = state.borrow_mut().pending_update.take();
+            if let Some(info) = info {
+                if ok {
+                    install_update(&ui, state, info);
+                } else {
+                    let mut st = state.borrow_mut();
+                    st.hosts.update_skip = info.tag.clone();
+                    if st.persist_hosts {
+                        st.hosts.save();
+                    }
+                }
             }
             return;
         }
@@ -4629,33 +4650,91 @@ fn remove_menu_server(ui: &App, state: &Shared) {
 /// feed has nothing to install.
 fn check_for_updates(ui: &App, state: &Shared) {
     ui.set_about_status("checking".into());
-    let gen = {
-        let mut st = state.borrow_mut();
-        st.about_gen = st.about_gen.wrapping_add(1);
-        st.about_gen
-    };
-    let weak = ui.as_weak();
-    let pending = state.clone();
-    slint::Timer::single_shot(std::time::Duration::from_millis(700), move || {
-        let Some(ui) = weak.upgrade() else {
-            return;
-        };
-        if pending.borrow().about_gen != gen {
-            return;
-        }
-        ui.set_about_status("none".into());
-        let weak = ui.as_weak();
-        let pending = pending.clone();
-        slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            if pending.borrow().about_gen != gen {
-                return;
+    let skip = state.borrow().hosts.update_skip.clone();
+    background(
+        move || update::check(&skip),
+        |ui, state, found| {
+            stamp_update_check(state);
+            match found {
+                Some(info) => {
+                    ui.set_about_status("".into());
+                    prompt_update(ui, state, info);
+                }
+                None => ui.set_about_status("none".into()),
             }
-            ui.set_about_status("".into());
-        });
-    });
+        },
+    );
+}
+
+fn stamp_update_check(state: &Shared) {
+    let mut st = state.borrow_mut();
+    st.hosts.update_last_check = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if st.persist_hosts {
+        st.hosts.save();
+    }
+}
+
+/// 24-hour cadence check on startup (About checkbox gates it).
+fn maybe_check_updates(ui: &App, state: &Shared) {
+    let (enabled, last, skip) = {
+        let st = state.borrow();
+        (
+            st.hosts.check_on_start && st.persist_hosts,
+            st.hosts.update_last_check,
+            st.hosts.update_skip.clone(),
+        )
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if !enabled || now - last < 24 * 3600 {
+        return;
+    }
+    let _ = ui;
+    background(
+        move || update::check(&skip),
+        |ui, state, found| {
+            stamp_update_check(state);
+            if let Some(info) = found {
+                prompt_update(ui, state, info);
+            }
+        },
+    );
+}
+
+fn prompt_update(ui: &App, state: &Shared, info: update::UpdateInfo) {
+    let tag = info.tag.clone();
+    state.borrow_mut().pending_update = Some(info);
+    show_modal(
+        ui,
+        state,
+        "update-available",
+        "アップデート",
+        &format!("新しいバージョン {tag} が利用できます。今すぐ更新しますか？\n（キャンセルするとこのバージョンはスキップされます）"),
+        "更新する",
+        "スキップ",
+        false,
+        false,
+        "",
+    );
+}
+
+fn install_update(ui: &App, state: &Shared, info: update::UpdateInfo) {
+    notice(ui, "アップデートをダウンロードしています…");
+    background(
+        move || update::install(&info),
+        |ui, _state, result| match result {
+            Ok(script) => {
+                update::launch_script(&script);
+                let _ = slint::quit_event_loop();
+            }
+            Err(err) => notice(ui, format!("アップデートに失敗しました: {err}")),
+        },
+    );
 }
 
 fn start_login(ui: &App, state: &Shared) {

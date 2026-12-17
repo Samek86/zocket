@@ -20,6 +20,7 @@ png = "0.18"
 qrcode = "0.14"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 serde_json = "1"
+sha2 = "0.10"
 zocket-protocol = { path = "../zocket-protocol" }
 bytes = { version = "1", optional = true }
 tokio = { version = "1", optional = true, features = ["rt", "sync", "time", "macros", "io-util", "net"] }

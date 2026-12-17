@@ -566,6 +566,10 @@ pub fn public_json(server: &str, path: &str) -> Result<Value, Error> {
     client::public_json(server, path)
 }
 
+pub fn download_url(url: &str, cap: usize) -> Result<Vec<u8>, Error> {
+    client::download_url(url, cap)
+}
+
 /// DDP method without a session. The login form's `sendConfirmationEmail`.
 pub fn call_public_method(server: &str, method: &str, params: Value) -> Result<Value, Error> {
     client::call_public_method(server, method, params)
