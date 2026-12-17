@@ -1763,6 +1763,7 @@ component SearchPanel inherits Rectangle {
     callback reaction-tip(string, string, length, length, length, length);
     callback broadcast-reply(string);
     in property <string> selection-id;
+    in property <string> link-hover-id;
     in property <[SelRect]> selection-rects;
     callback body-pointer(string, int, length, length);
     // The panel is an `if` child. Without an explicit size it shrink-wraps and
@@ -1850,6 +1851,7 @@ component SearchPanel inherits Rectangle {
         reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
         broadcast-reply(id) => { root.broadcast-reply(id); }
         selection-id: root.selection-id;
+        link-hover-id: root.link-hover-id;
         selection-rects: root.selection-rects;
         body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
         scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
@@ -1873,6 +1875,7 @@ component MessageFlex inherits Rectangle {
     callback reaction-tip(string, string, length, length, length, length);
     callback broadcast-reply(string);
     in property <string> selection-id;
+    in property <string> link-hover-id;
     in property <[SelRect]> selection-rects;
     callback body-pointer(string, int, length, length);
     // previous content-y, content-y, visible height, content height
@@ -1905,6 +1908,7 @@ component MessageFlex inherits Rectangle {
         reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
         broadcast-reply(id) => { root.broadcast-reply(id); }
         selection-id: root.selection-id;
+        link-hover-id: root.link-hover-id;
         selection-rects: root.selection-rects;
         body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
         scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
@@ -2402,6 +2406,7 @@ component FlexPanel inherits Rectangle {
     callback reaction-tip(string, string, length, length, length, length);
     callback broadcast-reply(string);
     in property <string> selection-id;
+    in property <string> link-hover-id;
     in property <[SelRect]> selection-rects;
     callback body-pointer(string, int, length, length);
     callback translate-toggle();
@@ -2608,6 +2613,7 @@ component FlexPanel inherits Rectangle {
                 reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
                 broadcast-reply(id) => { root.broadcast-reply(id); }
                 selection-id: root.selection-id;
+        link-hover-id: root.link-hover-id;
                 selection-rects: root.selection-rects;
                 body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
                 empty: root.empty;
@@ -2686,6 +2692,7 @@ component FlexPanel inherits Rectangle {
             reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
             broadcast-reply(id) => { root.broadcast-reply(id); }
             selection-id: root.selection-id;
+        link-hover-id: root.link-hover-id;
             selection-rects: root.selection-rects;
             body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
             scrolled(previous, y, visible, content) => { root.messages-scrolled(previous, y, visible, content); }
@@ -2754,7 +2761,7 @@ export component App inherits Window {
     in-out property <bool> about-auto: true;
     in property <string> about-version: "0.1.0";
     in-out property <bool> show-menu-bar: true;
-    in-out property <bool> show-servers: true;
+    in-out property <bool> show-servers: false; // single-server use: rail hidden by default (menu can re-enable)
     in-out property <bool> show-tray: true;
     in-out property <bool> show-on-unread: false;
     changed show-tray => { root.tray-visibility(root.show-tray); }
@@ -3082,6 +3089,7 @@ export component App inherits Window {
     callback copy-message(Msg);
     callback copy-all();
     in property <string> selection-id;
+    in property <string> link-hover-id;
     in property <[SelRect]> selection-rects;
     callback body-pointer(string, int, length, length);
     callback composer-focused();
@@ -3871,6 +3879,7 @@ export component App inherits Window {
                 action(kind, id, x, y) => { root.message-action(kind, id, x - root.strip, y); }
                 user-clicked(id) => { root.message-user(id); }
                 selection-id: root.selection-id;
+        link-hover-id: root.link-hover-id;
                 selection-rects: root.selection-rects;
                 body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
                 anchor-ready(y, h) => { root.anchor-placed(y, h); }
@@ -4168,6 +4177,7 @@ export component App inherits Window {
             reaction-tip(id, emoji, x, y, w, h) => { root.reaction-tip(id, emoji, x, y, w, h); }
             broadcast-reply(id) => { root.broadcast-reply(id); }
             selection-id: root.selection-id;
+        link-hover-id: root.link-hover-id;
             selection-rects: root.selection-rects;
             body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
             messages-scrolled(previous, y, visible, content) => { root.flex-scrolled(previous, y, visible, content); }

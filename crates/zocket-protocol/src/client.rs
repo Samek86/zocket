@@ -143,6 +143,20 @@ pub fn public_json(server: &str, path: &str) -> Result<Value, Error> {
 
 /// One DDP method on a socket that is not logged in. `sendConfirmationEmail`
 /// is `Meteor.call` from the login form, and it has no REST wrapper.
+/// Percent-encode a query value (UTF-8 bytes, unreserved kept).
+pub(crate) fn query_escape(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 pub fn call_public_method(server: &str, method: &str, params: Value) -> Result<Value, Error> {
     let server = normalize(server)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -516,8 +530,17 @@ impl Rc0743Session {
         Ok((total, records))
     }
 
-    /// `rocketchatSearch.search`. `search_all` is the `#global-search` checkbox.
-    /// The default provider calls `messageSearch(text, rid, limit)`.
+    /// Server-side message search over the FULL room history.
+    ///
+    /// REST `GET /api/v1/chat.search?roomId&searchText&count` (0.74.3)
+    /// searches every message in the room on the server, not just the
+    /// history page the client has scrolled into. Verified live against
+    /// the dev server: an old code-block message outside the loaded page
+    /// is found. `messages.search` exists too but returned nothing on
+    /// 0.74.3, so `chat.search` is the route.
+    ///
+    /// `search_all` (the `#global-search` checkbox) fans the same REST
+    /// search out over every joined room and merges by time.
     pub fn search_messages(
         &self,
         room_id: &str,
@@ -525,24 +548,42 @@ impl Rc0743Session {
         search_all: bool,
         limit: i64,
     ) -> Result<Vec<ChatMessage>, Error> {
-        let result = self.call(
-            "rocketchatSearch.search",
-            crate::history::search_method_params(
-                text,
-                room_id,
-                &self.auth.user_id,
-                search_all,
-                limit,
-            ),
-        )?;
-        let mut messages: Vec<ChatMessage> = result
-            .pointer("/message/docs")
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .map(message_from_value)
-            .collect();
+        let count = limit.max(1);
+        let mut rooms = vec![room_id.to_string()];
+        if search_all {
+            if let Ok(body) = self.get_json("/api/v1/rooms.get") {
+                let ids: Vec<String> = body
+                    .get("update")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.get("_id").and_then(|v| v.as_str()).map(str::to_string))
+                    .collect();
+                if !ids.is_empty() {
+                    rooms = ids;
+                }
+            }
+        }
+        let mut messages: Vec<ChatMessage> = Vec::new();
+        for rid in &rooms {
+            let path = format!(
+                "/api/v1/chat.search?roomId={}&searchText={}&count={count}",
+                query_escape(rid),
+                query_escape(text)
+            );
+            if let Ok(body) = self.get_json(&path) {
+                messages.extend(
+                    body.get("messages")
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                        .map(message_from_value),
+                );
+            }
+        }
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+        messages.dedup_by(|a, b| a.id == b.id);
+        messages.truncate(count as usize);
         Ok(messages)
     }
 

@@ -1350,6 +1350,7 @@ component MessageView inherits Rectangle {
     callback user-clicked(string);
     // Active drag. Rects are in body coordinates. Empty id draws nothing.
     in property <string> selection-id;
+    in property <string> link-hover-id;
     in property <[SelRect]> selection-rects;
     // Message id, phase (0 down, 1 move, 2 up, 3 cancel), and body coordinates.
     callback body-pointer(string, int, length, length);
@@ -1634,17 +1635,6 @@ component MessageView inherits Rectangle {
             flow-box := Rectangle {
                 width: root.text-width;
                 height: root.msg.flow ? root.msg.flow-height : 0px;
-                if root.msg.id == root.selection-id: Rectangle {
-                    width: 100%;
-                    height: 100%;
-                    for rect in root.selection-rects: Rectangle {
-                        x: rect.x;
-                        y: rect.y;
-                        width: max(1px, rect.w);
-                        height: rect.h;
-                        background: #1d74f54d;
-                    }
-                }
                 for line in root.msg.lines: Rectangle {
                     y: line.y;
                     width: 100%;
@@ -1670,6 +1660,20 @@ component MessageView inherits Rectangle {
                             system: root.msg.system;
                             open-link(url) => { root.open-link(url); }
                         }
+                    }
+                }
+                // Selection highlight ABOVE line pieces: code panels paint an
+                // opaque background that covered the highlight when it was
+                // drawn first (selection worked, highlight invisible).
+                if root.msg.id == root.selection-id: Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    for rect in root.selection-rects: Rectangle {
+                        x: rect.x;
+                        y: rect.y;
+                        width: max(1px, rect.w);
+                        height: rect.h;
+                        background: #1d74f573;
                     }
                 }
                 if root.msg.flow: TouchArea {
@@ -1929,7 +1933,7 @@ component MessageView inherits Rectangle {
         TouchArea {
         width: 100%;
         height: 100%;
-        mouse-cursor: text;
+        mouse-cursor: root.msg.id == root.link-hover-id ? pointer : text;
         changed pressed => {
             if self.pressed {
                 root.body-pointer(root.msg.id, 0, self.mouse-x, self.mouse-y);
@@ -1937,9 +1941,17 @@ component MessageView inherits Rectangle {
                 root.body-pointer(root.msg.id, 2, self.mouse-x, self.mouse-y);
             }
         }
+        changed has-hover => {
+            if !self.has-hover {
+                root.body-pointer(root.msg.id, 5, self.mouse-x, self.mouse-y);
+            }
+        }
         moved => {
             if self.pressed {
                 root.body-pointer(root.msg.id, 1, self.mouse-x, self.mouse-y);
+            } else {
+                // Hover: phase 4 lets Rust set link-hover-id for the cursor.
+                root.body-pointer(root.msg.id, 4, self.mouse-x, self.mouse-y);
             }
         }
         pointer-event(event) => {
@@ -1995,6 +2007,7 @@ export component MessageList inherits Rectangle {
     callback load-more();
     callback user-clicked(string);
     in property <string> selection-id;
+    in property <string> link-hover-id;
     in property <[SelRect]> selection-rects;
     callback body-pointer(string, int, length, length);
     // previous content-y, content-y, visible height, content height
@@ -2114,6 +2127,7 @@ export component MessageList inherits Rectangle {
             action(kind, id, x, y) => { root.action(kind, id, x, y); }
             user-clicked(id) => { root.user-clicked(id); }
             selection-id: root.selection-id;
+            link-hover-id: root.link-hover-id;
             selection-rects: root.selection-rects;
             body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
             anchored: root.highlight-id != "" && msg.id == root.highlight-id;

@@ -11766,6 +11766,17 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             }
             flush_deferred_repaint(ui, state);
         }
+        4 => {
+            // Hover (not pressed): hand cursor over links, I-beam elsewhere.
+            let offset = flow::offset_at(&body, x, y);
+            let over_link = !flow::href_at(&body, offset).is_empty();
+            drop(st);
+            ui.set_link_hover_id(if over_link { id.into() } else { "".into() });
+        }
+        5 => {
+            drop(st);
+            ui.set_link_hover_id("".into());
+        }
         _ => {
             st.select.dragging = false;
             drop(st);
