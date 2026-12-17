@@ -1834,6 +1834,7 @@ component SearchPanel inherits Rectangle {
         }
     }
     results := MessageList {
+        jumpable: true;
         y: header.preferred-height + 12px;
         width: 100%;
         height: max(0px, root.height - self.y);
@@ -3775,7 +3776,7 @@ export component App inherits Window {
                 }
             }
             for card[i] in [
-                { t: "全チャット横断検索（準備中）", d: "Zocket.Chat 独自機能。すべてのチャットを対象に一括検索できます" },
+                { t: "全チャット横断検索", d: "Zocket.Chat 独自機能。すべてのチャットを対象に一括検索できます" },
                 { t: "ファイルサーバーパスのリンク化（準備中）", d: "Zocket.Chat 独自機能。メッセージ中のパスを青いリンクで表示し、クリックでフォルダーを開きます" },
             ]: Rectangle {
                 x: parent.cx + (parent.narrow ? 0px : mod(i, 2) * (parent.colw * 0.5 + 6px));

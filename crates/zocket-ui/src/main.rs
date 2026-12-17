@@ -2295,6 +2295,7 @@ fn wire(ui: &App, state: &Shared) {
         match id.as_str() {
             "search" => open_spotlight(&ui, state),
             "directory" => open_directory(&ui, state),
+            "global-search" => open_global_search(&ui, state),
             "create" => open_create(&ui, state),
             other => view::open_popover(&ui, state, other, x, 56.0, false),
         }
@@ -3223,6 +3224,11 @@ fn wire(ui: &App, state: &Shared) {
         state,
         on_flex_message_action,
         |ui, state, kind, id, x, y| {
+            if kind == "jump" {
+                state.borrow_mut().target = id.to_string();
+                jump_to_message(&ui, state);
+                return;
+            }
             if kind != "menu" {
                 return;
             }
@@ -6018,6 +6024,19 @@ fn jump_to_message(ui: &App, state: &Shared) {
     let Some(message) = message else {
         return;
     };
+    if !message.room_id.is_empty() && message.room_id != open_room {
+        if state
+            .borrow()
+            .rooms
+            .iter()
+            .any(|room| room.id == message.room_id)
+        {
+            state.borrow_mut().pending_jump =
+                Some((message.room_id.clone(), message.id.clone()));
+            open_room(ui, state, message.room_id.clone());
+            return;
+        }
+    }
     let loaded_refs: Vec<&str> = loaded.iter().map(String::as_str).collect();
     match jump_action(&message, &open_room, loaded_refs) {
         Jump::Skip => {}
@@ -7493,6 +7512,21 @@ fn open_person_click(ui: &App, state: &Shared, username: String) {
     );
 }
 
+fn open_global_search(ui: &App, state: &Shared) {
+    if state.borrow().flex != "rocket-search" {
+        open_flex(ui, state, "rocket-search".into());
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.search_all = Some(true);
+        st.search_global = true;
+    }
+    ui.set_flex_global_search(true);
+    ui.set_flex_search_all(true);
+    view::flex(ui, state);
+    reload_flex(ui, state);
+}
+
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
     if id == "user-info" {
         show_user_info(ui, state, dm_peer(state));
@@ -7604,7 +7638,12 @@ fn reload_flex(ui: &App, state: &Shared) {
         state.borrow_mut().flex_loading = false;
         return;
     };
-    let Some(room) = state.borrow().room().cloned() else {
+    let Some(room) = state
+        .borrow()
+        .room()
+        .cloned()
+        .or_else(|| state.borrow().rooms.first().cloned())
+    else {
         state.borrow_mut().flex_loading = false;
         return;
     };
