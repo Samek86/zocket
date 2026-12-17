@@ -620,7 +620,7 @@ pub(crate) fn poster_png(path: &PathBuf) -> Option<Vec<u8>> {
         let bytes = png.into_inner();
         return (bytes.len() >= 32).then_some(bytes);
     }
-    #[allow(unreachable_code)]
+    #[cfg(not(windows))]
     poster_png_ffmpeg(path)
 }
 
