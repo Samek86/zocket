@@ -1474,7 +1474,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // session) out of the official Rocket.Chat client. An existing
     // zocket config is never overwritten; see import_official.
     let mut imported = None;
-    if manual {
+    if manual || std::env::var_os("ZOCKET_CONFIG").is_some() {
         let mut st = state.borrow_mut();
         st.persist_hosts = true;
         st.hosts = hosts::Book::load();
@@ -5152,13 +5152,39 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
         let permission = stored_desktop_permission(&state.borrow().hosts, &server);
         state.borrow_mut().desktop_permission = permission;
     }
-    // Land on Home like the official client; no room is auto-opened.
+    // First launch lands on the introduction (home) page once; after that,
+    // reopen the room that was open at exit (home if it no longer exists).
     // Screen scripts drive their own room; only they focus the composer.
     if state.borrow().screen_script.is_none() {
-        state.borrow_mut().selected.clear();
-        ui.set_room_open(false);
-        view::sidebar(ui, state);
-        view::header(ui, state);
+        let (intro_shown, last_room) = {
+            let st = state.borrow();
+            (
+                st.hosts.intro_shown,
+                st.hosts.last_room(&st.server.clone()),
+            )
+        };
+        if !intro_shown {
+            {
+                let mut st = state.borrow_mut();
+                st.hosts.intro_shown = true;
+                if st.persist_hosts {
+                    st.hosts.save();
+                }
+                st.selected.clear();
+            }
+            ui.set_room_open(false);
+            view::sidebar(ui, state);
+            view::header(ui, state);
+        } else if !last_room.is_empty()
+            && state.borrow().rooms.iter().any(|room| room.id == last_room)
+        {
+            open_room(ui, state, last_room);
+        } else {
+            state.borrow_mut().selected.clear();
+            ui.set_room_open(false);
+            view::sidebar(ui, state);
+            view::header(ui, state);
+        }
     } else {
         ui.invoke_focus_composer();
     }
@@ -12644,6 +12670,11 @@ fn remember_room(state: &Shared, id: &str) {
         return;
     }
     st.trail.visit(id);
+    let server = st.server.clone();
+    st.hosts.set_last_room(&server, id);
+    if st.persist_hosts {
+        st.hosts.save();
+    }
 }
 
 fn run_shell_command(ui: &App, state: &Shared, command: shell::ShellCommand) {

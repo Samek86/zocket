@@ -136,6 +136,7 @@ fn import_from(dir: &Path, book: &mut Book) -> Option<Imported> {
             token_kind,
             token_blob,
             notification_permission: String::new(),
+            last_room_id: String::new(),
         });
     }
 

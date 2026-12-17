@@ -26,6 +26,8 @@ pub struct HostRecord {
     /// `Notification.permission` for this server: `granted`, `denied`, or empty
     /// (`default`). The browser stores this per origin.
     pub notification_permission: String,
+    /// Room open when the app last exited on this server. Empty means home.
+    pub last_room_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub struct Book {
     pub user_language: String,
     /// `localStorage` key `rc-maxRoomsOpen`. Empty uses the default of 5.
     pub max_rooms_open: String,
+    /// The Zocket.Chat introduction (home) page has been shown once.
+    pub intro_shown: bool,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -55,6 +59,7 @@ impl Default for Book {
             check_on_start: true,
             user_language: String::new(),
             max_rooms_open: String::new(),
+            intro_shown: false,
             load_error: String::new(),
             save_blocked: false,
         }
@@ -125,6 +130,7 @@ impl Book {
                 token_kind: String::new(),
                 token_blob: String::new(),
                 notification_permission: String::new(),
+                last_room_id: String::new(),
             });
         }
     }
@@ -159,6 +165,7 @@ impl Book {
                 token_kind,
                 token_blob,
                 notification_permission: String::new(),
+                last_room_id: String::new(),
             });
         }
     }
@@ -180,6 +187,20 @@ impl Book {
             host.token_kind.clear();
             host.token_blob.clear();
         }
+    }
+
+    pub fn set_last_room(&mut self, url: &str, room_id: &str) {
+        if let Some(host) = self.hosts.iter_mut().find(|host| host.url == url) {
+            host.last_room_id = room_id.to_string();
+        }
+    }
+
+    pub fn last_room(&self, url: &str) -> String {
+        self.hosts
+            .iter()
+            .find(|host| host.url == url)
+            .map(|host| host.last_room_id.clone())
+            .unwrap_or_default()
     }
 
     pub fn remove(&mut self, url: &str) {
@@ -215,6 +236,9 @@ impl Book {
                         "blob": host.token_blob,
                     });
                 }
+                if !host.last_room_id.is_empty() {
+                    entry["lastRoomId"] = json!(host.last_room_id);
+                }
                 if host.notification_permission == "granted"
                     || host.notification_permission == "denied"
                 {
@@ -225,6 +249,9 @@ impl Book {
         });
         if !self.user_language.is_empty() {
             body["userLanguage"] = json!(self.user_language);
+        }
+        if self.intro_shown {
+            body["introShown"] = json!(true);
         }
         if !self.max_rooms_open.is_empty() {
             body["rc-maxRoomsOpen"] = json!(self.max_rooms_open);
@@ -283,6 +310,11 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
                     .to_string(),
                 token_kind,
                 token_blob,
+                last_room_id: entry
+                    .get("lastRoomId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 notification_permission: entry
                     .get("notificationPermission")
                     .and_then(|v| v.as_str())
@@ -313,6 +345,10 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
             Some(Value::Number(number)) => number.to_string(),
             _ => String::new(),
         },
+        intro_shown: value
+            .get("introShown")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
         load_error: String::new(),
         save_blocked: false,
     })
@@ -552,6 +588,20 @@ mod tests {
         assert!(!dir.join("emoji.json").exists());
         assert!(!dir.join("token.key").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn intro_flag_and_last_room_round_trip() {
+        let mut book = Book::default();
+        book.remember("https://chat.example".into(), "Example".into(), String::new());
+        assert!(!book.intro_shown);
+        assert!(book.last_room("https://chat.example").is_empty());
+        book.intro_shown = true;
+        book.set_last_room("https://chat.example", "room-1");
+        let again = parse(&book.to_json());
+        assert!(again.intro_shown);
+        assert_eq!(again.last_room("https://chat.example"), "room-1");
+        assert!(again.last_room("https://other.example").is_empty());
     }
 
     #[test]
