@@ -3564,60 +3564,28 @@ export component App inherits Window {
         list.release-hold();
     }
 
-    // Rocket.Chat.Electron 2.17.11 src/scripts/menus.js with src/i18n/lang/ja.i18n.json.
+    // Trimmed menu bar: only working, needed items. Electron leftovers
+    // (reload, cache, certificates, DevTools, back/forward, zoom, server
+    // list) removed at user request 2026-12-17.
     MenuBar {
         visible: root.show-menu-bar;
         Menu {
             title: T.lang == "ja" ? "ファイル(F)" : "&File";
-            MenuItem { title: T.lang == "ja" ? "新しいサーバーを追加(N)" : "Add &new server"; shortcut: @keys(Control + N); activated => { root.add-server(); } }
-            MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "zocket を終了(Q)" : "&Quit zocket"; shortcut: @keys(Control + Q); activated => { root.quit(); } }
+            MenuItem { title: T.lang == "ja" ? "Zocket.Chat を終了(Q)" : "&Quit Zocket.Chat"; shortcut: @keys(Control + Q); activated => { root.quit(); } }
         }
         Menu {
             title: T.lang == "ja" ? "編集(E)" : "&Edit";
-            // No @keys here. Ctrl+Z/Y/X/C/V/A belong to whichever text field is
-            // focused. The items stay for the mouse. A window handler covers
-            // Paste when nothing is focused.
-            MenuItem { title: T.lang == "ja" ? "元に戻す(U)" : "&Undo"; activated => { root.menu-note("undo"); } }
-            MenuItem { title: T.lang == "ja" ? "やり直し(R)" : "&Redo"; activated => { root.menu-note("redo"); } }
-            MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "切り取り(T)" : "Cu&t"; activated => { root.menu-note("cut"); } }
             MenuItem { title: T.lang == "ja" ? "コピー(C)" : "&Copy"; activated => { root.menu-copy(); } }
             MenuItem { title: T.lang == "ja" ? "貼り付け(P)" : "&Paste"; activated => { root.menu-paste(); } }
             MenuItem { title: T.lang == "ja" ? "全て選択(A)" : "Select &all"; activated => { root.menu-note("select-all"); } }
         }
         Menu {
             title: T.lang == "ja" ? "表示(V)" : "&View";
-            MenuItem { title: T.lang == "ja" ? "再読み込み(R)" : "&Reload"; shortcut: @keys(Control + R); activated => { root.menu-reload(); } }
-            MenuItem { title: T.lang == "ja" ? "キャッシュを無視して再読み込み" : "Reload ignoring cache"; activated => { root.menu-command("reload-cache"); } }
-            MenuItem { title: T.lang == "ja" ? "信頼する証明書をクリア" : "Clear trusted certificates"; activated => { root.menu-command("certificates"); } }
-            MenuItem { title: T.lang == "ja" ? "開発ツールを開く(D)" : "Open &DevTools"; shortcut: @keys(Control + Shift + I); activated => { root.menu-note("devtools"); } }
-            MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "戻る(B)" : "&Back"; shortcut: @keys(Alt + LeftArrow); activated => { root.menu-command("back"); } }
-            MenuItem { title: T.lang == "ja" ? "進む(F)" : "&Forward"; shortcut: @keys(Alt + RightArrow); activated => { root.menu-command("forward"); } }
-            MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "トレイアイコン" : "Tray icon"; checkable: true; checked <=> root.show-tray; }
             MenuItem { title: T.lang == "ja" ? "メニューバー" : "Menu bar"; checkable: true; checked <=> root.show-menu-bar; }
-            MenuItem { title: T.lang == "ja" ? "サーバー一覧" : "Server list"; checkable: true; checked <=> root.show-servers; }
-            MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "ズームをリセット" : "Reset zoom"; shortcut: @keys(Control + "0"); activated => { root.menu-command("zoom-reset"); } }
-            MenuItem { title: T.lang == "ja" ? "拡大" : "Zoom in"; shortcut: @keys(Control + Plus); activated => { root.menu-command("zoom-in"); } }
-            MenuItem { title: T.lang == "ja" ? "縮小" : "Zoom out"; shortcut: @keys(Control + "-"); activated => { root.menu-command("zoom-out"); } }
         }
         Menu {
             title: T.lang == "ja" ? "ウィンドウ(W)" : "&Window";
-            if root.slot0 != "": MenuItem { title: root.slot0; checkable: true; checked: root.slot0-on; shortcut: @keys(Control + "1"); activated => { root.select-server(0); } }
-            if root.slot1 != "": MenuItem { title: root.slot1; checkable: true; checked: root.slot1-on; shortcut: @keys(Control + "2"); activated => { root.select-server(1); } }
-            if root.slot2 != "": MenuItem { title: root.slot2; checkable: true; checked: root.slot2-on; shortcut: @keys(Control + "3"); activated => { root.select-server(2); } }
-            if root.slot3 != "": MenuItem { title: root.slot3; checkable: true; checked: root.slot3-on; shortcut: @keys(Control + "4"); activated => { root.select-server(3); } }
-            if root.slot4 != "": MenuItem { title: root.slot4; checkable: true; checked: root.slot4-on; shortcut: @keys(Control + "5"); activated => { root.select-server(4); } }
-            if root.slot5 != "": MenuItem { title: root.slot5; checkable: true; checked: root.slot5-on; shortcut: @keys(Control + "6"); activated => { root.select-server(5); } }
-            if root.slot6 != "": MenuItem { title: root.slot6; checkable: true; checked: root.slot6-on; shortcut: @keys(Control + "7"); activated => { root.select-server(6); } }
-            if root.slot7 != "": MenuItem { title: root.slot7; checkable: true; checked: root.slot7-on; shortcut: @keys(Control + "8"); activated => { root.select-server(7); } }
-            MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "再読み込み(R)" : "&Reload"; shortcut: @keys(Control + Shift + R); activated => { root.menu-reload(); } }
-            MenuItem { title: T.lang == "ja" ? "開発ツールの切り替え(D)" : "Toggle &DevTools"; activated => { root.menu-note("devtools"); } }
-            MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "未読メッセージを表示" : "Show on unread messages"; checkable: true; checked <=> root.show-on-unread; }
             MenuSeparator {}
             MenuItem { title: T.lang == "ja" ? "最小化" : "Minimize"; shortcut: @keys(Control + M); activated => { root.minimized = true; } }
@@ -3625,13 +3593,7 @@ export component App inherits Window {
         }
         Menu {
             title: T.lang == "ja" ? "ヘルプ(H)" : "&Help";
-            MenuItem { title: T.lang == "ja" ? "ドキュメント" : "Documentation"; activated => { root.menu-command("docs"); } }
-            MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "問題を報告する" : "Report issue"; activated => { root.menu-command("issue"); } }
-            MenuItem { title: T.lang == "ja" ? "アプリデータをリセット" : "Reset app data"; activated => { root.menu-command("reset"); } }
-            MenuSeparator {}
-            MenuItem { title: T.lang == "ja" ? "もっと詳しく知る" : "Learn more"; activated => { root.menu-command("learn"); } }
-            MenuItem { title: T.lang == "ja" ? "zocket について" : "About zocket"; activated => { root.about-open = true; } }
+            MenuItem { title: T.lang == "ja" ? "Zocket.Chat について" : "About Zocket.Chat"; activated => { root.about-open = true; } }
         }
     }
 
