@@ -3775,10 +3775,8 @@ export component App inherits Window {
                 }
             }
             for card[i] in [
-                { t: "軽量・高速", d: "起動も動作も軽く、常駐しても負担になりません" },
-                { t: "単一インスタンス", d: "二重起動せず、既存のウィンドウを復元します" },
-                { t: "トレイ常駐", d: "閉じてもトレイに残り、通知を受け取れます" },
-                { t: "日本語 IME", d: "日本語入力にしっかり対応しています" },
+                { t: "全チャット横断検索（準備中）", d: "Zocket.Chat 独自機能。すべてのチャットを対象に一括検索できます" },
+                { t: "ファイルサーバーパスのリンク化（準備中）", d: "Zocket.Chat 独自機能。メッセージ中のパスを青いリンクで表示し、クリックでフォルダーを開きます" },
             ]: Rectangle {
                 x: parent.cx + (parent.narrow ? 0px : mod(i, 2) * (parent.colw * 0.5 + 6px));
                 y: 378px + (parent.narrow ? i * 92px : floor(i * 0.5) * 92px);
@@ -3794,7 +3792,7 @@ export component App inherits Window {
             }
             StyledText {
                 x: parent.cx;
-                y: parent.narrow ? 758px : 574px;
+                y: parent.narrow ? 574px : 482px;
                 width: parent.colw;
                 text: root.home-body;
                 default-color: #9aa1ab;
