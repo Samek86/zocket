@@ -1372,6 +1372,7 @@ component MessageView inherits Rectangle {
     property <bool> body-hover: false;
     property <bool> toolbar-hover: false;
     property <bool> hovered: hover.has-hover || root.body-hover || root.toolbar-hover || root.force-hover;
+    changed hovered => { if !self.hovered { root.toolbar-hover = false; } }
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
     property <bool> compact: root.view-mode == 2;
     property <bool> cozy: root.view-mode == 1;
@@ -1959,16 +1960,10 @@ component MessageView inherits Rectangle {
             border-width: 1px;
             border-color: #e4e7ea;
             border-radius: 4px;
-            // Halo keeps hover alive while moving onto the buttons (the
-            // row/body hover areas lose hover under the toolbar, which
-            // used to hide it before a click could land).
-            TouchArea {
-                x: -10px;
-                y: -10px;
-                width: parent.width + 20px;
-                height: parent.height + 20px;
-                changed has-hover => { root.toolbar-hover = self.has-hover; }
-            }
+            // Buttons set toolbar-hover on hover: the row/body hover
+            // areas lose hover under the toolbar, which used to hide
+            // it before a click could land. A background TouchArea here
+            // stole the buttons' pointer events, so there is none.
             TouchArea {
                 x: 3px;
                 y: 0px;
