@@ -405,7 +405,7 @@ export component Sidebar inherits Rectangle {
         width: 100%;
         // The spotlight list covers the footer (`rooms-list__toolbar-search`).
         height: root.height - 96px;
-        content-height: list.preferred-height;
+        content-height: list.preferred-height + 24px;
         if root.searching && root.rows.length == 0 && root.search-empty != "": Text {
             x: 24px;
             y: 12px;
