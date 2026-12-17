@@ -291,6 +291,26 @@ component InlineVideo inherits Rectangle {
         image-fit: contain;
         image-rendering: smooth;
     }
+    if !root.playing: Rectangle {
+        x: (parent.width - 56px) / 2;
+        y: (parent.height - 56px) / 2;
+        width: 56px;
+        height: 56px;
+        border-radius: 28px;
+        background: #00000088;
+        Icon {
+            x: 18px;
+            y: 15px;
+            width: 24px;
+            height: 26px;
+            name: "play";
+            tint: #ffffff;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.play(); }
+        }
+    }
     Rectangle {
         y: parent.height - 28px;
         width: 100%;

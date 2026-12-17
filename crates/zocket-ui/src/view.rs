@@ -7540,7 +7540,7 @@ pub fn fetch_images(state: &Shared) {
     let Some(session) = crate::session(state) else {
         return;
     };
-    let (wanted, previews, maps, pdfs) = {
+    let (wanted, previews, maps, pdfs, videos) = {
         let mut st = state.borrow_mut();
         // Bound the cache: decoded attachment/preview bitmaps are the largest
         // per-item residents, and nothing evicted them. Past the cap the
@@ -7588,6 +7588,7 @@ pub fn fetch_images(state: &Shared) {
         let policy = embed_policy(&st, flags);
         let mut previews = Vec::new();
         let mut pdfs = Vec::new();
+        let mut videos: Vec<String> = Vec::new();
         for message in st.messages.iter().chain(st.flex_messages.iter()) {
             if let Some(list) = message
                 .raw
@@ -7595,6 +7596,13 @@ pub fn fetch_images(state: &Shared) {
                 .and_then(|value| value.as_array())
             {
                 for attachment in list {
+                    let video = text(attachment, "/video_url");
+                    if !video.is_empty() {
+                        let key = poster_key(&video);
+                        if !st.images.contains_key(&key) && !videos.iter().any(|url| url == &video) {
+                            videos.push(video);
+                        }
+                    }
                     let Some(link) = pdf_canvas_link(&message.raw, attachment) else {
                         continue;
                     };
@@ -7629,9 +7637,12 @@ pub fn fetch_images(state: &Shared) {
         {
             st.images.insert(url.clone(), None);
         }
-        (wanted, previews, maps, pdfs)
+        for url in &videos {
+            st.images.insert(poster_key(url), None);
+        }
+        (wanted, previews, maps, pdfs, videos)
     };
-    if wanted.is_empty() && previews.is_empty() && maps.is_empty() && pdfs.is_empty() {
+    if wanted.is_empty() && previews.is_empty() && maps.is_empty() && pdfs.is_empty() && videos.is_empty() {
         return;
     }
     background(
@@ -7705,10 +7716,33 @@ pub fn fetch_images(state: &Shared) {
                     (url, page)
                 })
                 .collect::<Vec<(String, Option<Pixels>)>>();
-            (found, pdfs)
+            // Video poster frames: download (capped) and extract the
+            // first frame so the inline box is not a black rectangle.
+            let posters = videos
+                .into_iter()
+                .map(|url| {
+                    let page = session
+                        .fetch_media(&url)
+                        .ok()
+                        .and_then(|bytes| {
+                            let name = url.rsplit('/').next().unwrap_or("video.mp4");
+                            let path = std::env::temp_dir()
+                                .join(format!("zocket-poster-src-{}", name.replace("%20", " ")));
+                            std::fs::write(&path, &bytes).ok()?;
+                            let png = crate::record::poster_png(&path);
+                            let _ = std::fs::remove_file(&path);
+                            let png = png?;
+                            let image = decode_limited(&png, 2000, 2000, 16 * 1024 * 1024)?;
+                            let (w, h) = image.dimensions();
+                            Some(Pixels::clone_from_slice(image.as_raw(), w, h))
+                        });
+                    (poster_key(&url), page)
+                })
+                .collect::<Vec<(String, Option<Pixels>)>>();
+            (found, pdfs, posters)
         },
-        |ui, state, (found, pdfs)| {
-            if found.is_empty() && pdfs.is_empty() {
+        |ui, state, (found, pdfs, posters)| {
+            if found.is_empty() && pdfs.is_empty() && posters.is_empty() {
                 return;
             }
             {
@@ -7718,6 +7752,10 @@ pub fn fetch_images(state: &Shared) {
                         .insert(url, Some(slint::Image::from_rgba8(pixels)));
                 }
                 for (url, page) in pdfs {
+                    let image = page.map(slint::Image::from_rgba8).unwrap_or_default();
+                    st.images.insert(url, Some(image));
+                }
+                for (url, page) in posters {
                     let image = page.map(slint::Image::from_rgba8).unwrap_or_default();
                     st.images.insert(url, Some(image));
                 }

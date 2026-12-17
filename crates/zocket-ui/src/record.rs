@@ -378,6 +378,20 @@ fn encode_mp3(wav: PathBuf) -> Result<Vec<u8>, String> {
 }
 
 fn spawn_player(path: &PathBuf) -> Result<Child, String> {
+    // Windows has no PulseAudio sink for ffmpeg; hand the file to the
+    // default player instead (the inline box shows the poster frame).
+    #[cfg(windows)]
+    {
+        opener::open(path).map_err(|err| err.to_string())?;
+        return Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| err.to_string());
+    }
+    #[allow(unreachable_code)]
     Command::new("ffmpeg")
         .args(["-loglevel", "error", "-i"])
         .arg(path)
@@ -424,7 +438,7 @@ pub(crate) fn poster_png(path: &PathBuf) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn poster_image(png: &[u8]) -> Option<slint::Image> {
+pub(crate) fn poster_image(png: &[u8]) -> Option<slint::Image> {
     let image = image::load_from_memory(png).ok()?.into_rgba8();
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 || width > 2000 || height > 2000 {
