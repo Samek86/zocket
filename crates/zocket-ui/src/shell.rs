@@ -156,9 +156,10 @@ pub fn shell_command(
     if forward {
         return Some(ShellCommand::Forward);
     }
-    if primary && !alt && !shift && key.eq_ignore_ascii_case("n") {
-        return Some(ShellCommand::AddServer);
-    }
+    // AddServer (Ctrl+N) hidden for single-server use; command kept for later.
+    // if primary && !alt && !shift && key.eq_ignore_ascii_case("n") {
+    //     return Some(ShellCommand::AddServer);
+    // }
     if primary && !alt && !shift && key.eq_ignore_ascii_case("q") {
         return Some(ShellCommand::Quit);
     }
@@ -324,10 +325,7 @@ mod tests {
             None
         );
         assert_eq!(key("ArrowLeft", true, false, false, false, false, false), None);
-        assert_eq!(
-            key("n", true, false, false, false, false, false),
-            Some(ShellCommand::AddServer)
-        );
+        assert_eq!(key("n", true, false, false, false, false, false), None);
         assert_eq!(
             key("r", true, false, false, true, false, false),
             Some(ShellCommand::Reload)
