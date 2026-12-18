@@ -7725,9 +7725,20 @@ pub fn fetch_images(state: &Shared) {
                         .fetch_media(&url)
                         .ok()
                         .and_then(|bytes| {
-                            let name = url.rsplit('/').next().unwrap_or("video.mp4");
-                            let path = std::env::temp_dir()
-                                .join(format!("zocket-poster-src-{}", name.replace("%20", " ")));
+                            let raw = url.split(['?', '#']).next().unwrap_or("");
+                            let ext = raw
+                                .rsplit('.')
+                                .next()
+                                .filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+                                .unwrap_or("mp4");
+                            let stamp = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_nanos())
+                                .unwrap_or(0);
+                            let path = std::env::temp_dir().join(format!(
+                                "zocket-poster-src-{}-{stamp}.{ext}",
+                                std::process::id()
+                            ));
                             std::fs::write(&path, &bytes).ok()?;
                             let png = crate::record::poster_png(&path);
                             let _ = std::fs::remove_file(&path);

@@ -697,25 +697,53 @@ mod imp {
             engine.load(path).ok()?;
             let _ = engine.engine.Play();
         }
-        let deadline = Instant::now() + Duration::from_secs(6);
-        let mut frame = None;
+        // Many real videos start on a black/fade-in frame; a poster grabbed
+        // at t=0 is a black box. Seek through a few timestamps and keep
+        // the first frame that is not near-black (fallback: brightest seen).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut best: Option<(f64, Frame)> = None;
+        let mut seeks = [0.5f64, 1.0, 2.0, 4.0, 8.0].into_iter();
+        let mut next_seek = Instant::now() + Duration::from_millis(400);
         while Instant::now() < deadline {
-            {
-                let shared = shared.lock().unwrap_or_else(|err| err.into_inner());
-                if shared.error_event {
+            if shared.lock().unwrap_or_else(|e| e.into_inner()).error_event {
+                break;
+            }
+            let ready = shared.lock().unwrap_or_else(|e| e.into_inner()).ready;
+            if ready && Instant::now() >= next_seek {
+                let duration = unsafe { engine.engine.GetDuration() };
+                if let Some(at) = seeks.next() {
+                    let at = if duration.is_finite() && duration > 0.0 {
+                        at.min((duration * 0.25).max(0.1))
+                    } else {
+                        at
+                    };
+                    unsafe {
+                        let _ = engine.engine.SetCurrentTime(at);
+                        let _ = engine.engine.Play();
+                    }
+                    next_seek = Instant::now() + Duration::from_millis(700);
+                } else if best.is_some() {
                     break;
                 }
             }
-            // The first tick may lag the first decoded frame; forcing the
-            // transfer once metadata is in is what browsers' poster does.
-            let ready = shared.lock().unwrap_or_else(|err| err.into_inner()).ready;
             if let Some(grabbed) = unsafe { engine.grab(POSTER_W, POSTER_H, ready) } {
-                frame = Some(grabbed);
-                break;
+                let mean = grabbed
+                    .rgba
+                    .chunks_exact(4)
+                    .step_by(97)
+                    .map(|px| (px[0] as f64 + px[1] as f64 + px[2] as f64) / 3.0)
+                    .sum::<f64>()
+                    / (grabbed.rgba.len() / 4 / 97).max(1) as f64;
+                if mean > 16.0 {
+                    return Some(grabbed);
+                }
+                if best.as_ref().map(|(m, _)| mean > *m).unwrap_or(true) {
+                    best = Some((mean, grabbed));
+                }
             }
             std::thread::sleep(Duration::from_millis(16));
         }
-        frame
+        best.map(|(_, frame)| frame)
     }
 
     unsafe fn engine_error(engine: &IMFMediaEngine) -> String {

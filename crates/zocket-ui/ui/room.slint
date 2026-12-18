@@ -301,9 +301,9 @@ component InlineVideo inherits Rectangle {
         image-fit: contain;
         image-rendering: smooth;
     }
-    if !root.playing || root.paused: Rectangle {
+    if !root.playing: Rectangle {
         x: (parent.width - 56px) / 2;
-        y: (parent.height - 56px) / 2;
+        y: max(0px, (parent.height - 28px - 56px) / 2);
         width: 56px;
         height: 56px;
         border-radius: 28px;
@@ -352,6 +352,14 @@ component InlineVideo inherits Rectangle {
                 width: parent.width * root.progress;
                 height: 4px;
                 border-radius: 2px;
+                background: #ffffff;
+            }
+            Rectangle {
+                x: parent.width * root.progress - 6px;
+                y: -4px;
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
                 background: #ffffff;
             }
             TouchArea {
