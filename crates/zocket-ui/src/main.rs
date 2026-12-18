@@ -12300,11 +12300,18 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             let offset = flow::offset_at(&body, x, y);
             let over_link = !flow::href_at(&body, offset).is_empty();
             drop(st);
-            ui.set_link_hover_id(if over_link { id.into() } else { "".into() });
+            // Only write on change: this fires on every mouse move, and
+            // rewriting the property repainted the list under the cursor.
+            let next: slint::SharedString = if over_link { id.into() } else { "".into() };
+            if ui.get_link_hover_id() != next {
+                ui.set_link_hover_id(next);
+            }
         }
         5 => {
             drop(st);
-            ui.set_link_hover_id("".into());
+            if !ui.get_link_hover_id().is_empty() {
+                ui.set_link_hover_id("".into());
+            }
         }
         6 => {
             // Drag autoscroll: pointer near the window edge scrolls the

@@ -1492,8 +1492,34 @@ component MessageView inherits Rectangle {
     // TouchArea alone only hovered on the name line. Overlay reports too.
     property <bool> body-hover: false;
     property <bool> toolbar-hover: false;
-    property <bool> hovered: hover.has-hover || root.body-hover || root.toolbar-hover || root.force-hover;
-    changed hovered => { if !self.hovered { root.toolbar-hover = false; } }
+    // Single latched hover owner. The toolbar appears under the cursor and
+    // covers the row/body TouchAreas, so their has-hover drops before the
+    // toolbar's own TouchArea reports hover; without the latch that gap
+    // destroyed and recreated the toolbar on every slow mouse move
+    // (visible flicker). Hold hover briefly after the last raw source
+    // drops; the toolbar then reports its own hover and raw-hover returns.
+    property <bool> raw-hover: hover.has-hover || root.body-hover || root.toolbar-hover || root.force-hover;
+    property <bool> hover-hold: false;
+    property <bool> hovered: root.raw-hover || root.hover-hold;
+    changed raw-hover => {
+        if self.raw-hover {
+            root.hover-hold = true;
+            hover-hide.running = false;
+        } else {
+            hover-hide.running = true;
+        }
+    }
+    hover-hide := Timer {
+        interval: 300ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if !root.raw-hover {
+                root.hover-hold = false;
+                root.toolbar-hover = false;
+            }
+        }
+    }
     property <length> top-gap: root.msg.day != "" ? 40px : 0px;
     property <bool> compact: root.view-mode == 2;
     property <bool> cozy: root.view-mode == 1;
@@ -2084,7 +2110,10 @@ component MessageView inherits Rectangle {
             tint: root.msg.receipt == "read" ? Theme.primary : Theme.gray-medium;
         }
         // `.message-actions`: add-reaction and the menu, 7px from the right edge.
-        if root.hovered && !root.is-banner && !root.msg.system: Rectangle {
+        // Always instantiated, only visibility toggles: creating/destroying
+        // it under the cursor was the flicker mechanism.
+        if !root.is-banner && !root.msg.system: Rectangle {
+            visible: root.hovered;
             x: root.width - (root.jumpable ? 80px : 56px);
             y: root.top-gap + 4px;
             width: root.jumpable ? 73px : 49px;
