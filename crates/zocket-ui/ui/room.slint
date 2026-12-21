@@ -2095,18 +2095,23 @@ component MessageView inherits Rectangle {
             }
         }
         moved => {
+            // Slint only calls `moved` while the TouchArea is grabbed
+            // (pressed). The unpressed hover branch that used to live here
+            // never fired, so link-hover-id was never set and links never
+            // showed the hand cursor.
             if self.pressed {
                 root.body-pointer(root.msg.id, 1, self.mouse-x, self.mouse-y);
                 // Phase 6: absolute pointer for drag autoscroll at edges.
                 root.body-pointer(root.msg.id, 6, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-            } else {
-                // Hover: phase 4 lets Rust set link-hover-id for the cursor.
-                root.body-pointer(root.msg.id, 4, self.mouse-x, self.mouse-y);
             }
         }
         pointer-event(event) => {
             if event.kind == PointerEventKind.cancel {
                 root.body-pointer(root.msg.id, 3, self.mouse-x, self.mouse-y);
+            } else if event.kind == PointerEventKind.move && !self.pressed {
+                // Hover: phase 4 lets Rust set link-hover-id for the cursor.
+                // `pointer-event` move fires unpressed; `moved` does not.
+                root.body-pointer(root.msg.id, 4, self.mouse-x, self.mouse-y);
             }
         }
         }

@@ -2783,38 +2783,7 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_open_location, |ui, state, url| {
         let _ = state;
-        let url = url.to_string();
-        if let Some(path) = url.strip_prefix("unc:") {
-        // Open the folder; for a file path, its containing folder.
-        let target = if std::path::Path::new(path).extension().is_some() {
-            std::path::Path::new(path)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string())
-        } else {
-            path.to_string()
-        };
-        background(
-            move || opener::open(&target).map_err(|err| err.to_string()),
-            |ui, _state, result| {
-                if let Err(err) = result {
-                    notice(ui, err);
-                }
-            },
-        );
-        return;
-    }
-    if url.starts_with("https://") || url.starts_with("http://") {
-            background(
-                move || opener::open(&url).map_err(|err| err.to_string()),
-                |ui, _state, result| {
-                    if let Err(err) = result {
-                        notice(ui, err);
-                    }
-                },
-            );
-        }
-        let _ = ui;
+        open_external_link(&ui, url.to_string());
     });
     on!(ui, state, on_action_link, |ui, state, id, link| {
         run_action_link(&ui, state, id.to_string(), link.to_string());
@@ -10655,6 +10624,80 @@ fn run_action_link(ui: &App, state: &Shared, id: String, link_id: String) {
     );
 }
 
+/// Where a message-body link opens. `unc:` file-server paths were only
+/// handled by the location callback, so clicking a blue UNC path in a
+/// message did nothing at all.
+#[derive(Debug, PartialEq)]
+enum LinkTarget {
+    /// UNC path, opened in Explorer (containing folder for a file).
+    Unc(String),
+    /// http(s) URL, opened in the system browser.
+    Browser(String),
+}
+
+fn link_target(url: &str) -> Option<LinkTarget> {
+    if let Some(path) = url.strip_prefix("unc:") {
+        if path.starts_with(r"\\") {
+            return Some(LinkTarget::Unc(path.to_string()));
+        }
+        return None;
+    }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        return Some(LinkTarget::Browser(url.to_string()));
+    }
+    None
+}
+
+/// Explorer target for a UNC path: the folder itself, or a file's
+/// containing folder. `is_dir` is the metadata answer when the server
+/// responded; `None` (unreachable) falls back to the extension heuristic,
+/// so a folder named `docs.v2` still opens itself when it exists.
+fn unc_open_target(path: &str, is_dir: Option<bool>) -> String {
+    // String-based, not Path: backslash is the separator here on every
+    // platform the tests run on.
+    let segment = path.rsplit('\\').next().unwrap_or(path);
+    let is_file = match is_dir {
+        Some(dir) => !dir,
+        None => segment.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
+        }),
+    };
+    if is_file {
+        match path.rfind('\\') {
+            Some(index) if index > 1 => path[..index].to_string(),
+            _ => path.to_string(),
+        }
+    } else {
+        path.to_string()
+    }
+}
+
+fn open_external_link(ui: &App, url: String) {
+    let Some(target) = link_target(&url) else {
+        return;
+    };
+    background(
+        move || {
+            let open = match &target {
+                LinkTarget::Unc(path) => {
+                    // Metadata on a dead file server can block; this runs
+                    // on the background thread for that reason.
+                    let is_dir = std::fs::metadata(path).ok().map(|meta| meta.is_dir());
+                    unc_open_target(path, is_dir)
+                }
+                LinkTarget::Browser(url) => url.clone(),
+            };
+            opener::open(&open).map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+    let _ = ui;
+}
+
 fn open_message_link(ui: &App, state: &Shared, url: String) {
     if let Some((id, name)) = zocket_protocol::parse_snippet_link(&url) {
         open_snippet(ui, state, id, name);
@@ -10665,18 +10708,9 @@ fn open_message_link(ui: &App, state: &Shared, url: String) {
         return;
     }
     // Markdown links and KaTeX `\href` share this callback. A permalink was
-    // already handled. Other http(s) targets open in the system browser, the
-    // same way a link preview does.
-    if url.starts_with("https://") || url.starts_with("http://") {
-        background(
-            move || opener::open(&url).map_err(|err| err.to_string()),
-            |ui, _state, result| {
-                if let Err(err) = result {
-                    notice(ui, err);
-                }
-            },
-        );
-    }
+    // already handled. http(s) targets open in the system browser, the
+    // same way a link preview does; `unc:` paths open in Explorer.
+    open_external_link(ui, url);
 }
 
 /// Quote time-link. The open room scrolls or calls `loadSurroundingMessages`.
@@ -12256,6 +12290,8 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             st.select.focus = offset;
             st.select.dragging = true;
             st.select.moved = false;
+            st.select.down_x = x;
+            st.select.down_y = y;
             drop(st);
             ui.invoke_blur_composer();
             view::paint_selection(ui, state);
@@ -12283,11 +12319,25 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             }
             st.select.focus = offset;
             st.select.dragging = false;
-            let href = if st.select.moved {
-                String::new()
+            // Click slop: a real click jitters a few pixels and can cross
+            // a character edge, which used to count as a drag and swallow
+            // the link open. Within slop it is a click on the link under
+            // the press point (geometry, so a piece's tail counts too).
+            let slop = (x - st.select.down_x).abs() <= 5.0
+                && (y - st.select.down_y).abs() <= 5.0;
+            let href = if slop {
+                let at_down = flow::href_at_point(&body, st.select.down_x, st.select.down_y);
+                if at_down.is_empty() {
+                    flow::href_at_point(&body, x, y).to_string()
+                } else {
+                    at_down.to_string()
+                }
             } else {
-                flow::href_at(&body, st.select.anchor).to_string()
+                String::new()
             };
+            if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
+                eprintln!("body_pointer click slop={slop} href={href}");
+            }
             drop(st);
             view::paint_selection(ui, state);
             if !href.is_empty() {
@@ -12297,8 +12347,10 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
         }
         4 => {
             // Hover (not pressed): hand cursor over links, I-beam elsewhere.
-            let offset = flow::offset_at(&body, x, y);
-            let over_link = !flow::href_at(&body, offset).is_empty();
+            let over_link = !flow::href_at_point(&body, x, y).is_empty();
+            if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
+                eprintln!("body_pointer hover over_link={over_link}");
+            }
             drop(st);
             // Only write on change: this fires on every mouse move, and
             // rewriting the property repainted the list under the cursor.
@@ -12309,7 +12361,10 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
         }
         5 => {
             drop(st);
-            if !ui.get_link_hover_id().is_empty() {
+            // Only clear our own row: moving straight into another row's
+            // link can set that row first, and this row's leave must not
+            // clear it again.
+            if ui.get_link_hover_id() == id {
                 ui.set_link_hover_id("".into());
             }
         }
@@ -19320,6 +19375,58 @@ fn arm_bench(ui: &App, started: std::time::Instant) {
 
 pub fn model<M: Clone + 'static>(items: Vec<M>) -> ModelRc<M> {
     ModelRc::new(VecModel::from(items))
+}
+
+#[cfg(test)]
+mod link_target_tests {
+    use super::{link_target, unc_open_target, LinkTarget};
+
+    #[test]
+    fn unc_message_link_routes_to_explorer() {
+        // Regression: open_message_link handled http(s) only, so a blue
+        // UNC path in a message body clicked to nothing.
+        assert_eq!(
+            link_target(r"unc:\\fileserver\share\docs\a.pdf"),
+            Some(LinkTarget::Unc(
+                r"\\fileserver\share\docs\a.pdf".to_string()
+            ))
+        );
+        assert_eq!(
+            link_target("https://contoso.sharepoint.com/sites/dept/a.pdf?CT=1"),
+            Some(LinkTarget::Browser(
+                "https://contoso.sharepoint.com/sites/dept/a.pdf?CT=1".to_string()
+            ))
+        );
+        assert_eq!(link_target("unc:not-a-path"), None);
+        assert_eq!(link_target("file:///etc/passwd"), None);
+        assert_eq!(link_target("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn unc_target_is_folder_or_containing_folder() {
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs", Some(true)),
+            r"\\fileserver\share\docs"
+        );
+        // A folder whose name looks like a file still opens itself.
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs.v2", Some(true)),
+            r"\\fileserver\share\docs.v2"
+        );
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs\a.pdf", Some(false)),
+            r"\\fileserver\share\docs"
+        );
+        // Unreachable server: extension heuristic.
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs\a.pdf", None),
+            r"\\fileserver\share\docs"
+        );
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs", None),
+            r"\\fileserver\share\docs"
+        );
+    }
 }
 
 #[cfg(test)]
