@@ -3441,6 +3441,8 @@ fn wire(ui: &App, state: &Shared) {
         }
     );
     on!(ui, state, on_mark_read, |ui, state| {
+        // Also mark read on the server, not just hide the bar.
+        mark_open_room_read(&ui, state);
         state.borrow_mut().unread_bar.clear();
         ui.set_unread_bar("".into());
     });
@@ -6740,9 +6742,16 @@ fn on_history_scrolled(
         let mut st = state.borrow_mut();
         st.scroll_gen = st.scroll_gen.wrapping_add(1);
     }
-    if scroll::is_at_bottom(y, visible, content, 24.0) && state.borrow().history_unseen {
-        state.borrow_mut().history_unseen = false;
-        ui.set_history_unseen(false);
+    if scroll::is_at_bottom(y, visible, content, 24.0) {
+        if state.borrow().history_unseen {
+            state.borrow_mut().history_unseen = false;
+            ui.set_history_unseen(false);
+        }
+        // Read to the bottom of the latest page: the unread bar/badge
+        // must clear by itself, not only via the Mark-as-read button.
+        if !state.borrow().history_next {
+            mark_open_room_read(ui, state);
+        }
     }
     if scroll::reached_top(previous, y, visible, content) {
         load_older(ui, state);
