@@ -20,6 +20,7 @@ mod hosts;
 mod i18n;
 mod i18n_catalog;
 mod icons;
+mod jobs;
 mod import_official;
 mod katex;
 #[path = "katex_metrics.rs"]
@@ -37,6 +38,7 @@ mod memory;
 mod offscreen;
 mod otr;
 mod paste;
+mod perf;
 mod popup;
 mod prefs;
 mod present;
@@ -1258,7 +1260,15 @@ pub fn background<R: Send + 'static>(
     work: impl FnOnce() -> R + Send + 'static,
     done: fn(&App, &Shared, R),
 ) {
-    std::thread::spawn(move || {
+    background_prio(jobs::Priority::Visible, work, done)
+}
+
+pub fn background_prio<R: Send + 'static>(
+    priority: jobs::Priority,
+    work: impl FnOnce() -> R + Send + 'static,
+    done: fn(&App, &Shared, R),
+) {
+    jobs::submit(priority, move || {
         let value = match catch_unwind(AssertUnwindSafe(work)) {
             Ok(value) => value,
             Err(payload) => {
@@ -1585,7 +1595,14 @@ fn main() -> Result<(), slint::PlatformError> {
     load_branding(&ui, &state);
     wire(&ui, &state);
     if manual {
-        maybe_check_updates(&ui, &state);
+        // Phase 4: update check waits past first paint / login.
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
+            if let Some(ui) = weak.upgrade() {
+                maybe_check_updates(&ui, &shared);
+            }
+        });
     }
     {
         let mut entries = schedule::load();
@@ -2116,7 +2133,7 @@ const INTERNAL_ERROR: &str = "An internal error occurred. Details were written t
 /// Release builds stay on unwind so `catch_unwind` can see it. The closure is
 /// not required to be `'static`: it may borrow the `App` for this call only.
 pub(crate) fn guarded(ui: &App, what: &str, f: impl FnOnce()) {
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| perf::measure(what, f))) {
         eprintln!(
             "zocket: {what} panicked: {}",
             panic_payload(payload.as_ref())
@@ -4863,7 +4880,8 @@ fn maybe_check_updates(ui: &App, state: &Shared) {
         return;
     }
     let _ = ui;
-    background(
+    background_prio(
+        jobs::Priority::Background,
         move || update::check(&skip),
         |ui, state, found| {
             stamp_update_check(state);
@@ -5589,12 +5607,18 @@ fn spawn_roles(state: &Shared, room_id: &str, kind: Option<&str>, messages: &[Ch
                 }
                 roles
             });
-            let mut user_roles = HashMap::new();
-            for uid in uids {
-                if let Ok(body) = session.get_json(&format!("/api/v1/users.info?userId={uid}")) {
-                    user_roles.insert(uid, strings(body.pointer("/user/roles")));
-                }
-            }
+            // Parallel (cap 8): sequential users.info was the test-31
+            // 804ms room-open stall; badges now land in ~1 RTT.
+            let user_roles: HashMap<String, Vec<String>> =
+                jobs::parallel_map(uids, 8, |uid| {
+                    let roles = session
+                        .get_json(&format!("/api/v1/users.info?userId={uid}"))
+                        .map(|body| strings(body.pointer("/user/roles")))
+                        .unwrap_or_default();
+                    (uid, roles)
+                })
+                .into_iter()
+                .collect();
             RolesLoad {
                 room_id,
                 room_roles,

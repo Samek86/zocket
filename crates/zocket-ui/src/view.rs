@@ -44,6 +44,10 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// (id, fingerprint) of the rows last applied to the message model.
     static MSG_APPLIED: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
+    /// Flex (search/starred/pinned/mentions) rows, same fingerprint cache
+    /// as the room list; flex used to re-layout every row every repaint.
+    static FLEX_CACHE: RefCell<HashMap<String, (u64, Msg, Option<flow::SelectableBody>)>> =
+        RefCell::new(HashMap::new());
     static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };
     /// Decoded once; `servers` repaints often.
     static RAIL_LOGO: RefCell<Option<Option<slint::Image>>> = const { RefCell::new(None) };
@@ -1174,6 +1178,29 @@ fn hash_media_refs(
     }
 }
 
+
+/// Hash a JSON value without allocating its string form (the old
+/// fingerprint stringified every loaded message on every repaint).
+fn hash_value(value: &Value, h: &mut std::collections::hash_map::DefaultHasher) {
+    use std::hash::Hash;
+    match value {
+        Value::Null => 0u8.hash(h),
+        Value::Bool(b) => { 1u8.hash(h); b.hash(h); }
+        Value::Number(n) => { 2u8.hash(h); n.to_string().hash(h); }
+        Value::String(t) => { 3u8.hash(h); t.hash(h); }
+        Value::Array(items) => {
+            4u8.hash(h);
+            items.len().hash(h);
+            for item in items { hash_value(item, h); }
+        }
+        Value::Object(map) => {
+            5u8.hash(h);
+            map.len().hash(h);
+            for (key, item) in map { key.hash(h); hash_value(item, h); }
+        }
+    }
+}
+
 pub fn messages(ui: &App, state: &Shared) {
     if defer_repaint(state) {
         return;
@@ -1290,7 +1317,7 @@ pub fn messages(ui: &App, state: &Shared) {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             context_fp.hash(&mut h);
-            message.raw.to_string().hash(&mut h);
+            hash_value(&message.raw, &mut h);
             shown.hash(&mut h);
             sequential.hash(&mut h);
             if new_day {
@@ -4341,6 +4368,31 @@ fn flex_message_models(
         if !system && flags.use_emojis && flags.convert_ascii {
             shown = emoji::convert_ascii(&shown);
         }
+        let fingerprint = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            st.flex.hash(&mut h);
+            column.to_bits().hash(&mut h);
+            scale.to_bits().hash(&mut h);
+            lang.hash(&mut h);
+            real.hash(&mut h);
+            hash_value(&message.raw, &mut h);
+            shown.hash(&mut h);
+            if new_day { day.hash(&mut h); }
+            hash_media_refs(st, &message.raw, &mut h);
+            h.finish()
+        };
+        let cache_key = format!("{}:{}", st.flex, message.id);
+        let cached = FLEX_CACHE.with(|cache| {
+            cache.borrow().get(&cache_key)
+                .filter(|(fp, _, _)| *fp == fingerprint)
+                .map(|(_, row, body)| (row.clone(), body.clone()))
+        });
+        if let Some((row, body)) = cached {
+            if let Some(body) = body { bodies.insert(message.id.clone(), body); }
+            out.push(row);
+            continue;
+        }
         let (body_text, flowed) = if system {
             (shown.clone(), None)
         } else {
@@ -4364,7 +4416,7 @@ fn flex_message_models(
         };
         let uid = text(&message.raw, "/u/_id");
         let (edited, edited_by, edited_avatar) = editor_of(st, &message.raw, system);
-        out.push(Msg {
+        let row = Msg {
             id: message.id.clone().into(),
             name: display.into(),
             username: if real {
@@ -4400,7 +4452,13 @@ fn flex_message_models(
             snippet_label: snippet_caption(lang, message, st.flex == "snippeted-messages"),
             pinned_label: pinned_label(lang, &message.raw),
             ..location_fields(st, &message.raw)
+        };
+        FLEX_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() > 512 { cache.clear(); }
+            cache.insert(cache_key, (fingerprint, row.clone(), bodies.get(&message.id).cloned()));
         });
+        out.push(row);
     }
     (out, bodies)
 }
@@ -7535,15 +7593,15 @@ pub fn fetch_avatars(state: &Shared) {
     }
     background(
         move || {
-            wanted
-                .into_iter()
-                .filter_map(|key| {
-                    let path = format!("/avatar/{}", crate::url_encode(&key));
-                    let fetched = session.get_bytes(&path).ok()?;
-                    avatar::decode(&fetched.content_type, &fetched.bytes)
-                        .map(|pixels| (key, pixels))
-                })
-                .collect::<Vec<(String, Pixels)>>()
+            crate::jobs::parallel_map(wanted, 8, |key| {
+                let path = format!("/avatar/{}", crate::url_encode(&key));
+                let fetched = session.get_bytes(&path).ok()?;
+                avatar::decode(&fetched.content_type, &fetched.bytes)
+                    .map(|pixels| (key, pixels))
+            })
+            .into_iter()
+            .flatten()
+            .collect::<Vec<(String, Pixels)>>()
         },
         |ui, state, found| {
             if found.is_empty() {
@@ -7770,9 +7828,7 @@ pub fn fetch_images(state: &Shared) {
     }
     background(
         move || {
-            let mut found = wanted
-                .into_iter()
-                .filter_map(|url| {
+            let mut found: Vec<(String, Pixels)> = crate::jobs::parallel_map(wanted, 4, |url| {
                     // Attachment images are auto-loaded, so the download and
                     // the decoded bitmap both have a cap.
                     let fetched = session.get_bytes_capped(&url, 16 * 1024 * 1024).ok()?;
@@ -7798,8 +7854,10 @@ pub fn fetch_images(state: &Shared) {
                     };
                     let (w, h) = image.dimensions();
                     Some((url, Pixels::clone_from_slice(image.as_raw(), w, h)))
-                })
-                .collect::<Vec<(String, Pixels)>>();
+            })
+            .into_iter()
+            .flatten()
+            .collect();
             for url in previews {
                 let Ok(bytes) = session.fetch_preview_image(&url) else {
                     continue;

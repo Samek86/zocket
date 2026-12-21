@@ -589,21 +589,40 @@ impl Rc0743Session {
                 }
             }
         }
+        // Fan out per room in parallel (cap 8): sequential chat.search
+        // over every joined room made global search take rooms x RTT.
         let mut messages: Vec<ChatMessage> = Vec::new();
-        for rid in &rooms {
-            let path = format!(
-                "/api/v1/chat.search?roomId={}&searchText={}&count={count}",
-                query_escape(rid),
-                query_escape(text)
-            );
-            if let Ok(body) = self.get_json(&path) {
-                messages.extend(
-                    body.get("messages")
-                        .and_then(|v| v.as_array())
-                        .into_iter()
-                        .flatten()
-                        .map(message_from_value),
-                );
+        for chunk in rooms.chunks(8) {
+            let found: Vec<Vec<ChatMessage>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|rid| {
+                        scope.spawn(move || {
+                            let path = format!(
+                                "/api/v1/chat.search?roomId={}&searchText={}&count={count}",
+                                query_escape(rid),
+                                query_escape(text)
+                            );
+                            match self.get_json(&path) {
+                                Ok(body) => body
+                                    .get("messages")
+                                    .and_then(|v| v.as_array())
+                                    .into_iter()
+                                    .flatten()
+                                    .map(message_from_value)
+                                    .collect(),
+                                Err(_) => Vec::new(),
+                            }
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|h| h.join().ok())
+                    .collect()
+            });
+            for mut part in found {
+                messages.append(&mut part);
             }
         }
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
