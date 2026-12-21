@@ -10751,7 +10751,7 @@ fn set_link_cursor(over_link: bool) {
     let id = if over_link { IDC_HAND } else { IDC_IBEAM };
     unsafe {
         if let Ok(cursor) = LoadCursorW(None, id) {
-            SetCursor(Some(cursor));
+            SetCursor(cursor);
         }
     }
 }
