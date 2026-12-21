@@ -96,3 +96,17 @@ hurts more than any missing parallelism.
   to cores-1, keep memory ~1/8 of official client.
 - No GPU rewrite; femtovg is fine once UI thread stops blocking.
 - Each phase ships as its own test-N with bench numbers in release notes.
+
+## Status 2026-12-21 (test-32)
+- Phase 0: `ZOCKET_PERF=1` UI-block logging (>16ms, via `guarded`).
+- Phase 1: bounded priority job pool (`jobs.rs`, 4-8 workers) behind
+  `background()`; update check deferred 5s at Background priority.
+- Phase 2 (partial): flex row fingerprint cache; message fingerprint
+  hashes JSON without stringifying. Full virtualization/off-screen
+  layout not yet done.
+- Phase 3 (partial): global search, role badges, avatars parallel cap 8;
+  images cap 4. Streaming search results + local disk cache not yet.
+- Phase 4 (partial): deferred update check. Allocator/main split not yet.
+- Dev-server baseline: sequential chat.search over 12 rooms 317ms
+  (PowerShell REST); parallel Rust fan-out ships in test-32, in-app
+  timing to be measured with ZOCKET_PERF on the real server.
