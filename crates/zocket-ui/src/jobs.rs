@@ -130,7 +130,7 @@ where
         let results: Vec<(usize, R)> = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk
                 .into_iter()
-                .map(|(index, item)| scope.spawn(|| (index, f(item))))
+                .map(|(index, item)| scope.spawn(move || (index, f(item))))
                 .collect();
             handles
                 .into_iter()
