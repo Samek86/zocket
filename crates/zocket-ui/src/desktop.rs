@@ -52,8 +52,9 @@ pub fn show(title: &str, body: &str, seconds: i64) -> Receiver<()> {
         }
         match notification.show() {
             Ok(handle) => {
-                handle.wait_for_action(|action| {
-                    if action == "default" {
+                let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+                    use notify_rust::NotificationResponse::*;
+                    if matches!(response, Default | Action(_)) {
                         let _ = tx.send(());
                     }
                 });
