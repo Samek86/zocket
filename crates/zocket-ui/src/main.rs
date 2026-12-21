@@ -13,6 +13,7 @@ mod desktop;
 mod dropfile;
 mod editmsg;
 mod emoji;
+mod extapi;
 mod flow;
 mod fonts;
 mod gallery;
@@ -3453,6 +3454,9 @@ fn wire(ui: &App, state: &Shared) {
         let _ = state;
         ui.set_screen("main".into());
     });
+    on!(ui, state, on_api_action, |ui, state, action| {
+        api_action(&ui, state, action.as_str());
+    });
     on!(ui, state, on_pref_changed, |ui, state, key, value| {
         if key.as_str() == "dontAskAgainList" {
             // Selecting a row is not a save. Remove reads this action.
@@ -5433,6 +5437,7 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
     ui.set_screen("main".into());
     ui.set_password_field("".into());
     remember_signed_in(state);
+    configure_api(state);
     view::servers(ui, state);
     view::me(ui, state);
     view::tools(ui, state);
@@ -12974,12 +12979,57 @@ fn submit_totp_code(_ui: &App, state: &Shared, method: &'static str, code: Strin
     );
 }
 
+
+fn api_token(state: &Shared) -> String {
+    let st = state.borrow();
+    secret::open(&st.hosts.api_token_kind, &st.hosts.api_token_blob).unwrap_or_default()
+}
+fn configure_api(state: &Shared) {
+    let (enabled, scopes) = { let st = state.borrow(); (st.hosts.api_enabled, extapi::Scopes { read: st.hosts.api_read, send: st.hosts.api_send, events: st.hosts.api_events }) };
+    extapi::configure(session(state), enabled, api_token(state), scopes);
+}
+fn paint_api(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    ui.set_api_enabled(st.hosts.api_enabled);
+    ui.set_api_read(st.hosts.api_read);
+    ui.set_api_send(st.hosts.api_send);
+    ui.set_api_events(st.hosts.api_events);
+    drop(st);
+    ui.set_api_token(api_token(state).into());
+    ui.set_api_audit(extapi::audit_recent().into());
+}
+fn api_action(ui: &App, state: &Shared, action: &str) {
+    match action {
+        "copy" => { let t = api_token(state); let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(t)); notice(ui, "トークンをコピーしました"); return; }
+        "enable" | "rotate" => {
+            if action == "rotate" || api_token(state).is_empty() {
+                use rand::RngCore;
+                let mut bytes = [0u8; 32]; rand::rngs::OsRng.fill_bytes(&mut bytes);
+                let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                if let Some(sealed) = secret::seal(&token) {
+                    let mut st = state.borrow_mut(); st.hosts.api_token_kind = sealed.kind; st.hosts.api_token_blob = sealed.blob;
+                }
+            }
+            if action == "enable" { state.borrow_mut().hosts.api_enabled = true; }
+        }
+        "disable" => state.borrow_mut().hosts.api_enabled = false,
+        "revoke" => { let mut st = state.borrow_mut(); st.hosts.api_enabled = false; st.hosts.api_token_kind.clear(); st.hosts.api_token_blob.clear(); }
+        "read" => { let mut st = state.borrow_mut(); st.hosts.api_read = !st.hosts.api_read; }
+        "send" => { let mut st = state.borrow_mut(); st.hosts.api_send = !st.hosts.api_send; }
+        "events" => { let mut st = state.borrow_mut(); st.hosts.api_events = !st.hosts.api_events; }
+        _ => return,
+    }
+    if state.borrow().persist_hosts { state.borrow().hosts.save(); }
+    configure_api(state);
+    paint_api(ui, state);
+}
 fn open_account(ui: &App, state: &Shared, page: String) {
     ui.set_screen("account".into());
     ui.set_account_page(page.clone().into());
     ui.set_popover_open(false);
     match page.as_str() {
         "preferences" => view::preferences(ui, state),
+        "external-api" => paint_api(ui, state),
         "profile" => view::profile(ui, state),
         "security" => load_security(ui, state),
         "integrations" => {
@@ -13891,6 +13941,10 @@ fn poll(ui: &App, state: &Shared) {
                 presence_dirty = true;
             }
             LiveEvent::Message(mut message) => {
+                {
+                    let room_name = st.rooms.iter().find(|r| r.id == message.room_id).map(|r| r.name.clone()).unwrap_or_default();
+                    extapi::publish_message(&message, &room_name);
+                }
                 note_translation(&mut st, &message);
                 let command = message.kind == "command";
                 if !command {
@@ -13954,6 +14008,7 @@ fn poll(ui: &App, state: &Shared) {
                 }
             }
             LiveEvent::Deleted(room, id) => {
+                extapi::publish_deleted(&room, &id);
                 if room == st.selected {
                     if zocket_protocol::remove_message(&mut st.messages, &id) {
                         changed = true;

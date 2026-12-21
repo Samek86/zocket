@@ -50,6 +50,12 @@ pub struct Book {
     pub toast_enabled: bool,
     /// Toast body shows message content; off = sender/room only.
     pub toast_show_content: bool,
+    pub api_enabled: bool,
+    pub api_token_kind: String,
+    pub api_token_blob: String,
+    pub api_read: bool,
+    pub api_send: bool,
+    pub api_events: bool,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -72,6 +78,12 @@ impl Default for Book {
             update_skip: String::new(),
             toast_enabled: true,
             toast_show_content: true,
+            api_enabled: false,
+            api_token_kind: String::new(),
+            api_token_blob: String::new(),
+            api_read: true,
+            api_send: false,
+            api_events: true,
             load_error: String::new(),
             save_blocked: false,
         }
@@ -280,6 +292,9 @@ impl Book {
         if !self.toast_show_content {
             body["toastShowContent"] = json!(false);
         }
+        if self.api_enabled { body["apiEnabled"] = json!(true); }
+        if !self.api_token_blob.is_empty() { body["apiToken"] = json!({"kind":self.api_token_kind,"blob":self.api_token_blob}); }
+        body["apiScopes"] = json!({"read":self.api_read,"send":self.api_send,"events":self.api_events});
         if !self.max_rooms_open.is_empty() {
             body["rc-maxRoomsOpen"] = json!(self.max_rooms_open);
         }
@@ -391,6 +406,12 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
             .to_string(),
         toast_enabled: value.get("toastEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
         toast_show_content: value.get("toastShowContent").and_then(|v| v.as_bool()).unwrap_or(true),
+        api_enabled: value.get("apiEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
+        api_token_kind: value.pointer("/apiToken/kind").and_then(|v| v.as_str()).unwrap_or("").into(),
+        api_token_blob: value.pointer("/apiToken/blob").and_then(|v| v.as_str()).unwrap_or("").into(),
+        api_read: value.pointer("/apiScopes/read").and_then(|v| v.as_bool()).unwrap_or(true),
+        api_send: value.pointer("/apiScopes/send").and_then(|v| v.as_bool()).unwrap_or(false),
+        api_events: value.pointer("/apiScopes/events").and_then(|v| v.as_bool()).unwrap_or(true),
         load_error: String::new(),
         save_blocked: false,
     })

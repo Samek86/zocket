@@ -51,6 +51,7 @@ export component AccountNav inherits Rectangle {
         { id: "security", icon: "lock", key: "Security" },
         { id: "integrations", icon: "code", key: "Integrations" },
         { id: "tokens", icon: "key", key: "Personal_Access_Tokens" },
+        { id: "external-api", icon: "code", key: "外部API" },
     ]: Rectangle {
         // Integrations sits before tokens. Hiding it pulls tokens up one row.
         property <bool> shown: item.id != "integrations" || root.webdav;
@@ -825,6 +826,74 @@ export component IntegrationsPage inherits Rectangle {
                     text: T.tr("Remove");
                     enabled: root.selected != "";
                     clicked => { root.remove(); }
+                }
+            }
+        }
+    }
+}
+
+export component ExternalApiPage inherits Rectangle {
+    in property <bool> enabled;
+    in property <string> token;
+    in property <bool> scope-read;
+    in property <bool> scope-send;
+    in property <bool> scope-events;
+    in property <string> audit;
+    callback action(string);
+    property <bool> help-open: false;
+    background: #ffffff;
+    PageHeader { width: root.width; title: "外部API"; button: "ヘルプ"; pressed => { root.help-open = true; } }
+    Flickable {
+        y: 78px; height: root.height - 78px; content-height: col.preferred-height + 40px;
+        col := VerticalLayout {
+            x: max(32px, (root.width - 720px) / 2); y: 16px; width: min(720px, root.width - 64px);
+            spacing: 14px; alignment: start;
+            Text { text: "このPCのローカルツールから、メッセージ送信・履歴取得・新着通知（SSE）を利用できます。127.0.0.1 のみで待ち受けます。"; wrap: word-wrap; font-size: 14px; color: Theme.dark; }
+            HorizontalLayout { spacing: 12px; alignment: start;
+                Text { text: "外部APIを有効にする"; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                RcSwitch { checked: root.enabled; toggled(on) => { root.action(on ? "enable" : "disable"); } }
+            }
+            Text { text: "トークン（他人に渡さないでください）"; font-size: 14px; font-weight: 600; }
+            Rectangle { height: 40px; border-width: 2px; border-color: Theme.gray-light; border-radius: 2px;
+                Text { x: 12px; width: parent.width - 24px; text: root.token == "" ? "未発行" : root.token; font-size: 13px; vertical-alignment: center; overflow: elide; } }
+            HorizontalLayout { spacing: 8px; alignment: start;
+                RcButton { text: "コピー"; clicked => { root.action("copy"); } }
+                RcButton { text: "再発行"; kind: "secondary"; clicked => { root.action("rotate"); } }
+                RcButton { text: "失効"; kind: "danger"; clicked => { root.action("revoke"); } }
+            }
+            Text { text: "権限"; font-size: 14px; font-weight: 600; }
+            HorizontalLayout { spacing: 24px; alignment: start;
+                RcRadio { label: "読み取り"; selected: root.scope-read; clicked => { root.action("read"); } }
+                RcRadio { label: "送信"; selected: root.scope-send; clicked => { root.action("send"); } }
+                RcRadio { label: "イベント"; selected: root.scope-events; clicked => { root.action("events"); } }
+            }
+            Text { text: "最近の利用（本文は記録しません）"; font-size: 14px; font-weight: 600; }
+            Text { text: root.audit == "" ? "まだありません" : root.audit; font-size: 12px; color: Theme.gray; wrap: word-wrap; }
+        }
+    }
+    if root.help-open: Rectangle {
+        background: #00000055;
+        TouchArea { clicked => { root.help-open = false; } }
+        Rectangle {
+            x: (root.width - 640px) / 2; y: 40px; width: 640px; height: root.height - 80px;
+            background: #ffffff; border-radius: 8px; clip: true;
+            TouchArea {}
+            Text { x: 24px; y: 18px; text: "外部APIの使い方"; font-size: 18px; font-weight: 600; }
+            TouchArea { x: root.width - 640px; width: 0px; }
+            RcButton { x: parent.width - 110px; y: 12px; text: "閉じる"; clicked => { root.help-open = false; } }
+            Flickable {
+                y: 56px; height: parent.height - 56px; content-height: helpcol.preferred-height + 32px;
+                helpcol := VerticalLayout {
+                    x: 24px; y: 8px; width: 592px; spacing: 10px; alignment: start;
+                    Text { text: "1. 「外部APIを有効にする」をオンにし、トークンをコピーします。送信権限は必要な場合だけオンにしてください。\n2. アプリが起動している間だけ使えます。接続先は http://127.0.0.1:9474 です。\n3. すべてのリクエストに Authorization: Bearer <トークン> を付けます。"; wrap: word-wrap; font-size: 13px; }
+                    Text { text: "送信（curl）"; font-weight: 600; font-size: 14px; }
+                    Text { text: "curl -X POST http://127.0.0.1:9474/v1/messages -H \"Authorization: Bearer $TOKEN\" -H \"Content-Type: application/json\" -d '{\"room\":\"#general\",\"text\":\"hello\",\"idempotency_key\":\"ci-1\"}'"; wrap: word-wrap; font-size: 12px; color: Theme.dark; }
+                    Text { text: "宛先は #チャンネル名、@ユーザー名、ルームIDが使えます。idempotency_key を付けると再試行しても二重送信しません。"; wrap: word-wrap; font-size: 13px; }
+                    Text { text: "履歴・検索（PowerShell）"; font-weight: 600; font-size: 14px; }
+                    Text { text: "Invoke-RestMethod http://127.0.0.1:9474/v1/rooms/%23general/messages?limit=50 -Headers @{Authorization=\"Bearer $env:TOKEN\"}\nInvoke-RestMethod \"http://127.0.0.1:9474/v1/search?q=お疲れ様です\" -Headers @{Authorization=\"Bearer $env:TOKEN\"}"; wrap: word-wrap; font-size: 12px; }
+                    Text { text: "新着通知 SSE（Python）"; font-weight: 600; font-size: 14px; }
+                    Text { text: "import requests\nr = requests.get('http://127.0.0.1:9474/v1/events?exclude_source=api', headers={'Authorization': 'Bearer '+TOKEN}, stream=True)\nfor line in r.iter_lines(): print(line)"; wrap: word-wrap; font-size: 12px; }
+                    Text { text: "切断時は Last-Event-ID ヘッダーで続きから再開できます。exclude_source=api で自分の送信への反応ループを防げます。\n\nセキュリティ: トークンはあなたとして送信できます。共有せず、不要になったら失効してください。LANには公開されません。"; wrap: word-wrap; font-size: 13px; }
                 }
             }
         }

@@ -13,7 +13,7 @@ import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
 import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, SelRect, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots, RoomColumnShot, ComposerShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
-import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage } from "account.slint";
+import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage, ExternalApiPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot, DirectoryAlignProbe } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
 import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
@@ -2758,6 +2758,13 @@ export component App inherits Window {
     in-out property <string> screen: "login";
     in-out property <string> account-page: "preferences";
     in property <bool> account-webdav: false;
+    in property <bool> api-enabled: false;
+    in property <string> api-token: "";
+    in property <bool> api-read: true;
+    in property <bool> api-send: false;
+    in property <bool> api-events: true;
+    in property <string> api-audit: "";
+    callback api-action(string);
 
     in property <[ServerEntry]> servers;
     in property <string> slot0;
@@ -4271,6 +4278,12 @@ export component App inherits Window {
             changed(key, value) => { root.pref-changed(key, value); }
             open-select(key, x, y) => { root.pref-select(key, x, y); }
             pressed(key) => { root.pref-pressed(key); }
+        }
+        if root.screen == "account" && root.account-page == "external-api": ExternalApiPage {
+            x: Theme.sidebar-width; width: parent.width - Theme.sidebar-width; height: parent.height;
+            enabled: root.api-enabled; token: root.api-token; scope-read: root.api-read;
+            scope-send: root.api-send; scope-events: root.api-events; audit: root.api-audit;
+            action(a) => { root.api-action(a); }
         }
         if root.screen == "account" && root.account-page == "profile": ProfilePage {
             x: Theme.sidebar-width;
