@@ -1059,6 +1059,36 @@ fn snippet_caption(lang: &str, message: &zocket_protocol::ChatMessage, list: boo
     format!("{}: {name}", t(lang, "Snippet_name")).into()
 }
 
+/// Pinned indicator on top of a pinned message. Empty when not pinned.
+/// There was no indicator at all: pinning changed nothing on screen.
+fn pinned_label(lang: &str, raw: &Value) -> SharedString {
+    if raw.get("pinned").and_then(|value| value.as_bool()) != Some(true) {
+        return SharedString::default();
+    }
+    let by = text(raw, "/pinnedBy/username");
+    if lang.starts_with("ja") {
+        if by.is_empty() {
+            "ピン留め済み".into()
+        } else {
+            format!("{by}がピン留め").into()
+        }
+    } else if by.is_empty() {
+        "Pinned".into()
+    } else {
+        format!("Pinned by {by}").into()
+    }
+}
+
+/// Clear unpin label. The catalog's ピン留めを外す read as unclear, so the
+/// menu says ピン留めを解除 in Japanese.
+fn unpin_label(lang: &str) -> String {
+    if lang.starts_with("ja") {
+        "ピン留めを解除".to_string()
+    } else {
+        t(lang, "Unpin_Message")
+    }
+}
+
 fn room_subscribed(st: &crate::State, room_id: &str) -> bool {
     let id = if room_id.is_empty() {
         st.selected.as_str()
@@ -1349,6 +1379,7 @@ pub fn messages(ui: &App, state: &Shared) {
             translating: chrome.translating,
             broadcast_reply: broadcast_reply_of(&st, message),
             snippet_label: SharedString::default(),
+            pinned_label: pinned_label(lang, &message.raw),
             ..location_fields(&st, &message.raw)
         };
         MSG_CACHE.with(|cache| {
@@ -4327,6 +4358,7 @@ fn flex_message_models(
             translated: chrome.translated,
             translating: chrome.translating,
             snippet_label: snippet_caption(lang, message, st.flex == "snippeted-messages"),
+            pinned_label: pinned_label(lang, &message.raw),
             ..location_fields(st, &message.raw)
         });
     }
@@ -4462,7 +4494,30 @@ mod info_tests {
 
 #[cfg(test)]
 mod jump_tests {
-    use super::offers_jump;
+    use super::{offers_jump, pinned_label, unpin_label};
+    use serde_json::json;
+
+    #[test]
+    fn pinned_indicator_label_and_clear_unpin_label() {
+        assert_eq!(pinned_label("ja", &json!({})).as_str(), "");
+        assert_eq!(
+            pinned_label("ja", &json!({"pinned": false})).as_str(),
+            ""
+        );
+        assert_eq!(
+            pinned_label("ja", &json!({"pinned": true})).as_str(),
+            "ピン留め済み"
+        );
+        assert_eq!(
+            pinned_label(
+                "ja",
+                &json!({"pinned": true, "pinnedBy": {"username": "admin"}})
+            )
+            .as_str(),
+            "adminがピン留め"
+        );
+        assert_eq!(unpin_label("ja"), "ピン留めを解除");
+    }
 
     #[test]
     fn search_starred_pinned_and_mentions_offer_jump() {
@@ -5291,13 +5346,34 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
             ]
         }
         "message" => message_items(&st),
-        "flex-message" if offers_jump(&st.flex) => vec![item(
-            "item",
-            "msg:jump",
-            t(lang, "Jump_to_message"),
-            "jump",
-            false,
-        )],
+        // Pinned/starred/search list menu: jump, plus pin/unpin so a
+        // pinned message can be unpinned from the pinned list itself
+        // (it only offered Jump, so unpinning there was impossible).
+        "flex-message" if offers_jump(&st.flex) => {
+            let mut items = vec![item(
+                "item",
+                "msg:jump",
+                t(lang, "Jump_to_message"),
+                "jump",
+                false,
+            )];
+            let pinned = st
+                .flex_messages
+                .iter()
+                .find(|m| m.id == st.target)
+                .or_else(|| st.messages.iter().find(|m| m.id == st.target))
+                .is_some_and(|m| {
+                    m.raw.get("pinned").and_then(|value| value.as_bool()) == Some(true)
+                });
+            if st.setting_bool("Message_AllowPinning", true) && st.can("pin-message") {
+                items.push(if pinned {
+                    item("item", "msg:unpin", unpin_label(lang), "pin", false)
+                } else {
+                    item("item", "msg:pin", t(lang, "Pin_Message"), "pin", false)
+                });
+            }
+            items
+        }
         other => {
             if let Some(field) = other.strip_prefix("notify:") {
                 alert_menu(lang, field, &st.audio_assets)
@@ -5394,7 +5470,14 @@ pub(crate) fn offers_jump(flex_id: &str) -> bool {
 /// their `order`, filtered by ownership, permissions and the Message_Allow* settings.
 fn message_items(st: &crate::State) -> Vec<PopItem> {
     let lang = st.lang.as_str();
-    let Some(message) = st.messages.iter().find(|m| m.id == st.target) else {
+    // The pinned/starred/search flex lists hold their own copies; a target
+    // that is not in the open room's loaded window is still menu-able.
+    let Some(message) = st
+        .messages
+        .iter()
+        .find(|m| m.id == st.target)
+        .or_else(|| st.flex_messages.iter().find(|m| m.id == st.target))
+    else {
         return Vec::new();
     };
     let me = st.my_username();
@@ -5498,7 +5581,7 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
     }
     if st.setting_bool("Message_AllowPinning", true) && st.can("pin-message") {
         items.push(if pinned {
-            item("item", "msg:unpin", t(lang, "Unpin_Message"), "pin", false)
+            item("item", "msg:unpin", unpin_label(lang), "pin", false)
         } else {
             item("item", "msg:pin", t(lang, "Pin_Message"), "pin", false)
         });

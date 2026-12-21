@@ -262,6 +262,9 @@ pub struct State {
     pub scheduled: Vec<schedule::Entry>,
     pub schedule_room: usize,
     pub schedule_edit: String,
+    /// Month shown in the schedule calendar picker; `(0, 0)` follows the
+    /// chosen due date.
+    pub schedule_cal: (i32, u32),
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
     pub emoji_category: usize,
@@ -853,6 +856,7 @@ impl State {
             scheduled: Vec::new(),
             schedule_room: 0,
             schedule_edit: String::new(),
+            schedule_cal: (0, 0),
             emoji_for: String::new(),
             emoji_category: 0,
             emoji_tone: 0,
@@ -2403,6 +2407,54 @@ fn wire(ui: &App, state: &Shared) {
             _ => base,
         };
         ui.set_schedule_when(schedule::format_local(next).into());
+        paint_schedule_picker(&ui, state);
+    });
+    on!(ui, state, on_schedule_cal_nav, |ui, state, delta| {
+        let base = schedule::parse_local(ui.get_schedule_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let shown = {
+            let st = state.borrow();
+            if st.schedule_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.schedule_cal
+            }
+        };
+        state.borrow_mut().schedule_cal =
+            schedule::shift_month(shown.0, shown.1, delta);
+        paint_schedule_picker(&ui, state);
+    });
+    on!(ui, state, on_schedule_pick_day, |ui, state, day| {
+        let base = schedule::parse_local(ui.get_schedule_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let (year, month) = {
+            let st = state.borrow();
+            if st.schedule_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.schedule_cal
+            }
+        };
+        if let Some(next) = schedule::with_date(base, year, month, day as u32) {
+            ui.set_schedule_when(schedule::format_local(next).into());
+        }
+        paint_schedule_picker(&ui, state);
+    });
+    on!(ui, state, on_schedule_pick_time, |ui, state, field, value| {
+        let base = schedule::parse_local(ui.get_schedule_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let Some((_, _, _, hour, minute)) = schedule::parts(base) else {
+            return;
+        };
+        let next = if field.as_str() == "hour" {
+            schedule::with_time(base, value as u32, minute)
+        } else {
+            schedule::with_time(base, hour, value as u32)
+        };
+        if let Some(next) = next {
+            ui.set_schedule_when(schedule::format_local(next).into());
+        }
+        paint_schedule_picker(&ui, state);
     });
     on!(ui, state, on_schedule_register, |ui, state| {
         register_schedule(&ui, state);
@@ -2783,38 +2835,7 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_open_location, |ui, state, url| {
         let _ = state;
-        let url = url.to_string();
-        if let Some(path) = url.strip_prefix("unc:") {
-        // Open the folder; for a file path, its containing folder.
-        let target = if std::path::Path::new(path).extension().is_some() {
-            std::path::Path::new(path)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string())
-        } else {
-            path.to_string()
-        };
-        background(
-            move || opener::open(&target).map_err(|err| err.to_string()),
-            |ui, _state, result| {
-                if let Err(err) = result {
-                    notice(ui, err);
-                }
-            },
-        );
-        return;
-    }
-    if url.starts_with("https://") || url.starts_with("http://") {
-            background(
-                move || opener::open(&url).map_err(|err| err.to_string()),
-                |ui, _state, result| {
-                    if let Err(err) = result {
-                        notice(ui, err);
-                    }
-                },
-            );
-        }
-        let _ = ui;
+        open_external_link(&ui, url.to_string());
     });
     on!(ui, state, on_action_link, |ui, state, id, link| {
         run_action_link(&ui, state, id.to_string(), link.to_string());
@@ -6760,8 +6781,12 @@ fn composer_focus_action(
     let (ctrl, meta, _, _) = key_mods();
     let focus = current_focus(ui);
     let field_focused = !matches!(focus, paste::FocusOwner::None);
-    let composer_present =
-        ui.get_screen().as_str() == "main" && ui.get_room_open() && !ui.get_read_only();
+    // The schedule panel has its own inputs; typing there must never be
+    // stolen for the composer behind it, even between field clicks.
+    let composer_present = ui.get_screen().as_str() == "main"
+        && ui.get_room_open()
+        && !ui.get_read_only()
+        && !ui.get_schedule_open();
     Some(shortcut::type_to_focus(
         shortcut::dom_key_code(code),
         ctrl || ui.get_ctrl_held(),
@@ -7675,6 +7700,52 @@ fn paint_schedule(ui: &App, state: &Shared) {
     ui.set_schedule_rows(model(rows));
 }
 
+/// Calendar + hour/minute models for the schedule picker, from the
+/// chosen due time (`schedule-when`) and the displayed month.
+fn paint_schedule_picker(ui: &App, state: &Shared) {
+    let due = schedule::parse_local(ui.get_schedule_when().as_str())
+        .unwrap_or_else(|| now_secs() + 3600);
+    let (due_year, due_month, due_day, due_hour, due_minute) =
+        schedule::parts(due).unwrap_or((2026, 1, 1, 9, 0));
+    let (year, month) = {
+        let st = state.borrow();
+        if st.schedule_cal.0 == 0 {
+            (due_year, due_month)
+        } else {
+            st.schedule_cal
+        }
+    };
+    let today = schedule::parts(now_secs());
+    ui.set_schedule_cal_title(format!("{year}年{month}月").into());
+    let days: Vec<CalDay> = schedule::calendar(year, month)
+        .into_iter()
+        .map(|day| CalDay {
+            day: day.map(|d| d as i32).unwrap_or(0),
+            label: day.map(|d| d.to_string()).unwrap_or_default().into(),
+            selected: day == Some(due_day) && year == due_year && month == due_month,
+            today: day.is_some()
+                && today.is_some_and(|(ty, tm, td, _, _)| ty == year && tm == month && Some(td) == day),
+        })
+        .collect();
+    ui.set_schedule_cal_days(model(days));
+    let hours: Vec<TimeCell> = (0..24)
+        .map(|hour| TimeCell {
+            value: hour as i32,
+            label: format!("{hour}").into(),
+            selected: hour == due_hour,
+        })
+        .collect();
+    ui.set_schedule_hours(model(hours));
+    let minutes: Vec<TimeCell> = (0..60)
+        .map(|minute| TimeCell {
+            value: minute as i32,
+            label: format!("{minute:02}").into(),
+            selected: minute == due_minute,
+        })
+        .collect();
+    ui.set_schedule_minutes(model(minutes));
+}
+
 fn schedule_room_label(state: &Shared) -> String {
     let st = state.borrow();
     st.rooms
@@ -7721,8 +7792,10 @@ fn open_schedule(ui: &App, state: &Shared) {
     if ui.get_schedule_when().is_empty() {
         ui.set_schedule_when(schedule::format_local(now_secs() + 3600).into());
     }
+    state.borrow_mut().schedule_cal = (0, 0);
     paint_schedule(ui, state);
     paint_schedule_rooms(ui, state, "");
+    paint_schedule_picker(ui, state);
     ui.set_schedule_open(true);
 }
 
@@ -7811,6 +7884,8 @@ fn schedule_act(ui: &App, state: &Shared, act: &str, id: &str) {
                 }
                 ui.set_schedule_text(entry.text.into());
                 ui.set_schedule_when(schedule::format_local(entry.due).into());
+                state.borrow_mut().schedule_cal = (0, 0);
+                paint_schedule_picker(ui, state);
                 ui.set_schedule_room_label(schedule_room_label(state).into());
             }
         }
@@ -9959,7 +10034,16 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         return;
     }
     let id = state.borrow().target.clone();
-    let message = state.borrow().messages.iter().find(|m| m.id == id).cloned();
+    // Pinned-list unpin targets a flex copy that may not be loaded in the
+    // open room's window.
+    let message = {
+        let st = state.borrow();
+        st.messages
+            .iter()
+            .find(|m| m.id == id)
+            .or_else(|| st.flex_messages.iter().find(|m| m.id == id))
+            .cloned()
+    };
     let Some(message) = message else { return };
     let link = permalink(&state.borrow(), &id);
     match action {
@@ -10655,6 +10739,100 @@ fn run_action_link(ui: &App, state: &Shared, id: String, link_id: String) {
     );
 }
 
+/// Immediately show the hand (over a link) or I-beam cursor. Slint
+/// derives the cursor from `link-hover-id` at the start of a mouse-move
+/// dispatch, before the hover callback updates it, so without this the
+/// shape lags one move and never appears if the pointer stops on entry.
+#[cfg(windows)]
+fn set_link_cursor(over_link: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        LoadCursorW, SetCursor, IDC_HAND, IDC_IBEAM,
+    };
+    let id = if over_link { IDC_HAND } else { IDC_IBEAM };
+    unsafe {
+        if let Ok(cursor) = LoadCursorW(None, id) {
+            SetCursor(cursor);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_link_cursor(_over_link: bool) {}
+
+/// Where a message-body link opens. `unc:` file-server paths were only
+/// handled by the location callback, so clicking a blue UNC path in a
+/// message did nothing at all.
+#[derive(Debug, PartialEq)]
+enum LinkTarget {
+    /// UNC path, opened in Explorer (containing folder for a file).
+    Unc(String),
+    /// http(s) URL, opened in the system browser.
+    Browser(String),
+}
+
+fn link_target(url: &str) -> Option<LinkTarget> {
+    if let Some(path) = url.strip_prefix("unc:") {
+        if path.starts_with(r"\\") {
+            return Some(LinkTarget::Unc(path.to_string()));
+        }
+        return None;
+    }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        return Some(LinkTarget::Browser(url.to_string()));
+    }
+    None
+}
+
+/// Explorer target for a UNC path: the folder itself, or a file's
+/// containing folder. `is_dir` is the metadata answer when the server
+/// responded; `None` (unreachable) falls back to the extension heuristic,
+/// so a folder named `docs.v2` still opens itself when it exists.
+fn unc_open_target(path: &str, is_dir: Option<bool>) -> String {
+    // String-based, not Path: backslash is the separator here on every
+    // platform the tests run on.
+    let segment = path.rsplit('\\').next().unwrap_or(path);
+    let is_file = match is_dir {
+        Some(dir) => !dir,
+        None => segment.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && ext.chars().all(|ch| ch.is_ascii_alphanumeric())
+        }),
+    };
+    if is_file {
+        match path.rfind('\\') {
+            Some(index) if index > 1 => path[..index].to_string(),
+            _ => path.to_string(),
+        }
+    } else {
+        path.to_string()
+    }
+}
+
+fn open_external_link(ui: &App, url: String) {
+    let Some(target) = link_target(&url) else {
+        return;
+    };
+    background(
+        move || {
+            let open = match &target {
+                LinkTarget::Unc(path) => {
+                    // Metadata on a dead file server can block; this runs
+                    // on the background thread for that reason.
+                    let is_dir = std::fs::metadata(path).ok().map(|meta| meta.is_dir());
+                    unc_open_target(path, is_dir)
+                }
+                LinkTarget::Browser(url) => url.clone(),
+            };
+            opener::open(&open).map_err(|err| err.to_string())
+        },
+        |ui, _state, result| {
+            if let Err(err) = result {
+                notice(ui, err);
+            }
+        },
+    );
+    let _ = ui;
+}
+
 fn open_message_link(ui: &App, state: &Shared, url: String) {
     if let Some((id, name)) = zocket_protocol::parse_snippet_link(&url) {
         open_snippet(ui, state, id, name);
@@ -10665,18 +10843,9 @@ fn open_message_link(ui: &App, state: &Shared, url: String) {
         return;
     }
     // Markdown links and KaTeX `\href` share this callback. A permalink was
-    // already handled. Other http(s) targets open in the system browser, the
-    // same way a link preview does.
-    if url.starts_with("https://") || url.starts_with("http://") {
-        background(
-            move || opener::open(&url).map_err(|err| err.to_string()),
-            |ui, _state, result| {
-                if let Err(err) = result {
-                    notice(ui, err);
-                }
-            },
-        );
-    }
+    // already handled. http(s) targets open in the system browser, the
+    // same way a link preview does; `unc:` paths open in Explorer.
+    open_external_link(ui, url);
 }
 
 /// Quote time-link. The open room scrolls or calls `loadSurroundingMessages`.
@@ -11272,7 +11441,13 @@ fn message_call(state: &Shared, action: &str, id: String) {
         return;
     };
     let st = state.borrow();
-    let Some(message) = st.messages.iter().find(|m| m.id == id).cloned() else {
+    let Some(message) = st
+        .messages
+        .iter()
+        .find(|m| m.id == id)
+        .or_else(|| st.flex_messages.iter().find(|m| m.id == id))
+        .cloned()
+    else {
         return;
     };
     let rid = if message.room_id.is_empty() {
@@ -11399,6 +11574,14 @@ fn finish_message_call(
         if let Some(existing) = st.messages.iter_mut().find(|m| m.id == id) {
             *existing = zocket_protocol::message_from_value(&raw);
         }
+        if let Some(existing) = st.flex_messages.iter_mut().find(|m| m.id == id) {
+            *existing = zocket_protocol::message_from_value(&raw);
+        }
+        // Unpinned from the pinned list: drop the row now instead of
+        // leaving it until the tab is reopened.
+        if action == "unpin" && st.flex == "pinned-messages" {
+            st.flex_messages.retain(|m| m.id != id);
+        }
     }
     if action == "ignore" || action == "unignore" {
         remember_user_action(state, &action, "", &uid, &rid);
@@ -11407,6 +11590,9 @@ fn finish_message_call(
         }
     } else {
         view::messages(ui, state);
+        if !state.borrow().flex.is_empty() {
+            view::flex(ui, state);
+        }
     }
     let lang = state.borrow().lang.clone();
     match action.as_str() {
@@ -11420,6 +11606,22 @@ fn finish_message_call(
         ),
         "ignore" => notice(ui, i18n::t(&lang, "User_has_been_ignored")),
         "unignore" => notice(ui, i18n::t(&lang, "User_has_been_unignored")),
+        "pin" => notice(
+            ui,
+            if lang.starts_with("ja") {
+                "ピン留めしました".to_string()
+            } else {
+                "Pinned".to_string()
+            },
+        ),
+        "unpin" => notice(
+            ui,
+            if lang.starts_with("ja") {
+                "ピン留めを解除しました".to_string()
+            } else {
+                "Unpinned".to_string()
+            },
+        ),
         _ => {}
     }
 }
@@ -12256,6 +12458,8 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             st.select.focus = offset;
             st.select.dragging = true;
             st.select.moved = false;
+            st.select.down_x = x;
+            st.select.down_y = y;
             drop(st);
             ui.invoke_blur_composer();
             view::paint_selection(ui, state);
@@ -12283,11 +12487,25 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             }
             st.select.focus = offset;
             st.select.dragging = false;
-            let href = if st.select.moved {
-                String::new()
+            // Click slop: a real click jitters a few pixels and can cross
+            // a character edge, which used to count as a drag and swallow
+            // the link open. Within slop it is a click on the link under
+            // the press point (geometry, so a piece's tail counts too).
+            let slop = (x - st.select.down_x).abs() <= 5.0
+                && (y - st.select.down_y).abs() <= 5.0;
+            let href = if slop {
+                let at_down = flow::href_at_point(&body, st.select.down_x, st.select.down_y);
+                if at_down.is_empty() {
+                    flow::href_at_point(&body, x, y).to_string()
+                } else {
+                    at_down.to_string()
+                }
             } else {
-                flow::href_at(&body, st.select.anchor).to_string()
+                String::new()
             };
+            if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
+                eprintln!("body_pointer click slop={slop} href={href}");
+            }
             drop(st);
             view::paint_selection(ui, state);
             if !href.is_empty() {
@@ -12297,19 +12515,30 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
         }
         4 => {
             // Hover (not pressed): hand cursor over links, I-beam elsewhere.
-            let offset = flow::offset_at(&body, x, y);
-            let over_link = !flow::href_at(&body, offset).is_empty();
+            let over_link = !flow::href_at_point(&body, x, y).is_empty();
+            if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
+                eprintln!("body_pointer hover over_link={over_link}");
+            }
             drop(st);
             // Only write on change: this fires on every mouse move, and
             // rewriting the property repainted the list under the cursor.
             let next: slint::SharedString = if over_link { id.into() } else { "".into() };
             if ui.get_link_hover_id() != next {
                 ui.set_link_hover_id(next);
+                // Slint reads the TouchArea cursor before this callback
+                // runs, so the shape would lag one mouse move behind and
+                // stay an I-beam if the pointer stops on the link. Set
+                // the Win32 cursor now; the next move re-derives the same
+                // shape from link-hover-id.
+                set_link_cursor(over_link);
             }
         }
         5 => {
             drop(st);
-            if !ui.get_link_hover_id().is_empty() {
+            // Only clear our own row: moving straight into another row's
+            // link can set that row first, and this row's leave must not
+            // clear it again.
+            if ui.get_link_hover_id() == id {
                 ui.set_link_hover_id("".into());
             }
         }
@@ -19320,6 +19549,58 @@ fn arm_bench(ui: &App, started: std::time::Instant) {
 
 pub fn model<M: Clone + 'static>(items: Vec<M>) -> ModelRc<M> {
     ModelRc::new(VecModel::from(items))
+}
+
+#[cfg(test)]
+mod link_target_tests {
+    use super::{link_target, unc_open_target, LinkTarget};
+
+    #[test]
+    fn unc_message_link_routes_to_explorer() {
+        // Regression: open_message_link handled http(s) only, so a blue
+        // UNC path in a message body clicked to nothing.
+        assert_eq!(
+            link_target(r"unc:\\fileserver\share\docs\a.pdf"),
+            Some(LinkTarget::Unc(
+                r"\\fileserver\share\docs\a.pdf".to_string()
+            ))
+        );
+        assert_eq!(
+            link_target("https://contoso.sharepoint.com/sites/dept/a.pdf?CT=1"),
+            Some(LinkTarget::Browser(
+                "https://contoso.sharepoint.com/sites/dept/a.pdf?CT=1".to_string()
+            ))
+        );
+        assert_eq!(link_target("unc:not-a-path"), None);
+        assert_eq!(link_target("file:///etc/passwd"), None);
+        assert_eq!(link_target("javascript:alert(1)"), None);
+    }
+
+    #[test]
+    fn unc_target_is_folder_or_containing_folder() {
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs", Some(true)),
+            r"\\fileserver\share\docs"
+        );
+        // A folder whose name looks like a file still opens itself.
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs.v2", Some(true)),
+            r"\\fileserver\share\docs.v2"
+        );
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs\a.pdf", Some(false)),
+            r"\\fileserver\share\docs"
+        );
+        // Unreachable server: extension heuristic.
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs\a.pdf", None),
+            r"\\fileserver\share\docs"
+        );
+        assert_eq!(
+            unc_open_target(r"\\fileserver\share\docs", None),
+            r"\\fileserver\share\docs"
+        );
+    }
 }
 
 #[cfg(test)]

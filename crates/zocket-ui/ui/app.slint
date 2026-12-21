@@ -40,6 +40,21 @@ export struct ScheduleRow {
     missed: bool,
 }
 
+// One cell of the schedule calendar picker. `day` 0 is a blank pad cell.
+export struct CalDay {
+    day: int,
+    label: string,
+    selected: bool,
+    today: bool,
+}
+
+// One hour/minute choice in the schedule time picker.
+export struct TimeCell {
+    value: int,
+    label: string,
+    selected: bool,
+}
+
 export struct FlexRow {
     title: string,
     detail: string,
@@ -2916,6 +2931,14 @@ export component App inherits Window {
     callback schedule-step(string, int);
     callback schedule-register();
     callback schedule-act(string, string);
+    // Calendar + time picker for the scheduled send.
+    in property <string> schedule-cal-title;
+    in property <[CalDay]> schedule-cal-days;
+    in property <[TimeCell]> schedule-hours;
+    in property <[TimeCell]> schedule-minutes;
+    callback schedule-cal-nav(int);
+    callback schedule-pick-day(int);
+    callback schedule-pick-time(string, int);
     in property <string> modal-title;
     in property <string> modal-text;
     in property <string> modal-icon: "modal-warning";
@@ -4907,11 +4930,16 @@ export component App inherits Window {
                 text <=> root.schedule-query;
                 font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
                 edited => { root.schedule-search(self.text); }
+                // Register with InputFocus like every other field, or the
+                // type-to-focus shortcut steals each keystroke for the
+                // composer behind the panel.
+                changed has-focus => { InputFocus.field(self.has-focus); }
+                changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
             }
         }
         Text { x: 20px; y: 112px; text: "選択中: " + root.schedule-room-label; font-size: 13px; font-weight: 700; color: Theme.primary; }
         Flickable {
-            x: 20px; y: 134px; width: parent.width - 40px; height: 132px;
+            x: 20px; y: 134px; width: parent.width - 40px; height: 96px;
             content-height: roomrows.preferred-height;
             roomrows := VerticalLayout {
                 spacing: 2px;
@@ -4923,28 +4951,22 @@ export component App inherits Window {
                 }
             }
         }
-        Text { x: 20px; y: 274px; text: "メッセージ"; font-size: 12px; color: #6b7280; }
+        Text { x: 20px; y: 238px; text: "メッセージ"; font-size: 12px; color: #6b7280; }
         Rectangle {
-            x: 20px; y: 294px; width: parent.width - 40px; height: 64px;
+            x: 20px; y: 258px; width: parent.width - 40px; height: 56px;
             border-width: 1px; border-color: #d6dae0; border-radius: 4px;
             TextInput {
                 x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
                 text <=> root.schedule-text;
                 font-size: 14px; color: Theme.text; wrap: word-wrap;
+                changed has-focus => { InputFocus.field(self.has-focus); }
+                changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
             }
         }
-        Text { x: 20px; y: 366px; text: "送信日時"; font-size: 12px; color: #6b7280; }
-        Text { x: 20px; y: 386px; text: root.schedule-when; font-size: 16px; font-weight: 700; color: Theme.text; }
+        Text { x: 20px; y: 322px; text: "送信日時"; font-size: 12px; color: #6b7280; }
+        Text { x: 20px; y: 340px; text: root.schedule-when; font-size: 16px; font-weight: 700; color: Theme.text; }
         HorizontalLayout {
-            x: 20px; y: 416px; spacing: 6px;
-            for step in [{id: "day", d: -1, label: "-1日"}, {id: "day", d: 1, label: "+1日"}, {id: "hour", d: -1, label: "-1時"}, {id: "hour", d: 1, label: "+1時"}, {id: "min", d: -10, label: "-10分"}, {id: "min", d: 10, label: "+10分"}]: Rectangle {
-                width: 56px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
-                Text { width: 100%; height: 100%; text: step.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { mouse-cursor: pointer; clicked => { root.schedule-step(step.id, step.d); } }
-            }
-        }
-        HorizontalLayout {
-            x: 20px; y: 452px; spacing: 6px;
+            x: 20px; y: 366px; spacing: 6px;
             for step in [{id: "hour1", d: 1, label: "1時間後"}, {id: "tomorrow9", d: 0, label: "明日9時"}]: Rectangle {
                 width: 80px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
                 Text { width: 100%; height: 100%; text: step.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
@@ -4956,8 +4978,69 @@ export component App inherits Window {
                 TouchArea { mouse-cursor: pointer; clicked => { root.schedule-register(); } }
             }
         }
+        // Calendar date picker (left) + hour/minute lists (right).
+        Rectangle {
+            x: 20px; y: 404px; width: 32px; height: 24px;
+            Text { width: 100%; height: 100%; text: "‹"; font-size: 18px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.schedule-cal-nav(-1); } }
+        }
+        Text { x: 52px; y: 404px; width: 188px; height: 24px; text: root.schedule-cal-title; font-size: 14px; font-weight: 700; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+        Rectangle {
+            x: 240px; y: 404px; width: 32px; height: 24px;
+            Text { width: 100%; height: 100%; text: "›"; font-size: 18px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.schedule-cal-nav(1); } }
+        }
+        Text { x: 280px; y: 404px; width: 56px; height: 24px; text: "時"; font-size: 12px; color: #6b7280; horizontal-alignment: center; vertical-alignment: center; }
+        Text { x: 344px; y: 404px; width: 56px; height: 24px; text: "分"; font-size: 12px; color: #6b7280; horizontal-alignment: center; vertical-alignment: center; }
+        for dow[index] in ["日", "月", "火", "水", "木", "金", "土"]: Text {
+            x: 20px + index * 36px; y: 430px; width: 36px; height: 16px;
+            text: dow; font-size: 11px;
+            color: index == 0 ? #e01e2b : (index == 6 ? Theme.primary : #6b7280);
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        for cell[index] in root.schedule-cal-days: Rectangle {
+            x: 20px + Math.mod(index, 7) * 36px;
+            y: 448px + Math.floor(index / 7) * 30px;
+            width: 34px; height: 28px; border-radius: 14px;
+            background: cell.selected ? Theme.primary : transparent;
+            border-width: cell.today && !cell.selected ? 1px : 0px;
+            border-color: Theme.primary;
+            Text {
+                width: 100%; height: 100%; text: cell.label; font-size: 13px;
+                color: cell.selected ? #ffffff : Theme.text;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            if cell.day > 0: TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick-day(cell.day); } }
+        }
         Flickable {
-            x: 20px; y: 494px; width: parent.width - 40px; height: parent.height - 514px;
+            x: 280px; y: 430px; width: 56px; height: 198px;
+            content-height: hourrows.preferred-height;
+            hourrows := VerticalLayout {
+                spacing: 2px;
+                for cell in root.schedule-hours: Rectangle {
+                    height: 28px; border-radius: 4px;
+                    background: cell.selected ? Theme.primary : #f3f4f6;
+                    Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick-time("hour", cell.value); } }
+                }
+            }
+        }
+        Flickable {
+            x: 344px; y: 430px; width: 56px; height: 198px;
+            content-height: minrows.preferred-height;
+            minrows := VerticalLayout {
+                spacing: 2px;
+                for cell in root.schedule-minutes: Rectangle {
+                    height: 28px; border-radius: 4px;
+                    background: cell.selected ? Theme.primary : #f3f4f6;
+                    Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick-time("min", cell.value); } }
+                }
+            }
+        }
+        Text { x: 20px; y: 636px; text: "予約一覧"; font-size: 12px; color: #6b7280; }
+        Flickable {
+            x: 20px; y: 656px; width: parent.width - 40px; height: parent.height - 676px;
             content-height: rows.preferred-height;
             rows := VerticalLayout {
                 spacing: 8px;

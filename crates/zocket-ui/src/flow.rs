@@ -570,6 +570,61 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Sentence punctuation after a bare URL is not part of it: a trailing
+/// `。`/`.`/`!`, or a `)`/`]`/`}` that closes the sentence rather than a
+/// bracket inside the URL (SharePoint names carry balanced parentheses).
+/// `…\a.pdfです` / `…/a.pdfです`: a Japanese sentence suffix glued to a
+/// file name is not part of the path. Cut after the extension's ASCII run
+/// when non-ASCII text follows it. A folder path with no extension is
+/// left alone (its last segment may legitimately end in kana).
+fn cut_after_extension(path: &str) -> &str {
+    let segment = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    let Some(dot) = segment.rfind('.') else {
+        return path;
+    };
+    let ext = &segment[dot + 1..];
+    let ascii_len = ext
+        .char_indices()
+        .take_while(|(_, ch)| ch.is_ascii_alphanumeric())
+        .map(|(i, ch)| i + ch.len_utf8())
+        .last()
+        .unwrap_or(0);
+    // Only a non-ASCII suffix is a sentence tail; `?query`, `(1)`, `-v2`
+    // and friends stay part of the target.
+    if ascii_len == 0
+        || ascii_len == ext.len()
+        || ext[ascii_len..].chars().next().is_some_and(|ch| ch.is_ascii())
+    {
+        return path;
+    }
+    &path[..path.len() - (ext.len() - ascii_len)]
+}
+
+fn trim_bare_url(raw: &str) -> &str {
+    let mut url = cut_after_extension(raw);
+    loop {
+        let Some(last) = url.chars().last() else {
+            return url;
+        };
+        let unbalanced = match last {
+            ')' => url.matches(')').count() > url.matches('(').count(),
+            ']' => url.matches(']').count() > url.matches('[').count(),
+            '}' => url.matches('}').count() > url.matches('{').count(),
+            _ => false,
+        };
+        if unbalanced
+            || matches!(
+                last,
+                '.' | ',' | ';' | ':' | '!' | '?' | '。' | '、' | '！' | '？' | '）' | '」' | '』'
+            )
+        {
+            url = &url[..url.len() - last.len_utf8()];
+        } else {
+            return url;
+        }
+    }
+}
+
 /// Display text for a link label: decode when the label is itself a URL.
 fn link_label(label: &str) -> String {
     if label.starts_with("http://") || label.starts_with("https://") {
@@ -724,25 +779,44 @@ fn parse_line(
                 continue;
             }
         }
-        if boundary && mode.link.is_none() && (rest.starts_with("http://") || rest.starts_with("https://")) {
-            let url: String = rest.chars().take_while(|ch| !ch.is_whitespace()).collect();
+        // Link boundary is ASCII-only: Japanese kana/kanji are Unicode
+        // alphanumeric, so `パスは\\server\share` and `こちらhttps://…`
+        // (no space, the usual Japanese sentence shape) were not links.
+        let link_boundary = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+        if link_boundary && mode.link.is_none() && (rest.starts_with("http://") || rest.starts_with("https://")) {
+            let raw: String = rest
+                .chars()
+                .take_while(|ch| {
+                    !ch.is_whitespace()
+                        && !matches!(ch, '。' | '、' | '！' | '？' | '）' | '」' | '』')
+                })
+                .collect();
+            let url = trim_bare_url(&raw);
             flush(&mut plain, &mut out);
             let mut linked = mode.clone();
             linked.mentions = false;
             linked.emoji = false;
-            linked.link = Some(url.clone());
-            out.push(Span::text(percent_decode(&url), linked));
+            linked.link = Some(url.to_string());
+            out.push(Span::text(percent_decode(url), linked));
             i += url.chars().count();
             continue;
         }
-        if boundary && mode.link.is_none() && rest.starts_with("\\\\") {
+        if link_boundary && mode.link.is_none() && rest.starts_with("\\\\") {
             // File-server UNC path: blue link, click opens the folder
             // (containing folder for a file) in Explorer.
             let path: String = rest
                 .chars()
-                .take_while(|ch| !ch.is_whitespace() && !matches!(ch, '"' | '<' | '>' | '|'))
+                .take_while(|ch| {
+                    !ch.is_whitespace()
+                        && !matches!(
+                            ch,
+                            '"' | '<' | '>' | '|' | '。' | '、' | '！' | '？' | '）' | '」' | '』'
+                        )
+                })
                 .collect();
-            let trimmed = path.trim_end_matches(['.', ',', ')', ']', '}', '。', '、']);
+            let trimmed = cut_after_extension(path.trim_end_matches([
+                '.', ',', ')', ']', '}', '。', '、', '！', '？', '）', '」', '』',
+            ]));
             if trimmed.matches('\\').count() >= 3 && trimmed.len() > 4 {
                 flush(&mut plain, &mut out);
                 let mut linked = mode.clone();
@@ -1377,6 +1451,11 @@ pub struct SelectSession {
     pub focus: usize,
     pub dragging: bool,
     pub moved: bool,
+    /// Pointer position at phase 0, for click slop: a real click jitters a
+    /// few pixels, which used to cross a character edge, count as a drag,
+    /// and swallow the link open.
+    pub down_x: f32,
+    pub down_y: f32,
     /// A message repaint arrived mid-drag and was deferred. Rebuilding the
     /// list model recreates the row under the pointer and cancels the drag,
     /// which is why selection kept dying in busy group rooms while quiet
@@ -1584,6 +1663,24 @@ pub fn selection_rects(body: &SelectableBody, anchor: usize, focus: usize) -> Ve
     rects
 }
 
+/// Link under a pointer in body coordinates. Geometry, not the selection
+/// offset: the offset snaps to the nearer character edge, so the right
+/// half of a link's last character (and a wrapped piece's tail) mapped to
+/// the offset just past the link and hover/click missed it.
+pub fn href_at_point(body: &SelectableBody, x: f32, y: f32) -> &str {
+    for run in &body.runs {
+        if !run.href.is_empty()
+            && x >= run.x
+            && x < run.x + run.w
+            && y >= run.y
+            && y < run.y + run.h
+        {
+            return run.href.as_str();
+        }
+    }
+    ""
+}
+
 /// Link under a click that did not drag. Empty when the offset is not a link.
 pub fn href_at(body: &SelectableBody, offset: usize) -> &str {
     let offset = floor_char(&body.text, offset.min(body.text.len()));
@@ -1629,7 +1726,8 @@ const BOLD: [u16; 128] = [
 #[cfg(test)]
 mod tests {
     use super::{
-        body_from_lines, href_at, layout, layout_with, offset_at, selectable_message,
+        body_from_lines, href_at, href_at_point, layout, layout_with, offset_at,
+        selectable_message,
         selected_text, selection_rects,
     };
     use crate::markdown::Mentions;
@@ -2192,6 +2290,69 @@ mod tests {
                 assert_balanced_destination(&piece.text);
             }
         }
+    }
+
+    #[test]
+    fn wrapped_long_url_href_at_point_on_every_line() {
+        // Exact SharePoint shape: percent-encoded Japanese, parentheses,
+        // query. Hover/click must hit on every wrapped line, including the
+        // tail of each piece (the offset there is past the piece).
+        let url = "https://contoso.sharepoint.com/sites/dept/Shared%20Documents/PC%E3%82%A2%E3%83%97%E3%83%AA(Win11)%E6%97%A5%E6%9C%AC%E8%AA%9E/%E5%A0%B1%E5%91%8A%E6%9B%B8(final).pdf?CT=1234567890&web=1";
+        let column = 220.0;
+        let lines = layout(url, &mentions(&[], false), column).unwrap();
+        assert!(lines.len() > 2, "long link wraps over several lines");
+        let body = body_from_lines(&lines, column);
+        let link_runs: Vec<_> = body.runs.iter().filter(|run| !run.href.is_empty()).collect();
+        assert!(link_runs.len() > 2);
+        for run in &link_runs {
+            for frac in [0.02f32, 0.5, 0.98] {
+                let x = run.x + run.w * frac;
+                let y = run.y + run.h * 0.5;
+                assert_eq!(href_at_point(&body, x, y), url, "run {run:?} frac {frac}");
+            }
+        }
+        // Just past the last piece and above the first line: no link.
+        let last = link_runs.last().unwrap();
+        assert_eq!(href_at_point(&body, last.x + last.w + 4.0, last.y + 2.0), "");
+        assert_eq!(href_at_point(&body, 4.0, -4.0), "");
+    }
+
+    #[test]
+    fn unc_and_https_inside_a_japanese_sentence_are_links() {
+        // No space before the path/URL: kana/kanji are Unicode alphanumeric,
+        // which used to suppress link detection entirely.
+        let lines = layout(
+            r"資料は\\fileserver\share\docs\a.pdfです",
+            &mentions(&[], false),
+            600.0,
+        )
+        .unwrap();
+        let body = body_from_lines(&lines, 600.0);
+        let run = body
+            .runs
+            .iter()
+            .find(|run| run.href.starts_with("unc:"))
+            .expect("unc run");
+        assert_eq!(run.href, r"unc:\\fileserver\share\docs\a.pdf");
+        assert_eq!(
+            href_at_point(&body, run.x + 2.0, run.y + 2.0),
+            run.href.as_str()
+        );
+
+        let lines = layout(
+            "こちらhttps://example.com/a_(b)。次へ",
+            &mentions(&[], false),
+            600.0,
+        )
+        .unwrap();
+        let body = body_from_lines(&lines, 600.0);
+        // Balanced paren kept, sentence 。 left outside the link.
+        assert!(
+            body.runs.iter().any(|run| run.href == "https://example.com/a_(b)"),
+            "{:?}",
+            body.runs.iter().map(|run| &run.href).collect::<Vec<_>>()
+        );
+        assert!(body.text.contains('。'), "{}", body.text);
     }
 
     #[test]
