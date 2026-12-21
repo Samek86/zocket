@@ -72,9 +72,7 @@ impl Default for Book {
             update_skip: String::new(),
             toast_enabled: true,
             toast_show_content: true,
-            toast_enabled: value.get("toastEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
-        toast_show_content: value.get("toastShowContent").and_then(|v| v.as_bool()).unwrap_or(true),
-        load_error: String::new(),
+            load_error: String::new(),
             save_blocked: false,
         }
     }
@@ -391,6 +389,8 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
+        toast_enabled: value.get("toastEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+        toast_show_content: value.get("toastShowContent").and_then(|v| v.as_bool()).unwrap_or(true),
         load_error: String::new(),
         save_blocked: false,
     })
