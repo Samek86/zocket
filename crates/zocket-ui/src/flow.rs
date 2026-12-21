@@ -1456,12 +1456,21 @@ pub struct SelectSession {
     /// and swallow the link open.
     pub down_x: f32,
     pub down_y: f32,
+    /// Farthest the pointer travelled from the press point during this
+    /// drag. Release position alone cannot tell a click from a selection
+    /// drag that ends back near where it started: that used to open the
+    /// link (Explorer for a UNC path), steal focus, and the partial
+    /// selection the user just made could not be copied.
+    pub drag_dist: f32,
     /// A message repaint arrived mid-drag and was deferred. Rebuilding the
     /// list model recreates the row under the pointer and cancels the drag,
     /// which is why selection kept dying in busy group rooms while quiet
     /// direct messages worked. Flushed when the pointer goes up.
     pub repaint_pending: bool,
 }
+
+/// A press that never travelled past this is a click, not a selection.
+pub const CLICK_SLOP: f32 = 5.0;
 
 impl SelectSession {
     pub fn body(&self, id: &str) -> Option<&SelectableBody> {
@@ -2221,6 +2230,37 @@ mod tests {
         let lines = layout(r"see \\fileserver\share\docs\a.pdf end", &mentions(&[], false), 600.0).unwrap();
         let body = body_from_lines(&lines, 600.0);
         assert_eq!(href_at(&body, 4), r"unc:\\fileserver\share\docs\a.pdf");
+    }
+
+    #[test]
+    fn partial_drag_inside_a_link_selects_exactly_that_text() {
+        // Dragging across part of a UNC path or URL selects those
+        // characters, not the whole link and not nothing: the run is
+        // plain text for offset purposes, only the click is special.
+        for text in [
+            r"path here \\fileserver\share\docs\report-final.pdf end",
+            "url here https://example.com/some/long/path/page.html end",
+        ] {
+            let lines = layout(text, &mentions(&[], false), 900.0).unwrap();
+            let body = body_from_lines(&lines, 900.0);
+            let run = body
+                .runs
+                .iter()
+                .find(|run| !run.href.is_empty())
+                .expect("link run");
+            let anchor = offset_at(&body, run.x + run.w * 0.30, run.y + 2.0);
+            let focus = offset_at(&body, run.x + run.w * 0.60, run.y + 2.0);
+            let selected = selected_text(&body, anchor, focus);
+            assert!(!selected.is_empty(), "{text}: empty selection");
+            assert!(
+                run.copy.contains(&selected) && selected.len() < run.copy.len(),
+                "{text}: selected {selected:?} not a proper part of {:?}",
+                run.copy
+            );
+            assert!(!selection_rects(&body, anchor, focus).is_empty());
+            // Reverse drag copies the same text.
+            assert_eq!(selected_text(&body, focus, anchor), selected);
+        }
     }
 
     #[test]

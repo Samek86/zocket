@@ -2287,6 +2287,7 @@ export component MessageList inherits Rectangle {
     // True after opening a room or jumping to the latest messages, so the
     // jump control stays hidden until the user scrolls up.
     property <bool> pin-bottom: true;
+    out property <bool> pinned-bottom: root.pin-bottom;
     out property <bool> show-jump: !root.at-bottom && !root.pin-bottom;
     // Anchor captured before older messages are inserted above the viewport.
     property <bool> hold-scroll: false;
@@ -2321,6 +2322,9 @@ export component MessageList inherits Rectangle {
     public function is-at-bottom() -> bool {
         return root.at-bottom;
     }
+    public function is-pinned-bottom() -> bool {
+        return root.pin-bottom;
+    }
     public function hold-position() {
         root.hold-y = list.content-y;
         root.hold-height = list.content-height;
@@ -2347,7 +2351,7 @@ export component MessageList inherits Rectangle {
         property <length> previous-y: 0px;
         changed content-y => {
             if self.watch-scroll {
-                if root.pin-bottom && self.content-y > self.previous-y + 0.5px && !root.at-bottom {
+                if root.pin-bottom && self.content-y > self.previous-y + 0.5px && self.content-y > self.height - self.content-height + 2px {
                     root.pin-bottom = false;
                 }
                 root.scrolled(self.previous-y, self.content-y, self.height, self.content-height);

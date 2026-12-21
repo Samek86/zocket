@@ -1127,6 +1127,53 @@ fn is_sequential(
         && (minutes(&message.ts) - minutes(&prev.ts)).abs() < period
 }
 
+/// Hash the arrival state of just the pictures this message references:
+/// its sender/editor/quote-author avatars, attachment and preview images
+/// (plus video posters), and click-to-load (`forced_images`) state. Every
+/// referenced URL or username appears as a string somewhere in the raw
+/// message, so walking the strings covers attachments, quotes, previews
+/// and PDFs without re-deriving each row builder's lookups. A batch of
+/// avatars landing then rebuilds only the rows that show them.
+fn hash_media_refs(
+    st: &crate::State,
+    value: &Value,
+    h: &mut std::collections::hash_map::DefaultHasher,
+) {
+    use std::hash::Hash;
+    match value {
+        Value::String(text) => {
+            if let Some(image) = st.images.get(text) {
+                text.hash(h);
+                image.is_some().hash(h);
+            }
+            let poster = poster_key(text);
+            if let Some(image) = st.images.get(&poster) {
+                poster.hash(h);
+                image.is_some().hash(h);
+            }
+            if st.forced_images.contains(text) {
+                text.hash(h);
+                true.hash(h);
+            }
+            if let Some(image) = st.avatars.get(text) {
+                text.hash(h);
+                image.is_some().hash(h);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                hash_media_refs(st, item, h);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                hash_media_refs(st, item, h);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn messages(ui: &App, state: &Shared) {
     if defer_repaint(state) {
         return;
@@ -1171,8 +1218,11 @@ pub fn messages(ui: &App, state: &Shared) {
     }
     let room_broadcast = st.room().is_some_and(|room| is_broadcast(&room.room));
     let column = text_column(ui);
-    // Everything that changes how every row is built. Image/avatar counts
-    // stand in for "some picture arrived": one rebuild, then cached again.
+    // Everything that changes how every row is built. Pictures are NOT
+    // in here: the old global avatar/image counts rebuilt all 50 rows on
+    // every batch that arrived while a room was opening, which is what
+    // made scrolling stutter for seconds. Each row hashes only the
+    // pictures it actually references (see `hash_media_refs`).
     let context_fp = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1192,17 +1242,6 @@ pub fn messages(ui: &App, state: &Shared) {
         flags.collapse_media.hash(&mut h);
         flags.use_emojis.hash(&mut h);
         flags.message_view_mode.hash(&mut h);
-        st.images
-            .values()
-            .filter(|image| image.is_some())
-            .count()
-            .hash(&mut h);
-        st.avatars
-            .values()
-            .filter(|image| image.is_some())
-            .count()
-            .hash(&mut h);
-        st.forced_images.len().hash(&mut h);
         h.finish()
     };
     let mut fingerprints: Vec<u64> = Vec::new();
@@ -1265,10 +1304,10 @@ pub fn messages(ui: &App, state: &Shared) {
             otr_mark.hash(&mut h);
             chrome.translated.hash(&mut h);
             chrome.translating.hash(&mut h);
-            st.avatars
-                .get(&message.username)
-                .is_some_and(|image| image.is_some())
-                .hash(&mut h);
+            hash_media_refs(&st, &message.raw, &mut h);
+            if shown.contains(':') || message.raw.get("reactions").is_some() {
+                emoji::custom_gen().hash(&mut h);
+            }
             h.finish()
         };
         fingerprints.push(fingerprint);
@@ -1404,6 +1443,7 @@ pub fn messages(ui: &App, state: &Shared) {
         cache.borrow_mut().retain(|id, _| ids.contains(id.as_str()));
     });
     apply_message_rows(ui, out, fingerprints);
+    ui.set_history_loading(st.history_loading && st.messages.is_empty());
     ui.set_history_start(st.history_start);
     ui.set_history_unseen(st.history_unseen);
     ui.set_history_next(st.history_next);

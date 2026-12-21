@@ -36,6 +36,15 @@ pub fn reached_bottom(previous_y: f32, content_y: f32, visible: f32, content: f3
     toward_bottom && overflows && is_at_bottom(content_y, visible, content, 1.0)
 }
 
+/// The user took over scrolling: moved toward the top and landed off the
+/// exact bottom. Programmatic pinning lands exactly on the bottom offset,
+/// and a content shrink clamps onto it too, so neither trips this; a wheel
+/// notch up right after opening a room does, even within the 24px
+/// at-bottom slack. Pending auto-scrolls cancel on this.
+pub fn user_scrolled_up(previous_y: f32, content_y: f32, visible: f32, content: f32) -> bool {
+    content_y > previous_y + 0.5 && content_y > bottom_offset(visible, content) + 2.0
+}
+
 /// Row index in the message list. A start or load-more banner occupies row 0.
 pub fn focus_row(has_banner: bool, index: usize) -> i32 {
     (usize::from(has_banner) + index) as i32
@@ -119,6 +128,17 @@ mod tests {
         assert!(!super::reached_bottom(-100.0, -400.0, 400.0, 2000.0));
         assert!(!super::reached_bottom(bottom, bottom, 400.0, 2000.0));
         assert!(!super::reached_bottom(-20.0, -40.0, 400.0, 200.0));
+    }
+
+    #[test]
+    fn a_small_wheel_up_after_opening_cancels_auto_scroll() {
+        let bottom = bottom_offset(400.0, 2000.0);
+        // One notch up, still inside the 24px at-bottom slack.
+        assert!(super::user_scrolled_up(bottom, bottom + 12.0, 400.0, 2000.0));
+        // Pinning to the exact bottom and shrinking onto it do not.
+        assert!(!super::user_scrolled_up(bottom + 12.0, bottom, 400.0, 2000.0));
+        assert!(!super::user_scrolled_up(bottom, bottom, 400.0, 2000.0));
+        assert!(!super::user_scrolled_up(-100.0, -101.0, 400.0, 2000.0));
     }
 
     #[test]
