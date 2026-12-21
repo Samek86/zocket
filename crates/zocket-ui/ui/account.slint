@@ -880,7 +880,7 @@ export component ExternalApiPage inherits Rectangle {
             TouchArea {}
             Text { x: 24px; y: 18px; text: "外部APIの使い方"; font-size: 18px; font-weight: 600; }
             TouchArea { x: root.width - 640px; width: 0px; }
-            RcButton { x: parent.width - 110px; y: 12px; text: "閉じる"; clicked => { root.help-open = false; } }
+            RcButton { x: parent.width - 110px; y: 12px; width: 86px; text: "閉じる"; clicked => { root.help-open = false; } }
             Flickable {
                 y: 56px; height: parent.height - 56px; content-height: helpcol.preferred-height + 32px;
                 helpcol := VerticalLayout {
