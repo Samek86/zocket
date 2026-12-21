@@ -156,6 +156,9 @@ pub struct State {
     pub room_roles: HashMap<String, Vec<String>>,
     pub user_roles: HashMap<String, Vec<String>>,
     pub flex: String,
+    /// Screen to restore when a flex panel opened over a full page
+    /// (directory) closes. Empty = stay on main.
+    pub panel_return: String,
     pub flex_query: String,
     /// Members list filter. False is the 0.74.3 default: online users only.
     pub flex_show_all: bool,
@@ -797,6 +800,7 @@ impl State {
             room_roles: HashMap::new(),
             user_roles: HashMap::new(),
             flex: String::new(),
+            panel_return: String::new(),
             flex_query: String::new(),
             flex_show_all: false,
             search_global: false,
@@ -5906,6 +5910,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         };
         view::begin_prune(ui);
     }
+    state.borrow_mut().panel_return.clear();
     ui.set_screen("main".into());
     ui.set_room_open(true);
     if switched {
@@ -8020,6 +8025,14 @@ fn tick_schedule(ui: &App, state: &Shared) {
 }
 
 fn open_global_search(ui: &App, state: &Shared) {
+    // Panel manager: the flex panel only renders on the main screen, so
+    // opening global search over a full page (directory) must switch to
+    // main and remember where to return when the panel closes.
+    let screen = ui.get_screen().to_string();
+    if screen != "main" {
+        state.borrow_mut().panel_return = screen;
+        ui.set_screen("main".into());
+    }
     if state.borrow().flex != "rocket-search" {
         open_flex(ui, state, "rocket-search".into());
     }
@@ -13134,12 +13147,17 @@ pub(crate) fn close_flex_tab(ui: &App, state: &Shared) {
     close_room_forms(ui, state);
     let mut st = state.borrow_mut();
     st.flex.clear();
+    let back = std::mem::take(&mut st.panel_return);
     st.mail = view::MailView {
         gen: st.mail.gen.wrapping_add(1),
         ..view::MailView::default()
     };
     drop(st);
     ui.set_flex_open(false);
+    if back == "directory" {
+        ui.set_screen("directory".into());
+        view::directory(ui, state);
+    }
 }
 
 /// `click .messages-container-main` while `hideFlexTab` is on.
@@ -14633,6 +14651,11 @@ fn finish_create(ui: &App, state: &Shared, created: CreatedRoom) {
 }
 
 fn open_directory(ui: &App, state: &Shared) {
+    // Panel manager: directory replaces any open flex panel.
+    state.borrow_mut().panel_return.clear();
+    if !state.borrow().flex.is_empty() {
+        close_flex_tab(ui, state);
+    }
     ui.set_popover_open(false);
     ui.set_emoji_open(false);
     let default = state
