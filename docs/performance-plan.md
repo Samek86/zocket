@@ -110,3 +110,9 @@ hurts more than any missing parallelism.
 - Dev-server baseline: sequential chat.search over 12 rooms 317ms
   (PowerShell REST); parallel Rust fan-out ships in test-32, in-app
   timing to be measured with ZOCKET_PERF on the real server.
+
+## Status test-33
+- Sealed disk room cache (20 rooms x 50 msgs, DPAPI) instant paint, network reconcile.
+- Global search streams partial results per 8-room chunk to UI, generation-guarded.
+- Frame/UI-block p95 logging every 120 samples under ZOCKET_PERF.
+- Message ListView already virtualizes delegates; row fingerprint cache retained. Full offscreen layout/allocator remeasure remain (allocator previously lost; not reintroduced without win).

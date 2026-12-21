@@ -562,12 +562,16 @@ impl Rc0743Session {
     ///
     /// `search_all` (the `#global-search` checkbox) fans the same REST
     /// search out over every joined room and merges by time.
-    pub fn search_messages(
+    pub fn search_messages(&self, room_id:&str, text:&str, search_all:bool, limit:i64) -> Result<Vec<ChatMessage>,Error> {
+        self.search_messages_streaming(room_id,text,search_all,limit,&mut |_|{})
+    }
+    pub fn search_messages_streaming(
         &self,
         room_id: &str,
         text: &str,
         search_all: bool,
         limit: i64,
+        on_partial: &mut dyn FnMut(Vec<ChatMessage>),
     ) -> Result<Vec<ChatMessage>, Error> {
         let count = limit.max(1);
         let mut rooms = vec![room_id.to_string()];
@@ -624,6 +628,7 @@ impl Rc0743Session {
             for mut part in found {
                 messages.append(&mut part);
             }
+            { let mut partial=messages.clone(); partial.sort_by(|a,b|b.ts.cmp(&a.ts)); partial.dedup_by(|a,b|a.id==b.id); partial.truncate(count as usize); on_partial(partial); }
         }
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
         messages.dedup_by(|a, b| a.id == b.id);

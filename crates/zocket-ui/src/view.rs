@@ -2369,6 +2369,7 @@ pub struct FlexRequest<'a> {
 /// `starredMessages`, `pinnedMessages`, `mentionedMessages` and
 /// `roomFilesWithSearchText`. Members is the method `getUsersOfRoom`.
 /// Search is `rocketchatSearch.getProvider` then `rocketchatSearch.search`.
+thread_local! { pub static PARTIAL: std::cell::RefCell<Option<std::sync::Arc<dyn Fn(Vec<zocket_protocol::ChatMessage>)+Send+Sync>>> = const { std::cell::RefCell::new(None) }; }
 pub fn load_flex(
     session: &Rc0743Session,
     room: &Room,
@@ -2440,7 +2441,9 @@ pub fn load_flex(
                 Vec::new()
             } else {
                 session
-                    .search_messages(&room.id, query.trim(), all, used)
+                    .search_messages_streaming(&room.id, query.trim(), all, used, &mut |partial| {
+                        if let Some(cb) = PARTIAL.with(|c| c.borrow().clone()) { cb(partial); }
+                    })
                     .unwrap_or_default()
             };
             if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {

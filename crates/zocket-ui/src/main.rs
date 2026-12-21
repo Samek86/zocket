@@ -44,6 +44,7 @@ mod prefs;
 mod present;
 mod qr;
 mod record;
+mod room_cache;
 mod rtc;
 mod schedule;
 mod scroll;
@@ -1303,6 +1304,7 @@ pub fn background_prio<R: Send + 'static>(
     });
 }
 
+pub fn post_ui(f: impl FnOnce(&App,&Shared)+Send+'static){ let _=slint::invoke_from_event_loop(move||{ let c=CONTEXT.with(|c|c.borrow().as_ref().map(|(w,s)|(w.clone(),s.clone()))); if let Some((w,st))=c { if let Some(ui)=w.upgrade(){ f(&ui,&st); } } }); }
 pub fn session(state: &Shared) -> Option<Arc<Rc0743Session>> {
     state.borrow().session.clone()
 }
@@ -5655,6 +5657,7 @@ fn spawn_roles(state: &Shared, room_id: &str, kind: Option<&str>, messages: &[Ch
 fn fetch_room(session: &Rc0743Session, room: &Room, gen: u64) -> Opened {
     let loaded = session.load_history(&room.id, None, HISTORY_LIMIT, room.sub.get("ls"));
     session.mark_read(&room.id);
+    if let Ok(page)=&loaded { crate::room_cache::save(&room.id,&page.messages); }
     let (messages, has_more, error) = match loaded {
         Ok(page) => (page.messages, page.has_more, None),
         Err(err) => (Vec::new(), true, Some(err.to_string())),
@@ -5852,7 +5855,7 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
             }
         }
         if restored.is_none() {
-            st.messages.clear();
+            st.messages = crate::room_cache::load(&id);
             st.typing.clear();
             st.history_loading = false;
             st.history_more = false;
@@ -8179,6 +8182,12 @@ fn reload_flex(ui: &App, state: &Shared) {
     }
     background(
         move || {
+            if searching {
+                let gen2=gen;
+                view::PARTIAL.with(|c| *c.borrow_mut()=Some(std::sync::Arc::new(move |partial| {
+                    post_ui(move |ui,state| { if state.borrow().flex_gen==gen2 && state.borrow().flex=="rocket-search" { state.borrow_mut().flex_messages=partial; view::paint_flex_messages(ui,state); } });
+                })));
+            }
             let (flex, user, payload) = view::load_flex(
                 &session,
                 &room,
