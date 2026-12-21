@@ -10739,6 +10739,26 @@ fn run_action_link(ui: &App, state: &Shared, id: String, link_id: String) {
     );
 }
 
+/// Immediately show the hand (over a link) or I-beam cursor. Slint
+/// derives the cursor from `link-hover-id` at the start of a mouse-move
+/// dispatch, before the hover callback updates it, so without this the
+/// shape lags one move and never appears if the pointer stops on entry.
+#[cfg(windows)]
+fn set_link_cursor(over_link: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        LoadCursorW, SetCursor, IDC_HAND, IDC_IBEAM,
+    };
+    let id = if over_link { IDC_HAND } else { IDC_IBEAM };
+    unsafe {
+        if let Ok(cursor) = LoadCursorW(None, id) {
+            SetCursor(Some(cursor));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_link_cursor(_over_link: bool) {}
+
 /// Where a message-body link opens. `unc:` file-server paths were only
 /// handled by the location callback, so clicking a blue UNC path in a
 /// message did nothing at all.
@@ -12505,6 +12525,12 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             let next: slint::SharedString = if over_link { id.into() } else { "".into() };
             if ui.get_link_hover_id() != next {
                 ui.set_link_hover_id(next);
+                // Slint reads the TouchArea cursor before this callback
+                // runs, so the shape would lag one mouse move behind and
+                // stay an I-beam if the pointer stops on the link. Set
+                // the Win32 cursor now; the next move re-derives the same
+                // shape from link-hover-id.
+                set_link_cursor(over_link);
             }
         }
         5 => {
