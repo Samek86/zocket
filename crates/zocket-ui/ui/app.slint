@@ -2846,6 +2846,9 @@ export component App inherits Window {
     in property <bool> header-more;
     in property <[Msg]> messages;
     in property <bool> history-start: true;
+    // First page still loading and nothing to show yet: center the dots
+    // instead of leaving a blank room with a small label at the top.
+    in property <bool> history-loading: false;
     in property <bool> history-unseen: false;
     // `RoomHistoryManager.hasMoreNext`: the loaded window is not the tail.
     in property <bool> history-next: false;
@@ -3615,6 +3618,9 @@ export component App inherits Window {
     public function is-at-bottom() -> bool {
         return list.is-at-bottom();
     }
+    public function is-pinned-bottom() -> bool {
+        return list.is-pinned-bottom();
+    }
     public function hold-history() {
         list.hold-position();
     }
@@ -3908,6 +3914,19 @@ export component App inherits Window {
                 selection-rects: root.selection-rects;
                 body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
                 anchor-ready(y, h) => { root.anchor-placed(y, h); }
+            }
+            if root.history-loading: VerticalLayout {
+                y: list.y;
+                width: parent.width;
+                height: list.height;
+                alignment: center;
+                LoadingDots { }
+                Text {
+                    text: T.tr("Loading...");
+                    font-size: 14px;
+                    color: Theme.gray;
+                    horizontal-alignment: center;
+                }
             }
             // `.jump-recent`: scrolled up, or a surrounding page with `moreAfter`.
             if root.history-next || (list.show-jump && !root.history-unseen): Rectangle {

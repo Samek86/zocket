@@ -10,7 +10,7 @@
 //! (EmojiOne); see `emoji/LICENSE-emojione.txt`. Category icons are the
 //! fontello glyphs shipped in the 0.74.3 theme.
 
-use std::cell::RefCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -962,6 +962,10 @@ impl CustomIndex {
 }
 
 thread_local! {
+    /// Bumps whenever the custom list or its pixels change, so a message
+    /// row fingerprint can tell whether its `:shortcode:` tiles moved
+    /// without invalidating every row in the room.
+    static CUSTOM_GEN: StdCell<u64> = const { StdCell::new(0) };
     static CUSTOM: RefCell<CustomIndex> = RefCell::new(CustomIndex::empty());
     static CUSTOM_SOURCES: RefCell<HashMap<String, RgbaImage>> = RefCell::new(HashMap::new());
     static CUSTOM_SCALED: RefCell<HashMap<(String, u32), Image>> = RefCell::new(HashMap::new());
@@ -994,6 +998,7 @@ pub fn set_custom(list: Vec<CustomEmoji>) -> bool {
         true
     });
     if changed {
+        CUSTOM_GEN.with(|gen| gen.set(gen.get().wrapping_add(1)));
         let names = CUSTOM.with(|slot| {
             slot.borrow()
                 .entries
@@ -1009,6 +1014,10 @@ pub fn set_custom(list: Vec<CustomEmoji>) -> bool {
         });
     }
     changed
+}
+
+pub fn custom_gen() -> u64 {
+    CUSTOM_GEN.with(|gen| gen.get())
 }
 
 pub fn custom_slots() -> Vec<CustomSlot> {
@@ -1166,6 +1175,7 @@ pub fn set_custom_pixels(name: &str, pixels: SharedPixelBuffer<Rgba8Pixel>) {
     CUSTOM_SOURCES.with(|sources| {
         sources.borrow_mut().insert(name.to_string(), image);
     });
+    CUSTOM_GEN.with(|gen| gen.set(gen.get().wrapping_add(1)));
     CUSTOM_SCALED.with(|tiles| tiles.borrow_mut().retain(|(cached, _), _| cached != name));
 }
 
