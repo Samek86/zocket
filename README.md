@@ -9,6 +9,8 @@ Zocket.Chat is a from-scratch Rust + Slint desktop client for an existing Rocket
 - Full chat parity with the official 0.74.3 client: rooms, DMs, threads, reactions, files, search, preferences, admin, livechat
 - 全チャット横断の統合検索 (global search across all chats, jump to message)
 - 予約送信 (scheduled send with missed-send badge; app-local)
+- 添付ファイル一覧 (all-rooms attachments: type/room/search filters, thumbnails, Space QuickLook, click jumps to the exact message)
+- 外部API (local REST + SSE on 127.0.0.1, off by default, token + scopes; see `docs/external-api-design.md`)
 - ファイルサーバー UNC パスのリンク化 (\\server\share paths open the folder in Explorer)
 - Single instance, tray resident, Japanese IME, GitHub-release auto-update
 - First launch imports the official client's server and login session

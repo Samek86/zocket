@@ -11,12 +11,14 @@ import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.sli
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
 import { Sidebar, RoomRow, ToolButton } from "sidebar.slint";
-import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, SelRect, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, Lightbox, LightboxShot, ReactionTip, LoadingDots, RoomColumnShot, ComposerShot } from "room.slint";
+import { RoomHeader, RoomHeaderData, HeaderAction, MessageList, MessageRowProbe, Msg, MsgAction, MsgLine, MsgPiece, SelRect, Composer, Attachment, Reaction, CaretEdit, PopupRow, PopupShot, CompletionPopup, Lightbox, LightboxShot, ReactionTip, LoadingDots, RoomColumnShot, ComposerShot } from "room.slint";
 import { EmojiPicker, EmojiCell, EmojiTab, EmojiShot } from "emoji-picker.slint";
 import { AccountNav, PreferencesPage, PrefRow, PrefOption, ProfilePage, ProfileData, SecurityPage, TokensPage, TokenRow, IntegrationsPage, ExternalApiPage } from "account.slint";
 import { DirectoryPage, DirectoryRow, CreateChannelPage, UserChip, TokenChip, DirectoryShot, DirectoryAlignProbe } from "pages.slint";
 import { AdminNav, AdminPage, AdminUserFlex, AdminRoomFlex, AdminEmojiFlex, AdminSoundFlex, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminAct, AdminRoleOpt, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm } from "admin.slint";
 import { AdminExtra, ExtraRow, AppField, ExtraChoice } from "admin-extra.slint";
+import { ImageEditorWindow } from "editor.slint";
+export { ImageEditorWindow }
 import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, KnowledgePanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice, LivechatMetric, LivechatPoint, LivechatPageRow, LivechatPair } from "livechat.slint";
 
 export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, DirectoryAlignProbe, RoomColumnShot, ComposerShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow, CallButton, CallTile }
@@ -38,6 +40,13 @@ export struct ScheduleRow {
     text: string,
     status: string,
     missed: bool,
+    files: string,
+}
+
+export struct ScheduleFileRow {
+    name: string,
+    meta: string,
+    image: bool,
 }
 
 // One cell of the schedule calendar picker. `day` 0 is a blank pad cell.
@@ -133,6 +142,26 @@ export struct FileRow {
     icon: string,
     thumb: image,
     has-thumb: bool,
+}
+
+// One row of the all-rooms attachments collection.
+export struct AttachRow {
+    id: string,
+    name: string,
+    meta: string,
+    // "image" | "text" | "pdf" | "other"
+    kind: string,
+    extension: string,
+    icon: string,
+    thumb: image,
+    has-thumb: bool,
+    selected: bool,
+}
+
+export struct AttachChip {
+    id: string,
+    label: string,
+    selected: bool,
 }
 
 export struct RoomInfoData {
@@ -1037,7 +1066,7 @@ component RoomInfoPanel inherits Rectangle {
                         text: root.data.announcement-body;
                         width: 100%;
                         default-color: Theme.gray;
-                        default-font-size: 14px;
+                        default-font-size: Theme.font-size;
                         link-color: Theme.link;
                         link-clicked(url) => { root.open-link(url); }
                     }
@@ -1052,7 +1081,7 @@ component RoomInfoPanel inherits Rectangle {
                         text: root.data.topic-body;
                         width: 100%;
                         default-color: Theme.gray;
-                        default-font-size: 14px;
+                        default-font-size: Theme.font-size;
                         link-color: Theme.link;
                         link-clicked(url) => { root.open-link(url); }
                     }
@@ -1065,7 +1094,7 @@ component RoomInfoPanel inherits Rectangle {
                         text: root.data.broadcast-line;
                         width: 100%;
                         default-color: Theme.dark;
-                        default-font-size: 14px;
+                        default-font-size: Theme.font-size;
                     }
                 }
                 // mail-messages__instructions--warning. 1.25rem padding, 2rem icon,
@@ -1456,7 +1485,7 @@ export component UserInfoShot inherits Window {
     height: 720px;
     background: #ffffff;
     default-font-family: Theme.font;
-    default-font-size: 14px;
+    default-font-size: Theme.font-size;
     head := FlexHeader {
         x: 0px;
         y: 0px;
@@ -2372,6 +2401,1046 @@ component ConferencePanel inherits Rectangle {
     }
 }
 
+
+component DateTimePicker inherits Rectangle {
+    in property <string> cal-title;
+    in property <[CalDay]> cal-days;
+    in property <[TimeCell]> hours;
+    in property <[TimeCell]> minutes;
+    callback cal-nav(int);
+    callback pick-day(int);
+    callback pick-time(string, int);
+    width: 380px;
+    height: 224px;
+// Calendar date picker (left) + hour/minute lists (right), shared by
+// scheduled send and the presence status schedule. 380x224.
+Rectangle {
+    x: 0px; y: 0px; width: 32px; height: 24px;
+    Text { width: 100%; height: 100%; text: "‹"; font-size: 18px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+    TouchArea { mouse-cursor: pointer; clicked => { root.cal-nav(-1); } }
+}
+Text { x: 32px; y: 0px; width: 188px; height: 24px; text: root.cal-title; font-size: 14px; font-weight: 700; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+Rectangle {
+    x: 220px; y: 0px; width: 32px; height: 24px;
+    Text { width: 100%; height: 100%; text: "›"; font-size: 18px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+    TouchArea { mouse-cursor: pointer; clicked => { root.cal-nav(1); } }
+}
+Text { x: 260px; y: 0px; width: 56px; height: 24px; text: "時"; font-size: 12px; color: #6b7280; horizontal-alignment: center; vertical-alignment: center; }
+Text { x: 324px; y: 0px; width: 56px; height: 24px; text: "分"; font-size: 12px; color: #6b7280; horizontal-alignment: center; vertical-alignment: center; }
+for dow[index] in ["日", "月", "火", "水", "木", "金", "土"]: Text {
+    x: index * 36px; y: 26px; width: 36px; height: 16px;
+    text: dow; font-size: 11px;
+    color: index == 0 ? #e01e2b : (index == 6 ? Theme.primary : #6b7280);
+    horizontal-alignment: center; vertical-alignment: center;
+}
+for cell[index] in root.cal-days: Rectangle {
+    x: Math.mod(index, 7) * 36px;
+    y: 44px + Math.floor(index / 7) * 30px;
+    width: 34px; height: 28px; border-radius: 14px;
+    background: cell.selected ? Theme.primary : transparent;
+    border-width: cell.today && !cell.selected ? 1px : 0px;
+    border-color: Theme.primary;
+    Text {
+        width: 100%; height: 100%; text: cell.label; font-size: 13px;
+        color: cell.selected ? #ffffff : Theme.text;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    if cell.day > 0: TouchArea { mouse-cursor: pointer; clicked => { root.pick-day(cell.day); } }
+}
+Flickable {
+    x: 260px; y: 26px; width: 56px; height: 198px;
+    content-height: hourrows.preferred-height;
+    hourrows := VerticalLayout {
+        spacing: 2px;
+        for cell in root.hours: Rectangle {
+            height: 28px; border-radius: 4px;
+            background: cell.selected ? Theme.primary : #f3f4f6;
+            Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.pick-time("hour", cell.value); } }
+        }
+    }
+}
+Flickable {
+    x: 324px; y: 26px; width: 56px; height: 198px;
+    content-height: minrows.preferred-height;
+    minrows := VerticalLayout {
+        spacing: 2px;
+        for cell in root.minutes: Rectangle {
+            height: 28px; border-radius: 4px;
+            background: cell.selected ? Theme.primary : #f3f4f6;
+            Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.pick-time("min", cell.value); } }
+        }
+    }
+}
+}
+
+// All-rooms attachments collection (Zocket.Chat-only). Dimensions follow
+// the Muse design sample: search h=40, chips h=28, rows h=64 with a
+// 48x48 thumb. Click selects and jumps to the exact message; Space
+// opens QuickLook; arrows move the selection.
+component AttachChipRow inherits Flickable {
+    in property <[AttachChip]> chips;
+    callback picked(string);
+    height: 28px;
+    content-width: layout.preferred-width;
+    content-height: 28px;
+    layout := HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        for chip in root.chips: Rectangle {
+            width: label.preferred-width + 20px;
+            height: 28px;
+            border-radius: 14px;
+            background: chip.selected ? Theme.primary : (chip-touch.has-hover ? #e8eaed : #f2f3f5);
+            label := Text {
+                width: 100%;
+                height: 100%;
+                text: chip.label;
+                font-size: 12px;
+                color: chip.selected ? #ffffff : Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            chip-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(chip.id); }
+            }
+        }
+    }
+}
+
+component AttachPanel inherits FocusScope {
+    in property <[AttachRow]> rows;
+    in property <int> selected-index: -1;
+    in property <int> focus-gen: 0;
+    in property <[AttachChip]> kinds;
+    in property <[AttachChip]> rooms;
+    in property <string> count;
+    in property <string> empty;
+    in-out property <string> query;
+    callback query-edited(string);
+    callback kind-picked(string);
+    callback room-picked(string);
+    callback pick(int);
+    callback act(string);
+    width: 100%;
+    height: 100%;
+    init => { root.focus(); }
+    property <int> seen-focus-gen: root.focus-gen;
+    changed seen-focus-gen => { root.focus(); }
+    // Keep the keyboard selection inside the viewport (rows are 64px).
+    changed selected-index => {
+        if root.selected-index >= 0 {
+            if root.selected-index * 64px + attach-list.content-y < 0px {
+                attach-list.content-y = -root.selected-index * 64px;
+            } else if (root.selected-index + 1) * 64px + attach-list.content-y > attach-list.height {
+                attach-list.content-y = attach-list.height - (root.selected-index + 1) * 64px;
+            }
+        }
+    }
+    key-pressed(event) => {
+        if event.text == " " {
+            root.act("preview");
+            return accept;
+        }
+        if event.text == Key.UpArrow {
+            root.act("up");
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            root.act("down");
+            return accept;
+        }
+        if event.text == Key.Return {
+            root.act("jump");
+            return accept;
+        }
+        if event.text == Key.Escape {
+            root.act("close-panel");
+            return accept;
+        }
+        reject
+    }
+    RcInput {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 40px;
+        icon: "magnifier";
+        placeholder: "ファイル名・ルーム・ユーザーで検索";
+        text <=> root.query;
+        edited(text) => { root.query-edited(text); }
+        navigate(key) => {
+            if key == Key.DownArrow {
+                root.act("down");
+                return true;
+            }
+            if key == Key.UpArrow {
+                root.act("up");
+                return true;
+            }
+            return false;
+        }
+    }
+    AttachChipRow {
+        x: 0px;
+        y: 52px;
+        width: 100%;
+        chips: root.kinds;
+        picked(id) => { root.focus(); root.kind-picked(id); }
+    }
+    AttachChipRow {
+        x: 0px;
+        y: 88px;
+        width: 100%;
+        chips: root.rooms;
+        picked(id) => { root.focus(); root.room-picked(id); }
+    }
+    Text {
+        x: 0px;
+        y: 124px;
+        width: parent.width - 56px;
+        height: 16px;
+        text: root.count;
+        font-size: 12px;
+        color: Theme.gray;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    TouchArea {
+        x: parent.width - 48px;
+        y: 120px;
+        width: 48px;
+        height: 24px;
+        mouse-cursor: pointer;
+        clicked => { root.focus(); root.act("refresh"); }
+        Text {
+            width: 100%;
+            height: 100%;
+            text: "更新";
+            font-size: 12px;
+            color: Theme.primary;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    if root.empty != "": Text {
+        x: 0px;
+        y: 180px;
+        width: 100%;
+        text: root.empty;
+        font-size: 14px;
+        color: Theme.gray;
+        horizontal-alignment: center;
+    }
+    attach-list := Flickable {
+        x: 0px;
+        y: 144px;
+        width: 100%;
+        height: parent.height - 144px;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            alignment: start;
+            for row[index] in root.rows: Rectangle {
+                height: 64px;
+                border-radius: 6px;
+                background: row.selected ? #e8f1fe : (row-touch.has-hover ? #f7f8fa : transparent);
+                if row.selected: Rectangle {
+                    width: 3px;
+                    height: 100%;
+                    background: Theme.primary;
+                }
+                Rectangle {
+                    x: 8px;
+                    y: 8px;
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 6px;
+                    clip: true;
+                    background: row.kind == "pdf" ? #fb1313 : (row.kind == "text" ? #5b7a99 : #838f9e);
+                    if row.has-thumb: Image {
+                        width: 48px;
+                        height: 48px;
+                        source: row.thumb;
+                        image-fit: cover;
+                        image-rendering: smooth;
+                    }
+                    if !row.has-thumb: VerticalLayout {
+                        alignment: center;
+                        spacing: 0px;
+                        Icon {
+                            width: 22px;
+                            height: 22px;
+                            name: row.icon;
+                            tint: #ffffff;
+                        }
+                        Text {
+                            text: row.extension;
+                            font-size: 9px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+                Text {
+                    x: 68px;
+                    y: 12px;
+                    width: parent.width - 76px;
+                    height: 20px;
+                    text: row.name;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.dark;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    x: 68px;
+                    y: 34px;
+                    width: parent.width - 76px;
+                    height: 18px;
+                    text: row.meta;
+                    font-size: 12px;
+                    color: Theme.gray;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                row-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.focus();
+                        root.pick(index);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Space QuickLook overlay: image / text / PDF-first-page preview with
+// arrow navigation. Esc or Space closes, Enter jumps to the message.
+component AttachPreview inherits FocusScope {
+    in property <string> title;
+    in property <string> meta;
+    in property <string> kind;
+    in property <string> extension;
+    in property <string> text;
+    in property <string> note;
+    in property <image> image;
+    in property <bool> has-image;
+    callback act(string);
+    width: 100%;
+    height: 100%;
+    init => { root.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape || event.text == " " {
+            root.act("close-preview");
+            return accept;
+        }
+        if event.text == Key.LeftArrow || event.text == Key.UpArrow {
+            root.act("prev");
+            return accept;
+        }
+        if event.text == Key.RightArrow || event.text == Key.DownArrow {
+            root.act("next");
+            return accept;
+        }
+        if event.text == Key.Return {
+            root.act("jump");
+            return accept;
+        }
+        reject
+    }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000b3;
+    }
+    TouchArea {
+        clicked => { root.act("close-preview"); }
+    }
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(760px, parent.width - 96px);
+        height: min(560px, parent.height - 96px);
+        border-radius: 10px;
+        background: #ffffff;
+        clip: true;
+        TouchArea { }
+        Text {
+            x: 20px;
+            y: 8px;
+            width: parent.width - 72px;
+            height: 20px;
+            text: root.title;
+            font-size: 15px;
+            font-weight: 700;
+            color: Theme.dark;
+            overflow: elide;
+        }
+        Text {
+            x: 20px;
+            y: 30px;
+            width: parent.width - 72px;
+            height: 16px;
+            text: root.meta;
+            font-size: 12px;
+            color: Theme.gray;
+            overflow: elide;
+        }
+        TouchArea {
+            x: parent.width - 44px;
+            y: 10px;
+            width: 32px;
+            height: 32px;
+            mouse-cursor: pointer;
+            clicked => { root.act("close-preview"); }
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "×";
+                font-size: 22px;
+                color: Theme.dark;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            y: 52px;
+            width: 100%;
+            height: 1px;
+            background: Theme.gray-light;
+        }
+        Rectangle {
+            y: 53px;
+            width: 100%;
+            height: parent.height - 97px;
+            background: #f7f8fa;
+            if root.has-image: Image {
+                x: 16px;
+                y: 16px;
+                width: parent.width - 32px;
+                height: parent.height - 32px;
+                source: root.image;
+                image-fit: contain;
+                image-rendering: smooth;
+            }
+            if root.kind == "text" && root.text != "": Flickable {
+                x: 20px;
+                y: 16px;
+                width: parent.width - 40px;
+                height: parent.height - 32px;
+                content-height: body.preferred-height;
+                body := Text {
+                    width: parent.width;
+                    text: root.text;
+                    font-family: "Consolas";
+                    font-size: 13px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+            if !root.has-image && root.text == "": VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Rectangle {
+                    width: 96px;
+                    height: 96px;
+                    border-radius: 12px;
+                    background: root.kind == "pdf" ? #fb1313 : (root.kind == "text" ? #5b7a99 : #838f9e);
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.extension;
+                        font-size: 20px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: root.note;
+                    font-size: 13px;
+                    color: Theme.gray;
+                    horizontal-alignment: center;
+                }
+            }
+            if root.note != "" && (root.has-image || root.text != ""): Rectangle {
+                y: parent.height - 28px;
+                width: 100%;
+                height: 28px;
+                background: #fff8e1;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.note;
+                    font-size: 12px;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        Rectangle {
+            y: parent.height - 44px;
+            width: 100%;
+            height: 1px;
+            background: Theme.gray-light;
+        }
+        Text {
+            x: 20px;
+            y: parent.height - 44px;
+            width: parent.width - 160px;
+            height: 44px;
+            text: "← 前へ　次へ →　Esc / Space 閉じる　Enter メッセージへ";
+            font-size: 12px;
+            color: Theme.gray;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            x: parent.width - 130px;
+            y: parent.height - 36px;
+            width: 110px;
+            height: 28px;
+            border-radius: 4px;
+            background: Theme.primary;
+            Text {
+                width: 100%;
+                height: 100%;
+                text: "メッセージへ";
+                font-size: 12px;
+                font-weight: 700;
+                color: #ffffff;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.act("jump"); }
+            }
+        }
+    }
+    for side in [{ act: "prev", glyph: "‹", left: true }, { act: "next", glyph: "›", left: false }]: Rectangle {
+        x: side.left ? card.x - 60px : card.x + card.width + 12px;
+        y: (parent.height - 48px) / 2;
+        width: 48px;
+        height: 48px;
+        border-radius: 24px;
+        background: #00000066;
+        Text {
+            width: 100%;
+            height: 100%;
+            text: side.glyph;
+            font-size: 30px;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.act(side.act); }
+        }
+    }
+}
+
+
+// Presence status schedule popup (Zocket.Chat-only): current status,
+// target status, exact date/time via the shared DateTimePicker.
+component PresenceChipRow inherits Rectangle {
+    in property <string> selected;
+    callback picked(string);
+    height: 36px;
+    for status[index] in [
+        { id: "online", label: "オンライン" },
+        { id: "away", label: "離席中" },
+        { id: "busy", label: "取り込み中" },
+        { id: "offline", label: "非表示" },
+    ]: Rectangle {
+        x: index * 107px;
+        width: 99px;
+        height: 36px;
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: root.selected == status.id ? Theme.primary : #d6dae0;
+        background: root.selected == status.id ? #e8f1fe : (chip-touch.has-hover ? #f2f3f5 : #ffffff);
+        Rectangle {
+            x: 10px;
+            y: 13px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: Theme.status-color(status.id);
+        }
+        Text {
+            x: 26px;
+            width: parent.width - 30px;
+            height: 100%;
+            text: status.label;
+            font-size: 12px;
+            font-weight: root.selected == status.id ? 700 : 400;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        chip-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(status.id); }
+        }
+    }
+}
+
+
+// Font setting popup (design sample: target/design/font-picker-sample.html).
+// Searchable installed-family list; each row previews in its own face.
+// Picking applies immediately app-wide and persists; Japanese glyphs
+// fall back through Meiryo UI -> Yu Gothic UI when the face lacks them.
+component FontPopup inherits FocusScope {
+    in property <[string]> names;
+    in property <string> current;
+    in property <int> size: 14;
+    in-out property <string> query;
+    callback search(string);
+    callback pick(string);
+    callback size-pick(int);
+    callback act(string);
+    width: 100%;
+    height: 100%;
+    init => { root.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.act("close");
+            return accept;
+        }
+        reject
+    }
+    Rectangle { width: 100%; height: 100%; background: #000000b3; }
+    TouchArea { clicked => { root.act("close"); } }
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(520px, parent.width - 48px);
+        height: min(640px, parent.height - 48px);
+        border-radius: 10px;
+        background: #ffffff;
+        clip: true;
+        TouchArea { }
+        Text { x: 20px; y: 16px; text: "フォント設定"; font-size: 18px; font-weight: 700; color: Theme.text; }
+        TouchArea {
+            x: parent.width - 44px; y: 12px; width: 32px; height: 32px;
+            mouse-cursor: pointer;
+            clicked => { root.act("close"); }
+            Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+        }
+        Text {
+            x: 20px; y: 46px; width: parent.width - 40px;
+            text: "アプリ全体のフォント。日本語は Meiryo UI → Yu Gothic UI の順で自動フォールバックします。";
+            font-size: 12px; color: #6b7280; wrap: word-wrap;
+        }
+        Rectangle {
+            x: 20px; y: 78px; width: parent.width - 40px; height: 36px;
+            border-width: 2px; border-color: Theme.gray-light; border-radius: 4px;
+            TextInput {
+                x: 10px; width: parent.width - 20px; height: 100%;
+                text <=> root.query;
+                font-size: 14px; color: Theme.dark;
+                single-line: true;
+                vertical-alignment: center;
+                edited => { root.search(self.text); }
+            }
+            if root.query == "": Text {
+                x: 10px; height: 100%;
+                text: "フォント名で検索";
+                font-size: 14px; color: Theme.gray;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            x: 20px; y: 124px; width: parent.width - 40px; height: parent.height - 124px - 168px;
+            border-width: 1px; border-color: Theme.gray-light; border-radius: 4px;
+            clip: true;
+            list := Flickable {
+                width: 100%; height: 100%;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    alignment: start;
+                    for name in root.names: Rectangle {
+                        height: 34px;
+                        background: root.current == name ? Theme.primary : (row-touch.has-hover ? #f2f3f5 : transparent);
+                        Text {
+                            x: 12px; width: parent.width - 24px; height: 100%;
+                            text: name == "" ? "デフォルト（Segoe UI）" : name + "　あいうえお漢字";
+                            font-family: name == "" ? Theme.font : name;
+                            font-size: 14px;
+                            color: root.current == name ? #ffffff : Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        row-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pick(name); }
+                        }
+                    }
+                }
+            }
+        }
+        Text { x: 20px; y: parent.height - 156px; text: "基本サイズ"; font-size: 12px; color: #6b7280; }
+        HorizontalLayout {
+            x: 20px; y: parent.height - 136px; spacing: 8px;
+            for size in [12, 13, 14, 15, 16]: Rectangle {
+                width: 44px; height: 30px;
+                border-width: 1px;
+                border-color: root.size == size ? Theme.primary : #d6dae0;
+                border-radius: 4px;
+                background: root.size == size ? Theme.primary : #ffffff;
+                Text {
+                    width: 100%; height: 100%;
+                    text: "\{size}";
+                    font-size: 13px;
+                    color: root.size == size ? #ffffff : Theme.text;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { root.size-pick(size); } }
+            }
+        }
+        Rectangle {
+            x: 20px; y: parent.height - 96px; width: parent.width - 40px; height: 44px;
+            border-width: 1px; border-color: Theme.gray-medium; border-radius: 4px;
+            Text {
+                x: 12px; width: parent.width - 24px; height: 100%;
+                text: "プレビュー: 会議は明日10時からです。The quick brown fox 0123456789";
+                font-family: root.current == "" ? Theme.font : root.current;
+                font-size: root.size * 1px;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            x: parent.width - 116px; y: parent.height - 44px; width: 96px; height: 34px;
+            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+            Text { width: 100%; height: 100%; text: "閉じる"; font-size: 13px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.act("close"); } }
+        }
+    }
+}
+
+component PresencePopup inherits FocusScope {
+    in property <string> now-status;
+    in property <string> target-status;
+    in property <string> when;
+    in property <string> plan-label;
+    in property <string> cal-title;
+    in property <[CalDay]> cal-days;
+    in property <[TimeCell]> hours;
+    in property <[TimeCell]> minutes;
+    callback pick(string, string);
+    callback step(string);
+    callback cal-nav(int);
+    callback pick-day(int);
+    callback pick-time(string, int);
+    callback act(string);
+    width: 100%;
+    height: 100%;
+    init => { root.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.act("close");
+            return accept;
+        }
+        reject
+    }
+    Rectangle { width: 100%; height: 100%; background: #000000b3; }
+    TouchArea { clicked => { root.act("close"); } }
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(460px, parent.width - 48px);
+        height: min(624px, parent.height - 48px);
+        border-radius: 10px;
+        background: #ffffff;
+        clip: true;
+        TouchArea { }
+        Text { x: 20px; y: 16px; text: "ステータス予約"; font-size: 18px; font-weight: 700; color: Theme.text; }
+        TouchArea {
+            x: parent.width - 44px; y: 12px; width: 32px; height: 32px;
+            mouse-cursor: pointer;
+            clicked => { root.act("close"); }
+            Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+        }
+        Text { x: 20px; y: 52px; text: "現在のステータス（登録時に適用）"; font-size: 12px; color: #6b7280; }
+        PresenceChipRow {
+            x: 20px; y: 74px; width: parent.width - 40px;
+            selected: root.now-status;
+            picked(id) => { root.pick("now", id); }
+        }
+        Text { x: 20px; y: 124px; text: "指定日時に変更するステータス"; font-size: 12px; color: #6b7280; }
+        PresenceChipRow {
+            x: 20px; y: 146px; width: parent.width - 40px;
+            selected: root.target-status;
+            picked(id) => { root.pick("target", id); }
+        }
+        Text { x: 20px; y: 196px; text: "変更日時"; font-size: 12px; color: #6b7280; }
+        Text { x: 20px; y: 214px; text: root.when; font-size: 16px; font-weight: 700; color: Theme.text; }
+        HorizontalLayout {
+            x: parent.width - 188px; y: 210px; spacing: 8px;
+            for preset in [{ id: "hour1", label: "1時間後" }, { id: "tomorrow9", label: "明日9時" }]: Rectangle {
+                width: 80px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                Text { width: 100%; height: 100%; text: preset.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.step(preset.id); } }
+            }
+        }
+        DateTimePicker {
+            x: (parent.width - 380px) / 2; y: 254px;
+            cal-title: root.cal-title;
+            cal-days: root.cal-days;
+            hours: root.hours;
+            minutes: root.minutes;
+            cal-nav(d) => { root.cal-nav(d); }
+            pick-day(d) => { root.pick-day(d); }
+            pick-time(f, v) => { root.pick-time(f, v); }
+        }
+        Text {
+            x: 20px; y: 490px; width: parent.width - 40px; height: 40px;
+            text: root.plan-label != "" ? root.plan-label : "アプリが閉じていた場合は、次回ログイン時に適用されます。";
+            font-size: 12px; color: root.plan-label != "" ? Theme.primary : #6b7280;
+            wrap: word-wrap;
+        }
+        if root.plan-label != "": Rectangle {
+            x: 20px; y: parent.height - 56px; width: 96px; height: 36px;
+            border-width: 1px; border-color: #e01e2b; border-radius: 4px;
+            Text { width: 100%; height: 100%; text: "予約取消"; font-size: 13px; color: #e01e2b; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.act("cancel-plan"); } }
+        }
+        Rectangle {
+            x: parent.width - 228px; y: parent.height - 56px; width: 96px; height: 36px;
+            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+            Text { width: 100%; height: 100%; text: "キャンセル"; font-size: 13px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.act("close"); } }
+        }
+        Rectangle {
+            x: parent.width - 116px; y: parent.height - 56px; width: 96px; height: 36px;
+            background: Theme.primary; border-radius: 4px;
+            Text { width: 100%; height: 100%; text: "登録"; font-size: 13px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.act("register"); } }
+        }
+    }
+}
+
+
+// Scheduled send as a full main view (like Directory), per the Muse
+// design sample: form column (recipient, large message input with
+// mention completion, attachments) + datetime column, list below.
+component SchedulePage inherits Rectangle {
+    in property <[ScheduleRow]> rows;
+    in property <string> room-label;
+    in-out property <string> text;
+    in-out property <string> when;
+    in-out property <string> query;
+    in property <[ScheduleRow]> room-rows;
+    in property <string> cal-title;
+    in property <[CalDay]> cal-days;
+    in property <[TimeCell]> hours;
+    in property <[TimeCell]> minutes;
+    in property <[ScheduleFileRow]> files;
+    in property <int> caret: 0;
+    in property <int> caret-gen: 0;
+    in property <bool> popup-open: false;
+    in property <string> popup-title;
+    in property <[PopupRow]> popup-rows;
+    callback search(string);
+    callback pick(string);
+    callback step(string, int);
+    callback register();
+    callback act(string, string);
+    callback close();
+    callback cal-nav(int);
+    callback pick-day(int);
+    callback pick-time(string, int);
+    callback add-file();
+    callback remove-file(int);
+    callback text-edited(string, int, bool);
+    callback text-key(string, bool) -> int;
+    callback popup-pick(int);
+    callback popup-hover(int);
+    background: #ffffff;
+    property <length> content-w: min(1120px, root.width - 80px);
+    property <length> content-x: (root.width - root.content-w) / 2;
+    property <length> form-w: root.content-w - 412px;
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-height: 1000px;
+        Rectangle {
+            x: root.content-x;
+            width: root.content-w;
+            height: 1000px;
+            Text { x: 0px; y: 24px; text: "予約送信"; font-size: 22px; font-weight: 700; color: Theme.darkest; }
+            Text { x: 0px; y: 56px; text: "指定日時にメッセージと添付ファイルを送信します（アプリ起動中のみ）"; font-size: 13px; color: #6b7280; }
+            TouchArea {
+                x: parent.width - 36px; y: 20px; width: 36px; height: 36px;
+                mouse-cursor: pointer;
+                clicked => { root.close(); }
+                Icon { width: 18px; height: 18px; name: "cross"; tint: Theme.dark; }
+            }
+            // Form column.
+            Text { x: 0px; y: 92px; text: "送信先（検索）"; font-size: 12px; color: #6b7280; }
+            Rectangle {
+                x: 0px; y: 112px; width: root.form-w; height: 38px;
+                border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                TextInput {
+                    x: 12px; width: parent.width - 24px; height: 100%;
+                    text <=> root.query;
+                    font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
+                    edited => { root.search(self.text); }
+                    changed has-focus => { InputFocus.field(self.has-focus); }
+                    changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
+                }
+            }
+            Text { x: 0px; y: 158px; text: "選択中: " + root.room-label; font-size: 13px; font-weight: 700; color: Theme.primary; }
+            Flickable {
+                x: 0px; y: 180px; width: root.form-w; height: 120px;
+                content-height: roomrows.preferred-height;
+                roomrows := VerticalLayout {
+                    spacing: 2px;
+                    for row in root.room-rows: Rectangle {
+                        height: 30px; border-radius: 4px;
+                        background: row.room == root.room-label ? #e8f1fe : #ffffff;
+                        Text { x: 12px; width: parent.width - 24px; height: 100%; text: row.room; font-size: 13px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.pick(row.id); } }
+                    }
+                }
+            }
+            Text { x: 0px; y: 316px; text: "メッセージ（@でメンション、#でチャンネル、:で絵文字）"; font-size: 12px; color: #6b7280; }
+            Rectangle {
+                x: 0px; y: 338px; width: root.form-w; height: 190px;
+                border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                field := TextInput {
+                    x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+                    text <=> root.text;
+                    font-size: 14px; color: Theme.text; wrap: word-wrap;
+                    edited => { root.text-edited(self.text, self.cursor-position-byte-offset, self.preedit-text != ""); }
+                    changed has-focus => { InputFocus.field(self.has-focus); }
+                    changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
+                    property <int> seen-gen: root.caret-gen;
+                    changed seen-gen => {
+                        self.set-selection-offsets(root.caret, root.caret);
+                        self.focus();
+                    }
+                    key-pressed(event) => {
+                        let action = root.text-key(event.text, self.preedit-text != "");
+                        if action == 2 {
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if root.text == "": Text {
+                    x: 12px; y: 10px;
+                    text: "メッセージを入力";
+                    font-size: 14px; color: Theme.gray-medium;
+                }
+            }
+            Text { x: 0px; y: 544px; text: "添付ファイル（メッセージの直後に送信）"; font-size: 12px; color: #6b7280; }
+            Flickable {
+                x: 0px; y: 566px; width: root.form-w; height: 112px;
+                content-height: filerows.preferred-height;
+                filerows := VerticalLayout {
+                    spacing: 6px;
+                    for file[index] in root.files: Rectangle {
+                        height: 36px; border-width: 1px; border-color: #d6dae0; border-radius: 18px;
+                        Icon { x: 14px; y: 9px; width: 18px; height: 18px; name: file.image ? "file-generic" : "clip"; tint: Theme.primary; }
+                        Text { x: 40px; width: parent.width - 84px; height: 100%; text: file.name + "  ·  " + file.meta; font-size: 13px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                        TouchArea {
+                            x: parent.width - 40px; width: 36px; height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.remove-file(index); }
+                            Text { width: 100%; height: 100%; text: "×"; font-size: 18px; color: #6b7280; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                x: 0px; y: 686px; width: 168px; height: 34px;
+                border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                Text { width: 100%; height: 100%; text: "＋ ファイルを追加"; font-size: 13px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.add-file(); } }
+            }
+            if root.popup-open && root.popup-rows.length > 0: CompletionPopup {
+                x: 0px;
+                y: 532px;
+                width: root.form-w;
+                title: root.popup-title;
+                rows: root.popup-rows;
+                pick(index) => { root.popup-pick(index); }
+                hover(index) => { root.popup-hover(index); }
+            }
+            // Datetime column.
+            Text { x: root.form-w + 32px; y: 92px; text: "送信日時"; font-size: 12px; color: #6b7280; }
+            Text { x: root.form-w + 32px; y: 112px; text: root.when; font-size: 18px; font-weight: 700; color: Theme.text; }
+            HorizontalLayout {
+                x: root.form-w + 32px; y: 146px; spacing: 8px;
+                for step in [{id: "hour1", d: 1, label: "1時間後"}, {id: "tomorrow9", d: 0, label: "明日9時"}]: Rectangle {
+                    width: 84px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                    Text { width: 100%; height: 100%; text: step.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.step(step.id, step.d); } }
+                }
+            }
+            DateTimePicker {
+                x: root.form-w + 32px; y: 192px;
+                cal-title: root.cal-title;
+                cal-days: root.cal-days;
+                hours: root.hours;
+                minutes: root.minutes;
+                cal-nav(d) => { root.cal-nav(d); }
+                pick-day(d) => { root.pick-day(d); }
+                pick-time(f, v) => { root.pick-time(f, v); }
+            }
+            Rectangle {
+                x: root.form-w + 32px; y: 440px; width: 380px; height: 42px;
+                background: Theme.primary; border-radius: 4px;
+                Text { width: 100%; height: 100%; text: "登録"; font-size: 15px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.register(); } }
+            }
+            Text {
+                x: root.form-w + 32px; y: 494px; width: 380px; height: 36px;
+                text: "期限を過ぎた予約は自動送信されません。一覧から今すぐ送信できます。";
+                font-size: 12px; color: #6b7280; wrap: word-wrap;
+            }
+            // Scheduled list.
+            Text { x: 0px; y: 744px; text: "予約一覧"; font-size: 14px; font-weight: 700; color: Theme.text; }
+            Flickable {
+                x: 0px; y: 772px; width: parent.width; height: 216px;
+                content-height: rows.preferred-height;
+                rows := VerticalLayout {
+                    spacing: 8px;
+                    for row in root.rows: Rectangle {
+                        height: 76px;
+                        border-width: 1px;
+                        border-color: row.missed ? #e01e2b : #e2e6ec;
+                        border-radius: 6px;
+                        background: row.missed ? #fff5f5 : #ffffff;
+                        Text { x: 14px; y: 8px; width: parent.width - 28px; text: row.when + "  " + row.room + "  " + row.status + (row.files != "" ? "  " + row.files : ""); font-size: 12px; font-weight: 700; color: row.missed ? #e01e2b : Theme.text; overflow: elide; }
+                        Text { x: 14px; y: 28px; width: parent.width - 28px; text: row.text; font-size: 13px; color: #444444; overflow: elide; }
+                        HorizontalLayout {
+                            x: 14px; y: 48px; spacing: 16px;
+                            for act in [{id: "send-now", label: "今すぐ送信"}, {id: "edit", label: "編集"}, {id: "cancel", label: "取消"}]: TouchArea {
+                                width: 84px; height: 20px; mouse-cursor: pointer;
+                                clicked => { root.act(act.id, row.id); }
+                                Text { text: act.label; font-size: 12px; color: Theme.primary; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 component FlexPanel inherits Rectangle {
     in property <string> title;
     in property <string> icon;
@@ -2396,6 +3465,19 @@ component FlexPanel inherits Rectangle {
     in property <RoomInfoData> info;
     in property <[MemberRow]> members;
     in property <[FileRow]> files;
+    in property <[AttachRow]> attach-rows;
+    in property <int> attach-selected: -1;
+    in property <int> attach-focus-gen: 0;
+    in property <[AttachChip]> attach-kinds;
+    in property <[AttachChip]> attach-rooms;
+    in property <string> attach-count;
+    in property <string> attach-empty;
+    in-out property <string> attach-query;
+    callback attach-query-edited(string);
+    callback attach-kind(string);
+    callback attach-room(string);
+    callback attach-pick(int);
+    callback attach-act(string);
     in property <[Msg]> messages;
     in property <bool> hide-usernames: false;
     in property <bool> hide-avatars: false;
@@ -2575,7 +3657,7 @@ component FlexPanel inherits Rectangle {
             tiles: root.call-tiles;
             act(id) => { root.call-act(id); }
         }
-        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "conference": Rectangle {
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "attachments" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "conference": Rectangle {
             x: 24px;
             y: root.kind == "members" && root.call-inline ? 268px : 8px;
             width: parent.width - 48px;
@@ -2619,6 +3701,23 @@ component FlexPanel inherits Rectangle {
                 empty: root.empty;
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
+            }
+            if root.kind == "attachments": attach-panel := AttachPanel {
+                width: 100%;
+                height: 100%;
+                rows: root.attach-rows;
+                selected-index: root.attach-selected;
+                focus-gen: root.attach-focus-gen;
+                kinds: root.attach-kinds;
+                rooms: root.attach-rooms;
+                count: root.attach-count;
+                empty: root.attach-empty;
+                query <=> root.attach-query;
+                query-edited(text) => { root.attach-query-edited(text); }
+                kind-picked(id) => { root.attach-kind(id); }
+                room-picked(id) => { root.attach-room(id); }
+                pick(index) => { root.attach-pick(index); }
+                act(action) => { root.attach-act(action); }
             }
             if root.kind == "search": SearchPanel {
                 width: 100%;
@@ -2752,7 +3851,7 @@ export component App inherits Window {
     min-height: 560px;
     background: #ffffff;
     default-font-family: Theme.font;
-    default-font-size: 14px;
+    default-font-size: Theme.font-size;
 
     // "login", "main", "account", "directory", "create", "add-server", "admin"
     in-out property <string> screen: "login";
@@ -2890,6 +3989,28 @@ export component App inherits Window {
     in property <[MemberRow]> flex-members;
     in property <UserInfoData> user-info;
     in property <[FileRow]> flex-files;
+    in property <[AttachRow]> attach-rows;
+    in property <int> attach-selected: -1;
+    in-out property <int> attach-focus-gen: 0;
+    in property <[AttachChip]> attach-kinds;
+    in property <[AttachChip]> attach-rooms;
+    in property <string> attach-count;
+    in property <string> attach-empty;
+    in-out property <string> attach-query;
+    callback attach-query-edited(string);
+    callback attach-kind(string);
+    callback attach-room(string);
+    callback attach-pick(int);
+    callback attach-act(string);
+    in property <bool> attach-preview-open: false;
+    in property <string> attach-preview-title;
+    in property <string> attach-preview-meta;
+    in property <string> attach-preview-kind;
+    in property <string> attach-preview-extension;
+    in property <string> attach-preview-text;
+    in property <string> attach-preview-note;
+    in property <image> attach-preview-image;
+    in property <bool> attach-preview-has-image: false;
     in property <[Msg]> flex-messages;
     in property <[FlexRow]> flex-rows;
     in-out property <string> flex-query;
@@ -2928,7 +4049,6 @@ export component App inherits Window {
 
     in-out property <bool> modal-open;
     in property <int> schedule-missed: 0;
-    in-out property <bool> schedule-open: false;
     in property <[ScheduleRow]> schedule-rows;
     in property <string> schedule-room-label;
     in-out property <string> schedule-text;
@@ -2941,6 +4061,14 @@ export component App inherits Window {
     callback schedule-step(string, int);
     callback schedule-register();
     callback schedule-act(string, string);
+    callback schedule-close();
+    in property <[ScheduleFileRow]> schedule-files;
+    callback schedule-add-file();
+    callback schedule-remove-file(int);
+    in property <int> schedule-caret: 0;
+    in-out property <int> schedule-caret-gen: 0;
+    callback schedule-text-edited(string, int, bool);
+    callback schedule-text-key(string, bool) -> int;
     // Calendar + time picker for the scheduled send.
     in property <string> schedule-cal-title;
     in property <[CalDay]> schedule-cal-days;
@@ -2949,6 +4077,32 @@ export component App inherits Window {
     callback schedule-cal-nav(int);
     callback schedule-pick-day(int);
     callback schedule-pick-time(string, int);
+    // Presence status schedule popup.
+    in-out property <bool> presence-open: false;
+    in property <string> presence-now: "online";
+    in property <string> presence-target: "away";
+    in-out property <string> presence-when;
+    in property <string> presence-plan-label;
+    in property <string> presence-cal-title;
+    in property <[CalDay]> presence-cal-days;
+    in property <[TimeCell]> presence-hours;
+    in property <[TimeCell]> presence-minutes;
+    callback presence-pick(string, string);
+    callback presence-step(string);
+    callback presence-cal-nav(int);
+    callback presence-pick-day(int);
+    callback presence-pick-time(string, int);
+    callback presence-act(string);
+    // Font setting popup.
+    in-out property <bool> font-open: false;
+    in property <[string]> font-names;
+    in property <string> font-current;
+    in property <int> font-size-value: 14;
+    in-out property <string> font-query;
+    callback font-search(string);
+    callback font-pick(string);
+    callback font-size-pick(int);
+    callback font-act(string);
     in property <string> modal-title;
     in property <string> modal-text;
     in property <string> modal-icon: "modal-warning";
@@ -4153,7 +5307,7 @@ export component App inherits Window {
             }
         }
 
-        if root.screen == "main" && root.flex-open: FlexPanel {
+        if root.screen == "main" && root.flex-open: flex-panel := FlexPanel {
             x: parent.width - Theme.flex-width;
             height: parent.height;
             title: root.flex-title;
@@ -4178,6 +5332,19 @@ export component App inherits Window {
             members: root.flex-members;
             user: root.user-info;
             files: root.flex-files;
+            attach-rows: root.attach-rows;
+            attach-selected: root.attach-selected;
+            attach-focus-gen: root.attach-focus-gen;
+            attach-kinds: root.attach-kinds;
+            attach-rooms: root.attach-rooms;
+            attach-count: root.attach-count;
+            attach-empty: root.attach-empty;
+            attach-query <=> root.attach-query;
+            attach-query-edited(text) => { root.attach-query-edited(text); }
+            attach-kind(id) => { root.attach-kind(id); }
+            attach-room(id) => { root.attach-room(id); }
+            attach-pick(index) => { root.attach-pick(index); }
+            attach-act(action) => { root.attach-act(action); }
             messages: root.flex-messages;
             hide-usernames: root.hide-usernames;
             hide-avatars: root.hide-message-avatars;
@@ -4939,162 +6106,73 @@ export component App inherits Window {
         act(id) => { root.call-act(id); }
     }
 
-    if root.schedule-open: Rectangle {
-        x: parent.width - 420px;
-        width: 420px;
+    if root.screen == "schedule": SchedulePage {
+        x: Theme.sidebar-width;
+        width: parent.width - Theme.sidebar-width;
         height: parent.height;
-        background: #ffffff;
-        border-width: 1px;
-        border-color: #e4e7ea;
-        Text { x: 20px; y: 16px; text: "予約送信"; font-size: 18px; font-weight: 700; color: Theme.text; }
-        TouchArea {
-            x: parent.width - 44px; y: 12px; width: 32px; height: 32px;
-            mouse-cursor: pointer;
-            clicked => { root.schedule-open = false; }
-            Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
-        }
-        Text { x: 20px; y: 52px; text: "送信先（検索）"; font-size: 12px; color: #6b7280; }
-        Rectangle {
-            x: 20px; y: 72px; width: parent.width - 40px; height: 36px;
-            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
-            TextInput {
-                x: 10px; width: parent.width - 20px; height: 100%;
-                text <=> root.schedule-query;
-                font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
-                edited => { root.schedule-search(self.text); }
-                // Register with InputFocus like every other field, or the
-                // type-to-focus shortcut steals each keystroke for the
-                // composer behind the panel.
-                changed has-focus => { InputFocus.field(self.has-focus); }
-                changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
-            }
-        }
-        Text { x: 20px; y: 112px; text: "選択中: " + root.schedule-room-label; font-size: 13px; font-weight: 700; color: Theme.primary; }
-        Flickable {
-            x: 20px; y: 134px; width: parent.width - 40px; height: 96px;
-            content-height: roomrows.preferred-height;
-            roomrows := VerticalLayout {
-                spacing: 2px;
-                for row in root.schedule-room-rows: Rectangle {
-                    height: 30px; border-radius: 4px;
-                    background: row.room == root.schedule-room-label ? #e8f1fe : #ffffff;
-                    Text { x: 10px; width: parent.width - 20px; height: 100%; text: row.room; font-size: 13px; color: Theme.text; vertical-alignment: center; overflow: elide; }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick(row.id); } }
-                }
-            }
-        }
-        Text { x: 20px; y: 238px; text: "メッセージ"; font-size: 12px; color: #6b7280; }
-        Rectangle {
-            x: 20px; y: 258px; width: parent.width - 40px; height: 56px;
-            border-width: 1px; border-color: #d6dae0; border-radius: 4px;
-            TextInput {
-                x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px;
-                text <=> root.schedule-text;
-                font-size: 14px; color: Theme.text; wrap: word-wrap;
-                changed has-focus => { InputFocus.field(self.has-focus); }
-                changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
-            }
-        }
-        Text { x: 20px; y: 322px; text: "送信日時"; font-size: 12px; color: #6b7280; }
-        Text { x: 20px; y: 340px; text: root.schedule-when; font-size: 16px; font-weight: 700; color: Theme.text; }
-        HorizontalLayout {
-            x: 20px; y: 366px; spacing: 6px;
-            for step in [{id: "hour1", d: 1, label: "1時間後"}, {id: "tomorrow9", d: 0, label: "明日9時"}]: Rectangle {
-                width: 80px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
-                Text { width: 100%; height: 100%; text: step.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { mouse-cursor: pointer; clicked => { root.schedule-step(step.id, step.d); } }
-            }
-            Rectangle {
-                width: 128px; height: 30px; background: Theme.primary; border-radius: 4px;
-                Text { width: 100%; height: 100%; text: "登録"; color: #ffffff; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { mouse-cursor: pointer; clicked => { root.schedule-register(); } }
-            }
-        }
-        // Calendar date picker (left) + hour/minute lists (right).
-        Rectangle {
-            x: 20px; y: 404px; width: 32px; height: 24px;
-            Text { width: 100%; height: 100%; text: "‹"; font-size: 18px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.schedule-cal-nav(-1); } }
-        }
-        Text { x: 52px; y: 404px; width: 188px; height: 24px; text: root.schedule-cal-title; font-size: 14px; font-weight: 700; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-        Rectangle {
-            x: 240px; y: 404px; width: 32px; height: 24px;
-            Text { width: 100%; height: 100%; text: "›"; font-size: 18px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.schedule-cal-nav(1); } }
-        }
-        Text { x: 280px; y: 404px; width: 56px; height: 24px; text: "時"; font-size: 12px; color: #6b7280; horizontal-alignment: center; vertical-alignment: center; }
-        Text { x: 344px; y: 404px; width: 56px; height: 24px; text: "分"; font-size: 12px; color: #6b7280; horizontal-alignment: center; vertical-alignment: center; }
-        for dow[index] in ["日", "月", "火", "水", "木", "金", "土"]: Text {
-            x: 20px + index * 36px; y: 430px; width: 36px; height: 16px;
-            text: dow; font-size: 11px;
-            color: index == 0 ? #e01e2b : (index == 6 ? Theme.primary : #6b7280);
-            horizontal-alignment: center; vertical-alignment: center;
-        }
-        for cell[index] in root.schedule-cal-days: Rectangle {
-            x: 20px + Math.mod(index, 7) * 36px;
-            y: 448px + Math.floor(index / 7) * 30px;
-            width: 34px; height: 28px; border-radius: 14px;
-            background: cell.selected ? Theme.primary : transparent;
-            border-width: cell.today && !cell.selected ? 1px : 0px;
-            border-color: Theme.primary;
-            Text {
-                width: 100%; height: 100%; text: cell.label; font-size: 13px;
-                color: cell.selected ? #ffffff : Theme.text;
-                horizontal-alignment: center; vertical-alignment: center;
-            }
-            if cell.day > 0: TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick-day(cell.day); } }
-        }
-        Flickable {
-            x: 280px; y: 430px; width: 56px; height: 198px;
-            content-height: hourrows.preferred-height;
-            hourrows := VerticalLayout {
-                spacing: 2px;
-                for cell in root.schedule-hours: Rectangle {
-                    height: 28px; border-radius: 4px;
-                    background: cell.selected ? Theme.primary : #f3f4f6;
-                    Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick-time("hour", cell.value); } }
-                }
-            }
-        }
-        Flickable {
-            x: 344px; y: 430px; width: 56px; height: 198px;
-            content-height: minrows.preferred-height;
-            minrows := VerticalLayout {
-                spacing: 2px;
-                for cell in root.schedule-minutes: Rectangle {
-                    height: 28px; border-radius: 4px;
-                    background: cell.selected ? Theme.primary : #f3f4f6;
-                    Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.schedule-pick-time("min", cell.value); } }
-                }
-            }
-        }
-        Text { x: 20px; y: 636px; text: "予約一覧"; font-size: 12px; color: #6b7280; }
-        Flickable {
-            x: 20px; y: 656px; width: parent.width - 40px; height: parent.height - 676px;
-            content-height: rows.preferred-height;
-            rows := VerticalLayout {
-                spacing: 8px;
-                for row in root.schedule-rows: Rectangle {
-                    height: 76px;
-                    border-width: 1px;
-                    border-color: row.missed ? #e01e2b : #e2e6ec;
-                    border-radius: 6px;
-                    background: row.missed ? #fff5f5 : #ffffff;
-                    Text { x: 12px; y: 8px; width: parent.width - 24px; text: row.when + "  " + row.room + "  " + row.status; font-size: 12px; font-weight: 700; color: row.missed ? #e01e2b : Theme.text; overflow: elide; }
-                    Text { x: 12px; y: 28px; width: parent.width - 24px; text: row.text; font-size: 13px; color: #444444; overflow: elide; }
-                    HorizontalLayout {
-                        x: 12px; y: 48px; spacing: 12px;
-                        for act in [{id: "send-now", label: "今すぐ送信"}, {id: "edit", label: "編集"}, {id: "cancel", label: "取消"}]: TouchArea {
-                            width: 72px; height: 20px; mouse-cursor: pointer;
-                            clicked => { root.schedule-act(act.id, row.id); }
-                            Text { text: act.label; font-size: 12px; color: Theme.primary; }
-                        }
-                    }
-                }
-            }
-        }
+        rows: root.schedule-rows;
+        room-label: root.schedule-room-label;
+        text <=> root.schedule-text;
+        when <=> root.schedule-when;
+        query <=> root.schedule-query;
+        room-rows: root.schedule-room-rows;
+        cal-title: root.schedule-cal-title;
+        cal-days: root.schedule-cal-days;
+        hours: root.schedule-hours;
+        minutes: root.schedule-minutes;
+        files: root.schedule-files;
+        caret: root.schedule-caret;
+        caret-gen: root.schedule-caret-gen;
+        popup-open: root.popup-open;
+        popup-title: root.popup-title;
+        popup-rows: root.popup-rows;
+        search(q) => { root.schedule-search(q); }
+        pick(id) => { root.schedule-pick(id); }
+        step(f, d) => { root.schedule-step(f, d); }
+        register => { root.schedule-register(); }
+        act(a, id) => { root.schedule-act(a, id); }
+        close => { root.schedule-close(); }
+        cal-nav(d) => { root.schedule-cal-nav(d); }
+        pick-day(d) => { root.schedule-pick-day(d); }
+        pick-time(f, v) => { root.schedule-pick-time(f, v); }
+        add-file => { root.schedule-add-file(); }
+        remove-file(i) => { root.schedule-remove-file(i); }
+        text-edited(t, c, composing) => { root.schedule-text-edited(t, c, composing); }
+        text-key(k, composing) => { return root.schedule-text-key(k, composing); }
+        popup-pick(i) => { root.popup-pick(i); }
+        popup-hover(i) => { root.popup-hover(i); }
+    }
+
+    if root.presence-open: PresencePopup {
+        width: root.width;
+        height: root.height;
+        now-status: root.presence-now;
+        target-status: root.presence-target;
+        when: root.presence-when;
+        plan-label: root.presence-plan-label;
+        cal-title: root.presence-cal-title;
+        cal-days: root.presence-cal-days;
+        hours: root.presence-hours;
+        minutes: root.presence-minutes;
+        pick(kind, id) => { root.presence-pick(kind, id); }
+        step(id) => { root.presence-step(id); }
+        cal-nav(d) => { root.presence-cal-nav(d); }
+        pick-day(d) => { root.presence-pick-day(d); }
+        pick-time(f, v) => { root.presence-pick-time(f, v); }
+        act(action) => { root.presence-act(action); }
+    }
+
+    if root.font-open: FontPopup {
+        width: root.width;
+        height: root.height;
+        names: root.font-names;
+        current: root.font-current;
+        size: root.font-size-value;
+        query <=> root.font-query;
+        search(q) => { root.font-search(q); }
+        pick(name) => { root.font-pick(name); }
+        size-pick(size) => { root.font-size-pick(size); }
+        act(action) => { root.font-act(action); }
     }
 
     if root.modal-open: Modal {
@@ -5125,6 +6203,20 @@ export component App inherits Window {
         loading: root.receipt-loading;
         rows: root.receipt-rows;
         close => { root.receipt-close(); }
+    }
+
+    if root.attach-preview-open: AttachPreview {
+        width: root.width;
+        height: root.height;
+        title: root.attach-preview-title;
+        meta: root.attach-preview-meta;
+        kind: root.attach-preview-kind;
+        extension: root.attach-preview-extension;
+        text: root.attach-preview-text;
+        note: root.attach-preview-note;
+        image: root.attach-preview-image;
+        has-image: root.attach-preview-has-image;
+        act(action) => { root.attach-act(action); }
     }
 
     lightbox := Lightbox {
@@ -5263,7 +6355,7 @@ export component SearchShot inherits Window {
     height: 560px;
     background: #ffffff;
     default-font-family: Theme.font;
-    default-font-size: 14px;
+    default-font-size: Theme.font-size;
     out property <length> list-height: panel.list-height;
     out property <length> content-height: panel.content-height;
     out property <length> panel-height: panel.height;

@@ -521,12 +521,23 @@ impl Rc0743Session {
 
     /// `roomFilesWithSearchText`. An empty `search` is the unfiltered list.
     pub fn room_files(&self, room_id: &str, search: &str) -> Result<Vec<Value>, Error> {
+        self.room_files_limit(room_id, search, 50)
+    }
+
+    /// `roomFilesWithSearchText` with an explicit page size (the
+    /// all-rooms attachments collection asks for more per room).
+    pub fn room_files_limit(
+        &self,
+        room_id: &str,
+        search: &str,
+        limit: i64,
+    ) -> Result<Vec<Value>, Error> {
         let text = if search.is_empty() {
             Value::Null
         } else {
             Value::String(search.to_string())
         };
-        let mut docs = self.subscribe("roomFilesWithSearchText", json!([room_id, text, 50]))?;
+        let mut docs = self.subscribe("roomFilesWithSearchText", json!([room_id, text, limit]))?;
         docs.sort_by(|a, b| {
             let stamp = |file: &Value| {
                 file.get("uploadedAt")

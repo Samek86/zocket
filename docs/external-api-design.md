@@ -1,6 +1,7 @@
 # Zocket.Chat external API and hooks design (2026-12-22)
 
-Status: design only, not implemented.
+Status: phase 1 implemented (local REST + SSE, settings UI, token/scopes,
+audit log); webhooks remain phase 2.
 
 Goal: let local external systems (scripts, home automation, other agents,
 monitoring) send a message to a channel or person, fetch past messages, and

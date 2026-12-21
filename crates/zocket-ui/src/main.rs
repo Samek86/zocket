@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod admin_extra;
+mod attachments;
 mod avatar;
 mod away;
 mod badge;
@@ -18,6 +19,7 @@ mod flow;
 mod fonts;
 mod gallery;
 mod hosts;
+mod imgedit;
 mod i18n;
 mod i18n_catalog;
 mod icons;
@@ -41,6 +43,7 @@ mod otr;
 mod paste;
 mod perf;
 mod popup;
+mod presence_sched;
 mod prefs;
 mod present;
 mod qr;
@@ -200,6 +203,7 @@ pub struct State {
     /// Open camera broadcast (`broadcastView`).
     pub camera: Option<bcast::Running>,
     pub flex_files: Vec<Value>,
+    pub attach: attachments::AttachState,
     /// Username the user-info tab is showing.
     pub flex_user: String,
     pub flex_profile: Option<zocket_protocol::UserProfile>,
@@ -276,6 +280,19 @@ pub struct State {
     /// Month shown in the schedule calendar picker; `(0, 0)` follows the
     /// chosen due date.
     pub schedule_cal: (i32, u32),
+    /// Presence status schedule plan (one at a time, persisted).
+    pub presence_plan: Option<presence_sched::Plan>,
+    pub presence_cal: (i32, u32),
+    /// Popup selections: status to apply now / at the chosen time.
+    pub presence_now: String,
+    pub presence_target: String,
+    /// Font setting (persisted in font.json) + installed-family cache.
+    pub font_choice: fonts::FontChoice,
+    pub font_names: Vec<String>,
+    /// Draft attachments for the scheduled-send form.
+    pub schedule_files: Vec<schedule::FileRef>,
+    /// Target-room members for mention completion in the schedule form.
+    pub schedule_members: Vec<popup::Person>,
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
     pub emoji_category: usize,
@@ -823,6 +840,7 @@ impl State {
             live: live::LiveView::default(),
             camera: None,
             flex_files: Vec::new(),
+            attach: attachments::AttachState::default(),
             flex_user: String::new(),
             flex_profile: None,
             popover: String::new(),
@@ -870,6 +888,14 @@ impl State {
             schedule_room: 0,
             schedule_edit: String::new(),
             schedule_cal: (0, 0),
+            presence_plan: None,
+            presence_cal: (0, 0),
+            presence_now: "online".into(),
+            presence_target: "away".into(),
+            font_choice: fonts::FontChoice::default(),
+            font_names: Vec::new(),
+            schedule_files: Vec::new(),
+            schedule_members: Vec::new(),
             emoji_for: String::new(),
             emoji_category: 0,
             emoji_tone: 0,
@@ -1082,6 +1108,7 @@ impl State {
         self.permissions.clear();
         self.commands.clear();
         self.rooms.clear();
+        self.attach = attachments::AttachState::default();
         self.presence.clear();
         self.presence_offset.clear();
         self.presence_ids.clear();
@@ -1504,6 +1531,8 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.global::<T>().set_lang(lang.clone().into());
     present::refresh_words(&ui);
     ui.global::<Theme>().set_font(body_font.into());
+    ui.global::<Theme>()
+        .set_font_size(fonts::load_choice().size as f32);
     ui.set_server_url(server.clone().into());
     ui.set_server_menu_title(format!("zocket - {server}").into());
     if flag("--no-menu-bar") {
@@ -1618,16 +1647,18 @@ fn main() -> Result<(), slint::PlatformError> {
             schedule::save(&entries);
         }
         state.borrow_mut().scheduled = entries;
+        state.borrow_mut().presence_plan = presence_sched::load();
         paint_schedule(&ui, &state);
         let weak = ui.as_weak();
         let shared = state.clone();
         let timer = slint::Timer::default();
         timer.start(
             slint::TimerMode::Repeated,
-            std::time::Duration::from_secs(15),
+            std::time::Duration::from_secs(5),
             move || {
                 if let Some(ui) = weak.upgrade() {
                     tick_schedule(&ui, &shared);
+                    tick_presence(&ui, &shared);
                 }
             },
         );
@@ -2400,6 +2431,7 @@ fn wire(ui: &App, state: &Shared) {
             "directory" => open_directory(&ui, state),
             "global-search" => open_global_search(&ui, state),
             "schedule-send" => open_schedule(&ui, state),
+            "attachments" => attachments::open(&ui, state),
             "create" => open_create(&ui, state),
             other => view::open_popover(&ui, state, other, x, 56.0, false),
         }
@@ -2419,6 +2451,7 @@ fn wire(ui: &App, state: &Shared) {
         }
         ui.set_schedule_room_label(schedule_room_label(state).into());
         paint_schedule_rooms(&ui, state, ui.get_schedule_query().as_str());
+        load_schedule_members(&ui, state);
     });
     on!(ui, state, on_schedule_step, |ui, state, field, delta| {
         let _ = state;
@@ -2490,6 +2523,121 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_schedule_act, |ui, state, act, id| {
         schedule_act(&ui, state, act.as_str(), id.as_str());
+    });
+    on!(ui, state, on_schedule_close, |ui, state| {
+        popup::close(&ui, state);
+        ui.set_screen("main".into());
+    });
+    on!(ui, state, on_schedule_add_file, |ui, state| {
+        add_schedule_files(&ui, state);
+    });
+    on!(ui, state, on_schedule_remove_file, |ui, state, index| {
+        if index >= 0 {
+            let mut st = state.borrow_mut();
+            if (index as usize) < st.schedule_files.len() {
+                st.schedule_files.remove(index as usize);
+            }
+            drop(st);
+            paint_schedule_files(&ui, state);
+        }
+    });
+    on!(ui, state, on_schedule_text_edited, |ui, state, text, caret, composing| {
+        popup::edited_schedule(&ui, state, text.to_string(), caret, composing);
+    });
+    ui.on_schedule_text_key({
+        let weak = ui.as_weak();
+        let shared = state.clone();
+        move |key, composing| {
+            let Some(ui) = weak.upgrade() else { return 0 };
+            popup::on_key_schedule(&ui, &shared, key.as_str(), composing)
+        }
+    });
+    on!(ui, state, on_presence_pick, |ui, state, kind, id| {
+        if presence_sched::valid(id.as_str()) {
+            let mut st = state.borrow_mut();
+            if kind.as_str() == "now" {
+                st.presence_now = id.to_string();
+            } else {
+                st.presence_target = id.to_string();
+            }
+            drop(st);
+            paint_presence(&ui, state);
+        }
+    });
+    on!(ui, state, on_presence_step, |ui, state, field| {
+        let now = now_secs();
+        let next = if field.as_str() == "tomorrow9" {
+            let date = schedule::format_local(now + 86400);
+            schedule::parse_local(&format!("{} 09:00", &date[..10])).unwrap_or(now + 86400)
+        } else {
+            now + 3600
+        };
+        ui.set_presence_when(schedule::format_local(next).into());
+        state.borrow_mut().presence_cal = (0, 0);
+        paint_presence_picker(&ui, state);
+    });
+    on!(ui, state, on_presence_cal_nav, |ui, state, delta| {
+        let base = schedule::parse_local(ui.get_presence_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let shown = {
+            let st = state.borrow();
+            if st.presence_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.presence_cal
+            }
+        };
+        state.borrow_mut().presence_cal = schedule::shift_month(shown.0, shown.1, delta);
+        paint_presence_picker(&ui, state);
+    });
+    on!(ui, state, on_presence_pick_day, |ui, state, day| {
+        let base = schedule::parse_local(ui.get_presence_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let (year, month) = {
+            let st = state.borrow();
+            if st.presence_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.presence_cal
+            }
+        };
+        if let Some(next) = schedule::with_date(base, year, month, day as u32) {
+            ui.set_presence_when(schedule::format_local(next).into());
+        }
+        paint_presence_picker(&ui, state);
+    });
+    on!(ui, state, on_presence_pick_time, |ui, state, field, value| {
+        let base = schedule::parse_local(ui.get_presence_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let Some((_, _, _, hour, minute)) = schedule::parts(base) else {
+            return;
+        };
+        let next = if field.as_str() == "hour" {
+            schedule::with_time(base, value as u32, minute)
+        } else {
+            schedule::with_time(base, hour, value as u32)
+        };
+        if let Some(next) = next {
+            ui.set_presence_when(schedule::format_local(next).into());
+        }
+        paint_presence_picker(&ui, state);
+    });
+    on!(ui, state, on_font_search, |ui, state, query| {
+        paint_font_popup(&ui, state, query.as_str());
+    });
+    on!(ui, state, on_font_pick, |ui, state, name| {
+        apply_font_choice(&ui, state, Some(name.to_string()), None);
+    });
+    on!(ui, state, on_font_size_pick, |ui, state, size| {
+        apply_font_choice(&ui, state, None, Some(size));
+    });
+    on!(ui, state, on_font_act, |ui, state, act| {
+        if act.as_str() == "close" {
+            ui.set_font_open(false);
+        }
+    });
+    on!(ui, state, on_presence_act, |ui, state, act| {
+        presence_act(&ui, state, act.as_str());
     });
     on!(ui, state, on_avatar_clicked, |ui, state| {
         view::open_popover(&ui, state, "user", 24.0, 57.0, false);
@@ -3233,6 +3381,25 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_close_flex, |ui, state| {
         close_flex_tab(&ui, state);
     });
+    on!(ui, state, on_attach_query_edited, |ui, state, text| {
+        attachments::set_query(&ui, state, text.as_str());
+    });
+    on!(ui, state, on_attach_kind, |ui, state, id| {
+        attachments::set_kind(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_attach_room, |ui, state, id| {
+        attachments::set_room(&ui, state, id.as_str());
+    });
+    on!(ui, state, on_attach_pick, |ui, state, index| {
+        attachments::pick(&ui, state, index);
+    });
+    on!(ui, state, on_attach_act, |ui, state, action| {
+        if action.as_str() == "close-panel" {
+            close_flex_tab(&ui, state);
+        } else {
+            attachments::act(&ui, state, action.as_str());
+        }
+    });
     on!(ui, state, on_flex_search_edited, |ui, state, text| {
         let id = {
             let mut st = state.borrow_mut();
@@ -3488,6 +3655,10 @@ fn wire(ui: &App, state: &Shared) {
             remove_dont_ask(&ui, state);
             return;
         }
+        if key.as_str() == "zocketFont" {
+            open_font_popup(&ui, state);
+            return;
+        }
         if key.as_str() == "downloadMyData" || key.as_str() == "exportMyData" {
             request_data_download(&ui, state, key.as_str() == "exportMyData");
             return;
@@ -3583,7 +3754,7 @@ fn wire(ui: &App, state: &Shared) {
                     == paste::PasteDecision::ComposerImage
                 {
                     if let Clip::Image(bytes) = clip {
-                        upload::enqueue_png(&app, &shared, bytes);
+                        imgedit::open(&app, &shared, bytes);
                     }
                     1
                 } else {
@@ -5438,6 +5609,8 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
     ui.set_password_field("".into());
     remember_signed_in(state);
     configure_api(state);
+    // A presence plan that came due while off/logged out applies now.
+    tick_presence(ui, state);
     view::servers(ui, state);
     view::me(ui, state);
     view::tools(ui, state);
@@ -6871,7 +7044,9 @@ fn composer_focus_action(
     let composer_present = ui.get_screen().as_str() == "main"
         && ui.get_room_open()
         && !ui.get_read_only()
-        && !ui.get_schedule_open();
+        && !ui.get_presence_open()
+        && !ui.get_attach_preview_open()
+        && !(ui.get_flex_open() && ui.get_flex_kind().as_str() == "attachments");
     Some(shortcut::type_to_focus(
         shortcut::dom_key_code(code),
         ctrl || ui.get_ctrl_held(),
@@ -7781,29 +7956,34 @@ fn paint_schedule(ui: &App, state: &Shared) {
             text: entry.text.clone().into(),
             status: schedule::status_label(&entry.status).into(),
             missed: entry.status == "missed",
+            files: if entry.files.is_empty() {
+                String::new()
+            } else {
+                format!("添付{}件", entry.files.len())
+            }
+            .into(),
         })
         .collect();
     drop(st);
     ui.set_schedule_rows(model(rows));
 }
 
-/// Calendar + hour/minute models for the schedule picker, from the
-/// chosen due time (`schedule-when`) and the displayed month.
-fn paint_schedule_picker(ui: &App, state: &Shared) {
-    let due = schedule::parse_local(ui.get_schedule_when().as_str())
-        .unwrap_or_else(|| now_secs() + 3600);
+/// Calendar + hour/minute models for a DateTimePicker, from the chosen
+/// due time and the displayed month. Shared by scheduled send and the
+/// presence status schedule.
+fn picker_models(
+    due: i64,
+    shown: (i32, u32),
+) -> (String, Vec<CalDay>, Vec<TimeCell>, Vec<TimeCell>) {
     let (due_year, due_month, due_day, due_hour, due_minute) =
         schedule::parts(due).unwrap_or((2026, 1, 1, 9, 0));
-    let (year, month) = {
-        let st = state.borrow();
-        if st.schedule_cal.0 == 0 {
-            (due_year, due_month)
-        } else {
-            st.schedule_cal
-        }
+    let (year, month) = if shown.0 == 0 {
+        (due_year, due_month)
+    } else {
+        shown
     };
     let today = schedule::parts(now_secs());
-    ui.set_schedule_cal_title(format!("{year}年{month}月").into());
+    let title = format!("{year}年{month}月");
     let days: Vec<CalDay> = schedule::calendar(year, month)
         .into_iter()
         .map(|day| CalDay {
@@ -7814,7 +7994,6 @@ fn paint_schedule_picker(ui: &App, state: &Shared) {
                 && today.is_some_and(|(ty, tm, td, _, _)| ty == year && tm == month && Some(td) == day),
         })
         .collect();
-    ui.set_schedule_cal_days(model(days));
     let hours: Vec<TimeCell> = (0..24)
         .map(|hour| TimeCell {
             value: hour as i32,
@@ -7822,7 +8001,6 @@ fn paint_schedule_picker(ui: &App, state: &Shared) {
             selected: hour == due_hour,
         })
         .collect();
-    ui.set_schedule_hours(model(hours));
     let minutes: Vec<TimeCell> = (0..60)
         .map(|minute| TimeCell {
             value: minute as i32,
@@ -7830,7 +8008,242 @@ fn paint_schedule_picker(ui: &App, state: &Shared) {
             selected: minute == due_minute,
         })
         .collect();
+    (title, days, hours, minutes)
+}
+
+fn paint_schedule_picker(ui: &App, state: &Shared) {
+    let due = schedule::parse_local(ui.get_schedule_when().as_str())
+        .unwrap_or_else(|| now_secs() + 3600);
+    let shown = state.borrow().schedule_cal;
+    let (title, days, hours, minutes) = picker_models(due, shown);
+    ui.set_schedule_cal_title(title.into());
+    ui.set_schedule_cal_days(model(days));
+    ui.set_schedule_hours(model(hours));
     ui.set_schedule_minutes(model(minutes));
+}
+
+fn paint_presence_picker(ui: &App, state: &Shared) {
+    let due = schedule::parse_local(ui.get_presence_when().as_str())
+        .unwrap_or_else(|| now_secs() + 3600);
+    let shown = state.borrow().presence_cal;
+    let (title, days, hours, minutes) = picker_models(due, shown);
+    ui.set_presence_cal_title(title.into());
+    ui.set_presence_cal_days(model(days));
+    ui.set_presence_hours(model(hours));
+    ui.set_presence_minutes(model(minutes));
+}
+
+/// Apply a manual presence status (`UserPresence:setDefaultStatus`),
+/// updating the local me document and sidebar dot at once.
+fn apply_status(ui: &App, state: &Shared, value: &str) {
+    if !presence_sched::valid(value) {
+        return;
+    }
+    if let Some(session) = session(state) {
+        let status = value.to_string();
+        std::thread::spawn(move || {
+            let _ = session.call("UserPresence:setDefaultStatus", json!([status]));
+        });
+    }
+    {
+        let mut st = state.borrow_mut();
+        st.me["status"] = json!(value);
+        st.me["statusDefault"] = json!(value);
+        let name = st.my_username();
+        if !name.is_empty() {
+            st.presence.insert(name, value.to_string());
+        }
+    }
+    view::me(ui, state);
+    view::sidebar(ui, state);
+}
+
+fn paint_presence(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    ui.set_presence_now(st.presence_now.clone().into());
+    ui.set_presence_target(st.presence_target.clone().into());
+    ui.set_presence_plan_label(
+        st.presence_plan
+            .as_ref()
+            .map(|plan| {
+                format!(
+                    "予約中: {} に {} へ変更（現在 {}）",
+                    schedule::format_local(plan.due),
+                    presence_sched::label(&plan.target_status),
+                    presence_sched::label(&plan.now_status)
+                )
+            })
+            .unwrap_or_default()
+            .into(),
+    );
+}
+
+fn open_presence_popup(ui: &App, state: &Shared) {
+    let (now_status, target, due) = {
+        let st = state.borrow();
+        if let Some(plan) = &st.presence_plan {
+            (plan.now_status.clone(), plan.target_status.clone(), plan.due)
+        } else {
+            let current = st
+                .me
+                .get("statusDefault")
+                .or_else(|| st.me.get("status"))
+                .and_then(|v| v.as_str())
+                .filter(|status| presence_sched::valid(status))
+                .unwrap_or("online")
+                .to_string();
+            let target = if current == "online" { "away" } else { "online" }.to_string();
+            (current, target, now_secs() + 3600)
+        }
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.presence_now = now_status;
+        st.presence_target = target;
+        st.presence_cal = (0, 0);
+    }
+    ui.set_presence_when(schedule::format_local(due).into());
+    paint_presence(ui, state);
+    paint_presence_picker(ui, state);
+    ui.set_presence_open(true);
+}
+
+fn open_font_popup(ui: &App, state: &Shared) {
+    {
+        let mut state = state.borrow_mut();
+        state.font_choice = fonts::load_choice();
+        if state.font_names.is_empty() {
+            state.font_names = fonts::installed_families();
+        }
+    }
+    ui.set_font_query("".into());
+    paint_font_popup(ui, state, "");
+    ui.set_font_open(true);
+}
+
+fn paint_font_popup(ui: &App, state: &Shared, query: &str) {
+    let (names, current, size) = {
+        let state = state.borrow();
+        (
+            fonts::filter_families(&state.font_names, query),
+            state.font_choice.family.clone(),
+            state.font_choice.size,
+        )
+    };
+    // "" first row = default stack; only shown without a query.
+    let mut rows: Vec<slint::SharedString> = Vec::new();
+    if query.trim().is_empty() {
+        rows.push("".into());
+    }
+    rows.extend(names.into_iter().map(Into::into));
+    ui.set_font_names(model(rows));
+    ui.set_font_current(current.into());
+    ui.set_font_size_value(size);
+}
+
+/// Apply + persist a font family/size pick immediately, app-wide.
+/// Empty family restores the default stack. Japanese fallbacks stay
+/// registered in the collection either way.
+fn apply_font_choice(ui: &App, state: &Shared, family: Option<String>, size: Option<i32>) {
+    let choice = {
+        let mut state = state.borrow_mut();
+        if let Some(family) = family {
+            state.font_choice.family = family;
+        }
+        if let Some(size) = size {
+            state.font_choice.size = size.clamp(12, 16);
+        }
+        state.font_choice.clone()
+    };
+    fonts::save_choice(&choice);
+    let effective = if choice.family.is_empty() {
+        fonts::install()
+    } else {
+        choice.family.clone()
+    };
+    fonts::set_body_family(&effective);
+    ui.global::<Theme>().set_font(effective.into());
+    ui.global::<Theme>().set_font_size(choice.size as f32);
+    let query = ui.get_font_query().to_string();
+    paint_font_popup(ui, state, &query);
+    view::preferences(ui, state);
+}
+
+fn presence_act(ui: &App, state: &Shared, act: &str) {
+    match act {
+        "close" => ui.set_presence_open(false),
+        "cancel-plan" => {
+            state.borrow_mut().presence_plan = None;
+            presence_sched::save(None);
+            paint_presence(ui, state);
+            notice(ui, "ステータス予約を取り消しました");
+        }
+        "register" => {
+            let Some(due) = schedule::parse_local(ui.get_presence_when().as_str()) else {
+                notice(ui, "変更日時の形式が正しくありません");
+                return;
+            };
+            if due <= now_secs() {
+                notice(ui, "未来の日時を指定してください");
+                return;
+            }
+            let plan = {
+                let st = state.borrow();
+                presence_sched::Plan {
+                    now_status: st.presence_now.clone(),
+                    target_status: st.presence_target.clone(),
+                    due,
+                }
+            };
+            presence_sched::save(Some(&plan));
+            state.borrow_mut().presence_plan = Some(plan.clone());
+            apply_status(ui, state, &plan.now_status);
+            ui.set_presence_open(false);
+            notice(
+                ui,
+                format!(
+                    "{} に {} へ変更します",
+                    schedule::format_local(plan.due),
+                    presence_sched::label(&plan.target_status)
+                ),
+            );
+        }
+        _ => {}
+    }
+}
+
+/// Fire a due presence plan. While logged out the plan stays pending
+/// and applies at the next login (overdue catch-up, with a notice).
+fn tick_presence(ui: &App, state: &Shared) {
+    let Some(plan) = state.borrow().presence_plan.clone() else {
+        return;
+    };
+    let Some(overdue) = presence_sched::due_state(&plan, now_secs()) else {
+        return;
+    };
+    if session(state).is_none() {
+        return;
+    }
+    state.borrow_mut().presence_plan = None;
+    presence_sched::save(None);
+    apply_status(ui, state, &plan.target_status);
+    if ui.get_presence_open() {
+        paint_presence(ui, state);
+    }
+    notice(
+        ui,
+        if overdue > 60 {
+            format!(
+                "期限を過ぎていたステータス予約を適用しました: {}",
+                presence_sched::label(&plan.target_status)
+            )
+        } else {
+            format!(
+                "ステータスを {} に変更しました",
+                presence_sched::label(&plan.target_status)
+            )
+        },
+    );
 }
 
 fn schedule_room_label(state: &Shared) -> String {
@@ -7862,18 +8275,25 @@ fn paint_schedule_rooms(ui: &App, state: &Shared, query: &str) {
             text: "".into(),
             status: "".into(),
             missed: false,
+            files: "".into(),
         })
         .collect();
     ui.set_schedule_room_rows(model(rows));
 }
 
 fn open_schedule(ui: &App, state: &Shared) {
+    // Full main view like Directory: replaces any open flex panel.
+    if !state.borrow().flex.is_empty() {
+        close_flex_tab(ui, state);
+    }
+    ui.set_popover_open(false);
     {
         let mut st = state.borrow_mut();
         if let Some(index) = st.rooms.iter().position(|room| room.id == st.selected) {
             st.schedule_room = index;
         }
         st.schedule_edit.clear();
+        st.schedule_files.clear();
     }
     ui.set_schedule_room_label(schedule_room_label(state).into());
     if ui.get_schedule_when().is_empty() {
@@ -7883,7 +8303,125 @@ fn open_schedule(ui: &App, state: &Shared) {
     paint_schedule(ui, state);
     paint_schedule_rooms(ui, state, "");
     paint_schedule_picker(ui, state);
-    ui.set_schedule_open(true);
+    paint_schedule_files(ui, state);
+    ui.set_screen("schedule".into());
+    load_schedule_members(ui, state);
+}
+
+/// Target-room members for @ completion in the schedule form.
+fn load_schedule_members(ui: &App, state: &Shared) {
+    let Some(session) = session(state) else {
+        return;
+    };
+    let Some(room_id) = state
+        .borrow()
+        .rooms
+        .get(state.borrow().schedule_room)
+        .map(|room| room.id.clone())
+    else {
+        return;
+    };
+    let _ = ui;
+    background(
+        move || {
+            let members = session
+                .users_of_room(&room_id, true)
+                .map(|(_, records)| {
+                    records
+                        .iter()
+                        .filter_map(|record| {
+                            let username = record.get("username")?.as_str()?.to_string();
+                            Some(popup::Person {
+                                name: record
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string(),
+                                status: record
+                                    .get("status")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("offline")
+                                    .to_string(),
+                                username,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (room_id, members)
+        },
+        |_ui, state, (room_id, members)| {
+            let mut st = state.borrow_mut();
+            let current = st
+                .rooms
+                .get(st.schedule_room)
+                .map(|room| room.id.clone())
+                .unwrap_or_default();
+            if current == room_id {
+                let me = st.my_username();
+                st.schedule_members = members
+                    .into_iter()
+                    .filter(|person| person.username != me)
+                    .collect();
+            }
+        },
+    );
+}
+
+fn paint_schedule_files(ui: &App, state: &Shared) {
+    let rows: Vec<ScheduleFileRow> = state
+        .borrow()
+        .schedule_files
+        .iter()
+        .map(|file| ScheduleFileRow {
+            name: file.name.clone().into(),
+            meta: attachments::format_size(file.size).into(),
+            image: file.mime.starts_with("image/"),
+        })
+        .collect();
+    ui.set_schedule_files(model(rows));
+}
+
+/// Pick files for the scheduled send. Paths are stored, bytes are read
+/// at send time; each file is validated against the target room's
+/// upload policy now so a refused type/size fails at pick time.
+fn add_schedule_files(ui: &App, state: &Shared) {
+    let Some(paths) = rfd::FileDialog::new().pick_files() else {
+        return;
+    };
+    let direct = state
+        .borrow()
+        .rooms
+        .get(state.borrow().schedule_room)
+        .is_some_and(|room| room.kind == "d");
+    let mut rejected = Vec::new();
+    for path in paths {
+        let Some(name) = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let mime = zocket_protocol::mime_from_name(&name)
+            .unwrap_or("")
+            .to_string();
+        if let Err(err) = upload::check_for_room(&state.borrow(), direct, &name, &mime, size) {
+            rejected.push(format!("{name}: {err}"));
+            continue;
+        }
+        state.borrow_mut().schedule_files.push(schedule::FileRef {
+            name,
+            mime,
+            path: path.to_string_lossy().to_string(),
+            size: size as i64,
+        });
+    }
+    paint_schedule_files(ui, state);
+    if !rejected.is_empty() {
+        notice(ui, rejected.join("\n"));
+    }
 }
 
 fn cycle_schedule_room(ui: &App, state: &Shared, delta: i32) {
@@ -7905,7 +8443,7 @@ fn register_schedule(ui: &App, state: &Shared) {
         notice(ui, "送信日時の形式が正しくありません（YYYY-MM-DD HH:MM）");
         return;
     };
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && state.borrow().schedule_files.is_empty() {
         notice(ui, "メッセージを入力してください");
         return;
     }
@@ -7915,6 +8453,7 @@ fn register_schedule(ui: &App, state: &Shared) {
             return;
         };
         let label = if room.name.is_empty() { room.id.clone() } else { room.name.clone() };
+        let files = std::mem::take(&mut st.schedule_files);
         if st.schedule_edit.is_empty() {
             let id = format!("{}-{}", now_secs(), st.scheduled.len());
             st.scheduled.push(schedule::Entry {
@@ -7924,6 +8463,7 @@ fn register_schedule(ui: &App, state: &Shared) {
                 text,
                 due,
                 status: "pending".into(),
+                files,
             });
         } else {
             let edit = st.schedule_edit.clone();
@@ -7933,12 +8473,14 @@ fn register_schedule(ui: &App, state: &Shared) {
                 entry.text = text;
                 entry.due = due;
                 entry.status = "pending".into();
+                entry.files = files;
             }
             st.schedule_edit.clear();
         }
         schedule::save(&st.scheduled);
     }
     ui.set_schedule_text("".into());
+    paint_schedule_files(ui, state);
     paint_schedule(ui, state);
     notice(ui, "予約送信を登録しました");
 }
@@ -7969,11 +8511,14 @@ fn schedule_act(ui: &App, state: &Shared, act: &str, id: &str) {
                         st.schedule_room = index;
                     }
                 }
+                state.borrow_mut().schedule_files = entry.files.clone();
                 ui.set_schedule_text(entry.text.into());
                 ui.set_schedule_when(schedule::format_local(entry.due).into());
                 state.borrow_mut().schedule_cal = (0, 0);
                 paint_schedule_picker(ui, state);
+                paint_schedule_files(ui, state);
                 ui.set_schedule_room_label(schedule_room_label(state).into());
+                load_schedule_members(ui, state);
             }
         }
         "send-now" => send_scheduled(ui, state, id),
@@ -7998,7 +8543,31 @@ fn send_scheduled(ui: &App, state: &Shared, id: &str) {
     let entry_id = entry.id.clone();
     background(
         move || {
-            let ok = session.send(&entry.room_id, &entry.text).is_ok();
+            // Message first, then each attachment immediately after it.
+            let mut ok = entry.text.trim().is_empty()
+                || session.send(&entry.room_id, &entry.text).is_ok();
+            for file in &entry.files {
+                let uploaded = std::fs::read(&file.path).ok().is_some_and(|bytes| {
+                    session
+                        .upload_tracked(
+                            zocket_protocol::UploadSpec {
+                                room_id: entry.room_id.clone(),
+                                name: file.name.clone(),
+                                mime: if file.mime.is_empty() {
+                                    "application/octet-stream".into()
+                                } else {
+                                    file.mime.clone()
+                                },
+                                bytes,
+                                description: String::new(),
+                                msg: String::new(),
+                            },
+                            None,
+                        )
+                        .is_ok()
+                });
+                ok = ok && uploaded;
+            }
             (entry_id, ok)
         },
         |ui, state, (entry_id, ok)| {
@@ -8156,6 +8725,10 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
 }
 
 fn reload_flex(ui: &App, state: &Shared) {
+    if state.borrow().flex == "attachments-all" {
+        attachments::paint(ui, state);
+        return;
+    }
     if state.borrow().flex == "visitor-info" {
         livechat_ui::load_visitor(ui, state);
         return;
@@ -9960,15 +10533,11 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         return;
     }
     if let Some(value) = id.strip_prefix("status:") {
-        if let Some(session) = session(state) {
-            let status = value.to_string();
-            std::thread::spawn(move || {
-                let _ = session.call("UserPresence:setDefaultStatus", json!([status]));
-            });
-        }
-        state.borrow_mut().me["status"] = json!(value);
-        state.borrow_mut().me["statusDefault"] = json!(value);
-        view::me(ui, state);
+        apply_status(ui, state, value);
+        return;
+    }
+    if id == "presence-schedule" {
+        open_presence_popup(ui, state);
         return;
     }
     if let Some(action) = id.strip_prefix("msg:") {
@@ -10026,6 +10595,8 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
                 st.login_lang_gen = st.login_lang_gen.wrapping_add(1);
                 st.clear_user_caches();
             }
+            configure_api(state);
+            ui.set_presence_open(false);
             ui.invoke_clear_composer();
             ui.set_lightbox_open(false);
             ui.set_editing(false);
@@ -10973,6 +11544,18 @@ fn jump_permalink(ui: &App, state: &Shared, link: zocket_protocol::MessageLink) 
     }
     state.borrow_mut().pending_jump = Some((room_id.clone(), link.message_id));
     open_room(ui, state, room_id);
+}
+
+/// Jump to one exact message, opening its room first when needed. The
+/// pending-jump path highlights and scrolls to the row once the room
+/// history lands (warm and cold rooms alike).
+pub fn jump_to_message_id(ui: &App, state: &Shared, room_id: &str, message_id: &str) {
+    if state.borrow().selected == room_id {
+        jump_loaded(ui, state, room_id, message_id);
+        return;
+    }
+    state.borrow_mut().pending_jump = Some((room_id.to_string(), message_id.to_string()));
+    open_room(ui, state, room_id.to_string());
 }
 
 fn jump_loaded(ui: &App, state: &Shared, room_id: &str, message_id: &str) {
@@ -12537,7 +13120,7 @@ fn apply_paste(ui: &App, state: &Shared, focus: paste::FocusOwner) {
         }
         paste::PasteDecision::ComposerImage => {
             if let Clip::Image(bytes) = clip {
-                upload::enqueue_png(ui, state, bytes);
+                imgedit::open(ui, state, bytes);
             }
         }
     }
@@ -13205,6 +13788,7 @@ fn save_alerts(_ui: &App, state: &Shared) {
 pub(crate) fn close_flex_tab(ui: &App, state: &Shared) {
     close_room_forms(ui, state);
     let mut st = state.borrow_mut();
+    st.attach.preview = false;
     st.flex.clear();
     let back = std::mem::take(&mut st.panel_return);
     st.mail = view::MailView {
@@ -13797,6 +14381,10 @@ fn reset_app_data(ui: &App, state: &Shared) {
         st.lang = lang;
         st.login_lang_picked = false;
     }
+    state.borrow_mut().presence_plan = None;
+    presence_sched::save(None);
+    configure_api(state);
+    ui.set_presence_open(false);
     apply_zoom(ui, state);
     let lang = state.borrow().lang.clone();
     ui.global::<T>().set_lang(lang.into());
@@ -13941,10 +14529,6 @@ fn poll(ui: &App, state: &Shared) {
                 presence_dirty = true;
             }
             LiveEvent::Message(mut message) => {
-                {
-                    let room_name = st.rooms.iter().find(|r| r.id == message.room_id).map(|r| r.name.clone()).unwrap_or_default();
-                    extapi::publish_message(&message, &room_name);
-                }
                 note_translation(&mut st, &message);
                 let command = message.kind == "command";
                 if !command {
@@ -13977,6 +14561,16 @@ fn poll(ui: &App, state: &Shared) {
                                 .map(|item| item.raw.clone())
                         })
                     });
+                {
+                    // Edited only when editedAt actually changed;
+                    // reaction updates reuse the same message event.
+                    let edited = previous.as_ref().is_some_and(|old| {
+                        old.get("editedAt") != message.raw.get("editedAt")
+                            && message.raw.get("editedAt").is_some()
+                    });
+                    let room_name = st.rooms.iter().find(|r| r.id == message.room_id).map(|r| r.name.clone()).unwrap_or_default();
+                    extapi::publish_message_event(&message, &room_name, edited);
+                }
                 if let Some(previous) = previous.as_ref() {
                     zocket_protocol::keep_local_url_state(previous, &mut message.raw);
                     zocket_protocol::keep_local_attachment_state(previous, &mut message.raw);
