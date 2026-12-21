@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-static BODY_FAMILY: OnceLock<String> = OnceLock::new();
+static BODY_FAMILY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 static COLLECTION: std::sync::Mutex<Option<fontique::Collection>> = std::sync::Mutex::new(None);
 
 thread_local! {
@@ -35,8 +35,9 @@ thread_local! {
 /// follows the italic face either way.
 pub fn shaped_width(text: &str, bold: bool, italic: bool, code: bool) -> Option<f32> {
     let family = BODY_FAMILY
-        .get()
-        .cloned()
+        .read()
+        .ok()
+        .and_then(|slot| slot.clone())
         .unwrap_or_else(|| "Segoe UI".to_string());
     let family = &family;
     if text.is_empty() {
@@ -236,9 +237,17 @@ pub fn install() -> String {
         shared: false,
         system_fonts: true,
     });
-    let latin = override_font.unwrap_or_else(|| {
-        resolve_latin(&mut collection).unwrap_or_else(|| "Noto Sans".to_string())
-    });
+    // Saved user choice (font setting) beats the default stack, but
+    // only when that family is still installed; ZOCKET_FONT beats both.
+    let saved = load_choice().family;
+    let latin = override_font
+        .or_else(|| {
+            (!saved.is_empty() && collection.family_by_name(&saved).is_some())
+                .then(|| saved.clone())
+        })
+        .unwrap_or_else(|| {
+            resolve_latin(&mut collection).unwrap_or_else(|| "Noto Sans".to_string())
+        });
     // Math alphabets only. These faces are not added to the Japanese fallback.
     register_katex(&mut collection);
     prefer_japanese(&mut collection);
@@ -253,7 +262,9 @@ pub fn install() -> String {
         register_katex(&mut live);
         prefer_japanese(&mut live);
     }
-    let _ = BODY_FAMILY.set(latin.clone());
+    if let Ok(mut slot) = BODY_FAMILY.write() {
+        *slot = Some(latin.clone());
+    }
     latin
 }
 
@@ -361,6 +372,102 @@ fn installed_ids(collection: &mut fontique::Collection, names: &[&str]) -> Vec<F
         }
     }
     ids
+}
+
+/// User font setting, persisted in `font.json` in the config dir.
+/// Empty family = default stack (Segoe UI + Japanese fallbacks).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontChoice {
+    pub family: String,
+    pub size: i32,
+}
+
+impl Default for FontChoice {
+    fn default() -> Self {
+        Self {
+            family: String::new(),
+            size: 14,
+        }
+    }
+}
+
+pub fn parse_choice(text: &str) -> FontChoice {
+    let value: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    FontChoice {
+        family: value
+            .get("family")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        size: value
+            .get("size")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(14)
+            .clamp(12, 16) as i32,
+    }
+}
+
+pub fn load_choice() -> FontChoice {
+    std::fs::read_to_string(crate::hosts::config_dir().join("font.json"))
+        .map(|text| parse_choice(&text))
+        .unwrap_or_default()
+}
+
+pub fn save_choice(choice: &FontChoice) {
+    let dir = crate::hosts::config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(
+        dir.join("font.json"),
+        serde_json::json!({"family": choice.family, "size": choice.size}).to_string(),
+    );
+}
+
+/// Switch the body family at runtime (font setting). Japanese script
+/// fallbacks stay registered, so kana/kanji still resolve through
+/// Meiryo UI -> Yu Gothic UI -> ... when the chosen face lacks them.
+/// Cached shaped widths are dropped so selection geometry follows.
+pub fn set_body_family(family: &str) {
+    if let Ok(mut slot) = BODY_FAMILY.write() {
+        *slot = Some(family.to_string());
+    }
+    WIDTHS.with(|cell| cell.borrow_mut().clear());
+}
+
+/// Every installed family name, sorted, deduplicated. KaTeX faces are
+/// internal and hidden from the picker.
+pub fn installed_families() -> Vec<String> {
+    let mut collection = COLLECTION
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .unwrap_or_else(|| {
+            fontique::Collection::new(fontique::CollectionOptions {
+                shared: false,
+                system_fonts: true,
+            })
+        });
+    let mut names: Vec<String> = collection
+        .family_names()
+        .map(|name| name.to_string())
+        .filter(|name| !name.starts_with("KaTeX"))
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    names
+}
+
+/// Case-insensitive substring filter for the picker search box.
+pub fn filter_families(names: &[String], query: &str) -> Vec<String> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return names.to_vec();
+    }
+    names
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&query))
+        .cloned()
+        .collect()
 }
 
 /// Fontconfig substitute for `Segoe UI` when that family is not installed.
@@ -562,5 +669,33 @@ mod tests {
         {
             assert_eq!(hira, "Noto Sans CJK JP");
         }
+    }
+}
+
+#[cfg(test)]
+mod font_choice_tests {
+    use super::{filter_families, parse_choice, FontChoice};
+
+    #[test]
+    fn choice_parses_and_clamps() {
+        assert_eq!(parse_choice("{}"), FontChoice::default());
+        assert_eq!(parse_choice("not json"), FontChoice::default());
+        let choice = parse_choice(r#"{"family":" Yu Gothic UI ","size":99}"#);
+        assert_eq!(choice.family, "Yu Gothic UI");
+        assert_eq!(choice.size, 16);
+        assert_eq!(parse_choice(r#"{"size":3}"#).size, 12);
+    }
+
+    #[test]
+    fn filter_is_case_insensitive_substring() {
+        let names = vec![
+            "Segoe UI".to_string(),
+            "Yu Gothic UI".to_string(),
+            "Meiryo UI".to_string(),
+        ];
+        assert_eq!(filter_families(&names, ""), names);
+        assert_eq!(filter_families(&names, "gothic"), vec!["Yu Gothic UI"]);
+        assert_eq!(filter_families(&names, "UI").len(), 3);
+        assert!(filter_families(&names, "zzz").is_empty());
     }
 }

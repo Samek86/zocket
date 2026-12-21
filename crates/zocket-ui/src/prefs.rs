@@ -49,6 +49,13 @@ const ENTER: &[(&str, &str)] = &[
 const FORM: &[(&str, &str, Kind, &str)] = &[
     ("", "Localization", Kind::Section, ""),
     ("language", "Language", Kind::Select(&[]), ""),
+    ("", "表示（Zocket.Chat）", Kind::Section, ""),
+    (
+        "zocketFont",
+        "フォント",
+        Kind::Button("フォント設定…"),
+        "アプリ全体のフォントと基本サイズ。日本語は自動フォールバックします。",
+    ),
     ("", "Global", Kind::Section, ""),
     (
         "dontAskAgainList",
@@ -703,7 +710,7 @@ mod tests {
             .map(|row| row.label.to_string())
             .collect();
         assert_eq!(sections[0], "ローカライズ");
-        assert_eq!(sections.len(), 9);
+        assert_eq!(sections.len(), 10);
         let language = rows.iter().find(|row| row.key == "language").unwrap();
         assert_eq!(language.placeholder, "日本語");
         let choices = options("language", "en", &[]);

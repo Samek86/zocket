@@ -59,8 +59,18 @@ pub fn configure(session: Option<Arc<Rc0743Session>>, enabled: bool, token: Stri
 }
 
 pub fn publish_message(msg: &ChatMessage, room_name: &str) {
-    let source = if hub().lock().unwrap().api_sent.contains(&msg.id) { "api" } else { "user" };
-    publish("message.created", msg, room_name, source);
+    publish_message_event(msg, room_name, false);
+}
+
+/// Live message event. `edited` distinguishes an edit of a known message
+/// from a fresh arrival. The DDP echo of an API-sent message is dropped:
+/// the POST handler already published it, so consumers see it once.
+pub fn publish_message_event(msg: &ChatMessage, room_name: &str, edited: bool) {
+    {
+        let mut h = hub().lock().unwrap();
+        if h.api_sent.remove(&msg.id) { return; }
+    }
+    publish(if edited { "message.edited" } else { "message.created" }, msg, room_name, "user");
 }
 pub fn publish_deleted(room_id: &str, id: &str) {
     let msg = ChatMessage { id: id.into(), room_id: room_id.into(), text: String::new(), username: String::new(), name: String::new(), ts: String::new(), kind: String::new(), raw: Value::Null };
@@ -150,7 +160,10 @@ fn handle(mut stream: TcpStream) {
         if let Some((k, v)) = l.split_once(':') { headers.insert(k.trim().to_lowercase(), v.trim().into()); }
     }
     let host = headers.get("host").cloned().unwrap_or_default();
-    if !(host.starts_with("127.0.0.1") || host.starts_with("localhost")) { reply(&mut stream, 403, json!({"error":"host"})); return; }
+    // Exact loopback host only: a prefix check would let a rebinding
+    // domain like 127.0.0.1.example.com through.
+    let host_name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(&host);
+    if !matches!(host_name, "127.0.0.1" | "localhost" | "[::1]") { reply(&mut stream, 403, json!({"error":"host"})); return; }
     let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut body = vec![0u8; len.min(1_000_000)];
     let _ = reader.read_exact(&mut body);
@@ -202,7 +215,10 @@ fn handle(mut stream: TcpStream) {
             }) {
                 Ok((room, name, m)) => {
                     let resp = json!({"id":m.id,"room_id":room.id,"ts":m.ts,"source":"api"});
-                    { let mut h = hub().lock().unwrap(); h.api_sent.insert(m.id.clone());
+                    { let mut h = hub().lock().unwrap();
+                      if h.api_sent.len() > 512 { h.api_sent.clear(); }
+                      h.api_sent.insert(m.id.clone());
+                      h.idem.retain(|_, (ts, _)| now() - *ts < 86400);
                       if let Some(key) = v.get("idempotency_key").and_then(|x| x.as_str()) { h.idem.insert(key.into(), (now(), resp.clone())); } }
                     publish("message.created", &m, &name, "api");
                     audit("send", &room.id);
@@ -228,11 +244,14 @@ fn handle(mut stream: TcpStream) {
         ("GET", p) if p.starts_with("/v1/rooms/") && p.ends_with("/messages") => {
             if !need(scopes.read, &mut stream) { return; }
             let spec = p.trim_start_matches("/v1/rooms/").trim_end_matches("/messages").trim_matches('/');
-            let limit: usize = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
-            match resolve(&session, spec).and_then(|room| session.history(&room).map(|ms| (room, ms)).map_err(|e| e.to_string())) {
+            let limit: i64 = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
+            let before = q.get("before").map(|ts| json!(ts));
+            match resolve(&session, spec).and_then(|room| {
+                session.load_history(&room.id, before.as_ref(), limit, None)
+                    .map(|page| (room, page.messages)).map_err(|e| e.to_string())
+            }) {
                 Ok((room, mut ms)) => {
-                    if let Some(before) = q.get("before") { ms.retain(|m| &m.ts < before); }
-                    ms.sort_by(|a, b| b.ts.cmp(&a.ts)); ms.truncate(limit);
+                    ms.sort_by(|a, b| b.ts.cmp(&a.ts)); ms.truncate(limit as usize);
                     audit("history", &room.id);
                     reply(&mut stream, 200, json!({"messages": ms.iter().map(msg_json).collect::<Vec<_>>(), "next_cursor": ms.last().map(|m| m.ts.clone())}));
                 }

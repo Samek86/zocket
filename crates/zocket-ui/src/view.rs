@@ -2305,6 +2305,7 @@ fn flex_meta(id: &str) -> (&'static str, &'static str) {
         "addUsers" => ("Add_users", "user-plus"),
         "user-info" => ("User_Info", "user"),
         "uploaded-files-list" => ("Room_uploaded_file_list", "clip"),
+        "attachments-all" => ("添付ファイル", "clip"),
         "mentions" => ("Mentions", "at"),
         "starred-messages" => ("Starred_Messages", "star"),
         "pinned-messages" => ("Pinned_Messages", "pin"),
@@ -2549,6 +2550,7 @@ fn flex_kind(id: &str) -> &'static str {
         "addUsers" => "invite",
         "members-list" => "members",
         "uploaded-files-list" => "files",
+        "attachments-all" => "attachments",
         "rocket-search" => "search",
         "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages" => "messages",
         "autotranslate" => "translate",
@@ -2691,6 +2693,7 @@ pub fn flex(ui: &App, state: &Shared) {
         "livestream" => crate::live::paint(ui, state),
         "addUsers" => paint_invite(ui, state),
         "uploaded-files-list" => paint_files(ui, state),
+        "attachments-all" => crate::attachments::paint(ui, state),
         "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages"
         | "rocket-search" => {
             paint_flex_messages(ui, state);
@@ -5302,16 +5305,40 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
                 false,
             ),
         ],
-        "user" => vec![
-            title(t(lang, "User")),
-            status_item("status:online", t(lang, "online"), (0x2d, 0xe0, 0xa5)),
-            status_item("status:away", t(lang, "away"), (0xff, 0xd2, 0x1f)),
-            status_item("status:busy", t(lang, "busy"), (0xf5, 0x45, 0x5c)),
-            status_item("status:offline", t(lang, "invisible"), (0xcb, 0xce, 0xd1)),
-            divider(),
-            item("item", "account", t(lang, "My_Account"), "user", false),
-            item("item", "logout", t(lang, "Logout"), "sign-out", false),
-        ],
+        "user" => {
+            let mut items = vec![
+                title(t(lang, "User")),
+                status_item("status:online", t(lang, "online"), (0x2d, 0xe0, 0xa5)),
+                status_item("status:away", t(lang, "away"), (0xff, 0xd2, 0x1f)),
+                status_item("status:busy", t(lang, "busy"), (0xf5, 0x45, 0x5c)),
+                status_item("status:offline", t(lang, "invisible"), (0xcb, 0xce, 0xd1)),
+                divider(),
+                item(
+                    "item",
+                    "presence-schedule",
+                    "ステータス予約…".to_string(),
+                    "clock",
+                    false,
+                ),
+            ];
+            if let Some(plan) = &st.presence_plan {
+                items.push(item(
+                    "item",
+                    "presence-schedule",
+                    format!(
+                        "予約中: {} → {}",
+                        crate::schedule::format_local(plan.due),
+                        crate::presence_sched::label(&plan.target_status)
+                    ),
+                    "clock",
+                    true,
+                ));
+            }
+            items.push(divider());
+            items.push(item("item", "account", t(lang, "My_Account"), "user", false));
+            items.push(item("item", "logout", t(lang, "Logout"), "sign-out", false));
+            items
+        }
         "view" => {
             let mode = st.pref_str("sidebarViewMode", "medium");
             let mut items = Vec::new();

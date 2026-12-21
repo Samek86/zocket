@@ -113,6 +113,9 @@ pub struct Popup {
     pub gen: u64,
     /// Filter already sent to `spotlight`, so a caret move does not ask again.
     pub queried: String,
+    /// True when the completion belongs to the scheduled-send message
+    /// field instead of the room composer.
+    pub target_schedule: bool,
 }
 
 struct Token {
@@ -591,22 +594,61 @@ fn caret_boundary(text: &str, caret: i32) -> usize {
 }
 
 pub fn edited(ui: &crate::App, state: &crate::Shared, text: String, caret: i32, composing: bool) {
+    edited_inner(ui, state, text, caret, composing, false)
+}
+
+/// Same completion for the scheduled-send message field: people come
+/// from the target room's member list (loaded when the room is picked),
+/// and accepting writes back into that field, not the composer.
+pub fn edited_schedule(
+    ui: &crate::App,
+    state: &crate::Shared,
+    text: String,
+    caret: i32,
+    composing: bool,
+) {
+    edited_inner(ui, state, text, caret, composing, true)
+}
+
+fn edited_inner(
+    ui: &crate::App,
+    state: &crate::Shared,
+    text: String,
+    caret: i32,
+    composing: bool,
+    target_schedule: bool,
+) {
     let decision = decide(composing, &text, caret);
     let (members, channels, room_id, outside, emoji_on, recent) = {
         let st = state.borrow();
-        (
-            room_posters(&st.messages, &st.my_username(), &st.presence),
-            subscribed_channels(&st.rooms),
-            st.selected.clone(),
-            st.can("view-outside-room"),
-            st.pref_bool("useEmojis", true),
-            st.emoji_recent.clone(),
-        )
+        if target_schedule {
+            (
+                st.schedule_members.clone(),
+                subscribed_channels(&st.rooms),
+                st.rooms
+                    .get(st.schedule_room)
+                    .map(|room| room.id.clone())
+                    .unwrap_or_default(),
+                st.can("view-outside-room"),
+                st.pref_bool("useEmojis", true),
+                st.emoji_recent.clone(),
+            )
+        } else {
+            (
+                room_posters(&st.messages, &st.my_username(), &st.presence),
+                subscribed_channels(&st.rooms),
+                st.selected.clone(),
+                st.can("view-outside-room"),
+                st.pref_bool("useEmojis", true),
+                st.emoji_recent.clone(),
+            )
+        }
     };
     let mut users: Option<(u64, String, Vec<String>, String)> = None;
     let mut rooms: Option<(u64, String, String)> = None;
     {
         let mut st = state.borrow_mut();
+        st.popup.target_schedule = target_schedule;
         st.popup.text = text;
         st.popup.caret = caret;
         match decision {
@@ -718,6 +760,49 @@ pub fn on_key(
             close(ui, state);
             2
         }
+    }
+}
+
+/// Key handling for the scheduled-send field: popup navigation/accept
+/// only; Enter inserts a newline (never sends). Returns the same codes
+/// as `on_key` (0 pass, 2 consume, 3 newline).
+pub fn on_key_schedule(
+    ui: &crate::App,
+    state: &crate::Shared,
+    key: &str,
+    composing: bool,
+) -> i32 {
+    if composing {
+        return 0;
+    }
+    let open = state.borrow().popup.open && state.borrow().popup.target_schedule;
+    if !open {
+        return 0;
+    }
+    match key {
+        KEY_UP => {
+            move_selection(state, -1);
+            paint(ui, state);
+            2
+        }
+        KEY_DOWN => {
+            move_selection(state, 1);
+            paint(ui, state);
+            2
+        }
+        KEY_TAB => {
+            accept(ui, state);
+            2
+        }
+        KEY_ESCAPE => {
+            close(ui, state);
+            2
+        }
+        "\n" | "\r" => {
+            accept(ui, state);
+            2
+        }
+        _ => 0,
     }
 }
 
@@ -894,6 +979,12 @@ fn accept(ui: &crate::App, state: &crate::Shared) {
         st.popup.caret = caret;
     }
     paint(ui, state);
+    if state.borrow().popup.target_schedule {
+        ui.set_schedule_text(text.clone().into());
+        ui.set_schedule_caret(caret);
+        ui.set_schedule_caret_gen(ui.get_schedule_caret_gen() + 1);
+        return;
+    }
     let _hold = crate::hold_composer(state);
     ui.invoke_replace_composer(text.into(), caret);
 }

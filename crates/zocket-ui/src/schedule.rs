@@ -6,6 +6,17 @@
 
 use serde_json::{json, Value};
 
+/// One file to upload right after the scheduled message. Only the path
+/// is persisted; bytes are read at send time, so a moved/deleted file
+/// fails that entry (message still sends) instead of bloating the JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRef {
+    pub name: String,
+    pub mime: String,
+    pub path: String,
+    pub size: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
@@ -16,6 +27,8 @@ pub struct Entry {
     pub due: i64,
     /// pending | sent | failed | missed
     pub status: String,
+    /// Uploaded immediately after the message, in order.
+    pub files: Vec<FileRef>,
 }
 
 pub fn load() -> Vec<Entry> {
@@ -50,6 +63,24 @@ pub fn parse(text: &str) -> Vec<Entry> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("pending")
                     .to_string(),
+                files: item
+                    .get("files")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|file| {
+                        Some(FileRef {
+                            name: file.get("name")?.as_str()?.to_string(),
+                            mime: file
+                                .get("mime")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            path: file.get("path")?.as_str()?.to_string(),
+                            size: file.get("size").and_then(|v| v.as_i64()).unwrap_or(0),
+                        })
+                    })
+                    .collect(),
             })
         })
         .collect()
@@ -69,6 +100,12 @@ pub fn save(entries: &[Entry]) {
                     "text": entry.text,
                     "due": entry.due,
                     "status": entry.status,
+                    "files": entry.files.iter().map(|file| json!({
+                        "name": file.name,
+                        "mime": file.mime,
+                        "path": file.path,
+                        "size": file.size,
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect(),
@@ -218,6 +255,7 @@ mod tests {
                 text: "hi".into(),
                 due: 100,
                 status: "pending".into(),
+                files: Vec::new(),
             },
             Entry {
                 id: "2".into(),
@@ -226,6 +264,12 @@ mod tests {
                 text: "later".into(),
                 due: 9_999_999_999,
                 status: "pending".into(),
+                files: vec![super::FileRef {
+                    name: "a.png".into(),
+                    mime: "image/png".into(),
+                    path: "C:\\tmp\\a.png".into(),
+                    size: 12,
+                }],
             },
         ];
         assert_eq!(mark_missed(&mut entries, 200), 1);
@@ -233,8 +277,15 @@ mod tests {
         let due = parse_local("2030-01-02 03:04").unwrap();
         assert_eq!(format_local(due), "2030-01-02 03:04");
         let parsed = parse(
-            r#"[{"id":"1","roomId":"r","roomLabel":"general","text":"hi","due":100,"status":"missed"}]"#,
+            r#"[{"id":"1","roomId":"r","roomLabel":"general","text":"hi","due":100,"status":"missed","files":[{"name":"a.png","mime":"image/png","path":"C:/tmp/a.png","size":12}]}]"#,
         );
         assert_eq!(parsed[0].status, "missed");
+        assert_eq!(parsed[0].files.len(), 1);
+        assert_eq!(parsed[0].files[0].name, "a.png");
+        // Entries saved before attachments existed still parse.
+        let old = parse(
+            r#"[{"id":"2","roomId":"r","roomLabel":"g","text":"hi","due":100,"status":"pending"}]"#,
+        );
+        assert!(old[0].files.is_empty());
     }
 }

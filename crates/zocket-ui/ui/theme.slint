@@ -6,6 +6,9 @@ export global Theme {
     // first face that is actually installed (Segoe UI, or Selawik / Roboto /
     // Noto Sans). Japanese is a per-script fallback, not this family.
     in-out property <string> font: "Segoe UI";
+    // Base font size from the font setting (12-16). Explicit sizes in
+    // components still win; this drives window/StyledText defaults.
+    in-out property <length> font-size: 14px;
 
     out property <color> darkest: #1f2329;
     out property <color> dark: #2f343d;

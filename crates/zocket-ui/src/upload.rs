@@ -185,6 +185,28 @@ pub fn enqueue(ui: &App, state: &Shared, files: Vec<Picked>) {
     }
 }
 
+/// Direct upload without the preview dialog (image editor Send).
+pub fn send_direct(
+    ui: &App,
+    state: &Shared,
+    room: String,
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
+) {
+    let direct = state
+        .borrow()
+        .rooms
+        .iter()
+        .find(|candidate| candidate.id == room)
+        .is_some_and(|candidate| candidate.kind == "d");
+    if let Err(err) = check_for_room(&state.borrow(), direct, &name, &mime, bytes.len() as u64) {
+        notice(ui, err);
+        return;
+    }
+    start(ui, state, room, name, mime, bytes, String::new());
+}
+
 pub fn confirm(ui: &App, state: &Shared) {
     let name_field = ui.get_upload_name().to_string();
     let description = ui.get_upload_description().to_string();
@@ -470,13 +492,30 @@ fn close_preview(ui: &App) {
 }
 
 fn policy(st: &crate::State) -> UploadPolicy {
+    policy_for(st, st.room().is_some_and(|room| room.kind == "d"))
+}
+
+fn policy_for(st: &crate::State, direct_room: bool) -> UploadPolicy {
     UploadPolicy {
         enabled: st.setting_bool("FileUpload_Enabled", true),
         direct_enabled: st.setting_bool("FileUpload_Enabled_Direct", true),
-        direct_room: st.room().is_some_and(|room| room.kind == "d"),
+        direct_room,
         whitelist: st.setting_str("FileUpload_MediaTypeWhiteList", DEFAULT_WHITELIST),
         max_bytes: max_file_bytes(st.settings.get("FileUpload_MaxFileSize")),
     }
+}
+
+/// Validate one scheduled-send attachment against the upload policy of
+/// its target room (which may not be the open room).
+pub fn check_for_room(
+    st: &crate::State,
+    direct_room: bool,
+    name: &str,
+    mime: &str,
+    size: u64,
+) -> Result<(), String> {
+    check_upload(&policy_for(st, direct_room), name, mime, size)
+        .map_err(|block| block_text(&st.lang, &block))
 }
 
 pub fn block_text(lang: &str, block: &UploadBlock) -> String {

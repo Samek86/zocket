@@ -154,7 +154,7 @@ component MsgPieceView inherits Rectangle {
         y: 1px + piece.shift;
         text: piece.body;
         default-color: root.system ? Theme.text-light : Theme.text;
-        default-font-size: 14px;
+        default-font-size: Theme.font-size;
         link-color: Theme.link;
         // The body TouchArea owns the drag. A piece with no width still accepts
         // the press, which stops the drag before it starts.
@@ -826,7 +826,7 @@ component AttachmentView inherits Rectangle {
             width: parent.width;
             text: root.data.body;
             default-color: Theme.text;
-            default-font-size: 14px;
+            default-font-size: Theme.font-size;
             link-color: Theme.link;
         }
         if root.data.kind == "quote" && !root.data.flow && !root.data.rich: Text {
@@ -1825,7 +1825,7 @@ component MessageView inherits Rectangle {
                 width: root.text-width;
                 text: root.msg.body;
                 default-color: root.msg.system ? Theme.text-light : Theme.text;
-                default-font-size: 14px;
+                default-font-size: Theme.font-size;
                 link-color: Theme.link;
                 selectable: true;
                 link-clicked(url) => { root.open-link(url); }
@@ -2452,6 +2452,143 @@ export struct PopupRow {
     image: image,
 }
 
+// Completion list shared by the room composer and the scheduled-send
+// message field (people / channels / emoji / commands).
+export component CompletionPopup inherits Rectangle {
+    in property <string> title;
+    in property <[PopupRow]> rows;
+    callback pick(int);
+    callback hover(int);
+    height: 32px + root.rows.length * 32px;
+    background: #ffffff;
+    border-radius: 5px;
+    drop-shadow-blur: 12px;
+    drop-shadow-color: #00000033;
+    clip: true;
+    // `.message-popup-title`: 32px, secondary background, 14px, 20px inset.
+    Rectangle {
+        y: 0px;
+        height: 32px;
+        background: #f4f4f4;
+        Text {
+            x: 20px;
+            y: 0px;
+            width: parent.width - 40px;
+            height: 32px;
+            text: root.title;
+            font-size: 14px;
+            color: Theme.dark;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            y: 31px;
+            height: 1px;
+            background: #eaeaea;
+        }
+    }
+    for row[index] in root.rows: Rectangle {
+        y: 32px + index * 32px;
+        height: 32px;
+        width: 100%;
+        background: row.selected ? Theme.primary : transparent;
+        TouchArea {
+            clicked => { root.pick(index); }
+            changed has-hover => {
+                if self.has-hover {
+                    root.hover(index);
+                }
+            }
+        }
+        if row.kind == "user" && !row.system: Rectangle {
+            x: 20px;
+            y: 11px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            border-width: 1px;
+            background: Theme.status-color(row.status);
+            border-color: Theme.status-color(row.status);
+        }
+        if row.kind == "user" && !row.system: Avatar {
+            x: 36px;
+            y: 4px;
+            size: 24px;
+            data: row.avatar;
+        }
+        // `messagePopupChannel`: room-type icon, then the channel name.
+        if row.kind == "channel": Icon {
+            x: 20px;
+            y: 8px;
+            width: 16px;
+            height: 16px;
+            name: row.icon;
+            tint: row.selected ? #ffffff : Theme.text;
+        }
+        // `messagePopupEmoji`: the emojione glyph, then `:shortcode:`.
+        if row.kind == "emoji": Image {
+            x: 20px;
+            y: 5px;
+            width: 22px;
+            height: 22px;
+            source: row.image;
+            image-fit: contain;
+        }
+        // `.popup-slash-command`: `/name` and the params hint, description
+        // italic and aligned to the right. One line, same 32px row.
+        if row.kind == "command": HorizontalLayout {
+            x: 20px;
+            width: parent.width - 40px;
+            height: 32px;
+            alignment: start;
+            Text {
+                text: "/" + row.username;
+                font-size: 14px;
+                font-weight: 700;
+                color: row.selected ? #ffffff : Theme.text;
+                vertical-alignment: center;
+            }
+            if row.hint != "": Text {
+                text: " " + row.hint;
+                font-size: 14px;
+                color: row.selected ? #ffffff : Theme.text;
+                vertical-alignment: center;
+            }
+            if row.name != "": Text {
+                text: row.name;
+                font-size: 14px;
+                font-italic: true;
+                color: row.selected ? #ffffff : Theme.text;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        if row.kind != "command": HorizontalLayout {
+            x: row.kind == "channel" ? 44px : (row.kind == "emoji" ? 48px : (row.system ? 20px : 66px));
+            width: parent.width - self.x - 12px;
+            height: 32px;
+            spacing: 4px;
+            alignment: start;
+            Text {
+                text: row.username;
+                font-size: 14px;
+                font-weight: 700;
+                color: row.selected ? #ffffff : Theme.text;
+                vertical-alignment: center;
+            }
+            if row.name != "": Text {
+                text: row.name;
+                font-size: 14px;
+                color: row.selected ? #ffffff : Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+    }
+}
+
 export component Composer inherits Rectangle {
     in property <string> placeholder;
     in property <bool> read-only;
@@ -2776,141 +2913,15 @@ export component Composer inherits Rectangle {
                 }
             }
         }
-        if root.popup-open && root.popup-rows.length > 0: Rectangle {
+        if root.popup-open && root.popup-rows.length > 0: CompletionPopup {
             x: 0px;
             // Lift the popup above the reply preview so the two do not overlap.
             y: -self.height - 4px - root.reply-extra;
             width: parent.width;
-            height: 32px + root.popup-rows.length * 32px;
-            background: #ffffff;
-            border-radius: 5px;
-            drop-shadow-blur: 12px;
-            drop-shadow-color: #00000033;
-            clip: true;
-            // `.message-popup-title`: 32px, secondary background, 14px, 20px inset.
-            Rectangle {
-                y: 0px;
-                height: 32px;
-                width: parent.width;
-                background: #f4f4f4;
-                Text {
-                    x: 20px;
-                    y: 0px;
-                    width: parent.width - 40px;
-                    height: 32px;
-                    text: root.popup-title;
-                    font-size: 14px;
-                    color: Theme.dark;
-                    vertical-alignment: center;
-                }
-                Rectangle {
-                    y: 31px;
-                    height: 1px;
-                    width: parent.width;
-                    background: #eaeaea;
-                }
-            }
-            for row[index] in root.popup-rows: Rectangle {
-                y: 32px + index * 32px;
-                height: 32px;
-                width: 100%;
-                background: row.selected ? Theme.primary : transparent;
-                TouchArea {
-                    clicked => { root.popup-pick(index); }
-                    changed has-hover => {
-                        if self.has-hover {
-                            root.popup-hover(index);
-                        }
-                    }
-                }
-                if row.kind == "user" && !row.system: Rectangle {
-                    x: 20px;
-                    y: 11px;
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 5px;
-                    border-width: 1px;
-                    background: Theme.status-color(row.status);
-                    border-color: Theme.status-color(row.status);
-                }
-                if row.kind == "user" && !row.system: Avatar {
-                    x: 36px;
-                    y: 4px;
-                    size: 24px;
-                    data: row.avatar;
-                }
-                // `messagePopupChannel`: room-type icon, then the channel name.
-                if row.kind == "channel": Icon {
-                    x: 20px;
-                    y: 8px;
-                    width: 16px;
-                    height: 16px;
-                    name: row.icon;
-                    tint: row.selected ? #ffffff : Theme.text;
-                }
-                // `messagePopupEmoji`: the emojione glyph, then `:shortcode:`.
-                if row.kind == "emoji": Image {
-                    x: 20px;
-                    y: 5px;
-                    width: 22px;
-                    height: 22px;
-                    source: row.image;
-                    image-fit: contain;
-                }
-                // `.popup-slash-command`: `/name` and the params hint, description
-                // italic and aligned to the right. One line, same 32px row.
-                if row.kind == "command": HorizontalLayout {
-                    x: 20px;
-                    width: parent.width - 40px;
-                    height: 32px;
-                    alignment: start;
-                    Text {
-                        text: "/" + row.username;
-                        font-size: 14px;
-                        font-weight: 700;
-                        color: row.selected ? #ffffff : Theme.text;
-                        vertical-alignment: center;
-                    }
-                    if row.hint != "": Text {
-                        text: " " + row.hint;
-                        font-size: 14px;
-                        color: row.selected ? #ffffff : Theme.text;
-                        vertical-alignment: center;
-                    }
-                    if row.name != "": Text {
-                        text: row.name;
-                        font-size: 14px;
-                        font-italic: true;
-                        color: row.selected ? #ffffff : Theme.text;
-                        vertical-alignment: center;
-                        horizontal-alignment: right;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                    }
-                }
-                if row.kind != "command": HorizontalLayout {
-                    x: row.kind == "channel" ? 44px : (row.kind == "emoji" ? 48px : (row.system ? 20px : 66px));
-                    width: parent.width - self.x - 12px;
-                    height: 32px;
-                    spacing: 4px;
-                    alignment: start;
-                    Text {
-                        text: row.username;
-                        font-size: 14px;
-                        font-weight: 700;
-                        color: row.selected ? #ffffff : Theme.text;
-                        vertical-alignment: center;
-                    }
-                    if row.name != "": Text {
-                        text: row.name;
-                        font-size: 14px;
-                        color: row.selected ? #ffffff : Theme.text;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                    }
-                }
-            }
+            title: root.popup-title;
+            rows: root.popup-rows;
+            pick(index) => { root.popup-pick(index); }
+            hover(index) => { root.popup-hover(index); }
         }
         if field.text == "" && field.preedit-text == "": Text {
             x: 52px;
@@ -3088,7 +3099,7 @@ export component MessageRowProbe inherits Window {
     height: 1400px;
     background: #ffffff;
     default-font-family: "Noto Sans";
-    default-font-size: 14px;
+    default-font-size: Theme.font-size;
 
     r0 := MessageView { x: 0px; y: 0px; msg: root.m0; list-width: 640px; start-label: ""; }
     r1 := MessageView { x: 0px; y: r0.y + r0.height; msg: root.m1; list-width: 640px; start-label: ""; }
@@ -3149,7 +3160,7 @@ export component PopupShot inherits Window {
     height: 420px;
     background: #f7f8fa;
     default-font-family: Theme.font;
-    default-font-size: 14px;
+    default-font-size: Theme.font-size;
     composer := Composer {
         y: parent.height - 98px;
         width: parent.width;
@@ -3463,7 +3474,7 @@ export component RoomColumnShot inherits Window {
     height: 420px;
     background: #ffffff;
     default-font-family: Theme.font;
-    default-font-size: 14px;
+    default-font-size: Theme.font-size;
     // Same message, not painted, so the author line's y can be measured.
     sample-row := MessageView {
         opacity: 0;
@@ -3503,7 +3514,7 @@ export component ComposerShot inherits Window {
     height: 480px;
     background: #ffffff;
     default-font-family: Theme.font;
-    default-font-size: 14px;
+    default-font-size: Theme.font-size;
     // Stands in for the message list above the composer.
     Rectangle {
         y: 48px;
