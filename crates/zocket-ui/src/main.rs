@@ -262,6 +262,9 @@ pub struct State {
     pub scheduled: Vec<schedule::Entry>,
     pub schedule_room: usize,
     pub schedule_edit: String,
+    /// Month shown in the schedule calendar picker; `(0, 0)` follows the
+    /// chosen due date.
+    pub schedule_cal: (i32, u32),
     /// Empty when the emoji picker inserts into the composer; otherwise the message id.
     pub emoji_for: String,
     pub emoji_category: usize,
@@ -853,6 +856,7 @@ impl State {
             scheduled: Vec::new(),
             schedule_room: 0,
             schedule_edit: String::new(),
+            schedule_cal: (0, 0),
             emoji_for: String::new(),
             emoji_category: 0,
             emoji_tone: 0,
@@ -2403,6 +2407,54 @@ fn wire(ui: &App, state: &Shared) {
             _ => base,
         };
         ui.set_schedule_when(schedule::format_local(next).into());
+        paint_schedule_picker(&ui, state);
+    });
+    on!(ui, state, on_schedule_cal_nav, |ui, state, delta| {
+        let base = schedule::parse_local(ui.get_schedule_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let shown = {
+            let st = state.borrow();
+            if st.schedule_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.schedule_cal
+            }
+        };
+        state.borrow_mut().schedule_cal =
+            schedule::shift_month(shown.0, shown.1, delta);
+        paint_schedule_picker(&ui, state);
+    });
+    on!(ui, state, on_schedule_pick_day, |ui, state, day| {
+        let base = schedule::parse_local(ui.get_schedule_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let (year, month) = {
+            let st = state.borrow();
+            if st.schedule_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.schedule_cal
+            }
+        };
+        if let Some(next) = schedule::with_date(base, year, month, day as u32) {
+            ui.set_schedule_when(schedule::format_local(next).into());
+        }
+        paint_schedule_picker(&ui, state);
+    });
+    on!(ui, state, on_schedule_pick_time, |ui, state, field, value| {
+        let base = schedule::parse_local(ui.get_schedule_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let Some((_, _, _, hour, minute)) = schedule::parts(base) else {
+            return;
+        };
+        let next = if field.as_str() == "hour" {
+            schedule::with_time(base, value as u32, minute)
+        } else {
+            schedule::with_time(base, hour, value as u32)
+        };
+        if let Some(next) = next {
+            ui.set_schedule_when(schedule::format_local(next).into());
+        }
+        paint_schedule_picker(&ui, state);
     });
     on!(ui, state, on_schedule_register, |ui, state| {
         register_schedule(&ui, state);
@@ -6729,8 +6781,12 @@ fn composer_focus_action(
     let (ctrl, meta, _, _) = key_mods();
     let focus = current_focus(ui);
     let field_focused = !matches!(focus, paste::FocusOwner::None);
-    let composer_present =
-        ui.get_screen().as_str() == "main" && ui.get_room_open() && !ui.get_read_only();
+    // The schedule panel has its own inputs; typing there must never be
+    // stolen for the composer behind it, even between field clicks.
+    let composer_present = ui.get_screen().as_str() == "main"
+        && ui.get_room_open()
+        && !ui.get_read_only()
+        && !ui.get_schedule_open();
     Some(shortcut::type_to_focus(
         shortcut::dom_key_code(code),
         ctrl || ui.get_ctrl_held(),
@@ -7644,6 +7700,52 @@ fn paint_schedule(ui: &App, state: &Shared) {
     ui.set_schedule_rows(model(rows));
 }
 
+/// Calendar + hour/minute models for the schedule picker, from the
+/// chosen due time (`schedule-when`) and the displayed month.
+fn paint_schedule_picker(ui: &App, state: &Shared) {
+    let due = schedule::parse_local(ui.get_schedule_when().as_str())
+        .unwrap_or_else(|| now_secs() + 3600);
+    let (due_year, due_month, due_day, due_hour, due_minute) =
+        schedule::parts(due).unwrap_or((2026, 1, 1, 9, 0));
+    let (year, month) = {
+        let st = state.borrow();
+        if st.schedule_cal.0 == 0 {
+            (due_year, due_month)
+        } else {
+            st.schedule_cal
+        }
+    };
+    let today = schedule::parts(now_secs());
+    ui.set_schedule_cal_title(format!("{year}年{month}月").into());
+    let days: Vec<CalDay> = schedule::calendar(year, month)
+        .into_iter()
+        .map(|day| CalDay {
+            day: day.map(|d| d as i32).unwrap_or(0),
+            label: day.map(|d| d.to_string()).unwrap_or_default().into(),
+            selected: day == Some(due_day) && year == due_year && month == due_month,
+            today: day.is_some()
+                && today.is_some_and(|(ty, tm, td, _, _)| ty == year && tm == month && Some(td) == day),
+        })
+        .collect();
+    ui.set_schedule_cal_days(model(days));
+    let hours: Vec<TimeCell> = (0..24)
+        .map(|hour| TimeCell {
+            value: hour as i32,
+            label: format!("{hour}").into(),
+            selected: hour == due_hour,
+        })
+        .collect();
+    ui.set_schedule_hours(model(hours));
+    let minutes: Vec<TimeCell> = (0..60)
+        .map(|minute| TimeCell {
+            value: minute as i32,
+            label: format!("{minute:02}").into(),
+            selected: minute == due_minute,
+        })
+        .collect();
+    ui.set_schedule_minutes(model(minutes));
+}
+
 fn schedule_room_label(state: &Shared) -> String {
     let st = state.borrow();
     st.rooms
@@ -7690,8 +7792,10 @@ fn open_schedule(ui: &App, state: &Shared) {
     if ui.get_schedule_when().is_empty() {
         ui.set_schedule_when(schedule::format_local(now_secs() + 3600).into());
     }
+    state.borrow_mut().schedule_cal = (0, 0);
     paint_schedule(ui, state);
     paint_schedule_rooms(ui, state, "");
+    paint_schedule_picker(ui, state);
     ui.set_schedule_open(true);
 }
 
@@ -7780,6 +7884,8 @@ fn schedule_act(ui: &App, state: &Shared, act: &str, id: &str) {
                 }
                 ui.set_schedule_text(entry.text.into());
                 ui.set_schedule_when(schedule::format_local(entry.due).into());
+                state.borrow_mut().schedule_cal = (0, 0);
+                paint_schedule_picker(ui, state);
                 ui.set_schedule_room_label(schedule_room_label(state).into());
             }
         }
@@ -9928,7 +10034,16 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         return;
     }
     let id = state.borrow().target.clone();
-    let message = state.borrow().messages.iter().find(|m| m.id == id).cloned();
+    // Pinned-list unpin targets a flex copy that may not be loaded in the
+    // open room's window.
+    let message = {
+        let st = state.borrow();
+        st.messages
+            .iter()
+            .find(|m| m.id == id)
+            .or_else(|| st.flex_messages.iter().find(|m| m.id == id))
+            .cloned()
+    };
     let Some(message) = message else { return };
     let link = permalink(&state.borrow(), &id);
     match action {
@@ -11306,7 +11421,13 @@ fn message_call(state: &Shared, action: &str, id: String) {
         return;
     };
     let st = state.borrow();
-    let Some(message) = st.messages.iter().find(|m| m.id == id).cloned() else {
+    let Some(message) = st
+        .messages
+        .iter()
+        .find(|m| m.id == id)
+        .or_else(|| st.flex_messages.iter().find(|m| m.id == id))
+        .cloned()
+    else {
         return;
     };
     let rid = if message.room_id.is_empty() {
@@ -11433,6 +11554,14 @@ fn finish_message_call(
         if let Some(existing) = st.messages.iter_mut().find(|m| m.id == id) {
             *existing = zocket_protocol::message_from_value(&raw);
         }
+        if let Some(existing) = st.flex_messages.iter_mut().find(|m| m.id == id) {
+            *existing = zocket_protocol::message_from_value(&raw);
+        }
+        // Unpinned from the pinned list: drop the row now instead of
+        // leaving it until the tab is reopened.
+        if action == "unpin" && st.flex == "pinned-messages" {
+            st.flex_messages.retain(|m| m.id != id);
+        }
     }
     if action == "ignore" || action == "unignore" {
         remember_user_action(state, &action, "", &uid, &rid);
@@ -11441,6 +11570,9 @@ fn finish_message_call(
         }
     } else {
         view::messages(ui, state);
+        if !state.borrow().flex.is_empty() {
+            view::flex(ui, state);
+        }
     }
     let lang = state.borrow().lang.clone();
     match action.as_str() {
@@ -11454,6 +11586,22 @@ fn finish_message_call(
         ),
         "ignore" => notice(ui, i18n::t(&lang, "User_has_been_ignored")),
         "unignore" => notice(ui, i18n::t(&lang, "User_has_been_unignored")),
+        "pin" => notice(
+            ui,
+            if lang.starts_with("ja") {
+                "ピン留めしました".to_string()
+            } else {
+                "Pinned".to_string()
+            },
+        ),
+        "unpin" => notice(
+            ui,
+            if lang.starts_with("ja") {
+                "ピン留めを解除しました".to_string()
+            } else {
+                "Unpinned".to_string()
+            },
+        ),
         _ => {}
     }
 }
