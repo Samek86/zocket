@@ -127,6 +127,7 @@ where
     let mut iter = items.into_iter().enumerate().peekable();
     while iter.peek().is_some() {
         let chunk: Vec<(usize, T)> = iter.by_ref().take(cap).collect();
+        let f = &f;
         let results: Vec<(usize, R)> = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk
                 .into_iter()
