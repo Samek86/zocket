@@ -12493,6 +12493,15 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
     };
     match phase {
         0 => {
+            // A second press report for the drag already in progress
+            // (the inner flow TouchArea and the selection overlay both
+            // report, and a recreated overlay re-reports `pressed`)
+            // must not reset the anchor or the click-slop origin
+            // mid-drag: the release then looked like a click on the
+            // link and opened it instead of keeping the selection.
+            if st.select.dragging && st.select.id == id {
+                return;
+            }
             let offset = flow::offset_at(&body, x, y);
             st.select.id = id.to_string();
             st.select.anchor = offset;
@@ -12501,6 +12510,7 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             st.select.moved = false;
             st.select.down_x = x;
             st.select.down_y = y;
+            st.select.drag_dist = 0.0;
             drop(st);
             ui.invoke_blur_composer();
             view::paint_selection(ui, state);
@@ -12509,6 +12519,10 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             if !st.select.dragging || st.select.id != id {
                 return;
             }
+            st.select.drag_dist = st
+                .select
+                .drag_dist
+                .max((x - st.select.down_x).hypot(y - st.select.down_y));
             let offset = flow::offset_at(&body, x, y);
             if offset != st.select.focus {
                 st.select.focus = offset;
@@ -12528,12 +12542,17 @@ fn body_pointer(ui: &App, state: &Shared, id: &str, phase: i32, x: f32, y: f32) 
             }
             st.select.focus = offset;
             st.select.dragging = false;
+            st.select.drag_dist = st
+                .select
+                .drag_dist
+                .max((x - st.select.down_x).hypot(y - st.select.down_y));
             // Click slop: a real click jitters a few pixels and can cross
             // a character edge, which used to count as a drag and swallow
-            // the link open. Within slop it is a click on the link under
-            // the press point (geometry, so a piece's tail counts too).
-            let slop = (x - st.select.down_x).abs() <= 5.0
-                && (y - st.select.down_y).abs() <= 5.0;
+            // the link open. Only a press that never travelled past the
+            // slop is a click on the link under the press point
+            // (geometry, so a piece's tail counts too); a selection drag
+            // that ends back near its start is still a selection.
+            let slop = st.select.drag_dist <= flow::CLICK_SLOP;
             let href = if slop {
                 let at_down = flow::href_at_point(&body, st.select.down_x, st.select.down_y);
                 if at_down.is_empty() {
