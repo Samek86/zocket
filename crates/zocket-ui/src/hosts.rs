@@ -46,6 +46,10 @@ pub struct Book {
     pub menu_bar_visible: bool,
     pub update_last_check: i64,
     pub update_skip: String,
+    /// Windows native toast instead of the in-app card. Default on.
+    pub toast_enabled: bool,
+    /// Toast body shows message content; off = sender/room only.
+    pub toast_show_content: bool,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -66,7 +70,11 @@ impl Default for Book {
             menu_bar_visible: true,
             update_last_check: 0,
             update_skip: String::new(),
-            load_error: String::new(),
+            toast_enabled: true,
+            toast_show_content: true,
+            toast_enabled: value.get("toastEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+        toast_show_content: value.get("toastShowContent").and_then(|v| v.as_bool()).unwrap_or(true),
+        load_error: String::new(),
             save_blocked: false,
         }
     }
@@ -267,6 +275,12 @@ impl Book {
         }
         if !self.update_skip.is_empty() {
             body["updateSkip"] = json!(self.update_skip);
+        }
+        if !self.toast_enabled {
+            body["toastEnabled"] = json!(false);
+        }
+        if !self.toast_show_content {
+            body["toastShowContent"] = json!(false);
         }
         if !self.max_rooms_open.is_empty() {
             body["rc-maxRoomsOpen"] = json!(self.max_rooms_open);

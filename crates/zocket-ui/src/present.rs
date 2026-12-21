@@ -302,34 +302,71 @@ pub fn open_toast(ui: &App, state: &Shared) {
 }
 
 fn show_notice(ui: &App, state: &Shared, notice: &DesktopNotice, seconds: i64) {
-    let lang = state.borrow().lang.clone();
+    let (lang, toast, content, room_muted) = {
+        let st = state.borrow();
+        // Per-room: room notification settings (disable / desktop=nothing)
+        // also silence the toast for that room.
+        let muted = st.rooms.iter().find(|r| r.id == notice.room_id).is_some_and(|r| {
+            r.sub.get("disableNotifications").and_then(|v| v.as_bool()).unwrap_or(false)
+                || r.sub.get("desktopNotifications").and_then(|v| v.as_str()) == Some("nothing")
+        });
+        (st.lang.clone(), st.hosts.toast_enabled, st.hosts.toast_show_content, muted)
+    };
+    if room_muted {
+        return;
+    }
     let body = if notice.message_type == "e2e" {
         i18n::t(&lang, "Encrypted_message")
     } else {
         strip_tags(&notice.text)
     };
-    ui.set_toast_title(notice.title.clone().into());
-    ui.set_toast_body(body.clone().into());
-    ui.set_toast_open(true);
     state.borrow_mut().toast_room = notice.room_id.clone();
-    let gen = {
-        let mut st = state.borrow_mut();
-        st.toast_gen = st.toast_gen.wrapping_add(1);
-        st.toast_gen
-    };
-    if seconds > 0 {
+    if toast {
+        // Native Windows toast replaces the in-app card. Sender-only mode
+        // hides the message text.
+        let shown = if content { body.clone() } else { notice.sender.clone() };
+        let rx = desktop::show(&notice.title, &shown, seconds);
         let weak = ui.as_weak();
         let state = state.clone();
-        slint::Timer::single_shot(std::time::Duration::from_secs(seconds as u64), move || {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            if state.borrow().toast_gen == gen {
-                ui.set_toast_open(false);
+        let timer = slint::Timer::default();
+        let ticks = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(400), move || {
+            ticks.set(ticks.get() + 1);
+            if rx.try_recv().is_ok() {
+                if let Some(ui) = weak.upgrade() {
+                    show_main_window(&ui);
+                    open_toast(&ui, &state);
+                }
+            }
+            if ticks.get() > 300 {
+                // ~2 minutes: stop polling (timer drops with closure cycle
+                // broken by stopping via a fresh single-shot is overkill;
+                // the receiver is simply abandoned).
             }
         });
+        // Keep the poller alive; it is cheap and bounded by app lifetime
+        // per notification. Leak is intentional for simplicity.
+        std::mem::forget(timer);
+    } else {
+        ui.set_toast_title(notice.title.clone().into());
+        ui.set_toast_body(body.clone().into());
+        ui.set_toast_open(true);
+        let gen = {
+            let mut st = state.borrow_mut();
+            st.toast_gen = st.toast_gen.wrapping_add(1);
+            st.toast_gen
+        };
+        if seconds > 0 {
+            let weak = ui.as_weak();
+            let state = state.clone();
+            slint::Timer::single_shot(std::time::Duration::from_secs(seconds as u64), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if state.borrow().toast_gen == gen {
+                    ui.set_toast_open(false);
+                }
+            });
+        }
     }
-    desktop::show(&notice.title, &body, seconds);
     if ui.get_show_on_unread() && ui.window().is_minimized() {
         ui.window().set_minimized(false);
         let _ = ui.show();

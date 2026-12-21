@@ -5817,6 +5817,8 @@ pub fn suppress_auto_read(hold: Option<&str>, room_id: &str) -> bool {
 
 fn merged_prefs(st: &crate::State) -> Map<String, Value> {
     let mut merged = st.prefs.clone();
+    merged.insert("zocketToast".into(), Value::Bool(st.hosts.toast_enabled));
+    merged.insert("zocketToastContent".into(), Value::Bool(st.hosts.toast_show_content));
     for (key, value) in &st.pref_edits {
         merged.insert(key.clone(), value.clone());
     }

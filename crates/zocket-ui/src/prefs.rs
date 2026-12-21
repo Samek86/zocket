@@ -76,6 +76,8 @@ const FORM: &[(&str, &str, Kind, &str)] = &[
         Kind::Button("Test_Desktop_Notifications"),
         "Desktop_Notifications_Enabled",
     ),
+    ("zocketToast", "Windows通知（Zocket.Chat）", Kind::Radio(ON_OFF), ""),
+    ("zocketToastContent", "通知にメッセージ内容を表示", Kind::Radio(ON_OFF), ""),
     (
         "desktopNotificationDuration",
         "Notification_Duration",
@@ -216,7 +218,7 @@ fn default_value(key: &str) -> &'static str {
     match key {
         "enableAutoAway" | "useEmojis" | "convertAsciiEmoji" | "autoImageLoad"
         | "saveMobileBandwidth" | "unreadAlert" | "roomCounterSidebar"
-        | "muteFocusedConversations" => "true",
+        | "muteFocusedConversations" | "zocketToast" | "zocketToastContent" => "true",
         "collapseMediaByDefault" | "hideUsernames" | "hideRoles" | "hideFlexTab"
         | "hideAvatars" => "false",
         "idleTimeLimit" => "300",

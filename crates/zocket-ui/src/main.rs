@@ -13255,7 +13255,24 @@ fn save_preferences(ui: &App, state: &Shared) {
         return;
     };
     let mut edits = std::mem::take(&mut state.borrow_mut().pref_edits);
+    // Local-only toast settings never go to the server.
+    let mut local = false;
+    if let Some(v) = edits.remove("zocketToast") {
+        state.borrow_mut().hosts.toast_enabled = v.as_bool().unwrap_or(true);
+        local = true;
+    }
+    if let Some(v) = edits.remove("zocketToastContent") {
+        state.borrow_mut().hosts.toast_show_content = v.as_bool().unwrap_or(true);
+        local = true;
+    }
+    if local && state.borrow().persist_hosts {
+        state.borrow().hosts.save();
+    }
     if edits.is_empty() {
+        if local {
+            view::preferences(ui, state);
+            notice(ui, i18n::t(&state.borrow().lang, "Preferences_saved"));
+        }
         return;
     }
     // The list is an array of objects. DDP `saveUserPreferences` merges that
