@@ -2414,27 +2414,8 @@ export component MessageList inherits Rectangle {
             anchor-ready(y, h) => { root.anchor-ready(y, h); }
         }
     }
-    // The room list and the flex-tab lists share this. A thin thumb appears
-    // once the rows are taller than the viewport, the same idea as the picker.
-    if list.content-height > list.height + 1px: Rectangle {
-        x: parent.width - 8px;
-        y: 2px;
-        width: 4px;
-        height: max(0px, parent.height - 4px);
-        border-radius: 2px;
-        background: #00000014;
-        Rectangle {
-            width: 4px;
-            border-radius: 2px;
-            background: #9aa0a6;
-            property <length> thumb: max(24px, parent.height * (list.height / list.content-height));
-            property <length> travel: max(0px, parent.height - self.height);
-            property <length> span: max(1px, list.content-height - list.height);
-            property <float> ratio: -list.content-y / span;
-            y: travel * Math.max(0, Math.min(1, ratio));
-            height: thumb;
-        }
-    }
+    // Single scrollbar: the ListView's own. A custom thumb overlay used
+    // to draw a second bar beside it at the right edge.
 }
 
 export struct PopupRow {
