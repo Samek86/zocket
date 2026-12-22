@@ -246,29 +246,30 @@ export component EmojiPicker inherits Rectangle {
         }
         Rectangle {
             x: 16px;
-            y: 266px;
+            y: 270px;
             width: parent.width - 32px;
-            height: 44px;
+            height: 36px;
             Text {
                 x: 0px;
-                width: 190px;
+                width: 175px;
                 height: 100%;
                 text: "＋ " + T.tr("Custom_Emoji_Add");
                 font-size: 13px;
                 font-weight: 600;
                 color: root.can-add-custom ? #136f9e : #9aa0a6;
                 vertical-alignment: center;
+                overflow: elide;
             }
             if !root.can-add-custom: Text {
-                x: 190px;
-                width: parent.width - 190px;
+                x: 175px;
+                width: parent.width - 175px;
                 height: 100%;
-                text: "manage-emoji 権限が必要です";
+                text: "manage-emoji 権限が必要";
                 font-size: 11px;
                 color: #888888;
                 horizontal-alignment: right;
                 vertical-alignment: center;
-                wrap: word-wrap;
+                overflow: elide;
             }
             TouchArea {
                 mouse-cursor: root.can-add-custom ? pointer : default;
