@@ -38,10 +38,15 @@ export component EmojiPicker inherits Rectangle {
     in property <string> empty-label;
     in property <bool> can-add-custom;
 
+    // The custom-emoji add entry is retained but hidden: adding one needs
+    // the server-side `manage-emoji` permission, so the footer is not shown.
+    // Flip this flag to bring the entry (and its 36px footer) back.
+    property <bool> show-add-custom: false;
+
     // `.emoji-picker` max-width and `EmojiPicker.width` / `.height`, plus a
-    // 36px Zocket.Chat footer for adding a server custom emoji.
+    // 36px Zocket.Chat footer for adding a server custom emoji when shown.
     property <length> card-w: 365px;
-    property <length> card-h: 326px;
+    property <length> card-h: root.show-add-custom ? 326px : 290px;
 
     TouchArea {
         clicked => { root.dismissed(); }
@@ -237,14 +242,14 @@ export component EmojiPicker inherits Rectangle {
             wrap: word-wrap;
         }
 
-        Rectangle {
+        if root.show-add-custom: Rectangle {
             x: 16px;
             y: 262px;
             width: parent.width - 32px;
             height: 1px;
             background: #e5e8eb;
         }
-        Rectangle {
+        if root.show-add-custom: Rectangle {
             x: 16px;
             y: 270px;
             width: parent.width - 32px;
