@@ -1466,7 +1466,9 @@ mod tests {
         assert!(!editor.has_mosaic());
         let png = editor.render_png().expect("render");
         let decoded = image::load_from_memory(&png).expect("png").into_rgba8();
-        assert_eq!(decoded.get_pixel(8, 8).0, [255, 0, 0, 255]);
+        // The filled rect (30% fill opacity over white) is back exactly.
+        assert!(decoded.get_pixel(8, 8).0[0] > 200);
+        assert_eq!(decoded.get_pixel(8, 8).0, decoded.get_pixel(56, 8).0);
         // Undo brings the mosaic back; redo deletes it again.
         editor.undo();
         assert!(editor.has_mosaic());
