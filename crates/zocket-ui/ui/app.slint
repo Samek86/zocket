@@ -3737,31 +3737,6 @@ component FlexPanel inherits Rectangle {
         global: root.kind == "search" && root.search-all;
         close => { root.close(); }
     }
-    // Drag the left edge to resize (minimum is the current 400px).
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: 3px;
-        height: 100%;
-        background: drag-handle.has-hover || drag-handle.pressed ? Theme.primary : transparent;
-    }
-    drag-handle := TouchArea {
-        x: -3px;
-        y: 0px;
-        width: 9px;
-        height: 100%;
-        mouse-cursor: ew-resize;
-        moved => {
-            if self.pressed {
-                root.resize-to(root.x + self.mouse-x);
-            }
-        }
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.up {
-                root.resize-done();
-            }
-        }
-    }
     Rectangle {
         y: 64px;
         width: 100%;
@@ -4015,6 +3990,33 @@ component FlexPanel inherits Rectangle {
             pick(code) => { root.translate-pick(code); }
             save => { root.translate-save(); }
             cancel => { root.translate-cancel(); }
+        }
+    }
+    // Drag the left edge to resize (minimum is the current 400px). This is
+    // after the content rectangle so the full edge stays grabbable; when it
+    // was before the content, only the header strip received the drag.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 3px;
+        height: 100%;
+        background: drag-handle.has-hover || drag-handle.pressed ? Theme.primary : transparent;
+    }
+    drag-handle := TouchArea {
+        x: -3px;
+        y: 0px;
+        width: 9px;
+        height: 100%;
+        mouse-cursor: ew-resize;
+        moved => {
+            if self.pressed {
+                root.resize-to(root.x + self.mouse-x);
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up {
+                root.resize-done();
+            }
         }
     }
 }
