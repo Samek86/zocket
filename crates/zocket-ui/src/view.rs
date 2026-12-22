@@ -8191,6 +8191,7 @@ pub fn refresh_emoji(ui: &App, state: &Shared) {
         String::new()
     };
     ui.set_emoji_empty(empty.into());
+    ui.set_emoji_can_add_custom(state.borrow().can("manage-emoji"));
     ui.set_emoji_cells(model(
         cells
             .into_iter()

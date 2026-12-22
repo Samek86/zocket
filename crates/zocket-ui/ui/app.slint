@@ -4482,6 +4482,8 @@ export component App inherits Window {
     in property <int> emoji-tone;
     in-out property <bool> emoji-tones;
     in property <string> emoji-empty;
+    in property <bool> emoji-can-add-custom;
+    callback emoji-add-custom();
     callback emoji-picked(string);
     callback emoji-search(string);
     callback emoji-category(int);
@@ -6095,6 +6097,8 @@ export component App inherits Window {
         tone: root.emoji-tone;
         tones-open: root.emoji-tones;
         empty-label: root.emoji-empty;
+        can-add-custom: root.emoji-can-add-custom;
+        add-custom => { root.emoji-add-custom(); }
         picked(name) => { root.emoji-picked(name); }
         dismissed => { root.emoji-open = false; root.emoji-tones = false; }
         search-edited(text) => { root.emoji-search(text); }

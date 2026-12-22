@@ -34,11 +34,14 @@ export component EmojiPicker inherits Rectangle {
     callback toggle-tones();
     callback tone-picked(int);
     callback close-tones();
+    callback add-custom();
     in property <string> empty-label;
+    in property <bool> can-add-custom;
 
-    // `.emoji-picker` max-width and `EmojiPicker.width` / `.height`.
+    // `.emoji-picker` max-width and `EmojiPicker.width` / `.height`, plus a
+    // 36px Zocket.Chat footer for adding a server custom emoji.
     property <length> card-w: 365px;
-    property <length> card-h: 290px;
+    property <length> card-h: 326px;
 
     TouchArea {
         clicked => { root.dismissed(); }
@@ -232,6 +235,45 @@ export component EmojiPicker inherits Rectangle {
             horizontal-alignment: center;
             vertical-alignment: center;
             wrap: word-wrap;
+        }
+
+        Rectangle {
+            x: 16px;
+            y: 262px;
+            width: parent.width - 32px;
+            height: 1px;
+            background: #e5e8eb;
+        }
+        Rectangle {
+            x: 16px;
+            y: 266px;
+            width: parent.width - 32px;
+            height: 44px;
+            Text {
+                x: 0px;
+                width: 190px;
+                height: 100%;
+                text: "＋ " + T.tr("Custom_Emoji_Add");
+                font-size: 13px;
+                font-weight: 600;
+                color: root.can-add-custom ? #136f9e : #9aa0a6;
+                vertical-alignment: center;
+            }
+            if !root.can-add-custom: Text {
+                x: 190px;
+                width: parent.width - 190px;
+                height: 100%;
+                text: "manage-emoji 権限が必要です";
+                font-size: 11px;
+                color: #888888;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            TouchArea {
+                mouse-cursor: root.can-add-custom ? pointer : default;
+                clicked => { root.add-custom(); }
+            }
         }
 
         // Later siblings paint above the tabs and the grid. The dismiss layer

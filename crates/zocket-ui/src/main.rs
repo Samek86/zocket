@@ -2933,6 +2933,20 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_emoji_picked, |ui, state, name| {
         view::pick_emoji(&ui, state, name.to_string());
     });
+    on!(ui, state, on_emoji_add_custom, |ui, state| {
+        ui.set_emoji_open(false);
+        ui.set_emoji_tones(false);
+        if state.borrow().can("manage-emoji") {
+            open_admin(&ui, state);
+            admin_go(&ui, state, "page".into(), "emoji".into());
+            open_admin_emoji_add(&ui, state);
+        } else {
+            notice(
+                &ui,
+                "カスタム絵文字の追加にはサーバーの manage-emoji 権限が必要です。管理者に権限付与を依頼してください。",
+            );
+        }
+    });
     on!(ui, state, on_emoji_search, |ui, state, text| {
         state.borrow_mut().emoji_query = text.to_string();
         view::refresh_emoji(&ui, state);
