@@ -574,7 +574,7 @@ impl Rc0743Session {
     /// `search_all` (the `#global-search` checkbox) fans the same REST
     /// search out over every joined room and merges by time.
     pub fn search_messages(&self, room_id:&str, text:&str, search_all:bool, limit:i64) -> Result<Vec<ChatMessage>,Error> {
-        self.search_messages_streaming(room_id,text,search_all,limit,&mut |_|{})
+        self.search_messages_streaming(room_id,text,search_all,limit,&[],None,&mut |_|{},&mut |_,_|{})
     }
     pub fn search_messages_streaming(
         &self,
@@ -582,32 +582,32 @@ impl Rc0743Session {
         text: &str,
         search_all: bool,
         limit: i64,
+        known_rooms: &[String],
+        cancel: Option<&std::sync::atomic::AtomicBool>,
         on_partial: &mut dyn FnMut(Vec<ChatMessage>),
+        on_progress: &mut dyn FnMut(usize, usize),
     ) -> Result<Vec<ChatMessage>, Error> {
         let count = limit.max(1);
-        let mut rooms = vec![room_id.to_string()];
-        if search_all {
-            if let Ok(body) = self.get_json("/api/v1/rooms.get") {
-                let ids: Vec<String> = body
-                    .get("update")
-                    .and_then(|v| v.as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|r| r.get("_id").and_then(|v| v.as_str()).map(str::to_string))
-                    .collect();
-                // rooms.get may omit DMs; the current room must always be
-                // searched (a DM search otherwise finds nothing).
-                for id in ids {
-                    if !rooms.contains(&id) {
-                        rooms.push(id);
-                    }
-                }
-            }
-        }
+        // Every joined room, including ones never opened in this session:
+        // subscriptions.get is the joined list (DMs and private groups
+        // included), rooms.get and the caller's already-loaded sidebar
+        // rooms are unioned in case either source omits a room type.
+        let rooms = if search_all {
+            let subs = self.get_json("/api/v1/subscriptions.get").ok();
+            let listed = self.get_json("/api/v1/rooms.get").ok();
+            joined_room_ids(room_id, known_rooms, subs.as_ref(), listed.as_ref())
+        } else {
+            vec![room_id.to_string()]
+        };
+        on_progress(0, rooms.len());
         // Fan out per room in parallel (cap 8): sequential chat.search
         // over every joined room made global search take rooms x RTT.
         let mut messages: Vec<ChatMessage> = Vec::new();
+        let mut done = 0usize;
         for chunk in rooms.chunks(8) {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                break;
+            }
             let found: Vec<Vec<ChatMessage>> = std::thread::scope(|scope| {
                 let handles: Vec<_> = chunk
                     .iter()
@@ -639,6 +639,8 @@ impl Rc0743Session {
             for mut part in found {
                 messages.append(&mut part);
             }
+            done += chunk.len();
+            on_progress(done, rooms.len());
             { let mut partial=messages.clone(); partial.sort_by(|a,b|b.ts.cmp(&a.ts)); partial.dedup_by(|a,b|a.id==b.id); partial.truncate(count as usize); on_partial(partial); }
         }
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
@@ -2099,6 +2101,43 @@ async fn wait_connected(socket: &mut Socket) -> Result<(), String> {
     Err("ddp connect timed out".into())
 }
 
+/// Joined-room ids for an all-rooms search: the current room first, then
+/// every room the caller already knows (the sidebar list), then
+/// `subscriptions.get` (`update[].rid`, the joined list) and `rooms.get`
+/// (`update[]._id`). Deduped, order preserved, blanks dropped.
+fn joined_room_ids(
+    current: &str,
+    known: &[String],
+    subs: Option<&Value>,
+    rooms: Option<&Value>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |id: &str| {
+        if !id.is_empty() && !out.iter().any(|seen| seen == id) {
+            out.push(id.to_string());
+        }
+    };
+    push(current);
+    for id in known {
+        push(id);
+    }
+    if let Some(body) = subs {
+        for sub in body.get("update").and_then(|v| v.as_array()).into_iter().flatten() {
+            if let Some(id) = sub.get("rid").and_then(|v| v.as_str()) {
+                push(id);
+            }
+        }
+    }
+    if let Some(body) = rooms {
+        for room in body.get("update").and_then(|v| v.as_array()).into_iter().flatten() {
+            if let Some(id) = room.get("_id").and_then(|v| v.as_str()) {
+                push(id);
+            }
+        }
+    }
+    out
+}
+
 pub fn ws_url(server: &str) -> Result<String, String> {
     let mut url = reqwest::Url::parse(server).map_err(|err| err.to_string())?;
     match url.scheme() {
@@ -2113,11 +2152,38 @@ pub fn ws_url(server: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        auth_from_login, classify_login_frame, is_connected_frame, parse_result, push_buffered,
-        ws_url, CancelledIds, Command, MAX_BUFFERED_COMMANDS, MAX_CANCELLED_IDS,
+        auth_from_login, classify_login_frame, is_connected_frame, joined_room_ids, parse_result,
+        push_buffered, ws_url, CancelledIds, Command, MAX_BUFFERED_COMMANDS, MAX_CANCELLED_IDS,
     };
     use crate::{connect, Error, Session};
     use serde_json::json;
+
+    #[test]
+    fn global_search_covers_every_joined_room() {
+        // A never-opened private group only in subscriptions, a DM only in
+        // the caller's sidebar list, a channel only in rooms.get: all are
+        // searched, current room first, no duplicates.
+        let subs = json!({"update": [
+            {"rid": "CURRENT", "t": "c"},
+            {"rid": "UNOPENED", "t": "p"},
+            {"rid": "", "t": "c"}
+        ]});
+        let rooms = json!({"update": [{"_id": "CURRENT"}, {"_id": "LISTED"}]});
+        let known = vec!["DM-ROOM".to_string(), "UNOPENED".to_string()];
+        assert_eq!(
+            joined_room_ids("CURRENT", &known, Some(&subs), Some(&rooms)),
+            vec!["CURRENT", "DM-ROOM", "UNOPENED", "LISTED"]
+        );
+        // Either source failing still leaves the other plus known rooms.
+        assert_eq!(
+            joined_room_ids("CURRENT", &known, None, Some(&rooms)),
+            vec!["CURRENT", "DM-ROOM", "UNOPENED", "LISTED"]
+        );
+        assert_eq!(
+            joined_room_ids("CURRENT", &[], None, None),
+            vec!["CURRENT"]
+        );
+    }
 
     #[test]
     fn websocket_url_uses_the_0743_path() {

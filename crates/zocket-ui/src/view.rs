@@ -2371,9 +2371,12 @@ pub struct FlexRequest<'a> {
 /// `roomFilesWithSearchText`. Members is the method `getUsersOfRoom`.
 /// Search is `rocketchatSearch.getProvider` then `rocketchatSearch.search`.
 thread_local! { pub static PARTIAL: std::cell::RefCell<Option<std::sync::Arc<dyn Fn(Vec<zocket_protocol::ChatMessage>)+Send+Sync>>> = const { std::cell::RefCell::new(None) }; }
+thread_local! { pub static PROGRESS: std::cell::RefCell<Option<std::sync::Arc<dyn Fn(usize, usize)+Send+Sync>>> = const { std::cell::RefCell::new(None) }; }
 pub fn load_flex(
     session: &Rc0743Session,
     room: &Room,
+    known_rooms: &[String],
+    search_cancel: Option<&std::sync::atomic::AtomicBool>,
     request: &FlexRequest<'_>,
 ) -> (String, String, FlexPayload) {
     let FlexRequest {
@@ -2442,9 +2445,20 @@ pub fn load_flex(
                 Vec::new()
             } else {
                 session
-                    .search_messages_streaming(&room.id, query.trim(), all, used, &mut |partial| {
-                        if let Some(cb) = PARTIAL.with(|c| c.borrow().clone()) { cb(partial); }
-                    })
+                    .search_messages_streaming(
+                        &room.id,
+                        query.trim(),
+                        all,
+                        used,
+                        known_rooms,
+                        search_cancel,
+                        &mut |partial| {
+                            if let Some(cb) = PARTIAL.with(|c| c.borrow().clone()) { cb(partial); }
+                        },
+                        &mut |done, total| {
+                            if let Some(cb) = PROGRESS.with(|c| c.borrow().clone()) { cb(done, total); }
+                        },
+                    )
                     .unwrap_or_default()
             };
             if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
@@ -2491,18 +2505,24 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
             limit,
             messages,
         } => {
-            let chosen = {
+            let (chosen, mode) = {
                 let mut st = state.borrow_mut();
                 st.search_global = global;
+                st.search_progress = (0, 0);
                 st.search_page_size = page_size;
                 st.search_limit = limit;
-                let queried = !st.flex_query.trim().is_empty();
+                let effective = if st.search_global_mode {
+                    st.search_submitted.clone()
+                } else {
+                    st.flex_query.clone()
+                };
+                let queried = !effective.trim().is_empty();
                 st.flex_has_more =
                     queried && zocket_protocol::publication_has_more(messages.len(), limit);
                 // Visible messages must always be findable, even if the
                 // server index lags or omits this room type.
                 let mut merged = messages;
-                let needle = st.flex_query.trim().to_string();
+                let needle = effective.trim().to_string();
                 if !needle.is_empty() {
                     for message in &st.messages {
                         if message.text.contains(&needle)
@@ -2514,9 +2534,14 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
                     merged.sort_by(|a, b| b.ts.cmp(&a.ts));
                 }
                 st.flex_messages = merged;
-                st.search_all
+                (st.search_all, st.search_global_mode)
             };
-            ui.set_flex_global_search(global);
+            // The teal global header follows the mode the panel was opened
+            // in, not the provider flag: a server without
+            // GlobalSearchEnabled still gets a distinct global panel, and
+            // room search stays plain even when the provider allows global.
+            ui.set_flex_global_search(mode);
+            ui.set_flex_global_enabled(global);
             ui.set_flex_search_all(chosen.unwrap_or(global));
             paint_flex_messages(ui, state);
         }
@@ -2598,9 +2623,18 @@ pub fn flex(ui: &App, state: &Shared) {
                 .replace("<code class='code-colors inline'>", "")
                 .replace("</code>", "");
             ui.set_flex_note(hint.into());
-            ui.set_flex_searched(!st.flex_query.trim().is_empty());
-            ui.set_flex_global_search(st.search_global);
+            let effective = if st.search_global_mode {
+                &st.search_submitted
+            } else {
+                &st.flex_query
+            };
+            ui.set_flex_searched(!effective.trim().is_empty());
+            ui.set_flex_global_search(st.search_global_mode);
+            ui.set_flex_global_enabled(st.search_global);
             ui.set_flex_search_all(st.search_all.unwrap_or(st.search_global));
+            ui.set_flex_search_running(st.flex_loading && st.search_global_mode);
+            ui.set_flex_search_progress_done(st.search_progress.0 as i32);
+            ui.set_flex_search_progress_total(st.search_progress.1 as i32);
         }
         "members-list" => {
             ui.set_flex_filter_label(
@@ -4285,8 +4319,13 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
         "rocket-search" => "No_results_found",
         _ => "",
     };
+    let effective_query = if st.search_global_mode {
+        st.search_submitted.clone()
+    } else {
+        st.flex_query.clone()
+    };
     let show_empty = match id.as_str() {
-        "rocket-search" => st.flex_loaded && !st.flex_query.trim().is_empty(),
+        "rocket-search" => st.flex_loaded && !effective_query.trim().is_empty(),
         "starred-messages" | "pinned-messages" | "mentions" | "snippeted-messages" => {
             st.flex_loaded
         }
@@ -4299,11 +4338,14 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
             "".into()
         },
     );
-    ui.set_flex_searched(!st.flex_query.trim().is_empty());
+    ui.set_flex_searched(!effective_query.trim().is_empty());
+    ui.set_flex_search_running(id == "rocket-search" && st.flex_loading && st.search_global_mode);
+    ui.set_flex_search_progress_done(st.search_progress.0 as i32);
+    ui.set_flex_search_progress_total(st.search_progress.1 as i32);
     let paging = zocket_protocol::flex_list_pages(&id);
     let has_more = st.flex_has_more;
     // Search draws `{{> loading}}` while `searching`, not while `hasMore`.
-    let searching = id == "rocket-search" && st.flex_loading && !st.flex_query.trim().is_empty();
+    let searching = id == "rocket-search" && st.flex_loading && !effective_query.trim().is_empty();
     let snippet_dots = zocket_protocol::snippet_shows_more(&id) && has_more;
     let (mut messages, bodies) = flex_message_models(&st, ui);
     drop(st);

@@ -1840,8 +1840,16 @@ component SearchPanel inherits Rectangle {
     // `#global-search`, shown when the provider's GlobalSearchEnabled is on.
     in property <bool> global-enabled: false;
     in-out property <bool> global-on: false;
+    // Sidebar global search: no realtime search while typing; the search
+    // button / Enter submits, progress + cancel show while it runs.
+    in property <bool> global-mode: false;
+    in property <bool> running: false;
+    in property <int> progress-done: 0;
+    in property <int> progress-total: 0;
     in-out property <string> query;
     callback query-edited(string);
+    callback submit(string);
+    callback cancel-search();
     callback global-toggled(bool);
     // `.rocket-default-search-results` scroll. The list raises `limit` at the bottom.
     callback scrolled(length, length, length, length);
@@ -1880,8 +1888,63 @@ component SearchPanel inherits Rectangle {
             icon: "magnifier";
             placeholder: T.tr("Search_Messages");
             edited(text) => { root.query-edited(text); }
+            accepted(text) => { if root.global-mode { root.submit(text); } }
         }
-        if root.global-enabled: Rectangle {
+        if root.global-mode: HorizontalLayout {
+            height: 36px;
+            spacing: 10px;
+            alignment: start;
+            Rectangle {
+                width: 96px;
+                height: 36px;
+                border-radius: 4px;
+                background: root.running ? Theme.gray-medium : (search-touch.has-hover ? #0a656e : #0e7c86);
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "検索";
+                    font-size: 14px;
+                    font-weight: 700;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                search-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { if !root.running { root.submit(root.query); } }
+                }
+            }
+            if root.running: Rectangle {
+                width: 96px;
+                height: 36px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Theme.gray;
+                background: cancel-touch.has-hover ? Theme.gray-lightest : #ffffff;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "キャンセル";
+                    font-size: 14px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                cancel-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.cancel-search(); }
+                }
+            }
+            if root.running: Text {
+                text: root.progress-total > 0
+                    ? "検索中… " + root.progress-done + " / " + root.progress-total + " ルーム"
+                    : "検索中…";
+                font-size: 13px;
+                color: Theme.gray;
+                vertical-alignment: center;
+            }
+        }
+        if root.global-enabled && !root.global-mode: Rectangle {
             height: 22px;
             TouchArea {
                 mouse-cursor: pointer;
@@ -3549,6 +3612,10 @@ component FlexPanel inherits Rectangle {
     in property <string> conference-secondary;
     in property <bool> searched;
     in property <bool> global-search: false;
+    in property <bool> global-enabled: false;
+    in property <bool> search-running: false;
+    in property <int> search-progress-done: 0;
+    in property <int> search-progress-total: 0;
     in-out property <bool> search-all: false;
     in property <RoomInfoData> info;
     in property <[MemberRow]> members;
@@ -3580,6 +3647,8 @@ component FlexPanel inherits Rectangle {
     in-out property <string> query;
     callback close();
     callback search-edited(string);
+    callback search-submit(string);
+    callback search-cancel();
     callback global-toggled(bool);
     callback action(string);
     callback toggle-filter();
@@ -3842,10 +3911,16 @@ component FlexPanel inherits Rectangle {
                 body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
                 empty: root.empty;
                 searched: root.searched;
-                global-enabled: root.global-search;
+                global-enabled: root.global-enabled;
+                global-mode: root.global-search;
+                running: root.search-running;
+                progress-done: root.search-progress-done;
+                progress-total: root.search-progress-total;
                 global-on <=> root.search-all;
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
+                submit(text) => { root.search-submit(text); }
+                cancel-search() => { root.search-cancel(); }
                 global-toggled(on) => { root.global-toggled(on); }
                 scrolled(previous, y, visible, content) => { root.messages-scrolled(previous, y, visible, content); }
             }
@@ -4088,6 +4163,10 @@ export component App inherits Window {
     in property <string> conference-secondary;
     in property <bool> flex-searched;
     in property <bool> flex-global-search: false;
+    in property <bool> flex-global-enabled: false;
+    in property <bool> flex-search-running: false;
+    in property <int> flex-search-progress-done: 0;
+    in property <int> flex-search-progress-total: 0;
     in-out property <bool> flex-search-all: false;
     in property <RoomInfoData> flex-info;
     in property <[MemberRow]> flex-members;
@@ -4455,6 +4534,8 @@ export component App inherits Window {
     callback close-flex();
     callback flex-search-edited(string);
     callback flex-global-toggled(bool);
+    callback flex-search-submit(string);
+    callback flex-search-cancel();
     callback flex-action(string);
     callback flex-filter();
     callback jump-unread();
@@ -5436,6 +5517,10 @@ export component App inherits Window {
             conference-secondary: root.conference-secondary;
             searched: root.flex-searched;
             global-search: root.flex-global-search;
+            global-enabled: root.flex-global-enabled;
+            search-running: root.flex-search-running;
+            search-progress-done: root.flex-search-progress-done;
+            search-progress-total: root.flex-search-progress-total;
             search-all <=> root.flex-search-all;
             info: root.flex-info;
             members: root.flex-members;
@@ -5483,6 +5568,8 @@ export component App inherits Window {
             query <=> root.flex-query;
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
+            search-submit(text) => { root.flex-search-submit(text); }
+            search-cancel() => { root.flex-search-cancel(); }
             global-toggled(on) => { root.flex-global-toggled(on); }
             action(id) => { root.flex-action(id); }
             toggle-filter => { root.flex-filter(); }

@@ -168,6 +168,17 @@ pub struct State {
     pub flex_show_all: bool,
     /// Provider `GlobalSearchEnabled`. The checkbox is hidden when this is false.
     pub search_global: bool,
+    /// Opened from the sidebar 全検索 button: all-rooms search that only
+    /// runs on the search button / Enter, never while typing. Kept apart
+    /// from the provider flag so a provider without GlobalSearchEnabled
+    /// (or a room switch) cannot silently scope it back to one room.
+    pub search_global_mode: bool,
+    /// The query the open global search actually ran (button / Enter).
+    /// `flex_query` is what is typed; they differ until submitted.
+    pub search_submitted: String,
+    /// Rooms searched / rooms to search in the running global search.
+    pub search_progress: (usize, usize),
+    pub search_cancel: Option<Arc<AtomicBool>>,
     /// `None` until the global-search checkbox is toggled. The box starts checked
     /// when the provider allows it (`result.js`).
     pub search_all: Option<bool>,
@@ -822,6 +833,10 @@ impl State {
             flex_query: String::new(),
             flex_show_all: false,
             search_global: false,
+            search_global_mode: false,
+            search_submitted: String::new(),
+            search_progress: (0, 0),
+            search_cancel: None,
             search_all: None,
             search_limit: 0,
             search_page_size: 10,
@@ -1140,6 +1155,12 @@ impl State {
         self.flex_query.clear();
         self.flex_show_all = false;
         self.search_global = false;
+        self.search_global_mode = false;
+        self.search_submitted.clear();
+        self.search_progress = (0, 0);
+        if let Some(cancel) = self.search_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.search_all = None;
         self.search_limit = 0;
         self.search_page_size = 10;
@@ -3484,6 +3505,13 @@ fn wire(ui: &App, state: &Shared) {
         }
     });
     on!(ui, state, on_flex_search_edited, |ui, state, text| {
+        // Global search runs only on the search button / Enter: typing
+        // just edits the query, previous results stay until submitted.
+        if state.borrow().flex == "rocket-search" && state.borrow().search_global_mode {
+            state.borrow_mut().flex_query = text.to_string();
+            view::flex(&ui, state);
+            return;
+        }
         let id = {
             let mut st = state.borrow_mut();
             st.flex_query = text.to_string();
@@ -3525,6 +3553,40 @@ fn wire(ui: &App, state: &Shared) {
             view::flex(&ui, state);
             reload_flex(&ui, state);
         }
+    });
+    on!(ui, state, on_flex_search_submit, |ui, state, text| {
+        {
+            let mut st = state.borrow_mut();
+            st.flex_query = text.to_string();
+            st.search_submitted = text.to_string();
+            st.search_limit = 0;
+            st.flex_messages.clear();
+            st.flex_loaded = false;
+            st.flex_has_more = false;
+            st.flex_gen = st.flex_gen.wrapping_add(1);
+            st.search_progress = (0, 0);
+            if let Some(cancel) = st.search_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            st.search_cancel = Some(Arc::new(AtomicBool::new(false)));
+        }
+        view::flex(&ui, state);
+        reload_flex(&ui, state);
+    });
+    on!(ui, state, on_flex_search_cancel, |ui, state| {
+        {
+            let mut st = state.borrow_mut();
+            if let Some(cancel) = st.search_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            // Late partial/final results carry the old generation and are
+            // ignored; the fan-out itself stops at the next room chunk.
+            st.flex_gen = st.flex_gen.wrapping_add(1);
+            st.flex_loading = false;
+            st.search_progress = (0, 0);
+        }
+        view::flex(&ui, state);
+        view::paint_flex_messages(&ui, state);
     });
     on!(ui, state, on_flex_filter, |ui, state| {
         {
@@ -6208,7 +6270,9 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
     if state.borrow().livechat.nav {
         livechat_ui::paint_nav(ui, state);
     }
-    let reset_search = switched && state.borrow().flex == "rocket-search";
+    let reset_search = switched
+        && state.borrow().flex == "rocket-search"
+        && !state.borrow().search_global_mode;
     if reset_search {
         let mut st = state.borrow_mut();
         st.search_all = None;
@@ -6974,7 +7038,12 @@ fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f3
             return;
         }
         if st.flex == "rocket-search" {
-            if st.flex_query.trim().is_empty() {
+            let query = if st.search_global_mode {
+                &st.search_submitted
+            } else {
+                &st.flex_query
+            };
+            if query.trim().is_empty() {
                 return;
             }
             zocket_protocol::next_search_limit(
@@ -8722,12 +8791,20 @@ fn open_global_search(ui: &App, state: &Shared) {
     {
         let mut st = state.borrow_mut();
         st.search_all = Some(true);
-        st.search_global = true;
+        st.search_global_mode = true;
+        // Nothing runs until the search button / Enter.
+        st.search_submitted.clear();
+        st.flex_messages.clear();
+        st.flex_loaded = false;
+        st.flex_has_more = false;
+        st.search_progress = (0, 0);
+        if let Some(cancel) = st.search_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
     }
     ui.set_flex_global_search(true);
     ui.set_flex_search_all(true);
     view::flex(ui, state);
-    reload_flex(ui, state);
 }
 
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
@@ -8763,6 +8840,12 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
             if id == "rocket-search" {
                 st.search_all = None;
                 st.search_global = false;
+                st.search_global_mode = false;
+                st.search_submitted.clear();
+                st.search_progress = (0, 0);
+                if let Some(cancel) = st.search_cancel.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
                 st.search_limit = 0;
                 st.search_page_size = 10;
             }
@@ -8856,7 +8939,13 @@ fn reload_flex(ui: &App, state: &Shared) {
     };
     let st = state.borrow();
     let flex = st.flex.clone();
-    let query = st.flex_query.clone();
+    let query = if st.search_global_mode {
+        st.search_submitted.clone()
+    } else {
+        st.flex_query.clone()
+    };
+    let known_rooms: Vec<String> = st.rooms.iter().map(|room| room.id.clone()).collect();
+    let search_cancel = st.search_cancel.clone();
     let show_all = st.flex_show_all;
     let user = st.flex_user.clone();
     let user_language = view::account_language(&st);
@@ -8887,10 +8976,16 @@ fn reload_flex(ui: &App, state: &Shared) {
                 view::PARTIAL.with(|c| *c.borrow_mut()=Some(std::sync::Arc::new(move |partial| {
                     post_ui(move |ui,state| { if state.borrow().flex_gen==gen2 && state.borrow().flex=="rocket-search" { state.borrow_mut().flex_messages=partial; view::paint_flex_messages(ui,state); } });
                 })));
+                let gen3=gen;
+                view::PROGRESS.with(|c| *c.borrow_mut()=Some(std::sync::Arc::new(move |done,total| {
+                    post_ui(move |ui,state| { if state.borrow().flex_gen==gen3 && state.borrow().flex=="rocket-search" { state.borrow_mut().search_progress=(done,total); view::paint_flex_messages(ui,state); } });
+                })));
             }
             let (flex, user, payload) = view::load_flex(
                 &session,
                 &room,
+                &known_rooms,
+                search_cancel.as_deref(),
                 &view::FlexRequest {
                     id: &flex,
                     query: &query,
@@ -13899,6 +13994,11 @@ pub(crate) fn close_flex_tab(ui: &App, state: &Shared) {
     close_room_forms(ui, state);
     let mut st = state.borrow_mut();
     st.attach.preview = false;
+    if let Some(cancel) = st.search_cancel.take() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    st.flex_loading = false;
+    st.search_progress = (0, 0);
     st.flex.clear();
     let back = std::mem::take(&mut st.panel_return);
     st.mail = view::MailView {
