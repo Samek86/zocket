@@ -5597,11 +5597,11 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
         st.me = loaded.me;
         st.prefs = loaded.prefs;
         // Sidebar choices are local: 0.74.3 drops these keys server-side.
-        if let Some(v)=&st.hosts.sidebar_sort { st.prefs.insert("sidebarSortby".into(), json!(v)); }
+        if let Some(v)=st.hosts.sidebar_sort.clone() { st.prefs.insert("sidebarSortby".into(), json!(v)); }
         if let Some(v)=st.hosts.sidebar_group_by_type { st.prefs.insert("sidebarGroupByType".into(), json!(v)); }
         if let Some(v)=st.hosts.sidebar_show_favorites { st.prefs.insert("sidebarShowFavorites".into(), json!(v)); }
         if let Some(v)=st.hosts.sidebar_show_unread { st.prefs.insert("sidebarShowUnread".into(), json!(v)); }
-        if let Some(v)=&st.hosts.sidebar_view_mode { st.prefs.insert("sidebarViewMode".into(), json!(v)); }
+        if let Some(v)=st.hosts.sidebar_view_mode.clone() { st.prefs.insert("sidebarViewMode".into(), json!(v)); }
         if let Some(v)=st.hosts.sidebar_hide_avatar { st.prefs.insert("sidebarHideAvatar".into(), json!(v)); }
         st.permissions = loaded.permissions;
         st.commands = loaded.commands;
