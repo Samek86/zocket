@@ -3395,7 +3395,7 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_attach_act, |ui, state, action| {
         if action.as_str() == "close-panel" {
-            close_flex_tab(&ui, state);
+            attachments::close(&ui, state);
         } else {
             attachments::act(&ui, state, action.as_str());
         }
@@ -7046,7 +7046,7 @@ fn composer_focus_action(
         && !ui.get_read_only()
         && !ui.get_presence_open()
         && !ui.get_attach_preview_open()
-        && !(ui.get_flex_open() && ui.get_flex_kind().as_str() == "attachments");
+        && !(ui.get_screen().as_str() == "attachments");
     Some(shortcut::type_to_focus(
         shortcut::dom_key_code(code),
         ctrl || ui.get_ctrl_held(),
@@ -8725,7 +8725,7 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
 }
 
 fn reload_flex(ui: &App, state: &Shared) {
-    if state.borrow().flex == "attachments-all" {
+    if ui.get_screen().as_str() == "attachments" {
         attachments::paint(ui, state);
         return;
     }

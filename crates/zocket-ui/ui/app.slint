@@ -2481,31 +2481,23 @@ Flickable {
 // opens QuickLook; arrows move the selection.
 component AttachChipRow inherits Flickable {
     in property <[AttachChip]> chips;
+    in property <int> columns: 5;
     callback picked(string);
-    height: 28px;
-    content-width: layout.preferred-width;
-    content-height: 28px;
-    layout := HorizontalLayout {
+    content-height: layout.preferred-height;
+    layout := GridLayout {
         spacing: 6px;
-        alignment: start;
-        for chip in root.chips: Rectangle {
-            width: label.preferred-width + 20px;
+        for chip[index] in root.chips: Rectangle {
+            row: index / root.columns;
+            col: mod(index, root.columns);
             height: 28px;
             border-radius: 14px;
             background: chip.selected ? Theme.primary : (chip-touch.has-hover ? #e8eaed : #f2f3f5);
             label := Text {
-                width: 100%;
-                height: 100%;
-                text: chip.label;
-                font-size: 12px;
+                width: 100%; height: 100%; text: chip.label; font-size: 12px;
                 color: chip.selected ? #ffffff : Theme.text;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
-            chip-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.picked(chip.id); }
-            }
+            chip-touch := TouchArea { mouse-cursor: pointer; clicked => { root.picked(chip.id); } }
         }
     }
 }
@@ -2583,23 +2575,20 @@ component AttachPanel inherits FocusScope {
             return false;
         }
     }
+    property <length> rooms-h: min(136px, max(28px, ((root.rooms.length + 3) / 4) * 34px - 6px));
     AttachChipRow {
-        x: 0px;
-        y: 52px;
-        width: 100%;
+        x: 0px; y: 52px; width: 100%; height: 28px; columns: 5;
         chips: root.kinds;
         picked(id) => { root.focus(); root.kind-picked(id); }
     }
     AttachChipRow {
-        x: 0px;
-        y: 88px;
-        width: 100%;
+        x: 0px; y: 88px; width: 100%; height: root.rooms-h; columns: 4;
         chips: root.rooms;
         picked(id) => { root.focus(); root.room-picked(id); }
     }
     Text {
         x: 0px;
-        y: 124px;
+        y: 96px + root.rooms-h;
         width: parent.width - 56px;
         height: 16px;
         text: root.count;
@@ -2610,7 +2599,7 @@ component AttachPanel inherits FocusScope {
     }
     TouchArea {
         x: parent.width - 48px;
-        y: 120px;
+        y: 92px + root.rooms-h;
         width: 48px;
         height: 24px;
         mouse-cursor: pointer;
@@ -2627,7 +2616,7 @@ component AttachPanel inherits FocusScope {
     }
     if root.empty != "": Text {
         x: 0px;
-        y: 180px;
+        y: 152px + root.rooms-h;
         width: 100%;
         text: root.empty;
         font-size: 14px;
@@ -2636,9 +2625,9 @@ component AttachPanel inherits FocusScope {
     }
     attach-list := Flickable {
         x: 0px;
-        y: 144px;
+        y: 116px + root.rooms-h;
         width: 100%;
-        height: parent.height - 144px;
+        height: parent.height - 116px - root.rooms-h;
         content-height: list.preferred-height;
         list := VerticalLayout {
             alignment: start;
@@ -3657,7 +3646,7 @@ component FlexPanel inherits Rectangle {
             tiles: root.call-tiles;
             act(id) => { root.call-act(id); }
         }
-        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "attachments" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "conference": Rectangle {
+        if root.kind == "room" || root.kind == "members" || root.kind == "files" || root.kind == "search" || root.kind == "note" || root.kind == "otr" || root.kind == "conference": Rectangle {
             x: 24px;
             y: root.kind == "members" && root.call-inline ? 268px : 8px;
             width: parent.width - 48px;
@@ -3701,23 +3690,6 @@ component FlexPanel inherits Rectangle {
                 empty: root.empty;
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
-            }
-            if root.kind == "attachments": attach-panel := AttachPanel {
-                width: 100%;
-                height: 100%;
-                rows: root.attach-rows;
-                selected-index: root.attach-selected;
-                focus-gen: root.attach-focus-gen;
-                kinds: root.attach-kinds;
-                rooms: root.attach-rooms;
-                count: root.attach-count;
-                empty: root.attach-empty;
-                query <=> root.attach-query;
-                query-edited(text) => { root.attach-query-edited(text); }
-                kind-picked(id) => { root.attach-kind(id); }
-                room-picked(id) => { root.attach-room(id); }
-                pick(index) => { root.attach-pick(index); }
-                act(action) => { root.attach-act(action); }
             }
             if root.kind == "search": SearchPanel {
                 width: 100%;
@@ -6141,6 +6113,30 @@ export component App inherits Window {
         text-key(k, composing) => { return root.schedule-text-key(k, composing); }
         popup-pick(i) => { root.popup-pick(i); }
         popup-hover(i) => { root.popup-hover(i); }
+    }
+
+    if root.screen == "attachments": Rectangle {
+        x: Theme.sidebar-width;
+        width: parent.width - Theme.sidebar-width;
+        height: parent.height;
+        background: #ffffff;
+        Text { x: 32px; y: 20px; text: "添付ファイル"; font-size: 22px; font-weight: 700; color: Theme.dark; }
+        TouchArea {
+            x: parent.width - 72px; y: 16px; width: 40px; height: 40px; mouse-cursor: pointer;
+            clicked => { root.attach-act("close-panel"); }
+            Text { width: 100%; height: 100%; text: "×"; font-size: 24px; color: Theme.gray; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        AttachPanel {
+            x: 32px; y: 64px; width: parent.width - 64px; height: parent.height - 88px;
+            rows: root.attach-rows; selected-index: root.attach-selected; focus-gen: root.attach-focus-gen;
+            kinds: root.attach-kinds; rooms: root.attach-rooms; count: root.attach-count; empty: root.attach-empty;
+            query <=> root.attach-query;
+            query-edited(text) => { root.attach-query-edited(text); }
+            kind-picked(id) => { root.attach-kind(id); }
+            room-picked(id) => { root.attach-room(id); }
+            pick(index) => { root.attach-pick(index); }
+            act(action) => { root.attach-act(action); }
+        }
     }
 
     if root.presence-open: PresencePopup {
