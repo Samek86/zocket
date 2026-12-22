@@ -564,17 +564,22 @@ impl Rc0743Session {
 
     /// Server-side message search over the FULL room history.
     ///
-    /// REST `GET /api/v1/chat.search?roomId&searchText&count` (0.74.3)
-    /// searches every message in the room on the server, not just the
-    /// history page the client has scrolled into. Verified live against
-    /// the dev server: an old code-block message outside the loaded page
-    /// is found. `messages.search` exists too but returned nothing on
-    /// 0.74.3, so `chat.search` is the route.
+    /// REST `GET /api/v1/chat.search?roomId&searchText&count&offset`
+    /// (0.74.3) searches every message in the room on the server, not
+    /// just the history page the client has scrolled into. Verified live
+    /// against the dev server: an old code-block message outside the
+    /// loaded page is found. `messages.search` exists too but returned
+    /// nothing on 0.74.3, so `chat.search` is the route.
     ///
-    /// `search_all` (the `#global-search` checkbox) fans the same REST
-    /// search out over every joined room and merges by time.
+    /// `search_all` (the `#global-search` checkbox / sidebar global
+    /// search) fans the same REST search out over every joined room and
+    /// merges by time. `limit` is the merged total; each room is asked
+    /// for up to `limit` (paginated, see `collect_search_pages`) so an
+    /// older match in a quiet room is not crowded out by a busy room.
+    /// Room failures are counted in the outcome instead of being
+    /// swallowed; if every room fails the search itself errors.
     pub fn search_messages(&self, room_id:&str, text:&str, search_all:bool, limit:i64) -> Result<Vec<ChatMessage>,Error> {
-        self.search_messages_streaming(room_id,text,search_all,limit,&[],None,&mut |_|{},&mut |_,_|{})
+        Ok(self.search_messages_streaming(room_id,text,search_all,limit,&[],None,&mut |_|{},&mut |_,_|{})?.messages)
     }
     pub fn search_messages_streaming(
         &self,
@@ -586,15 +591,20 @@ impl Rc0743Session {
         cancel: Option<&std::sync::atomic::AtomicBool>,
         on_partial: &mut dyn FnMut(Vec<ChatMessage>),
         on_progress: &mut dyn FnMut(usize, usize),
-    ) -> Result<Vec<ChatMessage>, Error> {
+    ) -> Result<SearchOutcome, Error> {
         let count = limit.max(1);
         // Every joined room, including ones never opened in this session:
         // subscriptions.get is the joined list (DMs and private groups
         // included), rooms.get and the caller's already-loaded sidebar
         // rooms are unioned in case either source omits a room type.
+        // count=1000 asks for the whole joined list instead of a server
+        // default page; ignored harmlessly where unsupported.
         let rooms = if search_all {
-            let subs = self.get_json("/api/v1/subscriptions.get").ok();
-            let listed = self.get_json("/api/v1/rooms.get").ok();
+            let subs = self.get_json("/api/v1/subscriptions.get?count=1000").ok();
+            let listed = self.get_json("/api/v1/rooms.get?count=1000").ok();
+            if subs.is_none() && listed.is_none() {
+                eprintln!("zocket: global search room list failed (subscriptions.get and rooms.get); searching {} known rooms", known_rooms.len() + 1);
+            }
             joined_room_ids(room_id, known_rooms, subs.as_ref(), listed.as_ref())
         } else {
             vec![room_id.to_string()]
@@ -604,39 +614,51 @@ impl Rc0743Session {
         // over every joined room made global search take rooms x RTT.
         let mut messages: Vec<ChatMessage> = Vec::new();
         let mut done = 0usize;
+        let mut failed = 0usize;
+        let mut first_error: Option<String> = None;
+        let mut cancelled = false;
         for chunk in rooms.chunks(8) {
             if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                cancelled = true;
                 break;
             }
-            let found: Vec<Vec<ChatMessage>> = std::thread::scope(|scope| {
+            let found: Vec<(Vec<ChatMessage>, Option<String>)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = chunk
                     .iter()
                     .map(|rid| {
                         scope.spawn(move || {
-                            let path = format!(
-                                "/api/v1/chat.search?roomId={}&searchText={}&count={count}",
-                                query_escape(rid),
-                                query_escape(text)
-                            );
-                            match self.get_json(&path) {
-                                Ok(body) => body
-                                    .get("messages")
-                                    .and_then(|v| v.as_array())
-                                    .into_iter()
-                                    .flatten()
-                                    .map(message_from_value)
-                                    .collect(),
-                                Err(_) => Vec::new(),
-                            }
+                            collect_search_pages(count, cancel, |message: &ChatMessage| message.id.clone(), |want, offset| {
+                                let path = chat_search_path(rid, text, want, offset);
+                                self.get_json(&path)
+                                    .map(|body| {
+                                        body.get("messages")
+                                            .and_then(|v| v.as_array())
+                                            .into_iter()
+                                            .flatten()
+                                            .map(message_from_value)
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .map_err(|err| err.to_string())
+                            })
                         })
                     })
                     .collect();
                 handles
                     .into_iter()
-                    .filter_map(|h| h.join().ok())
+                    .map(|h| match h.join() {
+                        Ok(part) => part,
+                        Err(_) => (Vec::new(), Some("search thread panicked".to_string())),
+                    })
                     .collect()
             });
-            for mut part in found {
+            for (mut part, error) in found {
+                if let Some(error) = error {
+                    failed += 1;
+                    eprintln!("zocket: chat.search failed for one room: {error}");
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
                 messages.append(&mut part);
             }
             done += chunk.len();
@@ -646,7 +668,26 @@ impl Rc0743Session {
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
         messages.dedup_by(|a, b| a.id == b.id);
         messages.truncate(count as usize);
-        Ok(messages)
+        if failed > 0 {
+            eprintln!(
+                "zocket: search finished with {failed}/{} rooms failed, {} results",
+                rooms.len(),
+                messages.len()
+            );
+        }
+        if !cancelled && !rooms.is_empty() && failed >= rooms.len() {
+            return Err(Error::Message(format!(
+                "search failed in all {} rooms: {}",
+                rooms.len(),
+                first_error.unwrap_or_else(|| "unknown error".to_string())
+            )));
+        }
+        Ok(SearchOutcome {
+            messages,
+            rooms_total: rooms.len(),
+            rooms_failed: failed,
+            first_error,
+        })
     }
 
     /// DDP `browseChannels`, the call `directory.js` makes.
@@ -2101,6 +2142,91 @@ async fn wait_connected(socket: &mut Socket) -> Result<(), String> {
     Err("ddp connect timed out".into())
 }
 
+/// Result of a (possibly all-rooms) message search. `rooms_failed`
+/// counts rooms whose `chat.search` errored; their results are missing
+/// from `messages`, so the caller can warn instead of presenting a
+/// partial result as complete.
+#[derive(Debug, Clone, Default)]
+pub struct SearchOutcome {
+    pub messages: Vec<ChatMessage>,
+    pub rooms_total: usize,
+    pub rooms_failed: usize,
+    pub first_error: Option<String>,
+}
+
+/// One `chat.search` page request. `offset` pages past the newest
+/// `count` matches, so a room can be walked beyond a server-side cap
+/// on `count`.
+fn chat_search_path(room_id: &str, text: &str, count: i64, offset: i64) -> String {
+    format!(
+        "/api/v1/chat.search?roomId={}&searchText={}&count={count}&offset={offset}",
+        query_escape(room_id),
+        query_escape(text)
+    )
+}
+
+/// Collect up to `limit` matches from one room through `fetch(count,
+/// offset)`, in pages of at most 100. A page shorter than requested
+/// usually means the room is exhausted, but it can also mean the
+/// server caps `count` below the request; then the cap is adopted as
+/// the page size and paging continues at that size until a page comes
+/// back short at the adopted size (or empty). 0.74.3 ignores `offset`
+/// and repeats the first page, so a page with no new ids also ends
+/// the walk. A fetch error keeps what was already collected and is
+/// reported alongside it.
+fn collect_search_pages<T, F, K>(
+    limit: i64,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    key: K,
+    mut fetch: F,
+) -> (Vec<T>, Option<String>)
+where
+    F: FnMut(i64, i64) -> Result<Vec<T>, String>,
+    K: Fn(&T) -> String,
+{
+    let limit = limit.max(1) as usize;
+    let mut collected: Vec<T> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut offset: i64 = 0;
+    let mut page_cap: i64 = 100;
+    while collected.len() < limit {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            break;
+        }
+        let want = page_cap.min((limit - collected.len()) as i64);
+        match fetch(want, offset) {
+            Ok(page) => {
+                if page.is_empty() {
+                    break;
+                }
+                let got = page.len() as i64;
+                offset += got;
+                let fresh: Vec<T> = page
+                    .into_iter()
+                    .filter(|item| seen.insert(key(item)))
+                    .collect();
+                if fresh.is_empty() {
+                    break;
+                }
+                collected.extend(fresh);
+                if got < want {
+                    if page_cap == got {
+                        // Short page at the adopted page size: exhausted.
+                        break;
+                    }
+                    // Server cap (or a short final page): adopt the size
+                    // and probe once more at it; an exhausted room
+                    // answers empty/short and the loop ends.
+                    page_cap = got;
+                }
+            }
+            Err(error) => return (collected, Some(error)),
+        }
+    }
+    collected.truncate(limit);
+    (collected, None)
+}
+
 /// Joined-room ids for an all-rooms search: the current room first, then
 /// every room the caller already knows (the sidebar list), then
 /// `subscriptions.get` (`update[].rid`, the joined list) and `rooms.get`
@@ -2152,8 +2278,9 @@ pub fn ws_url(server: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        auth_from_login, classify_login_frame, is_connected_frame, joined_room_ids, parse_result,
-        push_buffered, ws_url, CancelledIds, Command, MAX_BUFFERED_COMMANDS, MAX_CANCELLED_IDS,
+        auth_from_login, chat_search_path, classify_login_frame, collect_search_pages,
+        is_connected_frame, joined_room_ids, parse_result, push_buffered, ws_url, CancelledIds,
+        Command, MAX_BUFFERED_COMMANDS, MAX_CANCELLED_IDS,
     };
     use crate::{connect, Error, Session};
     use serde_json::json;
@@ -2183,6 +2310,98 @@ mod tests {
             joined_room_ids("CURRENT", &[], None, None),
             vec!["CURRENT"]
         );
+    }
+
+    #[test]
+    fn chat_search_pages_with_count_and_offset() {
+        assert_eq!(
+            chat_search_path("ROOM 1", "a&b", 100, 200),
+            "/api/v1/chat.search?roomId=ROOM%201&searchText=a%26b&count=100&offset=200"
+        );
+    }
+
+    #[test]
+    fn search_pagination_walks_past_a_server_count_cap() {
+        // Server caps count at 50 although 100 was requested, and the
+        // room holds 230 matches: paging at the adopted cap collects
+        // the full requested limit, oldest included.
+        let total = 230i64;
+        let mut requests = Vec::new();
+        let (found, error) = collect_search_pages(200, None, |x: &i64| x.to_string(), |count, offset| {
+            requests.push((count, offset));
+            let served = count.min(50);
+            let end = (offset + served).min(total);
+            Ok((offset..end).collect::<Vec<i64>>())
+        });
+        assert_eq!(error, None);
+        assert_eq!(found, (0..200).collect::<Vec<i64>>());
+        assert_eq!(requests[0], (100, 0));
+        assert!(requests.iter().all(|&(_, offset)| offset < 200));
+    }
+
+    #[test]
+    fn search_pagination_stops_on_short_or_empty_page() {
+        // No cap, 30 matches, limit 100: one short page plus the probe
+        // that confirms exhaustion.
+        let (found, error) = collect_search_pages(100, None, |x: &i64| x.to_string(), |count, offset| {
+            let end = (offset + count).min(30);
+            Ok((offset..end.max(offset)).collect::<Vec<i64>>())
+        });
+        assert_eq!(error, None);
+        assert_eq!(found.len(), 30);
+        // Empty room: a single request.
+        let mut calls = 0;
+        let (found, error) = collect_search_pages::<i64, _, _>(100, None, |x: &i64| x.to_string(), |_, _| {
+            calls += 1;
+            Ok(Vec::new())
+        });
+        assert_eq!(error, None);
+        assert!(found.is_empty());
+        assert_eq!(calls, 1);
+        // Exactly one full page at the limit: no extra request.
+        let mut calls = 0;
+        let (found, _) = collect_search_pages(100, None, |x: &i64| x.to_string(), |count, offset| {
+            calls += 1;
+            Ok((offset..offset + count).collect::<Vec<i64>>())
+        });
+        assert_eq!(found.len(), 100);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn search_pagination_keeps_pages_before_an_error() {
+        let mut calls = 0;
+        let (found, error) = collect_search_pages(200, None, |x: &i64| x.to_string(), |count, offset| {
+            calls += 1;
+            if calls == 1 {
+                Ok((offset..offset + count).collect::<Vec<i64>>())
+            } else {
+                Err("boom".to_string())
+            }
+        });
+        assert_eq!(found.len(), 100);
+        assert_eq!(error.as_deref(), Some("boom"));
+        // First-page error: nothing collected, error reported (the
+        // caller counts the room as failed instead of swallowing it).
+        let (found, error) =
+            collect_search_pages::<i64, _, _>(100, None, |x: &i64| x.to_string(), |_, _| Err("down".to_string()));
+        assert!(found.is_empty());
+        assert_eq!(error.as_deref(), Some("down"));
+    }
+
+    #[test]
+    fn search_pagination_stops_when_the_server_ignores_offset() {
+        // 0.74.3 chat.search ignores offset and repeats the first page:
+        // the walk must stop instead of collecting duplicates up to
+        // the limit.
+        let mut calls = 0;
+        let (found, error) = collect_search_pages(200, None, |x: &i64| x.to_string(), |count, _offset| {
+            calls += 1;
+            Ok((0..count.min(15)).collect::<Vec<i64>>())
+        });
+        assert_eq!(error, None);
+        assert_eq!(found, (0..15).collect::<Vec<i64>>());
+        assert_eq!(calls, 2);
     }
 
     #[test]

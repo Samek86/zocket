@@ -2339,9 +2339,16 @@ pub enum FlexPayload {
     /// payload had none). `page_size` is the step the scroll handler adds.
     Search {
         global: bool,
+        /// Load-more step: provider `PageSize` for a room search, 100
+        /// for an all-rooms search.
         page_size: i64,
         limit: i64,
         messages: Vec<zocket_protocol::ChatMessage>,
+        /// Rooms whose server search failed (results incomplete), and
+        /// the error when every room failed.
+        rooms_failed: usize,
+        rooms_total: usize,
+        error: Option<String>,
     },
     Members {
         total: i64,
@@ -2444,11 +2451,15 @@ pub fn load_flex(
                     page_size: 10,
                 });
             let all = zocket_protocol::effective_search_all(setup, search_all);
-            let used = if limit > 0 { limit } else { setup.page_size };
-            let messages = if query.trim().is_empty() {
-                Vec::new()
+            // All-rooms search starts at 100 merged results, not the
+            // provider page size (10): with 10, a common query showed
+            // only the newest 10 across every room and looked like it
+            // searched just the displayed messages.
+            let used = zocket_protocol::initial_search_limit(all, limit, setup.page_size);
+            let (messages, rooms_failed, rooms_total, error) = if query.trim().is_empty() {
+                (Vec::new(), 0, 0, None)
             } else {
-                session
+                match session
                     .search_messages_streaming(
                         &room.id,
                         query.trim(),
@@ -2462,8 +2473,15 @@ pub fn load_flex(
                         &mut |done, total| {
                             if let Some(cb) = PROGRESS.with(|c| c.borrow().clone()) { cb(done, total); }
                         },
-                    )
-                    .unwrap_or_default()
+                    ) {
+                    Ok(outcome) => (
+                        outcome.messages,
+                        outcome.rooms_failed,
+                        outcome.rooms_total,
+                        None,
+                    ),
+                    Err(err) => (Vec::new(), 0, 0, Some(err.to_string())),
+                }
             };
             if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
                 eprintln!(
@@ -2473,9 +2491,12 @@ pub fn load_flex(
             }
             FlexPayload::Search {
                 global: setup.global,
-                page_size: setup.page_size,
+                page_size: zocket_protocol::search_step(all, setup.page_size),
                 limit: used,
                 messages,
+                rooms_failed,
+                rooms_total,
+                error,
             }
         }
         "user-info" => {
@@ -2508,6 +2529,9 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
             page_size,
             limit,
             messages,
+            rooms_failed,
+            rooms_total,
+            error,
         } => {
             let (chosen, mode) = {
                 let mut st = state.borrow_mut();
@@ -2521,25 +2545,27 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
                     st.flex_query.clone()
                 };
                 let queried = !effective.trim().is_empty();
-                st.flex_has_more =
-                    queried && zocket_protocol::publication_has_more(messages.len(), limit);
-                // Visible messages must always be findable, even if the
-                // server index lags or omits this room type.
-                let mut merged = messages;
-                let needle = effective.trim().to_string();
-                if !needle.is_empty() {
-                    for message in &st.messages {
-                        if message.text.contains(&needle)
-                            && !merged.iter().any(|found| found.id == message.id)
-                        {
-                            merged.push(message.clone());
-                        }
-                    }
-                    merged.sort_by(|a, b| b.ts.cmp(&a.ts));
-                }
-                st.flex_messages = merged;
+                st.flex_has_more = queried
+                    && error.is_none()
+                    && zocket_protocol::publication_has_more(messages.len(), limit);
+                // Server results only. Merging locally loaded messages
+                // of the open room masked server failures and made
+                // global search look like it searched just the
+                // displayed subset.
+                st.search_error = match &error {
+                    Some(error) => format!("検索に失敗しました: {error}"),
+                    None if rooms_failed > 0 => format!(
+                        "{rooms_total} ルーム中 {rooms_failed} ルームの検索に失敗しました。結果が不完全な可能性があります。"
+                    ),
+                    None => String::new(),
+                };
+                st.flex_messages = messages;
                 (st.search_all, st.search_global_mode)
             };
+            let search_error = state.borrow().search_error.clone();
+            if !search_error.is_empty() {
+                crate::notice(ui, search_error);
+            }
             // The teal global header follows the mode the panel was opened
             // in, not the provider flag: a server without
             // GlobalSearchEnabled still gets a distinct global panel, and
@@ -4336,7 +4362,9 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
         _ => false,
     };
     ui.set_flex_empty(
-        if show_empty && st.flex_messages.is_empty() && !empty_key.is_empty() {
+        if id == "rocket-search" && !st.search_error.is_empty() && st.flex_messages.is_empty() {
+            st.search_error.clone().into()
+        } else if show_empty && st.flex_messages.is_empty() && !empty_key.is_empty() {
             t(lang, empty_key).into()
         } else {
             "".into()

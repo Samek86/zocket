@@ -139,7 +139,7 @@ pub use broadcast::{
     POPUP_POLL, PREVIEW_WIDTH, STATUS_BROADCASTING, STATUS_FINISHED, STATUS_POLL, STATUS_PREPARING,
     STATUS_READY, STATUS_STARTING, STOP_CLOSE,
 };
-pub use client::{fetch_public_json, run_iframe_login, IframeRun, Rc0743Session};
+pub use client::{fetch_public_json, run_iframe_login, IframeRun, Rc0743Session, SearchOutcome};
 pub use cloud::{
     cloud_connect_params, cloud_connected, cloud_login_url, cloud_page, cloud_pane, cloud_status,
     cloud_update_email_params, CloudPane, CloudStatus,
@@ -184,12 +184,13 @@ pub use group::{
 };
 pub use highlight::{highlight_html, highlight_parts};
 pub use history::{
-    accept_stream_message, effective_search_all, flex_list_pages, jump_action, merge_messages,
+    accept_stream_message, effective_search_all, flex_list_pages, initial_search_limit,
+    jump_action, merge_messages,
     missed_after_reconnect, missed_cursor, missed_params, next_cursor, next_flex_list_limit,
     next_params, next_search_limit, parse_missed, parse_next, parse_surrounding, prepend_unique,
-    publication_has_more, search_method_params, search_setup, snippet_shows_more,
+    publication_has_more, search_method_params, search_setup, search_step, snippet_shows_more,
     surrounding_params, HistoryPage, HistoryWindow, Jump, NextPage, SearchSetup, SurroundingPage,
-    FLEX_LIST_LIMIT, HISTORY_LIMIT,
+    FLEX_LIST_LIMIT, GLOBAL_SEARCH_PAGE_SIZE, HISTORY_LIMIT,
 };
 pub use host::{
     add_host, host_title, info_request, retry_url, server_initials, server_monogram,

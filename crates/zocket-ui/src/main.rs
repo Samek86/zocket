@@ -178,6 +178,9 @@ pub struct State {
     pub search_submitted: String,
     /// Rooms searched / rooms to search in the running global search.
     pub search_progress: (usize, usize),
+    /// Last search failure shown in the panel (all rooms failed, or a
+    /// partial-failure warning). Empty when the search was complete.
+    pub search_error: String,
     pub search_cancel: Option<Arc<AtomicBool>>,
     /// `None` until the global-search checkbox is toggled. The box starts checked
     /// when the provider allows it (`result.js`).
@@ -836,6 +839,7 @@ impl State {
             search_global_mode: false,
             search_submitted: String::new(),
             search_progress: (0, 0),
+            search_error: String::new(),
             search_cancel: None,
             search_all: None,
             search_limit: 0,
@@ -1158,6 +1162,7 @@ impl State {
         self.search_global_mode = false;
         self.search_submitted.clear();
         self.search_progress = (0, 0);
+        self.search_error.clear();
         if let Some(cancel) = self.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -8988,6 +8993,7 @@ fn reload_flex(ui: &App, state: &Shared) {
         view::flex(ui, state);
     }
     if searching {
+        state.borrow_mut().search_error.clear();
         view::paint_flex_messages(ui, state);
     }
     background(
