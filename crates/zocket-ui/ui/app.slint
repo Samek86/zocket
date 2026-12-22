@@ -3119,24 +3119,29 @@ component PresenceChipRow inherits Rectangle {
         border-width: 1px;
         border-color: root.selected == status.id ? Theme.primary : #d6dae0;
         background: root.selected == status.id ? #e8f1fe : (chip-touch.has-hover ? #f2f3f5 : #ffffff);
-        Rectangle {
-            x: 10px;
-            y: 13px;
-            width: 10px;
-            height: 10px;
-            border-radius: 5px;
-            background: Theme.status-color(status.id);
-        }
-        Text {
-            x: 26px;
-            width: parent.width - 30px;
+        // Dot + label as one group, centered both ways in the chip.
+        HorizontalLayout {
+            width: 100%;
             height: 100%;
-            text: status.label;
-            font-size: 12px;
-            font-weight: root.selected == status.id ? 700 : 400;
-            color: Theme.text;
-            vertical-alignment: center;
-            overflow: elide;
+            alignment: center;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: Theme.status-color(status.id);
+                }
+            }
+            Text {
+                height: 100%;
+                text: status.label;
+                font-size: 12px;
+                font-weight: root.selected == status.id ? 700 : 400;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
         }
         chip-touch := TouchArea {
             mouse-cursor: pointer;
@@ -3321,7 +3326,7 @@ component PresencePopup inherits FocusScope {
             x: parent.width - 44px; y: 12px; width: 32px; height: 32px;
             mouse-cursor: pointer;
             clicked => { root.act("close"); }
-            Icon { width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
+            Icon { x: 8px; y: 8px; width: 16px; height: 16px; name: "cross"; tint: Theme.dark; }
         }
         Text { x: 20px; y: 52px; text: "現在のステータス（登録時に適用）"; font-size: 12px; color: #6b7280; }
         PresenceChipRow {
@@ -3338,9 +3343,9 @@ component PresencePopup inherits FocusScope {
         Text { x: 20px; y: 196px; text: "変更日時"; font-size: 12px; color: #6b7280; }
         Text { x: 20px; y: 214px; text: root.when; font-size: 16px; font-weight: 700; color: Theme.text; }
         HorizontalLayout {
-            x: parent.width - 188px; y: 210px; spacing: 8px;
+            x: parent.width - 188px; y: 207px; spacing: 8px;
             for preset in [{ id: "hour1", label: "1時間後" }, { id: "tomorrow9", label: "明日9時" }]: Rectangle {
-                width: 80px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
+                width: 80px; height: 36px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
                 Text { width: 100%; height: 100%; text: preset.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { mouse-cursor: pointer; clicked => { root.step(preset.id); } }
             }
