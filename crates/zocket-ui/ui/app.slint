@@ -2030,8 +2030,6 @@ component SearchPanel inherits Rectangle {
         body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
         scrolled(previous, y, visible, content) => { root.scrolled(previous, y, visible, content); }
     }
-}
-
     if root.split: Rectangle {
         x: root.width - root.preview-w;
         y: header.preferred-height + 12px;
