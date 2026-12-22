@@ -2488,6 +2488,9 @@ component AttachChipRow inherits Flickable {
     callback picked(string);
     content-height: layout.preferred-height;
     layout := GridLayout {
+        // Cap the grid at pill width per chip so a short row (kinds)
+        // does not stretch its cells across the whole panel.
+        width: min(root.width, root.chips.length * 186px);
         spacing: 6px;
         for chip[index] in root.chips: Rectangle {
             row: index / root.columns;
