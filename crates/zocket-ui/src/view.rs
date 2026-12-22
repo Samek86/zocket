@@ -2349,6 +2349,10 @@ pub enum FlexPayload {
         rooms_failed: usize,
         rooms_total: usize,
         error: Option<String>,
+        cursors: Vec<zocket_protocol::SearchCursor>,
+        scanned: usize,
+        has_older: bool,
+        append: bool,
     },
     Members {
         total: i64,
@@ -2373,6 +2377,8 @@ pub struct FlexRequest<'a> {
     /// the provider page size (`payload.limit || PageSize`). The message
     /// lists use 50 when this is 0.
     pub limit: i64,
+    pub search_older: bool,
+    pub search_cursors: &'a [zocket_protocol::SearchCursor],
 }
 
 /// Loads the open flex tab off the UI thread.
@@ -2398,6 +2404,8 @@ pub fn load_flex(
         user_language,
         search_all,
         limit,
+        search_older,
+        search_cursors,
     } = *request;
     let list_limit = if limit > 0 {
         limit
@@ -2456,8 +2464,21 @@ pub fn load_flex(
             // only the newest 10 across every room and looked like it
             // searched just the displayed messages.
             let used = zocket_protocol::initial_search_limit(all, limit, setup.page_size);
-            let (messages, rooms_failed, rooms_total, error) = if query.trim().is_empty() {
-                (Vec::new(), 0, 0, None)
+            let (messages, rooms_failed, rooms_total, error, cursors, scanned, has_older) = if query.trim().is_empty() {
+                (Vec::new(), 0, 0, None, Vec::new(), 0, false)
+            } else if search_older && all {
+                match session.search_older_streaming(
+                    query.trim(),
+                    search_cursors,
+                    100,
+                    search_cancel,
+                    &mut |done, total| {
+                        if let Some(cb) = PROGRESS.with(|c| c.borrow().clone()) { cb(done, total); }
+                    },
+                ) {
+                    Ok(outcome) => (outcome.messages, outcome.rooms_failed, outcome.rooms_total, None, outcome.cursors, outcome.scanned, outcome.has_older),
+                    Err(err) => (Vec::new(), 0, 0, Some(err.to_string()), search_cursors.to_vec(), 0, true),
+                }
             } else {
                 match session
                     .search_messages_streaming(
@@ -2479,8 +2500,11 @@ pub fn load_flex(
                         outcome.rooms_failed,
                         outcome.rooms_total,
                         None,
+                        outcome.cursors,
+                        outcome.scanned,
+                        outcome.has_older,
                     ),
-                    Err(err) => (Vec::new(), 0, 0, Some(err.to_string())),
+                    Err(err) => (Vec::new(), 0, 0, Some(err.to_string()), Vec::new(), 0, false),
                 }
             };
             if std::env::var_os("ZOCKET_DEBUG_SELECT").is_some() {
@@ -2497,6 +2521,10 @@ pub fn load_flex(
                 rooms_failed,
                 rooms_total,
                 error,
+                cursors,
+                scanned,
+                has_older,
+                append: search_older && all,
             }
         }
         "user-info" => {
@@ -2532,6 +2560,10 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
             rooms_failed,
             rooms_total,
             error,
+            cursors,
+            scanned,
+            has_older,
+            append,
         } => {
             let (chosen, mode) = {
                 let mut st = state.borrow_mut();
@@ -2545,9 +2577,20 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
                     st.flex_query.clone()
                 };
                 let queried = !effective.trim().is_empty();
-                st.flex_has_more = queried
+                st.flex_has_more = !st.search_global_mode
+                    && queried
                     && error.is_none()
                     && zocket_protocol::publication_has_more(messages.len(), limit);
+                if st.search_global_mode {
+                    st.search_cursors = cursors;
+                    st.search_has_older = has_older && error.is_none();
+                    st.search_rooms_total = rooms_total;
+                    if append {
+                        st.search_scanned = st.search_scanned.saturating_add(scanned);
+                    } else {
+                        st.search_scanned = scanned;
+                    }
+                }
                 // Server results only. Merging locally loaded messages
                 // of the open room masked server failures and made
                 // global search look like it searched just the
@@ -2559,7 +2602,23 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
                     ),
                     None => String::new(),
                 };
-                st.flex_messages = messages;
+                if append {
+                    for message in messages {
+                        if !st.flex_messages.iter().any(|old| old.id == message.id) {
+                            st.flex_messages.push(message);
+                        }
+                    }
+                    st.flex_messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+                } else {
+                    st.flex_messages = messages;
+                    if st.search_global_mode {
+                        st.search_selected = st
+                            .flex_messages
+                            .first()
+                            .map(|message| message.id.clone())
+                            .unwrap_or_default();
+                    }
+                }
                 (st.search_all, st.search_global_mode)
             };
             let search_error = state.borrow().search_error.clone();
@@ -2665,6 +2724,8 @@ pub fn flex(ui: &App, state: &Shared) {
             ui.set_flex_search_running(st.flex_loading && st.search_global_mode);
             ui.set_flex_search_progress_done(st.search_progress.0 as i32);
             ui.set_flex_search_progress_total(st.search_progress.1 as i32);
+            ui.set_flex_search_has_older(st.search_global_mode && st.search_has_older);
+            ui.set_flex_search_selected_id(st.search_selected.clone().into());
         }
         "members-list" => {
             ui.set_flex_filter_label(
@@ -4374,6 +4435,94 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
     ui.set_flex_search_running(id == "rocket-search" && st.flex_loading && st.search_global_mode);
     ui.set_flex_search_progress_done(st.search_progress.0 as i32);
     ui.set_flex_search_progress_total(st.search_progress.1 as i32);
+    // Global search scope + preview (full-main screen, attachments-style:
+    // row click selects, only the preview button jumps).
+    let (status, preview_title, preview_meta, preview_body) =
+        if st.search_global_mode && !st.search_submitted.trim().is_empty() {
+            let oldest = st
+                .flex_messages
+                .iter()
+                .map(|message| message.ts.as_str())
+                .min()
+                .map(|ts| i18n::day(lang, ts))
+                .unwrap_or_default();
+            let mut status = format!(
+                "全{}ルーム検索 · {}件",
+                st.search_rooms_total,
+                st.flex_messages.len()
+            );
+            if !oldest.is_empty() {
+                status.push_str(&format!(" · 最古 {oldest}"));
+            }
+            if st.search_scanned > 0 {
+                status.push_str(&format!(" · 過去履歴 {}件確認", st.search_scanned));
+            }
+            status.push_str(if st.search_has_older {
+                " · さらに過去を検索できます"
+            } else if st.flex_loaded {
+                " · 全履歴検索済み"
+            } else {
+                ""
+            });
+            let selected = st
+                .flex_messages
+                .iter()
+                .find(|message| message.id == st.search_selected)
+                .or_else(|| st.flex_messages.first());
+            match selected {
+                Some(message) => {
+                    let room_label = st
+                        .rooms
+                        .iter()
+                        .find(|room| room.id == message.room_id)
+                        .map(|room| {
+                            if room.kind == "d" {
+                                format!("@{}", room.name)
+                            } else {
+                                format!("#{}", room.name)
+                            }
+                        })
+                        .unwrap_or_else(|| message.room_id.clone());
+                    let mut body = message.text.clone();
+                    if body.trim().is_empty() {
+                        if let Some(attachments) =
+                            message.raw.get("attachments").and_then(|v| v.as_array())
+                        {
+                            body = attachments
+                                .iter()
+                                .filter_map(|a| {
+                                    a.get("title")
+                                        .or_else(|| a.get("description"))
+                                        .and_then(|v| v.as_str())
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                        }
+                    }
+                    (
+                        status,
+                        room_label,
+                        format!(
+                            "{} @{} · {} {}",
+                            message.name,
+                            message.username,
+                            i18n::day(lang, &message.ts),
+                            i18n::time(lang, &message.ts)
+                        ),
+                        body,
+                    )
+                }
+                None => (status, String::new(), String::new(), String::new()),
+            }
+        } else {
+            (String::new(), String::new(), String::new(), String::new())
+        };
+    ui.set_flex_search_status(status.into());
+    ui.set_flex_search_has_older(st.search_global_mode && st.search_has_older);
+    ui.set_flex_search_selected_id(st.search_selected.clone().into());
+    ui.set_flex_search_preview_title(preview_title.into());
+    ui.set_flex_search_preview_meta(preview_meta.into());
+    ui.set_flex_search_preview_body(preview_body.into());
     let paging = zocket_protocol::flex_list_pages(&id);
     let has_more = st.flex_has_more;
     // Search draws `{{> loading}}` while `searching`, not while `hasMore`.
@@ -4408,7 +4557,15 @@ fn flex_message_models(
     let real = real_names(st);
     // Message template inset: normal 120, cozy 90, compact 52.
     let inset = prefs::message_inset(i64::from(ui.get_message_view_mode()));
-    let panel = (ui.get_flex_panel_width() as f32).max(400.0);
+    let panel = if st.search_global_mode {
+        // Full-main global search: sidebar 280 + panel padding 48 +
+        // preview pane 380+16 when split (see SearchPanel).
+        let window = ui.window().size().width as f32 / scale.max(0.1);
+        let main = (window - 280.0).max(400.0);
+        if main - 48.0 >= 860.0 { main - 396.0 } else { main }
+    } else {
+        (ui.get_flex_panel_width() as f32).max(400.0)
+    };
     let padding = if st.flex == "rocket-search" { 48.0 } else { 0.0 };
     let column = (panel - padding - inset).max(80.0);
     let highlights = prefs::highlight_words(&merged_prefs(st));
@@ -5555,13 +5712,17 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
         // pinned message can be unpinned from the pinned list itself
         // (it only offered Jump, so unpinning there was impossible).
         "flex-message" if offers_jump(&st.flex) => {
-            let mut items = vec![item(
-                "item",
-                "msg:jump",
-                t(lang, "Jump_to_message"),
-                "jump",
-                false,
-            )];
+            let mut items = if st.search_global_mode {
+                Vec::new()
+            } else {
+                vec![item(
+                    "item",
+                    "msg:jump",
+                    t(lang, "Jump_to_message"),
+                    "jump",
+                    false,
+                )]
+            };
             let pinned = st
                 .flex_messages
                 .iter()

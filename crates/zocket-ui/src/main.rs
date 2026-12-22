@@ -178,6 +178,12 @@ pub struct State {
     pub search_submitted: String,
     /// Rooms searched / rooms to search in the running global search.
     pub search_progress: (usize, usize),
+    pub search_cursors: Vec<zocket_protocol::SearchCursor>,
+    pub search_selected: String,
+    pub search_older_pending: bool,
+    pub search_scanned: usize,
+    pub search_has_older: bool,
+    pub search_rooms_total: usize,
     /// Last search failure shown in the panel (all rooms failed, or a
     /// partial-failure warning). Empty when the search was complete.
     pub search_error: String,
@@ -839,6 +845,12 @@ impl State {
             search_global_mode: false,
             search_submitted: String::new(),
             search_progress: (0, 0),
+            search_cursors: Vec::new(),
+            search_selected: String::new(),
+            search_older_pending: false,
+            search_scanned: 0,
+            search_has_older: false,
+            search_rooms_total: 0,
             search_error: String::new(),
             search_cancel: None,
             search_all: None,
@@ -1162,6 +1174,12 @@ impl State {
         self.search_global_mode = false;
         self.search_submitted.clear();
         self.search_progress = (0, 0);
+        self.search_cursors.clear();
+        self.search_selected.clear();
+        self.search_older_pending = false;
+        self.search_scanned = 0;
+        self.search_has_older = false;
+        self.search_rooms_total = 0;
         self.search_error.clear();
         if let Some(cancel) = self.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
@@ -3591,6 +3609,12 @@ fn wire(ui: &App, state: &Shared) {
             st.flex_has_more = false;
             st.flex_gen = st.flex_gen.wrapping_add(1);
             st.search_progress = (0, 0);
+            st.search_cursors.clear();
+            st.search_selected.clear();
+            st.search_older_pending = false;
+            st.search_scanned = 0;
+            st.search_has_older = false;
+            st.search_rooms_total = 0;
             if let Some(cancel) = st.search_cancel.take() {
                 cancel.store(true, Ordering::Relaxed);
             }
@@ -3613,6 +3637,31 @@ fn wire(ui: &App, state: &Shared) {
         }
         view::flex(&ui, state);
         view::paint_flex_messages(&ui, state);
+    });
+    on!(ui, state, on_flex_search_older, |ui, state| {
+        {
+            let mut st = state.borrow_mut();
+            if !st.search_global_mode || !st.search_has_older || st.flex_loading {
+                return;
+            }
+            st.search_older_pending = true;
+            st.flex_gen = st.flex_gen.wrapping_add(1);
+            st.search_progress = (0, 0);
+            if let Some(cancel) = st.search_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            st.search_cancel = Some(Arc::new(AtomicBool::new(false)));
+        }
+        view::flex(&ui, state);
+        reload_flex(&ui, state);
+    });
+    on!(ui, state, on_flex_search_jump_selected, |ui, state| {
+        let id = state.borrow().search_selected.clone();
+        if id.is_empty() {
+            return;
+        }
+        state.borrow_mut().target = id;
+        jump_to_message(&ui, state);
     });
     on!(ui, state, on_flex_filter, |ui, state| {
         {
@@ -3748,7 +3797,16 @@ fn wire(ui: &App, state: &Shared) {
         state,
         on_flex_message_action,
         |ui, state, kind, id, x, y| {
+            if kind == "select" {
+                state.borrow_mut().search_selected = id.to_string();
+                view::paint_flex_messages(&ui, state);
+                return;
+            }
             if kind == "jump" {
+                // Global search jumps only from the preview button.
+                if state.borrow().search_global_mode {
+                    return;
+                }
                 state.borrow_mut().target = id.to_string();
                 jump_to_message(&ui, state);
                 return;
@@ -6645,6 +6703,10 @@ fn jump_to_message(ui: &App, state: &Shared) {
     let Some(message) = message else {
         return;
     };
+    if state.borrow().search_global_mode {
+        state.borrow_mut().panel_return.clear();
+        close_flex_tab(ui, state);
+    }
     if !message.room_id.is_empty() && message.room_id != open_room_id {
         if state
             .borrow()
@@ -7064,6 +7126,9 @@ fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f3
             return;
         }
         if st.flex == "rocket-search" {
+            if st.search_global_mode {
+                return;
+            }
             let query = if st.search_global_mode {
                 &st.search_submitted
             } else {
@@ -8824,9 +8889,16 @@ fn open_global_search(ui: &App, state: &Shared) {
         st.flex_loaded = false;
         st.flex_has_more = false;
         st.search_progress = (0, 0);
+        st.search_cursors.clear();
+        st.search_selected.clear();
+        st.search_older_pending = false;
+        st.search_scanned = 0;
+        st.search_has_older = false;
+        st.search_rooms_total = 0;
         if let Some(cancel) = st.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
+        st.search_cancel = Some(Arc::new(AtomicBool::new(false)));
     }
     ui.set_flex_global_search(true);
     ui.set_flex_search_all(true);
@@ -8976,6 +9048,8 @@ fn reload_flex(ui: &App, state: &Shared) {
     let user = st.flex_user.clone();
     let user_language = view::account_language(&st);
     let search_all = st.search_all;
+    let search_older = st.search_older_pending;
+    let search_cursors = st.search_cursors.clone();
     let limit = if flex == "rocket-search" {
         st.search_limit
     } else {
@@ -8986,6 +9060,9 @@ fn reload_flex(ui: &App, state: &Shared) {
     let searching = flex == "rocket-search" && !query.trim().is_empty();
     let members = flex == "members-list";
     drop(st);
+    if searching {
+        state.borrow_mut().search_older_pending = false;
+    }
     if paging || searching || members {
         state.borrow_mut().flex_loading = true;
     }
@@ -8998,7 +9075,7 @@ fn reload_flex(ui: &App, state: &Shared) {
     }
     background(
         move || {
-            if searching {
+            if searching && !search_older {
                 let gen2=gen;
                 view::PARTIAL.with(|c| *c.borrow_mut()=Some(std::sync::Arc::new(move |partial| {
                     post_ui(move |ui,state| { if state.borrow().flex_gen==gen2 && state.borrow().flex=="rocket-search" { state.borrow_mut().flex_messages=partial; view::paint_flex_messages(ui,state); } });
@@ -9021,6 +9098,8 @@ fn reload_flex(ui: &App, state: &Shared) {
                     user_language: &user_language,
                     search_all,
                     limit,
+                    search_older,
+                    search_cursors: &search_cursors,
                 },
             );
             (flex, user, payload, limit, gen)
@@ -9042,8 +9121,8 @@ fn reload_flex(ui: &App, state: &Shared) {
                     if zocket_protocol::flex_list_pages(&flex)
                         || zocket_protocol::snippet_shows_more(&flex)
                     {
-                        st.flex_has_more =
-                            zocket_protocol::publication_has_more(messages.len(), limit);
+                        st.flex_has_more = !st.search_global_mode
+                            && zocket_protocol::publication_has_more(messages.len(), limit);
                     }
                 }
             }
@@ -20415,6 +20494,12 @@ mod screens {
                 if let Ok(query) = std::env::var("ZOCKET_SEARCH_QUERY") {
                     state.borrow_mut().flex_query = query;
                     reload_flex(ui, state);
+                }
+            }
+            "global-search" => {
+                open_global_search(ui, state);
+                if let Ok(query) = std::env::var("ZOCKET_SEARCH_QUERY") {
+                    ui.invoke_flex_search_submit(query.into());
                 }
             }
             "flex-members" => flex("members-list"),

@@ -617,17 +617,18 @@ impl Rc0743Session {
         let mut failed = 0usize;
         let mut first_error: Option<String> = None;
         let mut cancelled = false;
+        let mut cursors: Vec<SearchCursor> = Vec::new();
         for chunk in rooms.chunks(8) {
             if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
                 cancelled = true;
                 break;
             }
-            let found: Vec<(Vec<ChatMessage>, Option<String>)> = std::thread::scope(|scope| {
+            let found: Vec<(String, Vec<ChatMessage>, Option<String>)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = chunk
                     .iter()
                     .map(|rid| {
                         scope.spawn(move || {
-                            collect_search_pages(count, cancel, |message: &ChatMessage| message.id.clone(), |want, offset| {
+                            let (messages, error) = collect_search_pages(count, cancel, |message: &ChatMessage| message.id.clone(), |want, offset| {
                                 let path = chat_search_path(rid, text, want, offset);
                                 self.get_json(&path)
                                     .map(|body| {
@@ -639,7 +640,8 @@ impl Rc0743Session {
                                             .collect::<Vec<_>>()
                                     })
                                     .map_err(|err| err.to_string())
-                            })
+                            });
+                            (rid.clone(), messages, error)
                         })
                     })
                     .collect();
@@ -647,11 +649,14 @@ impl Rc0743Session {
                     .into_iter()
                     .map(|h| match h.join() {
                         Ok(part) => part,
-                        Err(_) => (Vec::new(), Some("search thread panicked".to_string())),
+                        Err(_) => (String::new(), Vec::new(), Some("search thread panicked".to_string())),
                     })
                     .collect()
             });
-            for (mut part, error) in found {
+            for (rid, mut part, error) in found {
+                if search_all && !rid.is_empty() {
+                    cursors.push(initial_search_cursor(&rid, &part, count, error.is_some()));
+                }
                 if let Some(error) = error {
                     failed += 1;
                     eprintln!("zocket: chat.search failed for one room: {error}");
@@ -682,11 +687,136 @@ impl Rc0743Session {
                 first_error.unwrap_or_else(|| "unknown error".to_string())
             )));
         }
+        let has_older = cursors.iter().any(|cursor| !cursor.exhausted);
         Ok(SearchOutcome {
             messages,
             rooms_total: rooms.len(),
             rooms_failed: failed,
             first_error,
+            cursors,
+            scanned: 0,
+            has_older,
+        })
+    }
+
+    /// Expand an all-rooms search into older history. 0.74.3
+    /// `chat.search` ignores `offset` and caps at 100 matches per room,
+    /// so older matches are found by walking `loadHistory` backwards
+    /// from each room cursor and matching locally. Each call scans at
+    /// most 2000 messages per room (or collects `limit` matches per
+    /// room); call again with the returned cursors to go further back.
+    pub fn search_older_streaming(
+        &self,
+        text: &str,
+        cursors: &[SearchCursor],
+        limit: i64,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<SearchOutcome, Error> {
+        let matcher = SearchMatcher::new(text);
+        let active: Vec<SearchCursor> = cursors.iter().filter(|c| !c.exhausted).cloned().collect();
+        on_progress(0, active.len());
+        let mut messages = Vec::new();
+        let mut out_cursors: Vec<SearchCursor> = cursors.iter().filter(|c| c.exhausted).cloned().collect();
+        let mut failed = 0usize;
+        let mut first_error = None;
+        let mut scanned_total = 0usize;
+        let mut done = 0usize;
+        for chunk in active.chunks(8) {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                out_cursors.extend(chunk.iter().cloned());
+                continue;
+            }
+            let results: Vec<(SearchCursor, Vec<ChatMessage>, usize, Option<String>)> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = chunk
+                        .iter()
+                        .map(|cursor| {
+                            let matcher = &matcher;
+                            scope.spawn(move || {
+                                let mut cursor = cursor.clone();
+                                let mut found = Vec::new();
+                                let mut scanned = 0usize;
+                                let mut error = None;
+                                while found.len() < limit.max(1) as usize && scanned < 2000 {
+                                    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                                        break;
+                                    }
+                                    let before_ts = cursor.before.as_ref().map(|v| crate::ddp::ts_string(Some(v))).unwrap_or_default();
+                                    match self.load_history(&cursor.room_id, cursor.before.as_ref(), 100, None) {
+                                        Ok(page) => {
+                                            if page.messages.is_empty() {
+                                                cursor.exhausted = true;
+                                                break;
+                                            }
+                                            let oldest = page.messages.iter().min_by(|a, b| a.ts.cmp(&b.ts)).cloned();
+                                            scanned += page.messages.len();
+                                            cursor.scanned += page.messages.len();
+                                            for message in page.messages {
+                                                if !before_ts.is_empty() && message.ts >= before_ts {
+                                                    continue;
+                                                }
+                                                if matcher.matches(&message) {
+                                                    found.push(message);
+                                                }
+                                            }
+                                            match oldest {
+                                                Some(oldest) if before_ts.is_empty() || oldest.ts < before_ts => {
+                                                    cursor.before = oldest.raw.get("ts").cloned();
+                                                }
+                                                _ => {
+                                                    cursor.exhausted = true;
+                                                    break;
+                                                }
+                                            }
+                                            if !page.has_more {
+                                                cursor.exhausted = true;
+                                                break;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            error = Some(err.to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                                (cursor, found, scanned, error)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|_| (SearchCursor::default(), Vec::new(), 0, Some("search thread panicked".to_string()))))
+                        .collect()
+                });
+            for (cursor, mut found, scanned, error) in results {
+                if !cursor.room_id.is_empty() {
+                    out_cursors.push(cursor);
+                }
+                scanned_total += scanned;
+                if let Some(error) = error {
+                    failed += 1;
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+                messages.append(&mut found);
+            }
+            done += chunk.len();
+            on_progress(done, active.len());
+        }
+        messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+        messages.dedup_by(|a, b| a.id == b.id);
+        messages.truncate(limit.max(1) as usize);
+        let has_older = out_cursors.iter().any(|cursor| !cursor.exhausted);
+        Ok(SearchOutcome {
+            messages,
+            rooms_total: cursors.len(),
+            rooms_failed: failed,
+            first_error,
+            cursors: out_cursors,
+            scanned: scanned_total,
+            has_older,
         })
     }
 
@@ -2152,6 +2282,124 @@ pub struct SearchOutcome {
     pub rooms_total: usize,
     pub rooms_failed: usize,
     pub first_error: Option<String>,
+    pub cursors: Vec<SearchCursor>,
+    pub scanned: usize,
+    pub has_older: bool,
+}
+
+/// Per-room position for expanding a search into older history.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchCursor {
+    pub room_id: String,
+    pub before: Option<Value>,
+    pub exhausted: bool,
+    pub scanned: usize,
+}
+
+fn initial_search_cursor(room_id: &str, messages: &[ChatMessage], requested: i64, failed: bool) -> SearchCursor {
+    let oldest = messages.iter().min_by(|a, b| a.ts.cmp(&b.ts));
+    SearchCursor {
+        room_id: room_id.to_string(),
+        before: oldest.and_then(|message| message.raw.get("ts").cloned()),
+        // A full page may hide older matches behind the server cap.
+        // A failed room stays expandable from the newest history.
+        exhausted: !failed && (messages.len() as i64) < requested,
+        scanned: 0,
+    }
+}
+
+struct SearchMatcher {
+    needle: String,
+    regex: Option<regex::Regex>,
+}
+
+impl SearchMatcher {
+    fn new(query: &str) -> Self {
+        let query = query.trim();
+        let regex = query
+            .strip_prefix('/')
+            .and_then(|rest| rest.rfind('/').map(|end| (&rest[..end], &rest[end + 1..])))
+            .and_then(|(pattern, flags)| {
+                let mut builder = regex::RegexBuilder::new(pattern);
+                builder.case_insensitive(flags.contains('i'));
+                builder.multi_line(flags.contains('m'));
+                builder.build().ok()
+            });
+        Self {
+            needle: query.to_lowercase(),
+            regex,
+        }
+    }
+
+    fn matches(&self, message: &ChatMessage) -> bool {
+        let mut haystacks = vec![message.text.as_str()];
+        let mut owned = Vec::new();
+        if let Some(attachments) = message.raw.get("attachments").and_then(|v| v.as_array()) {
+            for attachment in attachments {
+                for key in ["title", "description", "text"] {
+                    if let Some(text) = attachment.get(key).and_then(|v| v.as_str()) {
+                        owned.push(text.to_string());
+                    }
+                }
+            }
+        }
+        haystacks.extend(owned.iter().map(|text| text.as_str()));
+        match &self.regex {
+            Some(regex) => haystacks.iter().any(|text| regex.is_match(text)),
+            None => haystacks
+                .iter()
+                .any(|text| text.to_lowercase().contains(&self.needle)),
+        }
+    }
+}
+
+/// The `searchText` actually sent to the server.
+///
+/// Plain text goes through the default provider's MongoDB `$text`
+/// index, which matches whole tokens only: on 0.74.3 a plain `AI`
+/// finds a standalone "AI" but misses `AI活用` / `生成AI`, and a plain
+/// `お疲れ様` finds nothing at all, so a global search for a common
+/// term reported no messages. The provider does honour an explicit
+/// `/pattern/flags` RegExp, which is a substring match. So a plain
+/// single term, and any term containing non-ASCII (Japanese text has
+/// no token boundaries for the index to split on), is sent as an
+/// escaped case-insensitive RegExp. A user-written `/pattern/flags`
+/// is passed through untouched, and multi-word ASCII keeps the
+/// server's token search.
+fn server_search_text(text: &str) -> String {
+    let text = text.trim();
+    if is_user_regex(text) {
+        return text.to_string();
+    }
+    let single_term = !text.chars().any(char::is_whitespace);
+    if !single_term && text.is_ascii() {
+        return text.to_string();
+    }
+    let mut escaped = String::with_capacity(text.len() + 4);
+    escaped.push('/');
+    for ch in text.chars() {
+        if matches!(
+            ch,
+            '.' | '*' | '+' | '?' | '^' | '$' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\'
+                | '/'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped.push_str("/i");
+    escaped
+}
+
+/// `/pattern/` or `/pattern/flags` as the search hint documents.
+fn is_user_regex(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix('/') else {
+        return false;
+    };
+    let Some(close) = rest.rfind('/') else {
+        return false;
+    };
+    close > 0 && rest[close + 1..].chars().all(|ch| ch.is_ascii_alphabetic())
 }
 
 /// One `chat.search` page request. `offset` pages past the newest
@@ -2161,7 +2409,7 @@ fn chat_search_path(room_id: &str, text: &str, count: i64, offset: i64) -> Strin
     format!(
         "/api/v1/chat.search?roomId={}&searchText={}&count={count}&offset={offset}",
         query_escape(room_id),
-        query_escape(text)
+        query_escape(&server_search_text(text))
     )
 }
 
@@ -2278,8 +2526,9 @@ pub fn ws_url(server: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        auth_from_login, chat_search_path, classify_login_frame, collect_search_pages,
-        is_connected_frame, joined_room_ids, parse_result, push_buffered, ws_url, CancelledIds,
+        auth_from_login, chat_search_path, classify_login_frame, collect_search_pages, initial_search_cursor, SearchMatcher,
+        is_connected_frame, joined_room_ids, parse_result, push_buffered, server_search_text,
+        ws_url, CancelledIds,
         Command, MAX_BUFFERED_COMMANDS, MAX_CANCELLED_IDS,
     };
     use crate::{connect, Error, Session};
@@ -2313,11 +2562,48 @@ mod tests {
     }
 
     #[test]
+    fn older_search_matcher_and_cursor() {
+        let message = crate::ChatMessage {
+            id: "m1".into(),
+            room_id: "r1".into(),
+            text: "Hello AI world".into(),
+            username: "a".into(),
+            name: "A".into(),
+            ts: "2021-01-01T00:00:00.000Z".into(),
+            kind: String::new(),
+            raw: json!({"ts": "2021-01-01T00:00:00.000Z"}),
+        };
+        assert!(SearchMatcher::new("ai").matches(&message));
+        assert!(SearchMatcher::new("/^hello/i").matches(&message));
+        assert!(!SearchMatcher::new("missing").matches(&message));
+        let full = initial_search_cursor("r1", std::slice::from_ref(&message), 1, false);
+        assert!(!full.exhausted);
+        assert_eq!(full.before, Some(json!("2021-01-01T00:00:00.000Z")));
+        let short = initial_search_cursor("r1", std::slice::from_ref(&message), 100, false);
+        assert!(short.exhausted);
+    }
+
+    #[test]
     fn chat_search_pages_with_count_and_offset() {
         assert_eq!(
-            chat_search_path("ROOM 1", "a&b", 100, 200),
-            "/api/v1/chat.search?roomId=ROOM%201&searchText=a%26b&count=100&offset=200"
+            chat_search_path("ROOM 1", "two words", 100, 200),
+            "/api/v1/chat.search?roomId=ROOM%201&searchText=two%20words&count=100&offset=200"
         );
+    }
+
+    #[test]
+    fn plain_search_terms_become_substring_regex() {
+        // The $text index misses AI embedded in Japanese and Japanese
+        // substrings entirely; an escaped /term/i finds them.
+        assert_eq!(server_search_text("AI"), "/AI/i");
+        assert_eq!(server_search_text("お疲れ様"), "/お疲れ様/i");
+        assert_eq!(server_search_text("AI 活用"), "/AI 活用/i");
+        // Regex metacharacters in a plain term stay literal.
+        assert_eq!(server_search_text("a.b"), "/a\\.b/i");
+        assert_eq!(server_search_text("C:\\share"), "/C:\\\\share/i");
+        // A user-written regex and multi-word ASCII pass through.
+        assert_eq!(server_search_text("/^AI$/i"), "/^AI$/i");
+        assert_eq!(server_search_text("two words"), "two words");
     }
 
     #[test]

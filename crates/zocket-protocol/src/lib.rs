@@ -139,7 +139,7 @@ pub use broadcast::{
     POPUP_POLL, PREVIEW_WIDTH, STATUS_BROADCASTING, STATUS_FINISHED, STATUS_POLL, STATUS_PREPARING,
     STATUS_READY, STATUS_STARTING, STOP_CLOSE,
 };
-pub use client::{fetch_public_json, run_iframe_login, IframeRun, Rc0743Session, SearchOutcome};
+pub use client::{fetch_public_json, run_iframe_login, IframeRun, Rc0743Session, SearchCursor, SearchOutcome};
 pub use cloud::{
     cloud_connect_params, cloud_connected, cloud_login_url, cloud_page, cloud_pane, cloud_status,
     cloud_update_email_params, CloudPane, CloudStatus,
