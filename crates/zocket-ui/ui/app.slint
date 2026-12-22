@@ -2009,7 +2009,7 @@ component SearchPanel inherits Rectangle {
         selectable: root.global-mode;
         selected-id: root.selected-id;
         y: header.preferred-height + 12px;
-        width: root.split ? root.width - root.preview-w - 16px : 100%;
+        width: root.split ? root.width - root.preview-w - 16px : root.width;
         height: max(0px, root.height - self.y - ((root.global-mode || root.searched) ? 58px : 0px));
         messages: root.messages;
         hide-usernames: root.hide-usernames;
