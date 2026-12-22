@@ -6136,7 +6136,8 @@ export component App inherits Window {
         popup-hover(i) => { root.popup-hover(i); }
     }
 
-    if root.screen == "attachments": Rectangle {
+    if root.screen == "attachments": attach-screen := Rectangle {
+        property <length> pane-w: self.width >= 1200px ? 440px : self.width >= 900px ? 320px : 0px;
         x: Theme.sidebar-width;
         width: parent.width - Theme.sidebar-width;
         height: parent.height;
@@ -6147,9 +6148,8 @@ export component App inherits Window {
             clicked => { root.attach-act("close-panel"); }
             Text { width: 100%; height: 100%; text: "×"; font-size: 24px; color: Theme.gray; horizontal-alignment: center; vertical-alignment: center; }
         }
-        property <length> pane-w: parent.width >= 1200px ? 440px : parent.width >= 900px ? 320px : 0px;
         AttachPanel {
-            x: 32px; y: 64px; width: parent.width - 64px - (parent.pane-w > 0px ? parent.pane-w + 20px : 0px); height: parent.height - 88px;
+            x: 32px; y: 64px; width: parent.width - 64px - (attach-screen.pane-w > 0px ? attach-screen.pane-w + 20px : 0px); height: parent.height - 88px;
             rows: root.attach-rows; selected-index: root.attach-selected; focus-gen: root.attach-focus-gen;
             kinds: root.attach-kinds; rooms: root.attach-rooms; count: root.attach-count; empty: root.attach-empty;
             query <=> root.attach-query;
@@ -6159,10 +6159,10 @@ export component App inherits Window {
             pick(index) => { root.attach-pick(index); }
             act(action) => { root.attach-act(action); }
         }
-        if parent.pane-w > 0px && root.attach-preview-title != "": Rectangle {
-            x: parent.width - 32px - parent.pane-w;
+        if attach-screen.pane-w > 0px && root.attach-preview-title != "": Rectangle {
+            x: parent.width - 32px - attach-screen.pane-w;
             y: 64px;
-            width: parent.pane-w;
+            width: attach-screen.pane-w;
             height: parent.height - 88px;
             border-radius: 10px;
             border-width: 1px;
