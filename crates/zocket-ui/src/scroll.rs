@@ -45,6 +45,24 @@ pub fn user_scrolled_up(previous_y: f32, content_y: f32, visible: f32, content: 
     content_y > previous_y + 0.5 && content_y > bottom_offset(visible, content) + 2.0
 }
 
+/// `content_y` after the visible height changes (the composer grows with
+/// Shift+Enter, shrinking the list). A list sitting on the bottom follows
+/// it by the height delta, so the latest message is not left hidden under
+/// the composer; a list scrolled up keeps its position.
+pub fn after_visible_resize(
+    content_y: f32,
+    old_visible: f32,
+    new_visible: f32,
+    content: f32,
+    pinned: bool,
+) -> f32 {
+    if pinned || is_at_bottom(content_y, old_visible, content, 24.0) {
+        bottom_offset(new_visible, content)
+    } else {
+        content_y.clamp(bottom_offset(new_visible, content), 0.0)
+    }
+}
+
 /// Row index in the message list. A start or load-more banner occupies row 0.
 pub fn focus_row(has_banner: bool, index: usize) -> i32 {
     (usize::from(has_banner) + index) as i32
@@ -139,6 +157,31 @@ mod tests {
         assert!(!super::user_scrolled_up(bottom + 12.0, bottom, 400.0, 2000.0));
         assert!(!super::user_scrolled_up(bottom, bottom, 400.0, 2000.0));
         assert!(!super::user_scrolled_up(-100.0, -101.0, 400.0, 2000.0));
+    }
+
+    #[test]
+    fn composer_growth_keeps_the_bottom_anchored() {
+        // At the bottom of a 600px list, the composer grows by 110px:
+        // the offset moves by the same delta.
+        let bottom = bottom_offset(600.0, 2000.0);
+        let after = super::after_visible_resize(bottom, 600.0, 490.0, 2000.0, false);
+        assert!((after - (bottom - 110.0)).abs() < 0.1);
+        assert!(is_at_bottom(after, 490.0, 2000.0, 1.0));
+        // Shrinking back restores the exact bottom too.
+        let back = super::after_visible_resize(after, 490.0, 600.0, 2000.0, false);
+        assert!((back - bottom).abs() < 0.1);
+        // Pinned counts even outside the at-bottom slack.
+        let pinned = super::after_visible_resize(bottom + 80.0, 600.0, 490.0, 2000.0, true);
+        assert!((pinned - bottom_offset(490.0, 2000.0)).abs() < 0.1);
+    }
+
+    #[test]
+    fn composer_growth_preserves_a_scrolled_up_position() {
+        let y = super::after_visible_resize(-400.0, 600.0, 490.0, 2000.0, false);
+        assert!((y - -400.0).abs() < 0.1);
+        // Growing the viewport past the content clamps to the bottom.
+        let clamped = super::after_visible_resize(-1300.0, 600.0, 900.0, 2000.0, false);
+        assert!((clamped - bottom_offset(900.0, 2000.0)).abs() < 0.1);
     }
 
     #[test]

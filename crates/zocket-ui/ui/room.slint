@@ -2349,6 +2349,22 @@ export component MessageList inherits Rectangle {
         mouse-drag-pan-enabled: false;
         property <bool> watch-scroll: false;
         property <length> previous-y: 0px;
+        property <length> previous-height: 0px;
+        // The composer growing (Shift+Enter) shrinks this list. Without
+        // moving content-y the latest messages slide under the composer,
+        // as if scrolled up. Mirror of `scroll::after_visible_resize`:
+        // follow the bottom when pinned or already there (judged against
+        // the old height), otherwise keep the scrolled-up position.
+        changed height => {
+            if self.previous-height > 0px && self.height != self.previous-height {
+                if root.pin-bottom || self.content-height <= self.previous-height + 1px || self.content-y <= self.previous-height - self.content-height + 24px {
+                    self.content-y = min(0px, self.height - self.content-height);
+                } else {
+                    self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y));
+                }
+            }
+            self.previous-height = self.height;
+        }
         changed content-y => {
             if self.watch-scroll {
                 if root.pin-bottom && self.content-y > self.previous-y + 0.5px && self.content-y > self.height - self.content-height + 2px {
