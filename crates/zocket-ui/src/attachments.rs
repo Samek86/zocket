@@ -1,8 +1,9 @@
 //! All-rooms attachments collection (Zocket.Chat-only): every joined
 //! room's `roomFilesWithSearchText` list fanned out in parallel, merged
 //! newest-first, with type/room/search filters, image thumbnails, a
-//! Space QuickLook preview, and click-to-jump to the exact message the
-//! file was attached to.
+//! Space QuickLook preview, a large preview pane for the selected row,
+//! and an explicit jump button to the exact message the file was
+//! attached to (row click only selects).
 
 use std::collections::HashMap;
 
@@ -313,6 +314,7 @@ fn load(ui: &App, state: &Shared) {
             if ui.get_screen().as_str() == "attachments" {
                 paint(ui, state);
                 fetch_thumbs(ui, state);
+                fetch_preview(ui, state);
             }
         },
     );
@@ -493,7 +495,7 @@ pub fn paint(ui: &App, state: &Shared) {
             }
         } else {
             format!(
-                "{}件 · Spaceでプレビュー / クリックでメッセージへ",
+                "{}件 · クリックで選択 / Spaceでプレビュー",
                 rows.len()
             )
         }
@@ -515,6 +517,11 @@ pub fn paint(ui: &App, state: &Shared) {
         ui.set_attach_preview_meta(meta(item).into());
         ui.set_attach_preview_kind(kind_of(&item.mime, &item.name).into());
         ui.set_attach_preview_extension(extension(&item.name).to_uppercase().into());
+    } else {
+        ui.set_attach_preview_title("".into());
+        ui.set_attach_preview_meta("".into());
+        ui.set_attach_preview_kind("".into());
+        ui.set_attach_preview_extension("".into());
     }
     ui.set_attach_preview_text(attach.preview_text.clone().into());
     ui.set_attach_preview_note(attach.preview_note.clone().into());
@@ -539,6 +546,7 @@ pub fn set_kind(ui: &App, state: &Shared, kind: &str) {
     }
     paint(ui, state);
     fetch_thumbs(ui, state);
+    fetch_preview(ui, state);
 }
 
 pub fn set_room(ui: &App, state: &Shared, room: &str) {
@@ -549,6 +557,7 @@ pub fn set_room(ui: &App, state: &Shared, room: &str) {
     }
     paint(ui, state);
     fetch_thumbs(ui, state);
+    fetch_preview(ui, state);
 }
 
 pub fn set_query(ui: &App, state: &Shared, query: &str) {
@@ -559,18 +568,18 @@ pub fn set_query(ui: &App, state: &Shared, query: &str) {
     }
     paint(ui, state);
     fetch_thumbs(ui, state);
+    fetch_preview(ui, state);
 }
 
-/// Row click: select, then jump to the exact message (panel stays open).
+/// Row click: select and preview only. Jumping to the message happens
+/// solely from the explicit メッセージへ移動 button (act "jump").
 pub fn pick(ui: &App, state: &Shared, index: i32) {
     if index < 0 {
         return;
     }
     state.borrow_mut().attach.selected = index as usize;
     paint(ui, state);
-    if let Some(item) = current(state) {
-        jump(ui, state, item);
-    }
+    fetch_preview(ui, state);
 }
 
 pub fn act(ui: &App, state: &Shared, action: &str) {
@@ -608,14 +617,18 @@ fn move_selection(ui: &App, state: &Shared, delta: i32) {
         st.attach.selected = next as usize;
         st.attach.preview
     };
-    if preview {
-        open_preview(ui, state);
-    } else {
-        paint(ui, state);
-    }
+    let _ = preview;
+    paint(ui, state);
+    fetch_preview(ui, state);
 }
 
 fn open_preview(ui: &App, state: &Shared) {
+    state.borrow_mut().attach.preview = true;
+    fetch_preview(ui, state);
+}
+
+/// Load the selected row's large preview (pane + QuickLook share it).
+fn fetch_preview(ui: &App, state: &Shared) {
     let Some(item) = current(state) else {
         return;
     };
@@ -625,7 +638,6 @@ fn open_preview(ui: &App, state: &Shared) {
     let kind = kind_of(&item.mime, &item.name);
     let gen = {
         let mut st = state.borrow_mut();
-        st.attach.preview = true;
         st.attach.preview_gen = st.attach.preview_gen.wrapping_add(1);
         st.attach.preview_text.clear();
         st.attach.preview_image = st.attach.thumbs.get(&item.id).cloned().flatten();
@@ -686,7 +698,7 @@ fn open_preview(ui: &App, state: &Shared) {
         |ui, state, (gen, result)| {
             {
                 let mut st = state.borrow_mut();
-                if st.attach.preview_gen != gen || !st.attach.preview {
+                if st.attach.preview_gen != gen {
                     return;
                 }
                 match result {

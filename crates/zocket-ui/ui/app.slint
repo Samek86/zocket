@@ -2478,7 +2478,8 @@ Flickable {
 // All-rooms attachments collection (Zocket.Chat-only). Dimensions follow
 // the Muse design sample: search h=40, chips h=28, rows h=64 with a
 // 48x48 thumb. Click selects and jumps to the exact message; Space
-// opens QuickLook; arrows move the selection.
+// opens QuickLook; arrows move the selection. Row click only
+// selects/previews; jumping needs the explicit メッセージへ移動 button.
 component AttachChipRow inherits Flickable {
     in property <[AttachChip]> chips;
     // Column count follows the panel width so chips stay pill-sized
@@ -2548,10 +2549,6 @@ component AttachPanel inherits FocusScope {
         }
         if event.text == Key.DownArrow {
             root.act("down");
-            return accept;
-        }
-        if event.text == Key.Return {
-            root.act("jump");
             return accept;
         }
         if event.text == Key.Escape {
@@ -2712,13 +2709,32 @@ component AttachPanel inherits FocusScope {
                         root.pick(index);
                     }
                 }
+                if row.selected: Rectangle {
+                    x: parent.width - 152px;
+                    y: 16px;
+                    width: 140px;
+                    height: 32px;
+                    border-radius: 6px;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: Theme.primary;
+                    Text {
+                        width: 100%; height: 100%; text: "メッセージへ移動";
+                        font-size: 12px; font-weight: 700; color: Theme.primary;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.focus(); root.act("jump"); }
+                    }
+                }
             }
         }
     }
 }
 
 // Space QuickLook overlay: image / text / PDF-first-page preview with
-// arrow navigation. Esc or Space closes, Enter jumps to the message.
+// arrow navigation. Esc or Space closes; jump is button-only.
 component AttachPreview inherits FocusScope {
     in property <string> title;
     in property <string> meta;
@@ -2743,10 +2759,6 @@ component AttachPreview inherits FocusScope {
         }
         if event.text == Key.RightArrow || event.text == Key.DownArrow {
             root.act("next");
-            return accept;
-        }
-        if event.text == Key.Return {
-            root.act("jump");
             return accept;
         }
         reject
@@ -2894,7 +2906,7 @@ component AttachPreview inherits FocusScope {
             y: parent.height - 44px;
             width: parent.width - 160px;
             height: 44px;
-            text: "← 前へ　次へ →　Esc / Space 閉じる　Enter メッセージへ";
+            text: "← 前へ　次へ →　Esc / Space 閉じる";
             font-size: 12px;
             color: Theme.gray;
             vertical-alignment: center;
@@ -6135,8 +6147,9 @@ export component App inherits Window {
             clicked => { root.attach-act("close-panel"); }
             Text { width: 100%; height: 100%; text: "×"; font-size: 24px; color: Theme.gray; horizontal-alignment: center; vertical-alignment: center; }
         }
+        property <length> pane-w: parent.width >= 1200px ? 440px : parent.width >= 900px ? 320px : 0px;
         AttachPanel {
-            x: 32px; y: 64px; width: parent.width - 64px; height: parent.height - 88px;
+            x: 32px; y: 64px; width: parent.width - 64px - (parent.pane-w > 0px ? parent.pane-w + 20px : 0px); height: parent.height - 88px;
             rows: root.attach-rows; selected-index: root.attach-selected; focus-gen: root.attach-focus-gen;
             kinds: root.attach-kinds; rooms: root.attach-rooms; count: root.attach-count; empty: root.attach-empty;
             query <=> root.attach-query;
@@ -6145,6 +6158,76 @@ export component App inherits Window {
             room-picked(id) => { root.attach-room(id); }
             pick(index) => { root.attach-pick(index); }
             act(action) => { root.attach-act(action); }
+        }
+        if parent.pane-w > 0px && root.attach-preview-title != "": Rectangle {
+            x: parent.width - 32px - parent.pane-w;
+            y: 64px;
+            width: parent.pane-w;
+            height: parent.height - 88px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #e3e7ec;
+            background: #ffffff;
+            Text {
+                x: 16px; y: 12px; width: parent.width - 32px; height: 20px;
+                text: root.attach-preview-title; font-size: 15px; font-weight: 700;
+                color: Theme.dark; overflow: elide;
+            }
+            Text {
+                x: 16px; y: 34px; width: parent.width - 32px; height: 16px;
+                text: root.attach-preview-meta; font-size: 12px; color: Theme.gray; overflow: elide;
+            }
+            Rectangle {
+                x: 16px; y: 58px; width: parent.width - 32px;
+                height: parent.height - 58px - 84px;
+                border-radius: 8px; background: #f7f8fa; clip: true;
+                if root.attach-preview-has-image: Image {
+                    x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+                    source: root.attach-preview-image; image-fit: contain; image-rendering: smooth;
+                }
+                if root.attach-preview-kind == "text" && root.attach-preview-text != "": Flickable {
+                    x: 12px; y: 12px; width: parent.width - 24px; height: parent.height - 24px;
+                    content-height: pane-body.preferred-height;
+                    pane-body := Text {
+                        width: parent.width; text: root.attach-preview-text;
+                        font-family: "Consolas"; font-size: 12px; color: Theme.text; wrap: word-wrap;
+                    }
+                }
+                if !root.attach-preview-has-image && root.attach-preview-text == "": VerticalLayout {
+                    alignment: center; spacing: 12px;
+                    Rectangle {
+                        width: 96px; height: 96px; border-radius: 12px;
+                        background: root.attach-preview-kind == "pdf" ? #fb1313 : (root.attach-preview-kind == "text" ? #5b7a99 : #838f9e);
+                        Text {
+                            width: 100%; height: 100%; text: root.attach-preview-extension;
+                            font-size: 20px; font-weight: 700; color: #ffffff;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: root.attach-preview-note; font-size: 13px; color: Theme.gray;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+            Rectangle {
+                x: 16px; y: parent.height - 72px; width: parent.width - 32px; height: 40px;
+                border-radius: 6px; background: Theme.primary;
+                Text {
+                    width: 100%; height: 100%; text: "メッセージへ移動";
+                    font-size: 14px; font-weight: 700; color: #ffffff;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.attach-act("jump"); }
+                }
+            }
+            Text {
+                x: 16px; y: parent.height - 28px; width: parent.width - 32px; height: 16px;
+                text: "行クリックは選択のみ · Spaceで大きくプレビュー";
+                font-size: 12px; color: Theme.gray; horizontal-alignment: center;
+            }
         }
     }
 
