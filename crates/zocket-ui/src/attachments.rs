@@ -235,28 +235,26 @@ fn room_label(room: &zocket_protocol::Room) -> String {
     }
 }
 
-/// Sidebar third button: open (or toggle shut) the attachments flex panel.
+/// Sidebar third button: full main attachments screen (like Directory).
 pub fn open(ui: &App, state: &Shared) {
-    let screen = ui.get_screen().to_string();
-    if screen != "main" {
-        state.borrow_mut().panel_return = screen;
-        ui.set_screen("main".into());
+    if ui.get_screen().as_str() == "attachments" {
+        close(ui, state);
+        return;
     }
-    crate::open_flex(ui, state, "attachments-all".into());
-    if state.borrow().flex != "attachments-all" {
-        // Toggled shut: no stale QuickLook overlay.
-        state.borrow_mut().attach.preview = false;
-        ui.set_attach_preview_open(false);
-    }
-    if state.borrow().flex == "attachments-all" {
-        load(ui, state);
-        let weak = ui.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_attach_focus_gen(ui.get_attach_focus_gen() + 1);
-            }
-        });
-    }
+    ui.set_screen("attachments".into());
+    load(ui, state);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_attach_focus_gen(ui.get_attach_focus_gen() + 1);
+        }
+    });
+}
+
+pub fn close(ui: &App, state: &Shared) {
+    state.borrow_mut().attach.preview = false;
+    ui.set_attach_preview_open(false);
+    ui.set_screen("main".into());
 }
 
 fn load(ui: &App, state: &Shared) {
@@ -312,7 +310,7 @@ fn load(ui: &App, state: &Shared) {
                     st.attach.selected = count.saturating_sub(1);
                 }
             }
-            if state.borrow().flex == "attachments-all" {
+            if ui.get_screen().as_str() == "attachments" {
                 paint(ui, state);
                 fetch_thumbs(ui, state);
             }
@@ -394,7 +392,7 @@ fn fetch_thumbs(_ui: &App, state: &Shared) {
                         .insert(id, pixels.map(slint::Image::from_rgba8));
                 }
             }
-            if state.borrow().flex == "attachments-all" {
+            if ui.get_screen().as_str() == "attachments" {
                 paint(ui, state);
             }
         },
@@ -773,7 +771,7 @@ fn jump(ui: &App, state: &Shared, item: Item) {
             let message_id = find_message(&session, &item);
             (item.room_id.clone(), message_id)
         },
-        |ui, state, (room_id, message_id)| match message_id {
+        |ui, state, (room_id, message_id)| { ui.set_screen("main".into()); match message_id {
             Some(message_id) => crate::jump_to_message_id(ui, state, &room_id, &message_id),
             None => {
                 crate::open_room(ui, state, room_id);
@@ -782,7 +780,7 @@ fn jump(ui: &App, state: &Shared, item: Item) {
                     "添付メッセージが見つかりませんでした（ルームを開きました）",
                 );
             }
-        },
+        } },
     );
 }
 
