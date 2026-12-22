@@ -978,6 +978,9 @@ fn accept(ui: &crate::App, state: &crate::Shared) {
         st.popup.text = text.clone();
         st.popup.caret = caret;
     }
+    if row.kind == PopupKind::Emoji {
+        crate::view::save_emoji_prefs(state);
+    }
     paint(ui, state);
     if state.borrow().popup.target_schedule {
         ui.set_schedule_text(text.clone().into());

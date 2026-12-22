@@ -224,10 +224,10 @@ pub fn value(prefs: &Map<String, Value>, key: &str) -> String {
 fn default_value(key: &str) -> &'static str {
     match key {
         "enableAutoAway" | "useEmojis" | "convertAsciiEmoji" | "autoImageLoad"
-        | "saveMobileBandwidth" | "unreadAlert" | "roomCounterSidebar"
+        | "saveMobileBandwidth" | "unreadAlert"
         | "muteFocusedConversations" | "zocketToast" | "zocketToastContent" => "true",
         "collapseMediaByDefault" | "hideUsernames" | "hideRoles" | "hideFlexTab"
-        | "hideAvatars" => "false",
+        | "hideAvatars" | "roomCounterSidebar" => "false",
         "idleTimeLimit" => "300",
         "desktopNotificationDuration" => "0",
         "notificationsSoundVolume" => "100",

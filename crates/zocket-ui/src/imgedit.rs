@@ -163,19 +163,67 @@ enum Drag {
     },
 }
 
+/// Tool settings persisted in `imgedit.json` (last tool/color/stroke/fill
+/// plus per-tool memory), restored on the next editor open.
+fn load_prefs() -> (String, String, f32, bool, std::collections::HashMap<String, (String, f32, bool)>) {
+    let fallback = || ("pen".to_string(), "#e01e2b".to_string(), 4.0, false, Default::default());
+    if cfg!(test) {
+        return fallback();
+    }
+    let Ok(text) = std::fs::read_to_string(crate::hosts::config_dir().join("imgedit.json")) else {
+        return fallback();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return fallback();
+    };
+    let tool = value.get("tool").and_then(|v| v.as_str()).unwrap_or("pen").to_string();
+    let color = value.get("color").and_then(|v| v.as_str()).unwrap_or("#e01e2b").to_string();
+    let stroke = value.get("stroke").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32;
+    let fill = value.get("fill").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut memory = std::collections::HashMap::new();
+    if let Some(map) = value.get("tools").and_then(|v| v.as_object()) {
+        for (name, entry) in map {
+            let c = entry.get("color").and_then(|v| v.as_str()).unwrap_or("#e01e2b").to_string();
+            let st = entry.get("stroke").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32;
+            let f = entry.get("fill").and_then(|v| v.as_bool()).unwrap_or(false);
+            memory.insert(name.clone(), (c, st, f));
+        }
+    }
+    (tool, color, stroke.clamp(1.0, 40.0), fill, memory)
+}
+
+impl Editor {
+    fn save_prefs(&self) {
+        // Tests construct editors directly; do not write config from them.
+        if cfg!(test) {
+            return;
+        }
+        let dir = crate::hosts::config_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let mut tools = serde_json::Map::new();
+        for (name, (color, stroke, fill)) in &self.tool_memory {
+            tools.insert(name.clone(), serde_json::json!({"color":color,"stroke":stroke,"fill":fill}));
+        }
+        tools.insert(self.tool.clone(), serde_json::json!({"color":self.color,"stroke":self.stroke,"fill":self.fill}));
+        let body = serde_json::json!({"tool":self.tool,"color":self.color,"stroke":self.stroke,"fill":self.fill,"tools":tools});
+        let _ = std::fs::write(dir.join("imgedit.json"), body.to_string());
+    }
+}
+
 impl Editor {
     pub fn new(base: image::RgbaImage, room_id: String) -> Self {
+        let (tool, color, stroke, fill, tool_memory) = load_prefs();
         Self {
             base,
             room_id,
             objects: Vec::new(),
             crop: None,
             selected: None,
-            tool: "pen".into(),
-            color: "#e01e2b".into(),
-            stroke: 4.0,
-            fill: false,
-            tool_memory: std::collections::HashMap::new(),
+            tool,
+            color,
+            stroke,
+            fill,
+            tool_memory,
             undo: Vec::new(),
             redo: Vec::new(),
             drag: None,
@@ -197,10 +245,12 @@ impl Editor {
         if self.tool != "select" {
             self.selected = None;
         }
+        self.save_prefs();
     }
 
     pub fn toggle_fill(&mut self) {
         self.fill = !self.fill;
+        self.save_prefs();
         if let Some(index) = self.selected {
             if matches!(self.objects[index].kind, Kind::Rect | Kind::Circle)
                 && self.objects[index].fill != self.fill
@@ -603,6 +653,7 @@ impl Editor {
 
     pub fn apply_color(&mut self, color: &str) {
         self.color = color.to_string();
+        self.save_prefs();
         if let Some(index) = self.selected {
             if self.objects[index].color != color {
                 self.push_undo();
@@ -613,6 +664,7 @@ impl Editor {
 
     pub fn apply_stroke(&mut self, stroke: f32) {
         self.stroke = stroke;
+        self.save_prefs();
         if let Some(index) = self.selected {
             if self.objects[index].kind == Kind::Text {
                 self.push_undo();

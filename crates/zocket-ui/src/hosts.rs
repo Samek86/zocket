@@ -64,6 +64,23 @@ pub struct Book {
     pub sidebar_show_unread: Option<bool>,
     pub sidebar_view_mode: Option<String>,
     pub sidebar_hide_avatar: Option<bool>,
+    /// View > Tray icon. Default on.
+    pub tray_visible: bool,
+    /// Electron zoomLevel (0 = 100%).
+    pub zoom_level: f32,
+    /// Last window geometry (logical px). w/h 0 = never stored.
+    pub window_x: f32,
+    pub window_y: f32,
+    pub window_w: f32,
+    pub window_h: f32,
+    pub window_maximized: bool,
+    /// Window > Show on unread messages.
+    pub show_on_unread: bool,
+    /// In-app video volume 0..1.
+    pub video_volume: f32,
+    /// Attachments collection filters (kind bucket + room id).
+    pub attach_kind: String,
+    pub attach_room: String,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -98,6 +115,17 @@ impl Default for Book {
             sidebar_show_unread: None,
             sidebar_view_mode: None,
             sidebar_hide_avatar: None,
+            tray_visible: true,
+            zoom_level: 0.0,
+            window_x: 0.0,
+            window_y: 0.0,
+            window_w: 0.0,
+            window_h: 0.0,
+            window_maximized: false,
+            show_on_unread: false,
+            video_volume: 1.0,
+            attach_kind: String::new(),
+            attach_room: String::new(),
             load_error: String::new(),
             save_blocked: false,
         }
@@ -294,6 +322,24 @@ impl Book {
         if !self.menu_bar_visible {
             body["menuBarVisible"] = json!(false);
         }
+        if !self.tray_visible {
+            body["trayVisible"] = json!(false);
+        }
+        if self.zoom_level.abs() > 0.001 {
+            body["zoomLevel"] = json!(self.zoom_level);
+        }
+        if self.show_on_unread {
+            body["showOnUnread"] = json!(true);
+        }
+        if (self.video_volume - 1.0).abs() > 0.001 {
+            body["videoVolume"] = json!(self.video_volume);
+        }
+        if !self.attach_kind.is_empty() || !self.attach_room.is_empty() {
+            body["attachFilter"] = json!({"kind":self.attach_kind,"room":self.attach_room});
+        }
+        if self.window_w > 0.0 && self.window_h > 0.0 {
+            body["window"] = json!({"x":self.window_x,"y":self.window_y,"w":self.window_w,"h":self.window_h,"max":self.window_maximized});
+        }
         if self.update_last_check > 0 {
             body["updateLastCheck"] = json!(self.update_last_check);
         }
@@ -440,6 +486,17 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
         sidebar_show_unread: value.pointer("/sidebarPrefs/showUnread").and_then(|v|v.as_bool()),
         sidebar_view_mode: value.pointer("/sidebarPrefs/viewMode").and_then(|v|v.as_str()).map(str::to_string),
         sidebar_hide_avatar: value.pointer("/sidebarPrefs/hideAvatar").and_then(|v|v.as_bool()),
+        tray_visible: value.get("trayVisible").and_then(|v| v.as_bool()).unwrap_or(true),
+        zoom_level: value.get("zoomLevel").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        window_x: value.pointer("/window/x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        window_y: value.pointer("/window/y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        window_w: value.pointer("/window/w").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        window_h: value.pointer("/window/h").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
+        window_maximized: value.pointer("/window/max").and_then(|v| v.as_bool()).unwrap_or(false),
+        show_on_unread: value.get("showOnUnread").and_then(|v| v.as_bool()).unwrap_or(false),
+        video_volume: value.get("videoVolume").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
+        attach_kind: value.pointer("/attachFilter/kind").and_then(|v| v.as_str()).unwrap_or("").into(),
+        attach_room: value.pointer("/attachFilter/room").and_then(|v| v.as_str()).unwrap_or("").into(),
         load_error: String::new(),
         save_blocked: false,
     })
@@ -596,11 +653,42 @@ pub fn store_path() -> PathBuf {
     config_dir().join("servers.json")
 }
 
+/// Composer drafts (`messagebox_${rid}`), persisted like the official
+/// client's localStorage so a restart keeps unsent text per room.
+pub fn load_drafts() -> std::collections::HashMap<String, String> {
+    let Ok(text) = std::fs::read_to_string(config_dir().join("drafts.json")) else {
+        return Default::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Default::default();
+    };
+    value
+        .as_object()
+        .map(|map| {
+            map.iter()
+                .filter(|(k, v)| k.starts_with("messagebox_") && v.as_str().is_some_and(|t| !t.is_empty()))
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_drafts(drafts: &std::collections::HashMap<String, String>) {
+    let dir = config_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let map: serde_json::Map<String, Value> = drafts
+        .iter()
+        .filter(|(k, v)| k.starts_with("messagebox_") && !v.is_empty())
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    let _ = std::fs::write(dir.join("drafts.json"), Value::Object(map).to_string());
+}
+
 /// Electron Help → Reset app data deletes the user-data directory.
 /// These are the files this client stores there.
 pub fn reset_stored_app_data() {
     let dir = config_dir();
-    for name in ["servers.json", "token.key", "emoji.json"] {
+    for name in ["servers.json", "token.key", "emoji.json", "font.json", "scheduled.json", "presence-schedule.json", "drafts.json", "imgedit.json", "room-cache.json", "api.json", "api-audit.jsonl"] {
         let _ = std::fs::remove_file(dir.join(name));
     }
 }
@@ -705,6 +793,14 @@ mod tests {
         book.sidebar_show_unread=Some(true);
         book.sidebar_view_mode=Some("condensed".into());
         book.sidebar_hide_avatar=Some(true);
+        book.tray_visible=false;
+        book.zoom_level=1.0;
+        book.window_x=10.0; book.window_y=20.0; book.window_w=1280.0; book.window_h=800.0;
+        book.window_maximized=true;
+        book.show_on_unread=true;
+        book.video_volume=0.5;
+        book.attach_kind="image".into();
+        book.attach_room="r1".into();
         assert_eq!(parse(&book.to_json()),book);
     }
     #[test]

@@ -8180,6 +8180,7 @@ pub fn pick_emoji(ui: &App, state: &Shared, name: String) {
         emoji::remember(st.emoji_tone, &mut st.emoji_recent, &name);
         st.emoji_for.clone()
     };
+    save_emoji_prefs(state);
     ui.set_emoji_open(false);
     ui.set_emoji_tones(false);
     let shortcode = format!(":{name}:");
@@ -8193,7 +8194,10 @@ pub fn pick_emoji(ui: &App, state: &Shared, name: String) {
 
 pub fn save_emoji_prefs(state: &Shared) {
     let st = state.borrow();
-    emoji::save_prefs(st.emoji_tone, &st.emoji_recent);
+    // Never overwrite the stored recents before they were loaded.
+    if st.emoji_loaded {
+        emoji::save_prefs(st.emoji_tone, &st.emoji_recent);
+    }
 }
 
 #[cfg(test)]

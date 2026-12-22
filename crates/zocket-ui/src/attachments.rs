@@ -543,6 +543,10 @@ pub fn set_kind(ui: &App, state: &Shared, kind: &str) {
         let mut st = state.borrow_mut();
         st.attach.kind = kind.to_string();
         st.attach.selected = 0;
+        st.hosts.attach_kind = kind.to_string();
+        if st.persist_hosts {
+            st.hosts.save();
+        }
     }
     paint(ui, state);
     fetch_thumbs(ui, state);
@@ -554,6 +558,10 @@ pub fn set_room(ui: &App, state: &Shared, room: &str) {
         let mut st = state.borrow_mut();
         st.attach.room = room.to_string();
         st.attach.selected = 0;
+        st.hosts.attach_room = room.to_string();
+        if st.persist_hosts {
+            st.hosts.save();
+        }
     }
     paint(ui, state);
     fetch_thumbs(ui, state);
@@ -595,6 +603,7 @@ pub fn act(ui: &App, state: &Shared, action: &str) {
         }
         "prev" => move_selection(ui, state, -1),
         "next" => move_selection(ui, state, 1),
+        "download" => download(ui, state),
         "jump" => {
             if let Some(item) = current(state) {
                 state.borrow_mut().attach.preview = false;
@@ -604,6 +613,31 @@ pub fn act(ui: &App, state: &Shared, action: &str) {
         }
         _ => {}
     }
+}
+
+/// Direct download of the selected file through the save dialog
+/// (same path as a message attachment's save button).
+fn download(ui: &App, state: &Shared) {
+    let Some(item) = current(state) else {
+        return;
+    };
+    let Some(session) = session(state) else {
+        return;
+    };
+    notice(ui, format!("{} をダウンロード中…", item.name));
+    let url = item.url.clone();
+    let name = item.name.clone();
+    background(
+        move || {
+            let fetched = session.get_bytes(&url).map_err(|e| e.to_string())?;
+            let name = crate::gallery::download_name(&name, fetched.filename.as_deref(), &url);
+            Ok::<_, String>((name, fetched.bytes))
+        },
+        |ui, _state, result| match result {
+            Ok((name, bytes)) => crate::save_bytes(ui, name, bytes),
+            Err(err) => notice(ui, err),
+        },
+    );
 }
 
 fn move_selection(ui: &App, state: &Shared, delta: i32) {

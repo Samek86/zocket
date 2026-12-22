@@ -1011,7 +1011,11 @@ impl State {
     }
 
     pub fn pref_bool(&self, key: &str, default: bool) -> bool {
-        self.pref(key).and_then(|v| v.as_bool()).unwrap_or(default)
+        match self.pref(key) {
+            Some(Value::Bool(flag)) => *flag,
+            Some(Value::String(text)) => text == "true",
+            _ => default,
+        }
     }
 
     pub fn pref_str(&self, key: &str, default: &str) -> String {
@@ -1179,6 +1183,9 @@ impl State {
         self.edit_saved.clear();
         self.edit_drafts.clear();
         zocket_protocol::drop_messagebox_drafts(&mut self.messagebox);
+        if self.persist_hosts {
+            hosts::save_drafts(&self.messagebox);
+        }
         self.reply = None;
         self.pending_reply = None;
         self.pending_jump = None;
@@ -1403,7 +1410,11 @@ fn note_composer(state: &Shared, text: &str, composing: bool) {
     // held for the room.
     {
         let mut st = state.borrow_mut();
+        let before = st.messagebox.clone();
         zocket_protocol::store_messagebox(&mut st.messagebox, &room, text);
+        if st.persist_hosts && st.messagebox != before {
+            hosts::save_drafts(&st.messagebox);
+        }
     }
     let notices = state.borrow_mut().typing_out.edited(
         std::time::Instant::now(),
@@ -1605,6 +1616,45 @@ fn main() -> Result<(), slint::PlatformError> {
         if !flag("--no-menu-bar") {
             ui.set_show_menu_bar(state.borrow().hosts.menu_bar_visible);
         }
+        if manual {
+            // Restore tray visibility, window geometry, zoom and drafts.
+            ui.set_show_tray(state.borrow().hosts.tray_visible);
+            ui.set_show_on_unread(state.borrow().hosts.show_on_unread);
+            present::set_visible(state.borrow().hosts.tray_visible);
+            {
+                let mut st = state.borrow_mut();
+                st.messagebox = hosts::load_drafts();
+                st.zoom_level = st.hosts.zoom_level;
+                st.video_volume = st.hosts.video_volume.clamp(0.0, 1.0);
+                if !st.hosts.attach_kind.is_empty() {
+                    st.attach.kind = st.hosts.attach_kind.clone();
+                }
+                st.attach.room = st.hosts.attach_room.clone();
+            }
+            if value("--size").is_none() {
+                let (x, y, w, h, max) = {
+                    let st = state.borrow();
+                    (
+                        st.hosts.window_x,
+                        st.hosts.window_y,
+                        st.hosts.window_w,
+                        st.hosts.window_h,
+                        st.hosts.window_maximized,
+                    )
+                };
+                if w >= 640.0 && h >= 480.0 {
+                    ui.window()
+                        .set_size(slint::LogicalSize::new(w, h));
+                    use slint::winit_030::WinitWindowAccessor;
+                    let _ = ui.window().with_winit_window(|window| {
+                        window.set_outer_position(slint::winit_030::winit::dpi::LogicalPosition::new(x as f64, y as f64));
+                        if max {
+                            window.set_maximized(true);
+                        }
+                    });
+                }
+            }
+        }
         if let Some(logo) = bundled_logo() {
             ui.set_shell_logo(logo);
         }
@@ -1727,6 +1777,9 @@ fn main() -> Result<(), slint::PlatformError> {
         arm_bench(&ui, started);
     }
     install_window_keys(&ui, &state);
+    if manual && state.borrow().zoom_level.abs() > 0.001 {
+        apply_zoom(&ui, &state);
+    }
 
     let weak = ui.as_weak();
     let poller = state.clone();
@@ -1865,6 +1918,9 @@ fn install_window_keys(ui: &App, state: &Shared) {
             winit::event::WindowEvent::HoveredFileCancelled => dropfile::cancel(&ui),
             winit::event::WindowEvent::DroppedFile(path) => {
                 dropfile::dropped(&ui, &shared, path.clone());
+            }
+            winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Moved(_) => {
+                save_window_geometry(&ui, &shared);
             }
             winit::event::WindowEvent::Focused(true) => {
                 away::note_activity();
@@ -2406,6 +2462,15 @@ fn wire(ui: &App, state: &Shared) {
             st.hosts.save();
         }
     });
+    on!(ui, state, on_show_on_unread_changed, |_ui, state, on| {
+        let mut st = state.borrow_mut();
+        if st.hosts.show_on_unread != on {
+            st.hosts.show_on_unread = on;
+            if st.persist_hosts {
+                st.hosts.save();
+            }
+        }
+    });
     on!(ui, state, on_quit, |_ui, _state| {
         let _ = slint::quit_event_loop();
     });
@@ -2869,6 +2934,13 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_video_volume, |ui, state, fraction| {
         record::video_volume(&ui, state, fraction);
+        let mut st = state.borrow_mut();
+        if (st.hosts.video_volume - st.video_volume).abs() > 0.001 {
+            st.hosts.video_volume = st.video_volume;
+            if st.persist_hosts {
+                st.hosts.save();
+            }
+        }
     });
     on!(ui, state, on_upload_send, |ui, state| {
         upload::confirm(&ui, state);
@@ -3666,8 +3738,15 @@ fn wire(ui: &App, state: &Shared) {
         let lang = state.borrow().lang.clone();
         notice(&ui, i18n::t(&lang, "Download_My_Data"));
     });
-    on!(ui, state, on_tray_visibility, |_ui, _state, shown| {
+    on!(ui, state, on_tray_visibility, |_ui, state, shown| {
         present::set_visible(shown);
+        let mut st = state.borrow_mut();
+        if st.hosts.tray_visible != shown {
+            st.hosts.tray_visible = shown;
+            if st.persist_hosts {
+                st.hosts.save();
+            }
+        }
     });
     on!(ui, state, on_toast_open_room, |ui, state| {
         present::open_toast(&ui, state);
@@ -5992,6 +6071,9 @@ pub fn open_room(ui: &App, state: &Shared, id: String) {
         let live = ui.get_composer_text().to_string();
         let mut st = state.borrow_mut();
         zocket_protocol::store_messagebox(&mut st.messagebox, &previous, &live);
+        if st.persist_hosts {
+            hosts::save_drafts(&st.messagebox);
+        }
     }
     let previous = state.borrow().selected.clone();
     let force = state.borrow_mut().kept.take_force();
@@ -10467,13 +10549,13 @@ fn save_pref(state: &Shared, key: &str, value: Value) {
         if local && st.persist_hosts { st.hosts.save(); }
     }
     if let Some(session) = session(state) {
-        let uid = session.auth().user_id.clone();
+        // DDP `saveUserPreferences` merges these keys. REST
+        // `users.setPreferences` REPLACES the whole preferences object, so a
+        // single-key REST save wiped every other saved preference (verified
+        // on 0.74.3: clockMode save erased hideRoles and vice versa).
         let key = key.to_string();
         std::thread::spawn(move || {
-            let _ = session.post_json(
-                "/api/v1/users.setPreferences",
-                json!({"userId": uid, "data": {key: value}}),
-            );
+            let _ = session.call("saveUserPreferences", json!([{key: value}]));
         });
     }
 }
@@ -12715,7 +12797,7 @@ fn save_attachment(ui: &App, state: &Shared, id: String, index: usize) {
 ///
 /// Called from UI-thread `background` done callbacks. The dialog itself has
 /// to stay on that thread; only the write moves off it. Cancel does nothing.
-fn save_bytes(ui: &App, name: String, bytes: Vec<u8>) {
+pub(crate) fn save_bytes(ui: &App, name: String, bytes: Vec<u8>) {
     let _ = ui;
     let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
         return;
@@ -13926,10 +14008,10 @@ fn save_preferences(ui: &App, state: &Shared) {
         }
         return;
     }
-    // The list is an array of objects. DDP `saveUserPreferences` merges that
-    // one key. The REST route replaces `settings`, so it must not carry the list
-    // by itself.
-    let dont_ask = edits.remove("dontAskAgainList");
+    // DDP `saveUserPreferences` merges keys (dontAskAgainList included).
+    // REST `users.setPreferences` replaces the whole preferences object, so
+    // saving only the edited keys there reset every other preference.
+    let dont_ask = edits.get("dontAskAgainList").cloned();
     for (key, value) in &edits {
         state.borrow_mut().prefs.insert(key.clone(), value.clone());
     }
@@ -13946,23 +14028,11 @@ fn save_preferences(ui: &App, state: &Shared) {
     view::preferences(ui, state);
     view::sidebar(ui, state);
     view::refresh_open_lists(ui, state);
-    let uid = session.auth().user_id.clone();
-    let rest = if edits.is_empty() { None } else { Some(edits) };
     background(
         move || {
-            if let Some(edits) = rest {
-                session
-                    .post_json(
-                        "/api/v1/users.setPreferences",
-                        json!({"userId": uid, "data": Value::Object(edits)}),
-                    )
-                    .map_err(|e| e.to_string())?;
-            }
-            if let Some(list) = dont_ask {
-                session
-                    .call("saveUserPreferences", json!([{ "dontAskAgainList": list }]))
-                    .map_err(|e| e.to_string())?;
-            }
+            session
+                .call("saveUserPreferences", json!([Value::Object(edits)]))
+                .map_err(|e| e.to_string())?;
             Ok(())
         },
         |ui, state, result| {
@@ -14252,8 +14322,70 @@ fn run_shell_command(ui: &App, state: &Shared, command: shell::ShellCommand) {
     }
 }
 
+/// Persist window geometry (logical px). Maximized keeps the last
+/// normal size/position so un-maximizing after restart restores it.
+fn save_window_geometry(ui: &App, state: &Shared) {
+    use slint::winit_030::WinitWindowAccessor;
+    if !state.borrow().persist_hosts {
+        return;
+    }
+    let scale = ui.window().scale_factor();
+    if scale <= 0.0 {
+        return;
+    }
+    let info = ui.window().with_winit_window(|window| {
+        (
+            window.is_maximized(),
+            window.is_minimized().unwrap_or(false),
+            window.outer_position().ok(),
+            window.inner_size(),
+        )
+    });
+    let Some((maximized, minimized, position, size)) = info else {
+        return;
+    };
+    if minimized || size.width == 0 || size.height == 0 {
+        return;
+    }
+    let mut st = state.borrow_mut();
+    let changed = if maximized {
+        let changed = !st.hosts.window_maximized;
+        st.hosts.window_maximized = true;
+        changed
+    } else {
+        let w = size.width as f32 / scale;
+        let h = size.height as f32 / scale;
+        let (x, y) = position
+            .map(|pos| (pos.x as f32 / scale, pos.y as f32 / scale))
+            .unwrap_or((st.hosts.window_x, st.hosts.window_y));
+        let changed = st.hosts.window_maximized
+            || (st.hosts.window_w - w).abs() > 1.0
+            || (st.hosts.window_h - h).abs() > 1.0
+            || (st.hosts.window_x - x).abs() > 1.0
+            || (st.hosts.window_y - y).abs() > 1.0;
+        st.hosts.window_maximized = false;
+        st.hosts.window_w = w;
+        st.hosts.window_h = h;
+        st.hosts.window_x = x;
+        st.hosts.window_y = y;
+        changed
+    };
+    if changed {
+        st.hosts.save();
+    }
+}
+
 fn set_zoom(ui: &App, state: &Shared, level: f32) {
-    state.borrow_mut().zoom_level = level;
+    {
+        let mut st = state.borrow_mut();
+        st.zoom_level = level;
+        if st.hosts.zoom_level != level {
+            st.hosts.zoom_level = level;
+            if st.persist_hosts {
+                st.hosts.save();
+            }
+        }
+    }
     apply_zoom(ui, state);
 }
 
