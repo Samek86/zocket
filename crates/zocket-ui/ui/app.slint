@@ -2481,7 +2481,10 @@ Flickable {
 // opens QuickLook; arrows move the selection.
 component AttachChipRow inherits Flickable {
     in property <[AttachChip]> chips;
-    in property <int> columns: 5;
+    // Column count follows the panel width so chips stay pill-sized
+    // (~200px) and wrap to more rows instead of stretching full-width.
+    // AttachPanel mirrors this formula to size the row heights.
+    property <int> columns: root.width >= 1600px ? 8 : root.width >= 1400px ? 7 : root.width >= 1200px ? 6 : root.width >= 1000px ? 5 : root.width >= 800px ? 4 : root.width >= 600px ? 3 : 2;
     callback picked(string);
     content-height: layout.preferred-height;
     layout := GridLayout {
@@ -2575,20 +2578,22 @@ component AttachPanel inherits FocusScope {
             return false;
         }
     }
-    property <length> rooms-h: min(136px, max(28px, ((root.rooms.length + 3) / 4) * 34px - 6px));
+    property <int> chip-cols: root.width >= 1600px ? 8 : root.width >= 1400px ? 7 : root.width >= 1200px ? 6 : root.width >= 1000px ? 5 : root.width >= 800px ? 4 : root.width >= 600px ? 3 : 2;
+    property <length> kinds-h: min(136px, max(28px, ((root.kinds.length + root.chip-cols - 1) / root.chip-cols) * 34px - 6px));
+    property <length> rooms-h: min(136px, max(28px, ((root.rooms.length + root.chip-cols - 1) / root.chip-cols) * 34px - 6px));
     AttachChipRow {
-        x: 0px; y: 52px; width: 100%; height: 28px; columns: 5;
+        x: 0px; y: 52px; width: 100%; height: root.kinds-h;
         chips: root.kinds;
         picked(id) => { root.focus(); root.kind-picked(id); }
     }
     AttachChipRow {
-        x: 0px; y: 88px; width: 100%; height: root.rooms-h; columns: 4;
+        x: 0px; y: 60px + root.kinds-h; width: 100%; height: root.rooms-h;
         chips: root.rooms;
         picked(id) => { root.focus(); root.room-picked(id); }
     }
     Text {
         x: 0px;
-        y: 96px + root.rooms-h;
+        y: 68px + root.kinds-h + root.rooms-h;
         width: parent.width - 56px;
         height: 16px;
         text: root.count;
@@ -2599,7 +2604,7 @@ component AttachPanel inherits FocusScope {
     }
     TouchArea {
         x: parent.width - 48px;
-        y: 92px + root.rooms-h;
+        y: 64px + root.kinds-h + root.rooms-h;
         width: 48px;
         height: 24px;
         mouse-cursor: pointer;
@@ -2616,7 +2621,7 @@ component AttachPanel inherits FocusScope {
     }
     if root.empty != "": Text {
         x: 0px;
-        y: 152px + root.rooms-h;
+        y: 124px + root.kinds-h + root.rooms-h;
         width: 100%;
         text: root.empty;
         font-size: 14px;
@@ -2625,9 +2630,9 @@ component AttachPanel inherits FocusScope {
     }
     attach-list := Flickable {
         x: 0px;
-        y: 116px + root.rooms-h;
+        y: 88px + root.kinds-h + root.rooms-h;
         width: 100%;
-        height: parent.height - 116px - root.rooms-h;
+        height: parent.height - 88px - root.kinds-h - root.rooms-h;
         content-height: list.preferred-height;
         list := VerticalLayout {
             alignment: start;
@@ -2636,6 +2641,7 @@ component AttachPanel inherits FocusScope {
                 border-radius: 6px;
                 background: row.selected ? #e8f1fe : (row-touch.has-hover ? #f7f8fa : transparent);
                 if row.selected: Rectangle {
+                    x: 0px;
                     width: 3px;
                     height: 100%;
                     background: Theme.primary;
