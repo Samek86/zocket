@@ -2267,7 +2267,11 @@ fn math_rules(scene: Option<&crate::katex::Scene>) -> Vec<MathRule> {
 pub fn text_column(ui: &App) -> f32 {
     let width = ui.window().size().width as f32 / ui.window().scale_factor();
     let strip = if ui.get_show_servers() { 68.0 } else { 0.0 };
-    let flex = if ui.get_flex_open() { 400.0 } else { 0.0 };
+    let flex = if ui.get_flex_open() {
+        ui.get_flex_panel_width() as f32
+    } else {
+        0.0
+    };
     let inset = prefs::message_inset(i64::from(ui.get_message_view_mode()));
     (width - strip - 280.0 - flex - inset).max(80.0)
 }
@@ -4362,7 +4366,8 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
     paint_selection(ui, state);
 }
 
-/// The same rows the room list draws, at the flex tab's column width (400 − 120).
+/// The same rows the room list draws, at the flex panel's actual width:
+/// search sits inside the panel's 24px padding, message lists are flush.
 fn flex_message_models(
     st: &crate::State,
     ui: &App,
@@ -4375,7 +4380,9 @@ fn flex_message_models(
     let real = real_names(st);
     // Message template inset: normal 120, cozy 90, compact 52.
     let inset = prefs::message_inset(i64::from(ui.get_message_view_mode()));
-    let column = (ui.window().size().width as f32 / ui.window().scale_factor()).min(400.0) - inset;
+    let panel = (ui.get_flex_panel_width() as f32).max(400.0);
+    let padding = if st.flex == "rocket-search" { 48.0 } else { 0.0 };
+    let column = (panel - padding - inset).max(80.0);
     let highlights = prefs::highlight_words(&merged_prefs(st));
     let mut out = Vec::new();
     let mut bodies = HashMap::new();

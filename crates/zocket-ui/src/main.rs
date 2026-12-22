@@ -2493,15 +2493,22 @@ fn wire(ui: &App, state: &Shared) {
             }
         }
     });
-    on!(ui, state, on_flex_width_committed, |_ui, state, width| {
-        let mut st = state.borrow_mut();
-        let width = (width as f32).max(400.0);
-        if (st.hosts.flex_width - width).abs() > 0.5 {
-            st.hosts.flex_width = width;
-            if st.persist_hosts {
-                st.hosts.save();
+    on!(ui, state, on_flex_width_committed, |ui, state, width| {
+        {
+            let mut st = state.borrow_mut();
+            let width = (width as f32).max(400.0);
+            if (st.hosts.flex_width - width).abs() > 0.5 {
+                st.hosts.flex_width = width;
+                if st.persist_hosts {
+                    st.hosts.save();
+                }
             }
         }
+        // Message rows are laid out in Rust at the panel width: repaint
+        // them (and the room column, which shrinks by the same amount)
+        // so content fills the resized panel instead of staying 400px.
+        view::paint_flex_messages(&ui, state);
+        view::reflow(&ui, state);
     });
     on!(ui, state, on_quit, |_ui, _state| {
         let _ = slint::quit_event_loop();
