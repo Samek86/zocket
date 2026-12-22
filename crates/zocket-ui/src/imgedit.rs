@@ -651,6 +651,20 @@ impl Editor {
         }
     }
 
+    /// Reset to the original image: drop every object and the crop.
+    /// Undoable (the pre-reset state goes on the undo stack).
+    pub fn reset_to_original(&mut self) {
+        if self.objects.is_empty() && self.crop.is_none() {
+            return;
+        }
+        self.push_undo();
+        self.objects.clear();
+        self.crop = None;
+        self.selected = None;
+        self.text_edit = None;
+        self.drag = None;
+    }
+
     pub fn apply_color(&mut self, color: &str) {
         self.color = color.to_string();
         self.save_prefs();
@@ -746,9 +760,7 @@ impl Editor {
             return None;
         }
         let mut canvas = image::imageops::crop_imm(&self.base, cx, cy, cw, ch).to_image();
-        self.apply_mosaic(&mut canvas, cx as f32, cy as f32);
-        let overlay = render_svg(&self.svg_overlay(cw, ch, (cx as f32, cy as f32)), cw, ch)?;
-        image::imageops::overlay(&mut canvas, &overlay, 0, 0);
+        self.composite(&mut canvas, (cx as f32, cy as f32), 1.0)?;
         let mut bytes = Vec::new();
         image::DynamicImage::ImageRgba8(canvas)
             .write_to(
@@ -759,62 +771,98 @@ impl Editor {
         Some(bytes)
     }
 
-    /// Pixelate every mosaic region into `canvas` (origin `ox, oy` in
-    /// base coordinates). Non-destructive: recomputed from the untouched
-    /// base on each render, so regions stay movable/resizable.
-    fn apply_mosaic(&self, canvas: &mut image::RgbaImage, ox: f32, oy: f32) {
-        for obj in self.objects.iter().filter(|obj| obj.kind == Kind::Mosaic) {
-            let block = ((obj.stroke * 4.0) as u32).clamp(8, 64);
-            let x0 = (obj.x - ox).max(0.0) as u32;
-            let y0 = (obj.y - oy).max(0.0) as u32;
-            let x1 = ((obj.x + obj.w - ox) as u32).min(canvas.width());
-            let y1 = ((obj.y + obj.h - oy) as u32).min(canvas.height());
-            let mut by = y0;
-            while by < y1 {
-                let mut bx = x0;
-                while bx < x1 {
-                    let bw = block.min(x1 - bx);
-                    let bh = block.min(y1 - by);
-                    let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
-                    for yy in by..by + bh {
-                        for xx in bx..bx + bw {
-                            let px = canvas.get_pixel(xx, yy).0;
-                            r += px[0] as u64;
-                            g += px[1] as u64;
-                            b += px[2] as u64;
-                            a += px[3] as u64;
-                            n += 1;
-                        }
-                    }
-                    if n > 0 {
-                        let avg = image::Rgba([
-                            (r / n) as u8,
-                            (g / n) as u8,
-                            (b / n) as u8,
-                            (a / n) as u8,
-                        ]);
-                        for yy in by..by + bh {
-                            for xx in bx..bx + bw {
-                                canvas.put_pixel(xx, yy, avg);
-                            }
-                        }
-                    }
-                    bx += block;
-                }
-                by += block;
+    /// Composite every object in layer order onto `canvas` (origin in
+    /// base coordinates, canvas pixels = base pixels * scale). A mosaic
+    /// object crops the region composited so far (base + earlier
+    /// objects), pixelates it, and overlays it back at its own layer
+    /// position, so it stays removable/editable like any other object:
+    /// move/resize/delete/reorder/undo all just re-composite.
+    fn composite(&self, canvas: &mut image::RgbaImage, origin: (f32, f32), scale: f32) -> Option<()> {
+        let (cw, ch) = canvas.dimensions();
+        for obj in &self.objects {
+            if obj.kind == Kind::Mosaic {
+                self.pixelate(canvas, obj, origin, scale);
+            } else {
+                let svg = format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}">{}</svg>",
+                    (cw as f32 / scale) as u32,
+                    (ch as f32 / scale) as u32,
+                    (cw as f32 / scale) as u32,
+                    (ch as f32 / scale) as u32,
+                    obj_svg(obj, origin)
+                );
+                let overlay = render_svg_scaled(&svg, cw, ch, scale)?;
+                image::imageops::overlay(canvas, &overlay, 0, 0);
             }
         }
+        Some(())
+    }
+
+    /// Pixelate one mosaic object's region of the current canvas.
+    fn pixelate(&self, canvas: &mut image::RgbaImage, obj: &Obj, origin: (f32, f32), scale: f32) {
+        let block = (((obj.stroke * 4.0) * scale) as u32).clamp(4, 64);
+        let x0 = (((obj.x - origin.0) * scale).max(0.0)) as u32;
+        let y0 = (((obj.y - origin.1) * scale).max(0.0)) as u32;
+        let x1 = (((obj.x + obj.w - origin.0) * scale) as u32).min(canvas.width());
+        let y1 = (((obj.y + obj.h - origin.1) * scale) as u32).min(canvas.height());
+        // Crop the underlying region first, pixelate the crop, then
+        // overlay it back: the base and other objects are untouched.
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let mut region = image::imageops::crop_imm(canvas, x0, y0, x1 - x0, y1 - y0).to_image();
+        let mut by = 0;
+        while by < region.height() {
+            let mut bx = 0;
+            while bx < region.width() {
+                let bw = block.min(region.width() - bx);
+                let bh = block.min(region.height() - by);
+                let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+                for yy in by..by + bh {
+                    for xx in bx..bx + bw {
+                        let px = region.get_pixel(xx, yy).0;
+                        r += px[0] as u64;
+                        g += px[1] as u64;
+                        b += px[2] as u64;
+                        a += px[3] as u64;
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    let avg = image::Rgba([(r / n) as u8, (g / n) as u8, (b / n) as u8, (a / n) as u8]);
+                    for yy in by..by + bh {
+                        for xx in bx..bx + bw {
+                            region.put_pixel(xx, yy, avg);
+                        }
+                    }
+                }
+                bx += block;
+            }
+            by += block;
+        }
+        image::imageops::overlay(canvas, &region, x0 as i64, y0 as i64);
     }
 
     pub fn has_mosaic(&self) -> bool {
         self.objects.iter().any(|obj| obj.kind == Kind::Mosaic)
     }
 
-    /// Base image with mosaic regions applied, for the preview, so the
-    /// redaction shown is exactly what will be sent.
-    pub fn preview_base(&self) -> slint::Image {
-        let mut canvas = self.base.clone();
-        self.apply_mosaic(&mut canvas, 0.0, 0.0);
+    /// Fully composited preview (base + objects in layer order, mosaic
+    /// included) at display scale, so the preview is exactly what will
+    /// be sent. Long edge capped for drag responsiveness.
+    pub fn preview_image(&self) -> slint::Image {
+        let (w, h) = (self.base.width(), self.base.height());
+        let scale = (1600.0f32 / w.max(h) as f32).min(1.0);
+        let (ow, oh) = (
+            ((w as f32 * scale) as u32).max(1),
+            ((h as f32 * scale) as u32).max(1),
+        );
+        let mut canvas = if scale < 1.0 {
+            image::imageops::resize(&self.base, ow, oh, image::imageops::FilterType::Triangle)
+        } else {
+            self.base.clone()
+        };
+        let _ = self.composite(&mut canvas, (0.0, 0.0), scale);
         slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
             canvas.as_raw(),
             canvas.width(),
@@ -822,26 +870,6 @@ impl Editor {
         ))
     }
 
-    /// Transparent overlay for the editor preview. Rendered at display
-    /// scale (long edge capped) so pen drags on large images stay
-    /// responsive; the final PNG always renders at full resolution.
-    pub fn overlay_image(&self) -> slint::Image {
-        let (w, h) = (self.base.width(), self.base.height());
-        let scale = (1600.0f32 / w.max(h) as f32).min(1.0);
-        let (ow, oh) = (
-            ((w as f32 * scale) as u32).max(1),
-            ((h as f32 * scale) as u32).max(1),
-        );
-        let svg = self.svg_overlay(w, h, (0.0, 0.0));
-        match render_svg_scaled(&svg, ow, oh, scale) {
-            Some(rgba) => slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-                rgba.as_raw(),
-                ow,
-                oh,
-            )),
-            None => slint::Image::default(),
-        }
-    }
 }
 
 fn text_width(obj: &Obj) -> f32 {
@@ -1007,14 +1035,12 @@ fn paint(window: &ImageEditorWindow) {
         let Some(editor) = slot.as_ref() else {
             return;
         };
-        window.set_overlay_image(editor.overlay_image());
+        window.set_base_image(editor.preview_image());
+        window.set_overlay_image(slint::Image::default());
         window.set_tool(editor.tool.clone().into());
         window.set_ink(editor.color.clone().into());
         window.set_stroke(editor.stroke as i32);
         window.set_fill_on(editor.fill);
-        if editor.has_mosaic() {
-            window.set_base_image(editor.preview_base());
-        }
         window.set_can_undo(editor.can_undo());
         window.set_can_redo(editor.can_redo());
         window.set_has_selection(editor.selected.is_some());
@@ -1217,6 +1243,11 @@ pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
                     editor.delete_selected();
                 }
             }),
+            "reset" => EDITOR.with(|slot| {
+                if let Some(editor) = slot.borrow_mut().as_mut() {
+                    editor.reset_to_original();
+                }
+            }),
             "crop-reset" => EDITOR.with(|slot| {
                 if let Some(editor) = slot.borrow_mut().as_mut() {
                     if editor.crop.is_some() {
@@ -1404,6 +1435,51 @@ mod tests {
         // Undo removes mosaic, original pixels return.
         editor2.undo();
         assert!(!editor2.has_mosaic());
+    }
+
+    #[test]
+    fn mosaic_is_a_removable_layer_over_earlier_objects_and_reset_restores() {
+        // White base, red filled rect, mosaic over half the rect: the
+        // mosaic pixelates the composited rect, not just the base.
+        let mut editor = Editor::new(
+            image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255])),
+            "room".into(),
+        );
+        editor.set_tool("rect");
+        editor.fill = true;
+        editor.apply_color("#ff0000");
+        editor.pointer(0, 0.0, 0.0);
+        editor.pointer(1, 64.0, 64.0);
+        editor.pointer(2, 64.0, 64.0);
+        editor.set_tool("mosaic");
+        editor.pointer(0, 0.0, 0.0);
+        editor.pointer(1, 32.0, 64.0);
+        editor.pointer(2, 32.0, 64.0);
+        assert!(editor.has_mosaic());
+        let png = editor.render_png().expect("render");
+        let decoded = image::load_from_memory(&png).expect("png").into_rgba8();
+        // Inside mosaic: averaged red/white edge blocks stay reddish.
+        assert!(decoded.get_pixel(8, 8).0[0] > 150);
+        // Delete the mosaic object: original rect returns untouched.
+        editor.selected = Some(1);
+        editor.delete_selected();
+        assert!(!editor.has_mosaic());
+        let png = editor.render_png().expect("render");
+        let decoded = image::load_from_memory(&png).expect("png").into_rgba8();
+        assert_eq!(decoded.get_pixel(8, 8).0, [255, 0, 0, 255]);
+        // Undo brings the mosaic back; redo deletes it again.
+        editor.undo();
+        assert!(editor.has_mosaic());
+        editor.redo();
+        assert!(!editor.has_mosaic());
+        // Reset to original clears objects + crop, undo restores them.
+        editor.crop = Some((0.0, 0.0, 32.0, 32.0));
+        editor.reset_to_original();
+        assert!(editor.objects.is_empty());
+        assert!(editor.crop.is_none());
+        editor.undo();
+        assert_eq!(editor.objects.len(), 1);
+        assert!(editor.crop.is_some());
     }
 
     #[test]

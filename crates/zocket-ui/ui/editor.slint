@@ -67,6 +67,7 @@ export component ImageEditorWindow inherits Window {
     in property <float> text-size: 28;
     in-out property <string> text-draft;
     in property <string> status;
+    property <bool> confirm-reset: false;
 
     callback tool-picked(string);
     callback color-picked(string);
@@ -211,6 +212,7 @@ export component ImageEditorWindow inherits Window {
                 ToolButton { label: "↩ 元に戻す"; selected: false; picked => { root.act("undo"); } }
                 ToolButton { label: "↪ やり直し"; selected: false; picked => { root.act("redo"); } }
                 ToolButton { label: "削除"; selected: false; picked => { root.act("delete"); } }
+                ToolButton { label: "元画像に戻す"; selected: false; picked => { root.confirm-reset = true; } }
             }
         }
 
@@ -358,6 +360,51 @@ export component ImageEditorWindow inherits Window {
                         return accept;
                     }
                     reject
+                }
+            }
+        }
+
+        if root.confirm-reset: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000080;
+            TouchArea { clicked => { root.confirm-reset = false; } }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 380px;
+                height: 170px;
+                border-radius: 10px;
+                background: #ffffff;
+                TouchArea { }
+                Text {
+                    x: 24px; y: 22px; width: parent.width - 48px;
+                    text: "元画像に戻しますか？";
+                    font-size: 16px; font-weight: 700; color: #111111;
+                }
+                Text {
+                    x: 24px; y: 54px; width: parent.width - 48px;
+                    text: "すべての編集（オブジェクトと切り抜き）が消えます。Ctrl+Zで戻せます。";
+                    font-size: 13px; color: #6b7280; wrap: word-wrap;
+                }
+                ToolButton {
+                    x: parent.width - 216px; y: parent.height - 52px;
+                    label: "キャンセル"; selected: false;
+                    picked => { root.confirm-reset = false; }
+                }
+                Rectangle {
+                    x: parent.width - 120px; y: parent.height - 52px;
+                    width: 96px; height: 32px; border-radius: 4px;
+                    background: #e01e2b;
+                    Text {
+                        width: 100%; height: 100%; text: "戻す";
+                        font-size: 13px; font-weight: 700; color: #ffffff;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.confirm-reset = false; root.act("reset"); }
+                    }
                 }
             }
         }

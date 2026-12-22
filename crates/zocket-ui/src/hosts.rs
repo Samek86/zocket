@@ -30,7 +30,7 @@ pub struct HostRecord {
     pub last_room_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Book {
     pub hosts: Vec<HostRecord>,
     pub active: String,
