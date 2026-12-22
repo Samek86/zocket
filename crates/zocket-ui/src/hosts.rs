@@ -56,6 +56,14 @@ pub struct Book {
     pub api_read: bool,
     pub api_send: bool,
     pub api_events: bool,
+    /// Sidebar sort/group choices. The 0.74.3 server does not retain these
+    /// preference keys, so they are stored locally; None = never chosen.
+    pub sidebar_sort: Option<String>,
+    pub sidebar_group_by_type: Option<bool>,
+    pub sidebar_show_favorites: Option<bool>,
+    pub sidebar_show_unread: Option<bool>,
+    pub sidebar_view_mode: Option<String>,
+    pub sidebar_hide_avatar: Option<bool>,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -84,6 +92,12 @@ impl Default for Book {
             api_read: true,
             api_send: false,
             api_events: true,
+            sidebar_sort: None,
+            sidebar_group_by_type: None,
+            sidebar_show_favorites: None,
+            sidebar_show_unread: None,
+            sidebar_view_mode: None,
+            sidebar_hide_avatar: None,
             load_error: String::new(),
             save_blocked: false,
         }
@@ -294,6 +308,14 @@ impl Book {
         }
         if self.api_enabled { body["apiEnabled"] = json!(true); }
         if !self.api_token_blob.is_empty() { body["apiToken"] = json!({"kind":self.api_token_kind,"blob":self.api_token_blob}); }
+        let mut sidebar = json!({});
+        if let Some(v)=&self.sidebar_sort { sidebar["sort"]=json!(v); }
+        if let Some(v)=self.sidebar_group_by_type { sidebar["groupByType"]=json!(v); }
+        if let Some(v)=self.sidebar_show_favorites { sidebar["showFavorites"]=json!(v); }
+        if let Some(v)=self.sidebar_show_unread { sidebar["showUnread"]=json!(v); }
+        if let Some(v)=&self.sidebar_view_mode { sidebar["viewMode"]=json!(v); }
+        if let Some(v)=self.sidebar_hide_avatar { sidebar["hideAvatar"]=json!(v); }
+        if sidebar.as_object().is_some_and(|o|!o.is_empty()) { body["sidebarPrefs"]=sidebar; }
         body["apiScopes"] = json!({"read":self.api_read,"send":self.api_send,"events":self.api_events});
         if !self.max_rooms_open.is_empty() {
             body["rc-maxRoomsOpen"] = json!(self.max_rooms_open);
@@ -412,6 +434,12 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
         api_read: value.pointer("/apiScopes/read").and_then(|v| v.as_bool()).unwrap_or(true),
         api_send: value.pointer("/apiScopes/send").and_then(|v| v.as_bool()).unwrap_or(false),
         api_events: value.pointer("/apiScopes/events").and_then(|v| v.as_bool()).unwrap_or(true),
+        sidebar_sort: value.pointer("/sidebarPrefs/sort").and_then(|v|v.as_str()).filter(|v|*v=="activity"||*v=="alphabetical").map(str::to_string),
+        sidebar_group_by_type: value.pointer("/sidebarPrefs/groupByType").and_then(|v|v.as_bool()),
+        sidebar_show_favorites: value.pointer("/sidebarPrefs/showFavorites").and_then(|v|v.as_bool()),
+        sidebar_show_unread: value.pointer("/sidebarPrefs/showUnread").and_then(|v|v.as_bool()),
+        sidebar_view_mode: value.pointer("/sidebarPrefs/viewMode").and_then(|v|v.as_str()).map(str::to_string),
+        sidebar_hide_avatar: value.pointer("/sidebarPrefs/hideAvatar").and_then(|v|v.as_bool()),
         load_error: String::new(),
         save_blocked: false,
     })
@@ -667,6 +695,18 @@ mod tests {
         assert!(again.last_room("https://other.example").is_empty());
     }
 
+    #[test]
+    fn sidebar_prefs_round_trip() {
+        let mut book=Book::default();
+        assert!(book.sidebar_sort.is_none());
+        book.sidebar_sort=Some("activity".into());
+        book.sidebar_group_by_type=Some(false);
+        book.sidebar_show_favorites=Some(false);
+        book.sidebar_show_unread=Some(true);
+        book.sidebar_view_mode=Some("condensed".into());
+        book.sidebar_hide_avatar=Some(true);
+        assert_eq!(parse(&book.to_json()),book);
+    }
     #[test]
     fn legacy_password_is_dropped_on_load() {
         let raw = r#"{"active":"https://chat.example.com","checkOnStart":true,"hosts":[{"url":"https://chat.example.com","title":"Example","username":"alice","userId":"user-1","password":"s3cret","token":"plain-token"}]}"#;

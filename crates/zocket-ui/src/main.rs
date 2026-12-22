@@ -5596,6 +5596,13 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
         st.rooms = loaded.rooms;
         st.me = loaded.me;
         st.prefs = loaded.prefs;
+        // Sidebar choices are local: 0.74.3 drops these keys server-side.
+        if let Some(v)=&st.hosts.sidebar_sort { st.prefs.insert("sidebarSortby".into(), json!(v)); }
+        if let Some(v)=st.hosts.sidebar_group_by_type { st.prefs.insert("sidebarGroupByType".into(), json!(v)); }
+        if let Some(v)=st.hosts.sidebar_show_favorites { st.prefs.insert("sidebarShowFavorites".into(), json!(v)); }
+        if let Some(v)=st.hosts.sidebar_show_unread { st.prefs.insert("sidebarShowUnread".into(), json!(v)); }
+        if let Some(v)=&st.hosts.sidebar_view_mode { st.prefs.insert("sidebarViewMode".into(), json!(v)); }
+        if let Some(v)=st.hosts.sidebar_hide_avatar { st.prefs.insert("sidebarHideAvatar".into(), json!(v)); }
         st.permissions = loaded.permissions;
         st.commands = loaded.commands;
         st.settings = loaded.settings;
@@ -10445,10 +10452,20 @@ pub fn play_named(state: &Shared, id: &str, volume: u8) {
 }
 
 fn save_pref(state: &Shared, key: &str, value: Value) {
-    state
-        .borrow_mut()
-        .prefs
-        .insert(key.to_string(), value.clone());
+    {
+        let mut st=state.borrow_mut();
+        st.prefs.insert(key.to_string(), value.clone());
+        let local=match key {
+            "sidebarSortby" => { st.hosts.sidebar_sort=value.as_str().map(str::to_string); true }
+            "sidebarGroupByType" => { st.hosts.sidebar_group_by_type=value.as_bool(); true }
+            "sidebarShowFavorites" => { st.hosts.sidebar_show_favorites=value.as_bool(); true }
+            "sidebarShowUnread" => { st.hosts.sidebar_show_unread=value.as_bool(); true }
+            "sidebarViewMode" => { st.hosts.sidebar_view_mode=value.as_str().map(str::to_string); true }
+            "sidebarHideAvatar" => { st.hosts.sidebar_hide_avatar=value.as_bool(); true }
+            _=>false
+        };
+        if local && st.persist_hosts { st.hosts.save(); }
+    }
     if let Some(session) = session(state) {
         let uid = session.auth().user_id.clone();
         let key = key.to_string();
