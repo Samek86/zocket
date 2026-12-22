@@ -1952,7 +1952,7 @@ component SearchPanel inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if root.global-mode && root.search-status != "": Text {
+        if root.search-status != "": Text {
             text: root.search-status;
             font-size: 12px;
             color: Theme.gray;
@@ -2010,7 +2010,7 @@ component SearchPanel inherits Rectangle {
         selected-id: root.selected-id;
         y: header.preferred-height + 12px;
         width: root.split ? root.width - root.preview-w - 16px : 100%;
-        height: max(0px, root.height - self.y - (root.global-mode ? 58px : 0px));
+        height: max(0px, root.height - self.y - ((root.global-mode || root.searched) ? 58px : 0px));
         messages: root.messages;
         hide-usernames: root.hide-usernames;
         hide-avatars: root.hide-avatars;
@@ -2074,7 +2074,7 @@ component SearchPanel inherits Rectangle {
             text: "行クリックは選択のみ"; font-size: 12px; color: Theme.gray; horizontal-alignment: center;
         }
     }
-    if root.global-mode: Rectangle {
+    if root.global-mode || root.searched: Rectangle {
         y: root.height - 50px;
         width: 100%;
         height: 42px;
@@ -2084,7 +2084,7 @@ component SearchPanel inherits Rectangle {
         background: root.has-older && !root.running && older-touch.has-hover ? #e8f6f7 : #ffffff;
         Text {
             width: 100%; height: 100%;
-            text: root.running ? "検索中…" : (root.has-older ? "さらに過去を検索（全ルームの履歴をさかのぼります）" : (root.searched ? "これ以上過去の結果はありません（全履歴検索済み）" : "検索ボタンで全ルームを検索します"));
+            text: root.running ? "検索中…" : (root.has-older ? (root.global-mode ? "さらに過去を検索（全ルームの履歴をさかのぼります）" : "さらに過去を検索（このルームの全履歴をさかのぼります）") : (root.searched ? "これ以上過去の結果はありません（全履歴検索済み）" : "検索ボタンで全ルームを検索します"));
             font-size: 14px; font-weight: 700;
             color: root.has-older && !root.running ? #0e7c86 : Theme.gray;
             horizontal-alignment: center; vertical-alignment: center;

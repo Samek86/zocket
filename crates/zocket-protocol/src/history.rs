@@ -392,34 +392,25 @@ pub fn effective_search_all(setup: SearchSetup, chosen: Option<bool>) -> bool {
     chosen.unwrap_or(setup.global)
 }
 
-/// All-rooms (global) search page: the provider `PageSize` (default 10)
-/// is a per-room list size, and using it as the merged global total made
-/// a common query return only the newest 10 across every room, which
-/// looked like searching only the displayed messages. Global search
-/// starts at 100 merged results and grows by 100 per load-more.
+/// Search page size: the provider `PageSize` (default 10) made a
+/// common query return only the newest 10 matches, which looked like
+/// searching only the displayed messages — in a single room just as
+/// much as across all rooms. Every search starts at 100 results (the
+/// most one `chat.search` call returns per room on 0.74.3); older
+/// matches come from the loadHistory cursor walk, not a bigger limit.
 pub const GLOBAL_SEARCH_PAGE_SIZE: i64 = 100;
 
-/// The limit a search runs with. All-rooms: at least
-/// [`GLOBAL_SEARCH_PAGE_SIZE`] (a larger scroll-raised limit is kept).
-/// Single room: the requested limit, or the provider page size.
-pub fn initial_search_limit(search_all: bool, limit: i64, page_size: i64) -> i64 {
-    if search_all {
-        limit.max(GLOBAL_SEARCH_PAGE_SIZE)
-    } else if limit > 0 {
-        limit
-    } else {
-        page_size.max(1)
-    }
+/// The limit a search runs with: at least
+/// [`GLOBAL_SEARCH_PAGE_SIZE`] for a single room and for all rooms
+/// alike (a larger requested limit is kept). `page_size` is kept in
+/// the signature for the provider setup callers already have.
+pub fn initial_search_limit(_search_all: bool, limit: i64, _page_size: i64) -> i64 {
+    limit.max(GLOBAL_SEARCH_PAGE_SIZE)
 }
 
-/// Load-more step for a search: 100 for all-rooms, the provider page
-/// size for a single room.
-pub fn search_step(search_all: bool, page_size: i64) -> i64 {
-    if search_all {
-        GLOBAL_SEARCH_PAGE_SIZE
-    } else {
-        page_size.max(1)
-    }
+/// Load-more step for a search: 100, matching the initial page.
+pub fn search_step(_search_all: bool, _page_size: i64) -> i64 {
+    GLOBAL_SEARCH_PAGE_SIZE
 }
 
 /// `scroll .rocket-default-search-results` while `hasMore`:
@@ -700,15 +691,16 @@ mod tests {
         assert_eq!(super::next_search_limit(10, 10, false), None);
         assert_eq!(super::next_search_limit(10, 0, true), None);
         assert!(super::publication_has_more(10, 10));
-        // Global search must not inherit the provider page size (10) as
-        // its merged total; room search keeps it.
+        // Neither global nor room search inherits the provider page
+        // size (10): that showed only the newest 10 matches and looked
+        // like searching just the displayed messages.
         assert_eq!(super::initial_search_limit(true, 0, 10), 100);
         assert_eq!(super::initial_search_limit(true, 10, 10), 100);
         assert_eq!(super::initial_search_limit(true, 200, 10), 200);
-        assert_eq!(super::initial_search_limit(false, 0, 10), 10);
-        assert_eq!(super::initial_search_limit(false, 30, 10), 30);
+        assert_eq!(super::initial_search_limit(false, 0, 10), 100);
+        assert_eq!(super::initial_search_limit(false, 30, 10), 100);
         assert_eq!(super::search_step(true, 10), 100);
-        assert_eq!(super::search_step(false, 10), 10);
+        assert_eq!(super::search_step(false, 10), 100);
         // Load-more from the global start grows by the global step.
         assert_eq!(
             super::next_search_limit(

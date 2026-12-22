@@ -3559,12 +3559,15 @@ fn wire(ui: &App, state: &Shared) {
         let id = {
             let mut st = state.borrow_mut();
             st.flex_query = text.to_string();
-            // `RocketSearch.search` clears `payload`, so the next call uses PageSize.
             if st.flex == "rocket-search" {
                 st.search_limit = 0;
                 st.flex_messages.clear();
                 st.flex_loaded = false;
                 st.flex_has_more = false;
+                st.search_cursors.clear();
+                st.search_has_older = false;
+                st.search_scanned = 0;
+                st.search_older_pending = false;
                 st.flex_gen = st.flex_gen.wrapping_add(1);
             }
             st.flex.clone()
@@ -3584,12 +3587,15 @@ fn wire(ui: &App, state: &Shared) {
         {
             let mut st = state.borrow_mut();
             st.search_all = Some(on);
-            // `#global-search` resets `payload.limit` to the page size.
             if st.flex == "rocket-search" {
                 st.search_limit = 0;
                 st.flex_messages.clear();
                 st.flex_loaded = false;
                 st.flex_has_more = false;
+                st.search_cursors.clear();
+                st.search_has_older = false;
+                st.search_scanned = 0;
+                st.search_older_pending = false;
                 st.flex_gen = st.flex_gen.wrapping_add(1);
             }
         }
@@ -3641,7 +3647,7 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_flex_search_older, |ui, state| {
         {
             let mut st = state.borrow_mut();
-            if !st.search_global_mode || !st.search_has_older || st.flex_loading {
+            if st.flex != "rocket-search" || !st.search_has_older || st.flex_loading {
                 return;
             }
             st.search_older_pending = true;
@@ -7126,22 +7132,26 @@ fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f3
             return;
         }
         if st.flex == "rocket-search" {
-            if st.search_global_mode {
+            // Bottom of the results expands into older history (the
+            // server caps chat.search at the newest 100 matches and
+            // ignores offset, so raising the limit found nothing older).
+            // Global mode uses its explicit button instead.
+            if st.search_global_mode || st.flex_query.trim().is_empty() || !st.search_has_older {
                 return;
             }
-            let query = if st.search_global_mode {
-                &st.search_submitted
-            } else {
-                &st.flex_query
-            };
-            if query.trim().is_empty() {
-                return;
+            drop(st);
+            let mut st = state.borrow_mut();
+            st.search_older_pending = true;
+            st.flex_gen = st.flex_gen.wrapping_add(1);
+            st.search_progress = (0, 0);
+            if let Some(cancel) = st.search_cancel.take() {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            zocket_protocol::next_search_limit(
-                st.search_limit,
-                st.search_page_size,
-                st.flex_has_more,
-            )
+            st.search_cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            drop(st);
+            view::flex(ui, state);
+            reload_flex(ui, state);
+            return;
         } else if zocket_protocol::flex_list_pages(&st.flex) {
             zocket_protocol::next_flex_list_limit(st.flex_limit, st.flex_has_more)
         } else {

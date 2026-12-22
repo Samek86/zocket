@@ -2466,7 +2466,7 @@ pub fn load_flex(
             let used = zocket_protocol::initial_search_limit(all, limit, setup.page_size);
             let (messages, rooms_failed, rooms_total, error, cursors, scanned, has_older) = if query.trim().is_empty() {
                 (Vec::new(), 0, 0, None, Vec::new(), 0, false)
-            } else if search_older && all {
+            } else if search_older {
                 match session.search_older_streaming(
                     query.trim(),
                     search_cursors,
@@ -2524,7 +2524,7 @@ pub fn load_flex(
                 cursors,
                 scanned,
                 has_older,
-                append: search_older && all,
+                append: search_older,
             }
         }
         "user-info" => {
@@ -2577,20 +2577,21 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
                     st.flex_query.clone()
                 };
                 let queried = !effective.trim().is_empty();
+                // Room search expands into older history the same way
+                // global search does (cursor walk past the server's
+                // 100-match cap), so cursors/has_older are kept in both
+                // modes; flex_has_more drives the bottom load row.
+                st.search_cursors = cursors;
+                st.search_has_older = has_older && error.is_none();
+                st.search_rooms_total = rooms_total;
+                if append {
+                    st.search_scanned = st.search_scanned.saturating_add(scanned);
+                } else {
+                    st.search_scanned = scanned;
+                }
                 st.flex_has_more = !st.search_global_mode
                     && queried
-                    && error.is_none()
-                    && zocket_protocol::publication_has_more(messages.len(), limit);
-                if st.search_global_mode {
-                    st.search_cursors = cursors;
-                    st.search_has_older = has_older && error.is_none();
-                    st.search_rooms_total = rooms_total;
-                    if append {
-                        st.search_scanned = st.search_scanned.saturating_add(scanned);
-                    } else {
-                        st.search_scanned = scanned;
-                    }
-                }
+                    && st.search_has_older;
                 // Server results only. Merging locally loaded messages
                 // of the open room masked server failures and made
                 // global search look like it searched just the
@@ -4432,7 +4433,7 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
         },
     );
     ui.set_flex_searched(!effective_query.trim().is_empty());
-    ui.set_flex_search_running(id == "rocket-search" && st.flex_loading && st.search_global_mode);
+    ui.set_flex_search_running(id == "rocket-search" && st.flex_loading && !effective_query.trim().is_empty());
     ui.set_flex_search_progress_done(st.search_progress.0 as i32);
     ui.set_flex_search_progress_total(st.search_progress.1 as i32);
     // Global search scope + preview (full-main screen, attachments-style:
@@ -4514,11 +4515,38 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
                 }
                 None => (status, String::new(), String::new(), String::new()),
             }
+        } else if id == "rocket-search" && !effective_query.trim().is_empty() && st.flex_loaded {
+            // Room search says its scope too, so a short result list is
+            // not mistaken for searching only the displayed messages.
+            let oldest = st
+                .flex_messages
+                .iter()
+                .map(|message| message.ts.as_str())
+                .min()
+                .map(|ts| i18n::day(lang, ts))
+                .unwrap_or_default();
+            let mut status = if st.search_rooms_total > 1 {
+                format!("全{}ルーム検索 · {}件", st.search_rooms_total, st.flex_messages.len())
+            } else {
+                format!("このルームの全履歴検索 · {}件", st.flex_messages.len())
+            };
+            if !oldest.is_empty() {
+                status.push_str(&format!(" · 最古 {oldest}"));
+            }
+            if st.search_scanned > 0 {
+                status.push_str(&format!(" · 過去履歴 {}件確認", st.search_scanned));
+            }
+            status.push_str(if st.search_has_older {
+                " · さらに過去を検索できます"
+            } else {
+                " · 全履歴検索済み"
+            });
+            (status, String::new(), String::new(), String::new())
         } else {
             (String::new(), String::new(), String::new(), String::new())
         };
     ui.set_flex_search_status(status.into());
-    ui.set_flex_search_has_older(st.search_global_mode && st.search_has_older);
+    ui.set_flex_search_has_older(st.search_has_older);
     ui.set_flex_search_selected_id(st.search_selected.clone().into());
     ui.set_flex_search_preview_title(preview_title.into());
     ui.set_flex_search_preview_meta(preview_meta.into());

@@ -654,7 +654,10 @@ impl Rc0743Session {
                     .collect()
             });
             for (rid, mut part, error) in found {
-                if search_all && !rid.is_empty() {
+                if !rid.is_empty() {
+                    // Single-room search gets a cursor too: past the
+                    // server's 100-match cap, older matches in this
+                    // room are reached by the loadHistory walk.
                     cursors.push(initial_search_cursor(&rid, &part, count, error.is_some()));
                 }
                 if let Some(error) = error {
@@ -699,7 +702,8 @@ impl Rc0743Session {
         })
     }
 
-    /// Expand an all-rooms search into older history. 0.74.3
+    /// Expand a search (all rooms, or the single room's cursor) into
+    /// older history. 0.74.3
     /// `chat.search` ignores `offset` and caps at 100 matches per room,
     /// so older matches are found by walking `loadHistory` backwards
     /// from each room cursor and matching locally. Each call scans at
@@ -2346,9 +2350,17 @@ impl SearchMatcher {
         haystacks.extend(owned.iter().map(|text| text.as_str()));
         match &self.regex {
             Some(regex) => haystacks.iter().any(|text| regex.is_match(text)),
-            None => haystacks
-                .iter()
-                .any(|text| text.to_lowercase().contains(&self.needle)),
+            // Plain text is a case-insensitive substring. Multi-word
+            // ASCII went to the server as token search, so the older
+            // walk accepts a message containing every word instead of
+            // demanding the exact phrase.
+            None => {
+                let words: Vec<&str> = self.needle.split_whitespace().collect();
+                haystacks.iter().any(|text| {
+                    let text = text.to_lowercase();
+                    words.iter().all(|word| text.contains(word))
+                })
+            }
         }
     }
 }
@@ -2574,6 +2586,11 @@ mod tests {
             raw: json!({"ts": "2021-01-01T00:00:00.000Z"}),
         };
         assert!(SearchMatcher::new("ai").matches(&message));
+        // Substring inside a word, and multi-word token search: the
+        // older-history walk must not demand the exact phrase.
+        assert!(SearchMatcher::new("ell").matches(&message));
+        assert!(SearchMatcher::new("world hello").matches(&message));
+        assert!(!SearchMatcher::new("hello missing").matches(&message));
         assert!(SearchMatcher::new("/^hello/i").matches(&message));
         assert!(!SearchMatcher::new("missing").matches(&message));
         let full = initial_search_cursor("r1", std::slice::from_ref(&message), 1, false);
