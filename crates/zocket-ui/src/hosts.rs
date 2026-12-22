@@ -81,6 +81,8 @@ pub struct Book {
     /// Attachments collection filters (kind bucket + room id).
     pub attach_kind: String,
     pub attach_room: String,
+    /// Right (flex) panel width, logical px, minimum 400.
+    pub flex_width: f32,
     /// Why the on-disk list could not be read. Empty means the load succeeded.
     /// Not part of the JSON file; a later successful save writes a fresh list.
     pub load_error: String,
@@ -126,6 +128,7 @@ impl Default for Book {
             video_volume: 1.0,
             attach_kind: String::new(),
             attach_room: String::new(),
+            flex_width: 400.0,
             load_error: String::new(),
             save_blocked: false,
         }
@@ -328,6 +331,9 @@ impl Book {
         if self.zoom_level.abs() > 0.001 {
             body["zoomLevel"] = json!(self.zoom_level);
         }
+        if self.flex_width > 400.5 {
+            body["flexWidth"] = json!(self.flex_width);
+        }
         if self.show_on_unread {
             body["showOnUnread"] = json!(true);
         }
@@ -497,6 +503,7 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
         video_volume: value.get("videoVolume").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
         attach_kind: value.pointer("/attachFilter/kind").and_then(|v| v.as_str()).unwrap_or("").into(),
         attach_room: value.pointer("/attachFilter/room").and_then(|v| v.as_str()).unwrap_or("").into(),
+        flex_width: (value.get("flexWidth").and_then(|v| v.as_f64()).unwrap_or(400.0) as f32).max(400.0),
         load_error: String::new(),
         save_blocked: false,
     })
@@ -801,6 +808,7 @@ mod tests {
         book.video_volume=0.5;
         book.attach_kind="image".into();
         book.attach_room="r1".into();
+        book.flex_width=560.0;
         assert_eq!(parse(&book.to_json()),book);
     }
     #[test]

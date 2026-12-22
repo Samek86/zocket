@@ -1620,6 +1620,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // Restore tray visibility, window geometry, zoom and drafts.
             ui.set_show_tray(state.borrow().hosts.tray_visible);
             ui.set_show_on_unread(state.borrow().hosts.show_on_unread);
+            ui.set_flex_panel_width(state.borrow().hosts.flex_width.max(400.0));
             present::set_visible(state.borrow().hosts.tray_visible);
             {
                 let mut st = state.borrow_mut();
@@ -2466,6 +2467,16 @@ fn wire(ui: &App, state: &Shared) {
         let mut st = state.borrow_mut();
         if st.hosts.show_on_unread != on {
             st.hosts.show_on_unread = on;
+            if st.persist_hosts {
+                st.hosts.save();
+            }
+        }
+    });
+    on!(ui, state, on_flex_width_committed, |_ui, state, width| {
+        let mut st = state.borrow_mut();
+        let width = (width as f32).max(400.0);
+        if (st.hosts.flex_width - width).abs() > 0.5 {
+            st.hosts.flex_width = width;
             if st.persist_hosts {
                 st.hosts.save();
             }

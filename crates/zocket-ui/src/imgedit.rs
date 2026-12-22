@@ -784,7 +784,7 @@ impl Editor {
                 self.pixelate(canvas, obj, origin, scale);
             } else {
                 let svg = format!(
-                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}">{}</svg>",
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">{}</svg>",
                     (cw as f32 / scale) as u32,
                     (ch as f32 / scale) as u32,
                     (cw as f32 / scale) as u32,

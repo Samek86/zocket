@@ -337,21 +337,22 @@ export component Sidebar inherits Rectangle {
         width: 72px;
         height: 30px;
         border-radius: 4px;
-        background: btn-touch.has-hover ? Theme.dark-medium : transparent;
+        background: btn.id == "global-search" ? (btn-touch.has-hover ? #0e7c86 : #e6f4f5) : (btn-touch.has-hover ? Theme.dark-medium : transparent);
         Icon {
             x: 6px;
             y: 7px;
             width: 18px;
             height: 16px;
-            name: btn.icon;
-            tint: btn-touch.has-hover ? #ffffff : Theme.gray;
+            name: btn.id == "global-search" ? "globe" : btn.icon;
+            tint: btn-touch.has-hover ? #ffffff : (btn.id == "global-search" ? #0e7c86 : Theme.gray);
         }
         Text {
             x: 28px;
             height: 100%;
             text: btn.label;
             font-size: 12px;
-            color: btn-touch.has-hover ? #ffffff : Theme.gray;
+            font-weight: btn.id == "global-search" ? 700 : 400;
+            color: btn-touch.has-hover ? #ffffff : (btn.id == "global-search" ? #0e7c86 : Theme.gray);
             vertical-alignment: center;
         }
         if btn.id == "schedule-send" && root.schedule-missed > 0: Rectangle {
