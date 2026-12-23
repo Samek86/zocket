@@ -5351,12 +5351,23 @@ fn install_update(ui: &App, state: &Shared, info: update::UpdateInfo) {
     notice(ui, "アップデートをダウンロードしています…");
     background(
         move || update::install(&info),
-        |ui, _state, result| match result {
+        |ui, state, result| match result {
             Ok(script) => {
                 update::launch_script(&script);
                 let _ = slint::quit_event_loop();
             }
-            Err(err) => notice(ui, format!("アップデートに失敗しました: {err}")),
+            Err(err) => show_modal(
+                ui,
+                state,
+                "announcement",
+                "アップデート",
+                &format!("アップデートに失敗しました: {err}"),
+                "OK",
+                "",
+                false,
+                false,
+                "",
+            ),
         },
     );
 }

@@ -327,11 +327,35 @@ fn verify_download(bytes: &[u8], info: &UpdateInfo, checksum_text: &str) -> Resu
 
 /// Download, verify, and stage the replacement. Returns the batch
 /// script path to launch before quitting.
+pub fn log_update(message: &str) {
+    let dir = std::env::var_os("ZOCKET_CONFIG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("update.log"))
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 pub fn install(info: &UpdateInfo) -> Result<std::path::PathBuf, String> {
+    log_update(&format!("install {} from {}", info.tag, info.exe_url));
     // The sidecar first: it is tiny, so a blocked download fails fast.
-    let sha = fetch_bytes(&info.sha_url, SHA_CAP, 60)?;
-    let exe = fetch_bytes(&info.exe_url, EXE_CAP, 300)?;
-    verify_download(&exe, info, &String::from_utf8_lossy(&sha))?;
+    let sha = fetch_bytes(&info.sha_url, SHA_CAP, 60).inspect_err(|err| {
+        log_update(&format!("checksum download failed: {err}"));
+    })?;
+    log_update(&format!("checksum downloaded: {} bytes", sha.len()));
+    let exe = fetch_bytes(&info.exe_url, EXE_CAP, 300).inspect_err(|err| {
+        log_update(&format!("exe download failed: {err}"));
+    })?;
+    log_update(&format!("exe downloaded: {} bytes", exe.len()));
+    verify_download(&exe, info, &String::from_utf8_lossy(&sha)).inspect_err(|err| {
+        log_update(&format!("verify failed: {err}"));
+    })?;
+    log_update("verified");
 
     let current = std::env::current_exe().map_err(|err| err.to_string())?;
     let dir = current
@@ -488,7 +512,7 @@ mod winrt {
 
     use windows::core::HSTRING;
     use windows::Foundation::{AsyncStatus, Uri};
-    use windows::Storage::Streams::{DataReader, InputStreamOptions};
+    use windows::Storage::Streams::DataReader;
     use windows::Web::Http::Filters::{
         HttpBaseProtocolFilter, HttpCacheReadBehavior, HttpCacheWriteBehavior,
         HttpCookieUsageBehavior,
@@ -498,7 +522,6 @@ mod winrt {
 
     use super::{allowed_host, display_version};
 
-    const PIECE: u32 = 64 * 1024;
 
     /// A capped GET through the system proxy and certificate store,
     /// following redirects, with an overall deadline.
@@ -551,7 +574,7 @@ mod winrt {
             }
         }
         let op = content
-            .ReadAsInputStreamAsync()
+            .ReadAsBufferAsync()
             .map_err(|err| err.to_string())?;
         wait(
             || op.Status(),
@@ -560,34 +583,19 @@ mod winrt {
             },
             deadline,
         )?;
-        let stream = op.GetResults().map_err(|err| err.to_string())?;
-        let reader = DataReader::CreateDataReader(&stream).map_err(|err| err.to_string())?;
-        reader
-            .SetInputStreamOptions(InputStreamOptions::Partial)
-            .map_err(|err| err.to_string())?;
-        let mut out = Vec::new();
-        loop {
-            let op = reader.LoadAsync(PIECE).map_err(|err| err.to_string())?;
-            wait(
-                || op.Status(),
-                || {
-                    let _ = op.Cancel();
-                },
-                deadline,
-            )?;
-            let loaded = op.GetResults().map_err(|err| err.to_string())?;
-            if loaded == 0 {
-                return Ok(out);
-            }
-            let mut piece = vec![0u8; loaded as usize];
-            reader
-                .ReadBytes(&mut piece)
-                .map_err(|err| err.to_string())?;
-            out.extend_from_slice(&piece);
-            if out.len() > cap {
-                return Err("update download is too large".into());
-            }
+        let buffer = op.GetResults().map_err(|err| err.to_string())?;
+        let length = buffer.Length().map_err(|err| err.to_string())? as usize;
+        if length > cap {
+            return Err("update download is too large".into());
         }
+        let reader = DataReader::FromBuffer(&buffer).map_err(|err| err.to_string())?;
+        let mut out = vec![0u8; length];
+        if length > 0 {
+            reader
+                .ReadBytes(&mut out)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(out)
     }
 
     fn client() -> Result<HttpClient, String> {
