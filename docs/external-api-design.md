@@ -1,7 +1,8 @@
 # Zocket.Chat external API and hooks design (2026-12-22)
 
-Status: phase 1 implemented (local REST + SSE, settings UI, token/scopes,
-audit log); webhooks remain phase 2.
+Status: implemented and released (local REST + SSE, settings UI, token/scopes,
+audit log, `GET /v1/unread`, stdio MCP adapter `--mcp` since v0.1.3);
+webhooks remain phase 2.
 
 Goal: let local external systems (scripts, home automation, other agents,
 monitoring) send a message to a channel or person, fetch past messages, and
@@ -87,6 +88,24 @@ POST /v1/messages
 - Optional fields later: `thread_id`, `attachments` (phase 2+).
 - Messages sent via API are tagged internally (`source: "api"`) so event
   consumers can ignore their own echoes and avoid reply loops.
+
+### Unread (v0.1.3)
+
+```
+GET /v1/unread?limit_per_room=50&room=#general&include_messages=true
+→ { "total_unread": 3, "rooms": [ {id,type,name,unread,alert,last_read,
+    messages:[...since last_read, oldest first...], returned, truncated} ] }
+```
+
+Read scope. Only rooms with unread>0 or alert. Fetching does not mark
+anything read. `include_messages=false` returns counts only.
+
+### MCP (v0.1.3)
+
+`ZOCKET_API_TOKEN=<token> Zocket.Chat.exe --mcp` is a stdio MCP server
+wrapping this REST API (tools: list_rooms, get_unread, get_history,
+search_messages, send_message). The GUI must be running with the API
+enabled; scopes apply unchanged.
 
 ### History and search
 

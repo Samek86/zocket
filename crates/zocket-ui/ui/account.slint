@@ -891,6 +891,10 @@ export component ExternalApiPage inherits Rectangle {
                     Text { text: "宛先は #チャンネル名、@ユーザー名、ルームIDが使えます。idempotency_key を付けると再試行しても二重送信しません。"; wrap: word-wrap; font-size: 13px; }
                     Text { text: "履歴・検索（PowerShell）"; font-weight: 600; font-size: 14px; }
                     Text { text: "Invoke-RestMethod http://127.0.0.1:9474/v1/rooms/%23general/messages?limit=50 -Headers @{Authorization=\"Bearer $env:TOKEN\"}\nInvoke-RestMethod \"http://127.0.0.1:9474/v1/search?q=お疲れ様です\" -Headers @{Authorization=\"Bearer $env:TOKEN\"}"; wrap: word-wrap; font-size: 12px; }
+                    Text { text: "未読取得"; font-weight: 600; font-size: 14px; }
+                    Text { text: "GET /v1/unread?limit_per_room=50（読み取り権限。未読ルーム・件数・最終既読以降の本文。room=、include_messages=false も可）"; wrap: word-wrap; font-size: 12px; }
+                    Text { text: "MCP"; font-weight: 600; font-size: 14px; }
+                    Text { text: "環境変数 ZOCKET_API_TOKEN にトークンを入れて Zocket.Chat.exe --mcp（stdio）。ツール: list_rooms / get_unread / get_history / search_messages / send_message。アプリ起動中＋外部API有効が前提です。"; wrap: word-wrap; font-size: 12px; }
                     Text { text: "新着通知 SSE（Python）"; font-weight: 600; font-size: 14px; }
                     Text { text: "import requests\nr = requests.get('http://127.0.0.1:9474/v1/events?exclude_source=api', headers={'Authorization': 'Bearer '+TOKEN}, stream=True)\nfor line in r.iter_lines(): print(line)"; wrap: word-wrap; font-size: 12px; }
                     Text { text: "切断時は Last-Event-ID ヘッダーで続きから再開できます。exclude_source=api で自分の送信への反応ループを防げます。\n\nセキュリティ: トークンはあなたとして送信できます。共有せず、不要になったら失効してください。LANには公開されません。"; wrap: word-wrap; font-size: 13px; }

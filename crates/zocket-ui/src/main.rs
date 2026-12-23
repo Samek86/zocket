@@ -1494,6 +1494,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .find(|pair| pair[0] == name)
             .map(|pair| pair[1].clone())
     };
+    if flag("--mcp") { extapi::run_mcp(); return Ok(()); }
     if let Some(dir) = value("--render-icons") {
         return render_icons(&dir);
     }

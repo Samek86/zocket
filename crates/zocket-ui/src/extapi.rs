@@ -126,7 +126,16 @@ fn reply(stream: &mut TcpStream, code: u32, body: Value) {
     let _ = write!(stream, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", text.len(), text);
 }
 fn msg_json(m: &ChatMessage) -> Value { json!({"id":m.id,"room_id":m.room_id,"sender":m.username,"name":m.name,"text":m.text,"ts":m.ts}) }
-fn room_json(r: &Room) -> Value { json!({"id":r.id,"type":r.kind,"name":r.name,"unread":r.unread}) }
+fn room_json(r: &Room) -> Value { json!({"id":r.id,"type":r.kind,"name":r.name,"unread":r.unread,"alert":r.alert,"last_read":zocket_protocol::ts_string(r.sub.get("ls"))}) }
+fn unread_messages(session:&Rc0743Session, room:&Room, limit:i64) -> Result<Vec<ChatMessage>,String> {
+    let since=zocket_protocol::ts_string(room.sub.get("ls"));
+    let want=limit.max(room.unread as i64).clamp(1,200);
+    let page=session.load_history(&room.id,None,want,room.sub.get("ls")).map_err(|e|e.to_string())?;
+    let mut ms:Vec<_>=page.messages.into_iter().filter(|m| since.is_empty() || m.ts>since).collect();
+    ms.sort_by(|a,b|a.ts.cmp(&b.ts));
+    if ms.len()>limit as usize { ms=ms.split_off(ms.len()-limit as usize); }
+    Ok(ms)
+}
 
 fn resolve(session: &Rc0743Session, spec: &str) -> Result<Room, String> {
     let rooms = session.rooms().map_err(|e| e.to_string())?;
@@ -227,6 +236,28 @@ fn handle(mut stream: TcpStream) {
                 Err(e) => reply(&mut stream, 502, json!({"error":e})),
             }
         }
+        ("GET", "/v1/unread") => {
+            if !need(scopes.read, &mut stream) { return; }
+            let limit: i64 = q.get("limit_per_room").and_then(|v| v.parse().ok()).unwrap_or(50).clamp(1, 200);
+            let include = q.get("include_messages").map(|v| v!="false" && v!="0").unwrap_or(true);
+            match session.rooms() {
+                Ok(mut rooms) => {
+                    if let Some(spec)=q.get("room") { match resolve(&session,spec){Ok(r)=>rooms.retain(|x|x.id==r.id),Err(e)=>{reply(&mut stream,404,json!({"error":e}));return;}} }
+                    rooms.retain(|r| r.unread>0 || r.alert);
+                    rooms.sort_by(|a,b| b.unread.cmp(&a.unread).then(b.last_message.cmp(&a.last_message)));
+                    let total: i32 = rooms.iter().map(|r|r.unread.max(0)).sum();
+                    let mut out=Vec::new();
+                    for room in &rooms {
+                        let mut item=room_json(room);
+                        if include { match unread_messages(&session,room,limit){Ok(ms)=>{item["messages"]=json!(ms.iter().map(msg_json).collect::<Vec<_>>()); item["returned"]=json!(ms.len()); item["truncated"]=json!(room.unread as usize>ms.len());} Err(e)=>{item["error"]=json!(e);}} }
+                        out.push(item);
+                    }
+                    audit("unread","");
+                    reply(&mut stream,200,json!({"total_unread":total,"rooms":out}));
+                }
+                Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()}))
+            }
+        }
         ("GET", "/v1/search") => {
             if !need(scopes.read, &mut stream) { return; }
             let text = q.get("q").cloned().unwrap_or_default();
@@ -298,9 +329,79 @@ fn sse(stream: &mut TcpStream, headers: &HashMap<String, String>, q: &HashMap<St
     }
 }
 
+
+/// Stdio MCP adapter (`--mcp`): thin JSON-RPC wrapper over the local REST
+/// API. Token comes from ZOCKET_API_TOKEN (never argv), port from
+/// ZOCKET_API_PORT (default 9474). The GUI app must be running with the
+/// external API enabled; scopes still apply server-side.
+pub fn run_mcp() {
+    use std::io::BufRead as _;
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() { continue; }
+        let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+        let result: Value = match method {
+            "initialize" => json!({"protocolVersion":req.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2024-11-05")),"capabilities":{"tools":{}},"serverInfo":{"name":"zocket-chat","version":env!("CARGO_PKG_VERSION")}}),
+            "notifications/initialized" | "notifications/cancelled" => continue,
+            "ping" => json!({}),
+            "tools/list" => json!({"tools": mcp_tools()}),
+            "tools/call" => {
+                let name = req.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
+                let args = req.pointer("/params/arguments").cloned().unwrap_or(json!({}));
+                match mcp_call(name, &args) {
+                    Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}],"structuredContent":v,"isError":false}),
+                    Err(e) => json!({"content":[{"type":"text","text":e}],"isError":true}),
+                }
+            }
+            _ => { println!("{}", json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"method not found"}})); continue; }
+        };
+        println!("{}", json!({"jsonrpc":"2.0","id":id,"result":result}));
+        let _ = std::io::stdout().flush();
+    }
+}
+fn mcp_tools() -> Value { json!([
+ {"name":"list_rooms","description":"List joined rooms with unread counts","inputSchema":{"type":"object","properties":{}}},
+ {"name":"get_unread","description":"Unread rooms, counts, and messages since last read","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"limit_per_room":{"type":"integer","minimum":1,"maximum":200},"include_messages":{"type":"boolean"}}}},
+ {"name":"get_history","description":"Recent messages in a room (#channel, @user, or id)","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"limit":{"type":"integer"}},"required":["room"]}},
+ {"name":"search_messages","description":"Search messages","inputSchema":{"type":"object","properties":{"q":{"type":"string"},"room":{"type":"string"},"limit":{"type":"integer"}},"required":["q"]}},
+ {"name":"send_message","description":"Send a message as the user (send scope required)","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"text":{"type":"string"},"idempotency_key":{"type":"string"}},"required":["room","text"]}}
+])}
+fn pct_enc(s:&str)->String{ s.bytes().map(|b| match b { b'A'..=b'Z'|b'a'..=b'z'|b'0'..=b'9'|b'-'|b'_'|b'.'|b'~' => (b as char).to_string(), _=>format!("%{b:02X}") }).collect() }
+fn mcp_http(method:&str, path:&str, body:Option<Value>) -> Result<Value,String> {
+    let token = std::env::var("ZOCKET_API_TOKEN").map_err(|_| "ZOCKET_API_TOKEN is not set".to_string())?;
+    let port: u16 = std::env::var("ZOCKET_API_PORT").ok().and_then(|v|v.parse().ok()).unwrap_or(PORT);
+    let mut stream = TcpStream::connect(("127.0.0.1",port)).map_err(|e| format!("cannot reach Zocket.Chat API on 127.0.0.1:{port} (app running? external API enabled?): {e}"))?;
+    let payload = body.map(|b|b.to_string()).unwrap_or_default();
+    write!(stream,"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",payload.len()).map_err(|e|e.to_string())?;
+    let mut resp=String::new(); stream.read_to_string(&mut resp).map_err(|e|e.to_string())?;
+    let (head,body)=resp.split_once("\r\n\r\n").ok_or("bad HTTP response")?;
+    let code:u32=head.split_whitespace().nth(1).and_then(|v|v.parse().ok()).unwrap_or(0);
+    let v:Value=serde_json::from_str(body).unwrap_or(json!({"raw":body}));
+    if (200..300).contains(&code) { Ok(v) } else { Err(format!("HTTP {code}: {v}")) }
+}
+fn mcp_call(name:&str, a:&Value) -> Result<Value,String> {
+    let s=|k:&str| a.get(k).and_then(|v|v.as_str()).unwrap_or("").to_string();
+    match name {
+        "list_rooms"=>mcp_http("GET","/v1/rooms",None),
+        "get_unread"=>{ let mut p=format!("/v1/unread?limit_per_room={}",a.get("limit_per_room").and_then(|v|v.as_i64()).unwrap_or(50));
+            if !s("room").is_empty(){p+=&format!("&room={}",pct_enc(&s("room")));}
+            if a.get("include_messages").and_then(|v|v.as_bool())==Some(false){p+="&include_messages=false";}
+            mcp_http("GET",&p,None) }
+        "get_history"=>mcp_http("GET",&format!("/v1/rooms/{}/messages?limit={}",pct_enc(&s("room")),a.get("limit").and_then(|v|v.as_i64()).unwrap_or(50)),None),
+        "search_messages"=>{ let mut p=format!("/v1/search?q={}&limit={}",pct_enc(&s("q")),a.get("limit").and_then(|v|v.as_i64()).unwrap_or(50));
+            if !s("room").is_empty(){p+=&format!("&room={}",pct_enc(&s("room")));} mcp_http("GET",&p,None) }
+        "send_message"=>mcp_http("POST","/v1/messages",Some(json!({"room":s("room"),"text":s("text"),"idempotency_key":a.get("idempotency_key").cloned().unwrap_or(Value::Null)}))),
+        _=>Err(format!("unknown tool {name}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn mcp_tools_include_unread() { let t=mcp_tools(); assert!(t.as_array().unwrap().iter().any(|x|x["name"]=="get_unread")); assert_eq!(pct_enc("#general"),"%23general"); }
     #[test] fn auth_ct_and_query() {
         assert!(ct_eq("abc", "abc")); assert!(!ct_eq("abc", "abd"));
         assert_eq!(query("q=%E3%81%82&room=%23general").get("room").unwrap(), "#general");
