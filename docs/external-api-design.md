@@ -107,6 +107,18 @@ wrapping this REST API (tools: list_rooms, list_people, get_unread, get_history,
 search_messages, send_message). The GUI must be running with the API
 enabled; scopes apply unchanged.
 
+### More endpoints (v0.1.3, read scope unless noted)
+
+`GET /v1/me`, `GET /v1/rooms/{room}` (+`/members` `/files` `/pinned`
+`/starred` `/mentions`), `GET /v1/download?url=/file-upload/...`
+(same-server paths only, 10MB cap, base64). Send scope:
+`POST /v1/messages/{id}/react|edit|delete|pin|unpin|star|unstar`
+(server enforces own-message/permission rules), `POST /v1/rooms/{room}/read`
+(explicit; unread fetch never marks read) `/unread` `/typing` `/upload`
+(base64, 25MB cap), `POST /v1/presence`, `POST /v1/dm`.
+Threads/replies do not exist on Rocket.Chat 0.74.3 (no tmid), so no
+thread API. MCP tools mirror these.
+
 ### History and search
 
 ```

@@ -137,6 +137,9 @@ fn unread_messages(session:&Rc0743Session, room:&Room, limit:i64) -> Result<Vec<
     Ok(ms)
 }
 
+
+fn b64_encode(data:&[u8])->String{const T:&[u8]=b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";let mut o=String::new();for c in data.chunks(3){let n=c.len();let v=((c[0] as u32)<<16)|((*c.get(1).unwrap_or(&0) as u32)<<8)|(*c.get(2).unwrap_or(&0) as u32);o.push(T[(v>>18)as usize&63]as char);o.push(T[(v>>12)as usize&63]as char);o.push(if n>1{T[(v>>6)as usize&63]as char}else{'='});o.push(if n>2{T[v as usize&63]as char}else{'='});}o}
+fn b64_decode(s:&str)->Result<Vec<u8>,String>{let mut vals=Vec::new();for ch in s.bytes().filter(|b|!b.is_ascii_whitespace()){let v=match ch{b'A'..=b'Z'=>ch-b'A',b'a'..=b'z'=>ch-b'a'+26,b'0'..=b'9'=>ch-b'0'+52,b'+'=>62,b'/'=>63,b'='=>break,_=>return Err("bad base64".into())};vals.push(v);}let mut o=Vec::new();for c in vals.chunks(4){if c.len()<2{break;}o.push((c[0]<<2)|(c[1]>>4));if c.len()>2{o.push(((c[1]&15)<<4)|(c[2]>>2));}if c.len()>3{o.push(((c[2]&3)<<6)|c[3]);}}Ok(o)}
 fn resolve(session: &Rc0743Session, spec: &str) -> Result<Room, String> {
     let rooms = session.rooms().map_err(|e| e.to_string())?;
     if let Some(name) = spec.strip_prefix('#') {
@@ -298,6 +301,72 @@ fn handle(mut stream: TcpStream) {
                 Err(e) => reply(&mut stream, 502, json!({"error":e})),
             }
         }
+
+        ("GET", "/v1/me") => { if !need(scopes.read,&mut stream){return;}
+            match session.get_json("/api/v1/me") { Ok(v)=>reply(&mut stream,200,json!({"username":v.get("username"),"name":v.get("name"),"status":v.get("status"),"status_text":v.get("statusText")})), Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()})) } }
+        ("POST", "/v1/presence") => { if !need(scopes.send,&mut stream){return;}
+            let v:Value=serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let status=v.get("status").and_then(|x|x.as_str()).unwrap_or("");
+            if !matches!(status,"online"|"away"|"busy"|"offline") { reply(&mut stream,400,json!({"error":"status online|away|busy|offline"})); return; }
+            let text=v.get("status_text").and_then(|x|x.as_str()).unwrap_or("");
+            let r=session.call("UserPresence:setDefaultStatus",json!([status])).and_then(|_| if text.is_empty(){Ok(Value::Null)}else{session.post_json("/api/v1/users.setStatus",json!({"message":text}))});
+            match r { Ok(_)=>{audit("presence","");reply(&mut stream,200,json!({"ok":true,"status":status}));} Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()})) } }
+        ("POST", "/v1/dm") => { if !need(scopes.send,&mut stream){return;}
+            let v:Value=serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let user=v.get("username").and_then(|x|x.as_str()).unwrap_or("");
+            match resolve(&session,&format!("@{user}")) { Ok(r)=>{audit("dm",&r.id);reply(&mut stream,200,room_json(&r));} Err(e)=>reply(&mut stream,502,json!({"error":e})) } }
+        ("POST", p) if p.starts_with("/v1/rooms/") && (p.ends_with("/read")||p.ends_with("/unread")||p.ends_with("/typing")||p.ends_with("/upload")) => {
+            if !need(scopes.send,&mut stream){return;}
+            let spec=p.trim_start_matches("/v1/rooms/").rsplit_once('/').map(|(a,_)|a).unwrap_or("");
+            let action=p.rsplit('/').next().unwrap_or("");
+            match resolve(&session,spec) { Ok(room)=>{
+                let v:Value=serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let r:Result<Value,String>=match action {
+                    "read"=>{session.mark_read(&room.id);Ok(json!({"ok":true}))}
+                    "unread"=>session.mark_unread(&room.id).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                    "typing"=>{session.notify_typing(&room.id,&session.auth().name,v.get("typing").and_then(|x|x.as_bool()).unwrap_or(true));Ok(json!({"ok":true}))}
+                    _=>{ let name=v.get("filename").and_then(|x|x.as_str()).unwrap_or("file");
+                         let mime=v.get("mime").and_then(|x|x.as_str()).unwrap_or("application/octet-stream");
+                         let data=b64_decode(v.get("data_base64").and_then(|x|x.as_str()).unwrap_or(""))?;
+                         if data.len()>25_000_000 {Err("file too large (25MB cap)".into())} else {session.upload(&room.id,name,mime,data,v.get("text").and_then(|x|x.as_str()).unwrap_or("")).map_err(|e|e.to_string())} }
+                };
+                match r { Ok(v)=>{audit(action,&room.id);reply(&mut stream,200,v);} Err(e)=>reply(&mut stream,502,json!({"error":e})) }
+            } Err(e)=>reply(&mut stream,404,json!({"error":e})) } }
+        ("GET", p) if p.starts_with("/v1/rooms/") => {
+            if !need(scopes.read,&mut stream){return;}
+            let rest=p.trim_start_matches("/v1/rooms/");
+            let (spec,sub)=match rest.rsplit_once('/') { Some((a,b)) if matches!(b,"members"|"files"|"pinned"|"starred"|"mentions")=>(a,b), _=>(rest,"info") };
+            match resolve(&session,spec) { Ok(room)=>{
+                let limit:i64=q.get("limit").and_then(|v|v.parse().ok()).unwrap_or(50).clamp(1,200);
+                match sub {
+                    "members"=>match session.members(&room){Ok(ms)=>reply(&mut stream,200,json!({"members":ms.iter().map(|m|json!({"username":m.username,"name":m.name,"status":m.status})).collect::<Vec<_>>()})),Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()}))},
+                    "files"=>match session.room_files_limit(&room.id,q.get("query").map(|s|s.as_str()).unwrap_or(""),limit){Ok(fs)=>reply(&mut stream,200,json!({"files":fs.iter().map(|f|json!({"id":f.get("_id"),"name":f.get("name"),"size":f.get("size"),"type":f.get("type"),"url":f.get("url"),"uploaded_at":zocket_protocol::ts_string(f.get("uploadedAt"))})).collect::<Vec<_>>()})),Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()}))},
+                    "pinned"|"starred"|"mentions"=>{let r=match sub{"pinned"=>session.pinned(&room.id,limit),"starred"=>session.starred(&room.id,limit),_=>session.mentioned(&room.id,limit)};
+                        match r{Ok(ms)=>reply(&mut stream,200,json!({"messages":ms.iter().map(msg_json).collect::<Vec<_>>()})),Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()}))}}
+                    _=>{let mut v=room_json(&room);v["topic"]=json!(room.topic);v["users_count"]=json!(room.users_count);reply(&mut stream,200,v);}
+                } audit(sub,&room.id);
+            } Err(e)=>reply(&mut stream,404,json!({"error":e})) } }
+        ("POST", p) if p.starts_with("/v1/messages/") => {
+            if !need(scopes.send,&mut stream){return;}
+            let rest=p.trim_start_matches("/v1/messages/");
+            let Some((id,action))=rest.rsplit_once('/') else { reply(&mut stream,404,json!({"error":"not found"})); return; };
+            let v:Value=serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let r:Result<Value,String>=match action {
+                "react"=>session.call("setReaction",zocket_protocol::set_reaction_params(v.get("reaction").and_then(|x|x.as_str()).unwrap_or(""),id)).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                "edit"=>session.call("updateMessage",zocket_protocol::update_message_params(id,v.get("room_id").and_then(|x|x.as_str()).unwrap_or(""),v.get("text").and_then(|x|x.as_str()).unwrap_or(""))).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                "delete"=>session.call("deleteMessage",zocket_protocol::delete_message_params(id)).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                "pin"=>session.post_json("/api/v1/chat.pinMessage",json!({"messageId":id})).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                "unpin"=>session.post_json("/api/v1/chat.unPinMessage",json!({"messageId":id})).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                "star"=>session.post_json("/api/v1/chat.starMessage",json!({"messageId":id})).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                "unstar"=>session.post_json("/api/v1/chat.unStarMessage",json!({"messageId":id})).map(|_|json!({"ok":true})).map_err(|e|e.to_string()),
+                _=>Err("unknown action".into()),
+            };
+            match r { Ok(v)=>{audit(action,"");reply(&mut stream,200,v);} Err(e)=>reply(&mut stream,502,json!({"error":e})) } }
+        ("GET", "/v1/download") => { if !need(scopes.read,&mut stream){return;}
+            let url=q.get("url").cloned().unwrap_or_default();
+            // Only same-server file paths; never arbitrary URLs (SSRF/privacy).
+            if !url.starts_with("/file-upload/") && !url.starts_with("/ufs/") { reply(&mut stream,400,json!({"error":"url must be a server file path"})); return; }
+            match session.get_bytes_capped(&url,10_000_000) { Ok(f)=>{audit("download","");reply(&mut stream,200,json!({"filename":f.filename,"content_type":f.content_type,"size":f.bytes.len(),"data_base64":b64_encode(&f.bytes)}));} Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()})) } }
         _ => reply(&mut stream, 404, json!({"error":"not found"})),
     }
 }
@@ -377,6 +446,12 @@ fn mcp_tools() -> Value { json!([
  {"name":"get_unread","description":"Unread rooms, counts, and messages since last read","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"limit_per_room":{"type":"integer","minimum":1,"maximum":200},"include_messages":{"type":"boolean"}}}},
  {"name":"get_history","description":"Recent messages in a room (#channel, @user, or id)","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"limit":{"type":"integer"}},"required":["room"]}},
  {"name":"search_messages","description":"Search messages","inputSchema":{"type":"object","properties":{"q":{"type":"string"},"room":{"type":"string"},"limit":{"type":"integer"}},"required":["q"]}},
+ {"name":"room_info","description":"Room info, members, files, pinned, starred or mentions","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"view":{"type":"string","enum":["info","members","files","pinned","starred","mentions"]},"limit":{"type":"integer"}},"required":["room"]}},
+ {"name":"message_action","description":"react/edit/delete/pin/unpin/star/unstar a message (send scope; server enforces own-message rules)","inputSchema":{"type":"object","properties":{"message_id":{"type":"string"},"action":{"type":"string"},"reaction":{"type":"string"},"text":{"type":"string"},"room_id":{"type":"string"}},"required":["message_id","action"]}},
+ {"name":"mark_read","description":"Explicitly mark a room read or unread","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"read":{"type":"boolean"}},"required":["room"]}},
+ {"name":"set_presence","description":"Set own presence status","inputSchema":{"type":"object","properties":{"status":{"type":"string","enum":["online","away","busy","offline"]},"status_text":{"type":"string"}},"required":["status"]}},
+ {"name":"open_dm","description":"Open/create a DM with a user","inputSchema":{"type":"object","properties":{"username":{"type":"string"}},"required":["username"]}},
+ {"name":"upload_file","description":"Upload a file (base64, 25MB cap) to a room","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"filename":{"type":"string"},"mime":{"type":"string"},"data_base64":{"type":"string"},"text":{"type":"string"}},"required":["room","filename","data_base64"]}},
  {"name":"send_message","description":"Send a message as the user (send scope required)","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"text":{"type":"string"},"idempotency_key":{"type":"string"}},"required":["room","text"]}}
 ])}
 fn pct_enc(s:&str)->String{ s.bytes().map(|b| match b { b'A'..=b'Z'|b'a'..=b'z'|b'0'..=b'9'|b'-'|b'_'|b'.'|b'~' => (b as char).to_string(), _=>format!("%{b:02X}") }).collect() }
@@ -407,6 +482,12 @@ fn mcp_call(name:&str, a:&Value) -> Result<Value,String> {
         "get_history"=>mcp_http("GET",&format!("/v1/rooms/{}/messages?limit={}",pct_enc(&s("room")),a.get("limit").and_then(|v|v.as_i64()).unwrap_or(50)),None),
         "search_messages"=>{ let mut p=format!("/v1/search?q={}&limit={}",pct_enc(&s("q")),a.get("limit").and_then(|v|v.as_i64()).unwrap_or(50));
             if !s("room").is_empty(){p+=&format!("&room={}",pct_enc(&s("room")));} mcp_http("GET",&p,None) }
+        "room_info"=>{let view=s("view");let path=if view.is_empty()||view=="info"{format!("/v1/rooms/{}",pct_enc(&s("room")))}else{format!("/v1/rooms/{}/{}?limit={}",pct_enc(&s("room")),view,a.get("limit").and_then(|v|v.as_i64()).unwrap_or(50))};mcp_http("GET",&path,None)}
+        "message_action"=>mcp_http("POST",&format!("/v1/messages/{}/{}",pct_enc(&s("message_id")),s("action")),Some(json!({"reaction":s("reaction"),"text":s("text"),"room_id":s("room_id")}))),
+        "mark_read"=>mcp_http("POST",&format!("/v1/rooms/{}/{}",pct_enc(&s("room")),if a.get("read").and_then(|v|v.as_bool())==Some(false){"unread"}else{"read"}),Some(json!({}))),
+        "set_presence"=>mcp_http("POST","/v1/presence",Some(json!({"status":s("status"),"status_text":s("status_text")}))),
+        "open_dm"=>mcp_http("POST","/v1/dm",Some(json!({"username":s("username")}))),
+        "upload_file"=>mcp_http("POST",&format!("/v1/rooms/{}/upload",pct_enc(&s("room"))),Some(json!({"filename":s("filename"),"mime":s("mime"),"data_base64":s("data_base64"),"text":s("text")}))),
         "send_message"=>mcp_http("POST","/v1/messages",Some(json!({"room":s("room"),"text":s("text"),"idempotency_key":a.get("idempotency_key").cloned().unwrap_or(Value::Null)}))),
         _=>Err(format!("unknown tool {name}")),
     }
