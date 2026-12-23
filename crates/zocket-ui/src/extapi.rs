@@ -198,14 +198,23 @@ fn handle(mut stream: TcpStream) {
     match (method.as_str(), path.as_str()) {
         ("GET", "/v1/rooms") => {
             if !need(scopes.read, &mut stream) { return; }
-            match session.rooms() { Ok(rooms) => { audit("rooms", ""); reply(&mut stream, 200, json!({"rooms": rooms.iter().map(room_json).collect::<Vec<_>>() })); }
+            match session.rooms() { Ok(mut rooms) => { let term=q.get("query").cloned().unwrap_or_default().to_lowercase();
+                if !term.is_empty() { rooms.retain(|r| r.name.to_lowercase().contains(&term) || r.id==term); }
+                if let Some(t)=q.get("type") { rooms.retain(|r| &r.kind==t); }
+                let total=rooms.len(); let offset:usize=q.get("offset").and_then(|v|v.parse().ok()).unwrap_or(0);
+                let limit:usize=q.get("limit").and_then(|v|v.parse().ok()).unwrap_or(200).clamp(1,1000);
+                let page:Vec<_>=rooms.into_iter().skip(offset).take(limit).collect();
+                audit("rooms", ""); reply(&mut stream, 200, json!({"rooms": page.iter().map(room_json).collect::<Vec<_>>(), "total":total, "offset":offset, "limit":limit, "next_offset": if offset+page.len()<total {json!(offset+page.len())} else {Value::Null}})); }
                 Err(e) => reply(&mut stream, 502, json!({"error":e.to_string()})) }
         }
         ("GET", "/v1/users") => {
             if !need(scopes.read, &mut stream) { return; }
             let term = q.get("query").cloned().unwrap_or_default();
             match session.user_autocomplete(&term, &[]) {
-                Ok(users) => reply(&mut stream, 200, json!({"users": users.iter().map(|u| json!({"username":u.get("username"),"name":u.get("name")})).collect::<Vec<_>>() })),
+                Ok(users) => { let offset:usize=q.get("offset").and_then(|v|v.parse().ok()).unwrap_or(0);
+                    let limit:usize=q.get("limit").and_then(|v|v.parse().ok()).unwrap_or(50).clamp(1,200);
+                    let total=users.len(); let page:Vec<_>=users.into_iter().skip(offset).take(limit).collect();
+                    reply(&mut stream, 200, json!({"users": page.iter().map(|u| json!({"username":u.get("username"),"name":u.get("name")})).collect::<Vec<_>>(), "total":total, "offset":offset, "limit":limit})); }
                 Err(e) => reply(&mut stream, 502, json!({"error":e.to_string()})) }
         }
         ("POST", "/v1/messages") => {
@@ -363,7 +372,8 @@ pub fn run_mcp() {
     }
 }
 fn mcp_tools() -> Value { json!([
- {"name":"list_rooms","description":"List joined rooms with unread counts","inputSchema":{"type":"object","properties":{}}},
+ {"name":"list_rooms","description":"List/search joined channels, groups and DMs with unread counts (paginated)","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"type":{"type":"string","enum":["c","p","d"]},"limit":{"type":"integer"},"offset":{"type":"integer"}}}},
+ {"name":"list_people","description":"Search people by username/name (paginated)","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"},"offset":{"type":"integer"}}}},
  {"name":"get_unread","description":"Unread rooms, counts, and messages since last read","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"limit_per_room":{"type":"integer","minimum":1,"maximum":200},"include_messages":{"type":"boolean"}}}},
  {"name":"get_history","description":"Recent messages in a room (#channel, @user, or id)","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"limit":{"type":"integer"}},"required":["room"]}},
  {"name":"search_messages","description":"Search messages","inputSchema":{"type":"object","properties":{"q":{"type":"string"},"room":{"type":"string"},"limit":{"type":"integer"}},"required":["q"]}},
@@ -385,7 +395,11 @@ fn mcp_http(method:&str, path:&str, body:Option<Value>) -> Result<Value,String> 
 fn mcp_call(name:&str, a:&Value) -> Result<Value,String> {
     let s=|k:&str| a.get(k).and_then(|v|v.as_str()).unwrap_or("").to_string();
     match name {
-        "list_rooms"=>mcp_http("GET","/v1/rooms",None),
+        "list_rooms"=>{ let mut p=format!("/v1/rooms?limit={}&offset={}",a.get("limit").and_then(|v|v.as_i64()).unwrap_or(200),a.get("offset").and_then(|v|v.as_i64()).unwrap_or(0));
+            if !s("query").is_empty(){p+=&format!("&query={}",pct_enc(&s("query")));}
+            if !s("type").is_empty(){p+=&format!("&type={}",pct_enc(&s("type")));}
+            mcp_http("GET",&p,None) }
+        "list_people"=>mcp_http("GET",&format!("/v1/users?query={}&limit={}&offset={}",pct_enc(&s("query")),a.get("limit").and_then(|v|v.as_i64()).unwrap_or(50),a.get("offset").and_then(|v|v.as_i64()).unwrap_or(0)),None),
         "get_unread"=>{ let mut p=format!("/v1/unread?limit_per_room={}",a.get("limit_per_room").and_then(|v|v.as_i64()).unwrap_or(50));
             if !s("room").is_empty(){p+=&format!("&room={}",pct_enc(&s("room")));}
             if a.get("include_messages").and_then(|v|v.as_bool())==Some(false){p+="&include_messages=false";}

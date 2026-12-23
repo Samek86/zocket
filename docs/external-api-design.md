@@ -103,7 +103,7 @@ anything read. `include_messages=false` returns counts only.
 ### MCP (v0.1.3)
 
 `ZOCKET_API_TOKEN=<token> Zocket.Chat.exe --mcp` is a stdio MCP server
-wrapping this REST API (tools: list_rooms, get_unread, get_history,
+wrapping this REST API (tools: list_rooms, list_people, get_unread, get_history,
 search_messages, send_message). The GUI must be running with the API
 enabled; scopes apply unchanged.
 
