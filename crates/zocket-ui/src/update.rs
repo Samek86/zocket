@@ -684,7 +684,7 @@ mod tests {
     #[test]
     fn stable_is_newer_than_every_test_build_of_its_line() {
         let base = base_version();
-        let stable_tag = format!("v{}.{}.{}", base.0, base.1, base.2);
+        let stable_tag = format!("v{base}");
         let releases = json!([
             release("zocket-test-44", true, test_assets("zocket-test-44")),
             release(&stable_tag, false, stable_assets(&stable_tag)),
@@ -693,7 +693,7 @@ mod tests {
         // A test install is offered the stable, not the next test.
         let found = pick(&releases, Rank::test(base, 43), "").unwrap();
         assert_eq!(found.tag, stable_tag);
-        assert_eq!(found.version, format!("{}.{}.{}", base.0, base.1, base.2));
+        assert_eq!(found.version, format!("{base}"));
         assert_eq!(found.exe_name, "Zocket.Chat.exe");
         assert_eq!(found.exe_size, 5678);
         // The stable install is offered neither the test builds nor
@@ -702,7 +702,7 @@ mod tests {
         // Skipping the stable falls back to the newest test build.
         let found = pick(&releases, Rank::test(base, 43), &stable_tag).unwrap();
         assert_eq!(found.tag, "zocket-test-44");
-        assert_eq!(found.version, format!("{}.{}.{}-test.44", base.0, base.1, base.2));
+        assert_eq!(found.version, format!("{base}-test.44"));
         assert_eq!(found.number, 44);
     }
 
@@ -765,7 +765,7 @@ mod tests {
 
     #[test]
     fn display_version_is_formal_or_test() {
-        let base = format!("{}.{}.{}", base_version().0, base_version().1, base_version().2);
+        let base = format!("{}", base_version());
         assert_eq!(display_version_for(Some(&format!("v{base}")), None), base);
         assert_eq!(display_version_for(Some(&base), None), base);
         assert_eq!(
