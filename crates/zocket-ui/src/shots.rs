@@ -7,8 +7,8 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, PremultipliedRgb
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{
-    avatar, emoji, i18n, DirectoryRow, DirectoryShot, EmojiCell, EmojiShot, EmojiTab, LightboxShot,
-    Msg, SearchShot, ServerEntry, ServerRailShot, Theme, T,
+    avatar, emoji, i18n, update, DirectoryRow, DirectoryShot, EmojiCell, EmojiShot, EmojiTab,
+    LightboxShot, Msg, SearchShot, ServerEntry, ServerRailShot, Theme, T,
 };
 
 /// Screenshot tests write PNGs for eyeballing; keep them out of the repo and
@@ -933,7 +933,7 @@ fn branding_screens_show_the_zocket_mark() {
     let login = draw(&window, &ui, 1280, 800);
     login.save(dir.join("rebrand-after-login.png")).expect("png");
 
-    ui.set_about_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_about_version(update::display_version().into());
     ui.set_about_open(true);
     let about = draw(&window, &ui, 1280, 800);
     about.save(dir.join("rebrand-after-about.png")).expect("png");

@@ -2,6 +2,8 @@
 mod icons;
 
 fn main() {
+    // update.rs bakes this in with option_env! (formal vs test build).
+    println!("cargo:rerun-if-env-changed=ZOCKET_BUILD_TAG");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     let out = std::path::PathBuf::from(out);
 
@@ -30,6 +32,18 @@ fn main() {
         // Task Manager's Apps list shows FileDescription, not the exe name.
         res.set("FileDescription", "Zocket.Chat");
         res.set("ProductName", "Zocket.Chat");
+        // The formal version (0.1.0), in both the string table and the
+        // fixed file info, even for test builds: the test number lives
+        // in the About dialog and the update tag, not here.
+        let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
+        res.set("FileVersion", &version);
+        res.set("ProductVersion", &version);
+        let mut parts = version.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
+        let packed = (parts.next().unwrap_or(0) << 48)
+            | (parts.next().unwrap_or(0) << 32)
+            | (parts.next().unwrap_or(0) << 16);
+        res.set_version_info(winres::VersionInfo::FILEVERSION, packed);
+        res.set_version_info(winres::VersionInfo::PRODUCTVERSION, packed);
         res.compile().expect("embed Windows icon");
         // The MinGW linker drops libresource.a because nothing references it.
         if target.contains("gnu") {

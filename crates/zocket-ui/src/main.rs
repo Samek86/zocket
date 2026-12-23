@@ -180,6 +180,9 @@ pub struct State {
     pub search_progress: (usize, usize),
     pub search_cursors: Vec<zocket_protocol::SearchCursor>,
     pub search_selected: String,
+    /// Bumped on every new search so the results list scrolls to the
+    /// top (newest first) instead of staying where the last one left it.
+    pub search_scroll_gen: i32,
     pub search_older_pending: bool,
     pub search_scanned: usize,
     pub search_has_older: bool,
@@ -847,6 +850,7 @@ impl State {
             search_progress: (0, 0),
             search_cursors: Vec::new(),
             search_selected: String::new(),
+            search_scroll_gen: 0,
             search_older_pending: false,
             search_scanned: 0,
             search_has_older: false,
@@ -1655,7 +1659,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let server_now = state.borrow().server.clone();
         ui.set_server_url(server_now.clone().into());
-        ui.set_about_version(env!("CARGO_PKG_VERSION").into());
+        ui.set_about_version(update::display_version().into());
         ui.set_about_auto(state.borrow().hosts.check_on_start);
         if !flag("--no-menu-bar") {
             ui.set_show_menu_bar(state.borrow().hosts.menu_bar_visible);
@@ -3248,7 +3252,11 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_message_action, |ui, state, kind, id, x, y| {
         state.borrow_mut().target = id.to_string();
-        if kind == "menu" {
+        if kind == "delete" {
+            // System-row trash button / context menu. Confirmation
+            // and the permission re-check live in ask_delete.
+            ask_delete(&ui, state, &id);
+        } else if kind == "menu" {
             view::open_popover(&ui, state, "message", x, y, true);
         } else {
             view::open_emoji(&ui, state, x, y, Some(id.to_string()));
@@ -3579,6 +3587,9 @@ fn wire(ui: &App, state: &Shared) {
         }
         // Files and search hit the server again, the way the 0.74.3 tabs do.
         if id == "uploaded-files-list" || id == "rocket-search" {
+            if id == "rocket-search" {
+                bump_search_scroll(&ui, state);
+            }
             view::flex(&ui, state);
             reload_flex(&ui, state);
         }
@@ -3600,6 +3611,7 @@ fn wire(ui: &App, state: &Shared) {
             }
         }
         if state.borrow().flex == "rocket-search" {
+            bump_search_scroll(&ui, state);
             view::flex(&ui, state);
             reload_flex(&ui, state);
         }
@@ -3626,6 +3638,7 @@ fn wire(ui: &App, state: &Shared) {
             }
             st.search_cancel = Some(Arc::new(AtomicBool::new(false)));
         }
+        bump_search_scroll(&ui, state);
         view::flex(&ui, state);
         reload_flex(&ui, state);
     });
@@ -3660,14 +3673,6 @@ fn wire(ui: &App, state: &Shared) {
         }
         view::flex(&ui, state);
         reload_flex(&ui, state);
-    });
-    on!(ui, state, on_flex_search_jump_selected, |ui, state| {
-        let id = state.borrow().search_selected.clone();
-        if id.is_empty() {
-            return;
-        }
-        state.borrow_mut().target = id;
-        jump_to_message(&ui, state);
     });
     on!(ui, state, on_flex_filter, |ui, state| {
         {
@@ -3809,12 +3814,20 @@ fn wire(ui: &App, state: &Shared) {
                 return;
             }
             if kind == "jump" {
-                // Global search jumps only from the preview button.
-                if state.borrow().search_global_mode {
-                    return;
+                // Each global result jumps from its own right-edge
+                // button; row click only selects. Select it too, so
+                // the highlight agrees with where the jump came from.
+                {
+                    let mut st = state.borrow_mut();
+                    st.search_selected = id.to_string();
+                    st.target = id.to_string();
                 }
-                state.borrow_mut().target = id.to_string();
                 jump_to_message(&ui, state);
+                return;
+            }
+            if kind == "delete" {
+                state.borrow_mut().target = id.to_string();
+                ask_delete(&ui, state, &id);
                 return;
             }
             if kind != "menu" {
@@ -5318,14 +5331,14 @@ fn maybe_check_updates(ui: &App, state: &Shared) {
 }
 
 fn prompt_update(ui: &App, state: &Shared, info: update::UpdateInfo) {
-    let tag = info.tag.clone();
+    let version = info.version.clone();
     state.borrow_mut().pending_update = Some(info);
     show_modal(
         ui,
         state,
         "update-available",
         "アップデート",
-        &format!("新しいバージョン {tag} が利用できます。今すぐ更新しますか？\n（キャンセルするとこのバージョンはスキップされます）"),
+        &format!("新しいバージョン {version} が利用できます。今すぐ更新しますか？\n（キャンセルするとこのバージョンはスキップされます）"),
         "更新する",
         "スキップ",
         false,
@@ -7562,9 +7575,21 @@ fn message_error(lang: &str, err: &str) -> String {
 fn ask_delete(ui: &App, state: &Shared, id: &str) {
     let blocked = {
         let st = state.borrow();
-        match st.messages.iter().find(|message| message.id == id) {
-            Some(message) if message.system() => return,
+        // Room rows and flex copies (pinned/search lists) alike.
+        // System messages (a pin announcement) delete like any other
+        // when the server permits it: own message with deleting
+        // allowed, or a delete/force-delete permission. The UI only
+        // offers the button then; this re-check is the gate.
+        let message = st
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .or_else(|| st.flex_messages.iter().find(|message| message.id == id));
+        match message {
             Some(message) => {
+                if !editmsg::show_delete(&edit_policy(&st), &edit_subject(&st, message)) {
+                    return;
+                }
                 editmsg::delete_is_blocked(&edit_policy(&st), &edit_subject(&st, message))
             }
             None => return,
@@ -8877,6 +8902,18 @@ fn tick_schedule(ui: &App, state: &Shared) {
     }
 }
 
+/// A new search starts at the top: bump the generation the results
+/// list watches, so it scrolls to the newest result instead of
+/// staying at the previous search's position (or the bottom).
+fn bump_search_scroll(ui: &App, state: &Shared) {
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.search_scroll_gen = st.search_scroll_gen.wrapping_add(1);
+        st.search_scroll_gen
+    };
+    ui.set_flex_search_scroll_gen(gen);
+}
+
 fn open_global_search(ui: &App, state: &Shared) {
     // Panel manager: the flex panel only renders on the main screen, so
     // opening global search over a full page (directory) must switch to
@@ -8912,6 +8949,7 @@ fn open_global_search(ui: &App, state: &Shared) {
     }
     ui.set_flex_global_search(true);
     ui.set_flex_search_all(true);
+    bump_search_scroll(ui, state);
     view::flex(ui, state);
 }
 

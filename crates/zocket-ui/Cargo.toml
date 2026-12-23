@@ -46,6 +46,14 @@ raw-window-handle = "0.6"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
     "implement",
+    # WinRT HttpClient for auto-update: system proxy + certificate
+    # store, so the company proxy does not block GitHub downloads.
+    "Foundation",
+    "Storage_Streams",
+    "Web",
+    "Web_Http",
+    "Web_Http_Filters",
+    "Web_Http_Headers",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",

@@ -517,6 +517,11 @@ export struct Msg {
     snippet-label: string,
     // Pinned indicator on top of the message. Empty when not pinned.
     pinned-label: string,
+    // The server would let this user delete the message (own message
+    // with deleting allowed, or delete/force-delete permission).
+    // System rows get their delete button from this; other rows reach
+    // delete through the menu, and the context menu offers it too.
+    can-delete: bool,
 }
 
 export struct HeaderAction {
@@ -1482,6 +1487,10 @@ component MessageView inherits Rectangle {
     in property <string> hover-owner-id;
     callback hover-claim(string);
     in property <bool> jumpable: false;
+    // Always-visible small jump button at the row's right edge
+    // (global search results). Unlike `jumpable`'s hover-toolbar
+    // icon, it never hides and is not part of the toolbar.
+    in property <bool> jump-button: false;
     in property <bool> selectable: false;
     in property <bool> selected: false;
     // `hideUsernames` / `hideAvatars` on the message list. The 36px slot stays
@@ -1676,6 +1685,10 @@ component MessageView inherits Rectangle {
                 MenuItem {
                     title: "すべてのテキストをコピー";
                     activated => { root.copy-all(); }
+                }
+                if root.msg.can-delete: MenuItem {
+                    title: "削除";
+                    activated => { root.action("delete", root.msg.id, 0px, 0px); }
                 }
             }
         }
@@ -2116,6 +2129,10 @@ component MessageView inherits Rectangle {
                 title: "すべてのテキストをコピー";
                 activated => { root.copy-all(); }
             }
+            if root.msg.can-delete: MenuItem {
+                title: "削除";
+                activated => { root.action("delete", root.msg.id, 0px, 0px); }
+            }
         }
         TouchArea {
         width: 100%;
@@ -2159,7 +2176,7 @@ component MessageView inherits Rectangle {
     }
         // `.read-receipt`: top 2px, right 0.5rem. Hidden while the row is hovered
         // or active, because the action buttons sit in that corner.
-        if root.msg.receipt != "" && !root.hovered && !root.is-banner: Icon {
+        if root.msg.receipt != "" && !root.hovered && !root.is-banner && !root.jump-button && !(root.msg.system && root.msg.can-delete): Icon {
             x: root.width - 16px - 13px;
             y: root.top-gap + 6px;
             width: 13px;
@@ -2173,7 +2190,7 @@ component MessageView inherits Rectangle {
         // it under the cursor was the flicker mechanism.
         if !root.is-banner && !root.msg.system: Rectangle {
             visible: root.hovered;
-            x: root.width - (root.jumpable ? 80px : 56px);
+            x: root.width - (root.jumpable ? 80px : 56px) - (root.jump-button ? 38px : 0px);
             y: root.top-gap + 4px;
             width: root.jumpable ? 73px : 49px;
             height: 26px;
@@ -2222,6 +2239,56 @@ component MessageView inherits Rectangle {
                 Icon { y: 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
             }
         }
+        // Global search: a small always-visible jump button at the
+        // right edge of every result (30x30, right inset 12px, in the
+        // row's 50px right padding so text never runs under it).
+        // Clicking the row only selects; this button jumps.
+        if root.jump-button && !root.is-banner: Rectangle {
+            x: root.width - 42px;
+            y: root.top-gap + 8px;
+            width: 30px;
+            height: 30px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: root.selected ? #0e7c86 : (jump-touch.has-hover ? #0e7c86 : #d8dee6);
+            background: root.selected ? #0e7c86 : (jump-touch.has-hover ? #e8f6f7 : #ffffff);
+            Icon {
+                x: 7px; y: 7px; width: 16px; height: 16px;
+                name: "jump";
+                tint: root.selected ? #ffffff : Theme.dark;
+            }
+            jump-touch := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { root.toolbar-hover = self.has-hover; }
+                clicked => { root.action("jump", root.msg.id, 0px, 0px); }
+            }
+        }
+        // System messages (a pin announcement and the like) have no
+        // hover toolbar, so a deletable one gets a lone trash button
+        // on hover instead — left of the jump button when both show.
+        // `can-delete` is the server-permission answer from Rust, and
+        // the delete still asks for confirmation there.
+        if root.msg.system && root.msg.can-delete && !root.is-banner: Rectangle {
+            visible: root.hovered;
+            x: root.width - (root.jump-button ? 80px : 42px);
+            y: root.top-gap + 8px;
+            width: 30px;
+            height: 30px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: delete-touch.has-hover ? #f5455c : #d8dee6;
+            background: delete-touch.has-hover ? #fdeef0 : #ffffff;
+            Icon {
+                x: 7px; y: 7px; width: 16px; height: 16px;
+                name: "trash";
+                tint: #f5455c;
+            }
+            delete-touch := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { root.toolbar-hover = self.has-hover; }
+                clicked => { root.action("delete", root.msg.id, 0px, 0px); }
+            }
+        }
     // Sequential rows hide the name line. 0.74.3 still draws `.edited` in the
     // left gutter, and hides it while the row is hovered.
     if root.msg.sequential && root.msg.edited && !root.hovered: Icon {
@@ -2250,6 +2317,12 @@ export component MessageList inherits Rectangle {
     // The one row allowed to show its hover toolbar.
     property <string> hover-owner-id;
     in property <bool> jumpable: false;
+    in property <bool> jump-button: false;
+    // Search results: newest at the top, and the list never pins to
+    // the bottom as results stream in or the panel resizes. The
+    // scroll position is the user's; only an explicit scroll-to-top
+    // (a new search) moves it.
+    in property <bool> top-anchored: false;
     in property <bool> selectable: false;
     in property <string> selected-id;
     in property <bool> hide-usernames: false;
@@ -2296,8 +2369,8 @@ export component MessageList inherits Rectangle {
     // True after opening a room or jumping to the latest messages, so the
     // jump control stays hidden until the user scrolls up.
     property <bool> pin-bottom: true;
-    out property <bool> pinned-bottom: root.pin-bottom;
-    out property <bool> show-jump: !root.at-bottom && !root.pin-bottom;
+    out property <bool> pinned-bottom: root.pin-bottom && !root.top-anchored;
+    out property <bool> show-jump: !root.at-bottom && !root.pin-bottom && !root.top-anchored;
     // Anchor captured before older messages are inserted above the viewport.
     property <bool> hold-scroll: false;
     property <length> hold-y: 0px;
@@ -2322,6 +2395,8 @@ export component MessageList inherits Rectangle {
         list.content-y = y;
     }
     public function scroll-to-top() {
+        root.pin-bottom = false;
+        root.hold-scroll = false;
         list.content-y = 0px;
     }
     public function scroll-by(dy: length) {
@@ -2366,7 +2441,9 @@ export component MessageList inherits Rectangle {
         // the old height), otherwise keep the scrolled-up position.
         changed height => {
             if self.previous-height > 0px && self.height != self.previous-height {
-                if root.pin-bottom || self.content-height <= self.previous-height + 1px || self.content-y <= self.previous-height - self.content-height + 24px {
+                if root.top-anchored {
+                    self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y));
+                } else if root.pin-bottom || self.content-height <= self.previous-height + 1px || self.content-y <= self.previous-height - self.content-height + 24px {
                     self.content-y = min(0px, self.height - self.content-height);
                 } else {
                     self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y));
@@ -2387,6 +2464,11 @@ export component MessageList inherits Rectangle {
         changed content-height => {
             if root.hold-scroll {
                 root.apply-hold();
+            } else if root.top-anchored {
+                // Results arriving (or older ones appended below)
+                // must not drag the viewport to the bottom: keep the
+                // current position, clamped to the new content.
+                self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y));
             } else if root.pin-bottom {
                 // A tall last message (many line breaks) is measured
                 // after scroll-to-end ran; re-pin so its last line is
@@ -2406,6 +2488,7 @@ export component MessageList inherits Rectangle {
             hover-owner-id: root.hover-owner-id;
             hover-claim(id) => { root.hover-owner-id = id; }
             jumpable: root.jumpable;
+            jump-button: root.jump-button;
             selectable: root.selectable;
             selected: root.selected-id != "" && msg.id == root.selected-id;
             list-width: list.visible-width;

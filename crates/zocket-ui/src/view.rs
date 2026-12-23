@@ -1345,10 +1345,12 @@ pub fn messages(ui: &App, state: &Shared) {
                 .filter(|(fp, _, _)| *fp == fingerprint)
                 .map(|(_, row, body)| (row.clone(), body.clone()))
         });
-        if let Some((row, body)) = cached {
+        if let Some((mut row, body)) = cached {
             if let Some(body) = body {
                 bodies.insert(message.id.clone(), body);
             }
+            // Permissions/settings are not in the fingerprint.
+            row.can_delete = can_delete_message(&st, message);
             out.push(row);
             continue;
         }
@@ -1446,6 +1448,7 @@ pub fn messages(ui: &App, state: &Shared) {
             broadcast_reply: broadcast_reply_of(&st, message),
             snippet_label: SharedString::default(),
             pinned_label: pinned_label(lang, &message.raw),
+            can_delete: can_delete_message(&st, message),
             ..location_fields(&st, &message.raw)
         };
         MSG_CACHE.with(|cache| {
@@ -2389,6 +2392,43 @@ pub struct FlexRequest<'a> {
 /// Search is `rocketchatSearch.getProvider` then `rocketchatSearch.search`.
 thread_local! { pub static PARTIAL: std::cell::RefCell<Option<std::sync::Arc<dyn Fn(Vec<zocket_protocol::ChatMessage>)+Send+Sync>>> = const { std::cell::RefCell::new(None) }; }
 thread_local! { pub static PROGRESS: std::cell::RefCell<Option<std::sync::Arc<dyn Fn(usize, usize)+Send+Sync>>> = const { std::cell::RefCell::new(None) }; }
+/// Search results are newest first, in both modes, however they
+/// arrived (streamed partials, a fresh page, older history appended).
+pub(crate) fn sort_search_results(messages: &mut [zocket_protocol::ChatMessage]) {
+    messages.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| b.id.cmp(&a.id)));
+}
+
+/// Whether the server would let this user delete `message`: their own
+/// message while deleting is allowed, or a delete/force-delete
+/// permission. Drives the system-row trash button and the context
+/// menu's delete entry; `ask_delete` re-checks before confirming.
+pub(crate) fn can_delete_message(
+    st: &crate::State,
+    message: &zocket_protocol::ChatMessage,
+) -> bool {
+    let policy = crate::editmsg::Policy {
+        allow_edit: st.setting_bool("Message_AllowEditing", true),
+        allow_delete: st.setting_bool("Message_AllowDeleting", true),
+        block_edit_minutes: st.setting_i64("Message_AllowEditing_BlockEditInMinutes", 0),
+        block_delete_minutes: st.setting_i64("Message_AllowDeleting_BlockDeleteInMinutes", 0),
+        can_edit: st.can("edit-message"),
+        can_delete: st.can("delete-message"),
+        can_force_delete: st.can("force-delete-message"),
+        now_secs: chrono::Utc::now().timestamp(),
+    };
+    let subject = crate::editmsg::Subject {
+        own: crate::editmsg::is_own(
+            &text(&message.raw, "/u/_id"),
+            &message.username,
+            &text(&st.me, "/_id"),
+            &st.my_username(),
+        ),
+        system: message.system(),
+        ts: &message.ts,
+    };
+    crate::editmsg::show_delete(&policy, &subject)
+}
+
 pub fn load_flex(
     session: &Rc0743Session,
     room: &Room,
@@ -2609,9 +2649,10 @@ pub fn apply_flex(ui: &App, state: &Shared, id: &str, payload: FlexPayload) {
                             st.flex_messages.push(message);
                         }
                     }
-                    st.flex_messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+                    sort_search_results(&mut st.flex_messages);
                 } else {
                     st.flex_messages = messages;
+                    sort_search_results(&mut st.flex_messages);
                     if st.search_global_mode {
                         st.search_selected = st
                             .flex_messages
@@ -4436,121 +4477,49 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
     ui.set_flex_search_running(id == "rocket-search" && st.flex_loading && !effective_query.trim().is_empty());
     ui.set_flex_search_progress_done(st.search_progress.0 as i32);
     ui.set_flex_search_progress_total(st.search_progress.1 as i32);
-    // Global search scope + preview (full-main screen, attachments-style:
-    // row click selects, only the preview button jumps).
-    let (status, preview_title, preview_meta, preview_body) =
-        if st.search_global_mode && !st.search_submitted.trim().is_empty() {
-            let oldest = st
-                .flex_messages
-                .iter()
-                .map(|message| message.ts.as_str())
-                .min()
-                .map(|ts| i18n::day(lang, ts))
-                .unwrap_or_default();
-            let mut status = format!(
+    // Search scope line (full-main global search and room search
+    // alike). No preview pane: results are full width, newest first,
+    // and each global result jumps from its own right-edge button.
+    let status = if id == "rocket-search"
+        && !effective_query.trim().is_empty()
+        && (st.search_global_mode || st.flex_loaded)
+    {
+        let oldest = st
+            .flex_messages
+            .iter()
+            .map(|message| message.ts.as_str())
+            .min()
+            .map(|ts| i18n::day(lang, ts))
+            .unwrap_or_default();
+        let mut status = if st.search_global_mode || st.search_rooms_total > 1 {
+            format!(
                 "全{}ルーム検索 · {}件",
                 st.search_rooms_total,
                 st.flex_messages.len()
-            );
-            if !oldest.is_empty() {
-                status.push_str(&format!(" · 最古 {oldest}"));
-            }
-            if st.search_scanned > 0 {
-                status.push_str(&format!(" · 過去履歴 {}件確認", st.search_scanned));
-            }
-            status.push_str(if st.search_has_older {
-                " · さらに過去を検索できます"
-            } else if st.flex_loaded {
-                " · 全履歴検索済み"
-            } else {
-                ""
-            });
-            let selected = st
-                .flex_messages
-                .iter()
-                .find(|message| message.id == st.search_selected)
-                .or_else(|| st.flex_messages.first());
-            match selected {
-                Some(message) => {
-                    let room_label = st
-                        .rooms
-                        .iter()
-                        .find(|room| room.id == message.room_id)
-                        .map(|room| {
-                            if room.kind == "d" {
-                                format!("@{}", room.name)
-                            } else {
-                                format!("#{}", room.name)
-                            }
-                        })
-                        .unwrap_or_else(|| message.room_id.clone());
-                    let mut body = message.text.clone();
-                    if body.trim().is_empty() {
-                        if let Some(attachments) =
-                            message.raw.get("attachments").and_then(|v| v.as_array())
-                        {
-                            body = attachments
-                                .iter()
-                                .filter_map(|a| {
-                                    a.get("title")
-                                        .or_else(|| a.get("description"))
-                                        .and_then(|v| v.as_str())
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                        }
-                    }
-                    (
-                        status,
-                        room_label,
-                        format!(
-                            "{} @{} · {} {}",
-                            message.name,
-                            message.username,
-                            i18n::day(lang, &message.ts),
-                            i18n::time(lang, &message.ts)
-                        ),
-                        body,
-                    )
-                }
-                None => (status, String::new(), String::new(), String::new()),
-            }
-        } else if id == "rocket-search" && !effective_query.trim().is_empty() && st.flex_loaded {
-            // Room search says its scope too, so a short result list is
-            // not mistaken for searching only the displayed messages.
-            let oldest = st
-                .flex_messages
-                .iter()
-                .map(|message| message.ts.as_str())
-                .min()
-                .map(|ts| i18n::day(lang, ts))
-                .unwrap_or_default();
-            let mut status = if st.search_rooms_total > 1 {
-                format!("全{}ルーム検索 · {}件", st.search_rooms_total, st.flex_messages.len())
-            } else {
-                format!("このルームの全履歴検索 · {}件", st.flex_messages.len())
-            };
-            if !oldest.is_empty() {
-                status.push_str(&format!(" · 最古 {oldest}"));
-            }
-            if st.search_scanned > 0 {
-                status.push_str(&format!(" · 過去履歴 {}件確認", st.search_scanned));
-            }
-            status.push_str(if st.search_has_older {
-                " · さらに過去を検索できます"
-            } else {
-                " · 全履歴検索済み"
-            });
-            (status, String::new(), String::new(), String::new())
+            )
         } else {
-            (String::new(), String::new(), String::new(), String::new())
+            format!("このルームの全履歴検索 · {}件", st.flex_messages.len())
         };
+        if !oldest.is_empty() {
+            status.push_str(&format!(" · 最古 {oldest}"));
+        }
+        if st.search_scanned > 0 {
+            status.push_str(&format!(" · 過去履歴 {}件確認", st.search_scanned));
+        }
+        status.push_str(if st.search_has_older {
+            " · さらに過去を検索できます"
+        } else if st.flex_loaded {
+            " · 全履歴検索済み"
+        } else {
+            ""
+        });
+        status
+    } else {
+        String::new()
+    };
     ui.set_flex_search_status(status.into());
     ui.set_flex_search_has_older(st.search_has_older);
     ui.set_flex_search_selected_id(st.search_selected.clone().into());
-    ui.set_flex_search_preview_title(preview_title.into());
-    ui.set_flex_search_preview_meta(preview_meta.into());
-    ui.set_flex_search_preview_body(preview_body.into());
     let paging = zocket_protocol::flex_list_pages(&id);
     let has_more = st.flex_has_more;
     // Search draws `{{> loading}}` while `searching`, not while `hasMore`.
@@ -4586,11 +4555,10 @@ fn flex_message_models(
     // Message template inset: normal 120, cozy 90, compact 52.
     let inset = prefs::message_inset(i64::from(ui.get_message_view_mode()));
     let panel = if st.search_global_mode {
-        // Full-main global search: sidebar 280 + panel padding 48 +
-        // preview pane 380+16 when split (see SearchPanel).
+        // Full-main global search: sidebar 280 + panel padding 48.
+        // Results are full width (no preview pane).
         let window = ui.window().size().width as f32 / scale.max(0.1);
-        let main = (window - 280.0).max(400.0);
-        if main - 48.0 >= 860.0 { main - 396.0 } else { main }
+        (window - 280.0).max(400.0)
     } else {
         (ui.get_flex_panel_width() as f32).max(400.0)
     };
@@ -4656,8 +4624,9 @@ fn flex_message_models(
                 .filter(|(fp, _, _)| *fp == fingerprint)
                 .map(|(_, row, body)| (row.clone(), body.clone()))
         });
-        if let Some((row, body)) = cached {
+        if let Some((mut row, body)) = cached {
             if let Some(body) = body { bodies.insert(message.id.clone(), body); }
+            row.can_delete = can_delete_message(st, message);
             out.push(row);
             continue;
         }
@@ -4719,6 +4688,7 @@ fn flex_message_models(
             translating: chrome.translating,
             snippet_label: snippet_caption(lang, message, st.flex == "snippeted-messages"),
             pinned_label: pinned_label(lang, &message.raw),
+            can_delete: can_delete_message(st, message),
             ..location_fields(st, &message.raw)
         };
         FLEX_CACHE.with(|cache| {
@@ -4860,7 +4830,7 @@ mod info_tests {
 
 #[cfg(test)]
 mod jump_tests {
-    use super::{offers_jump, pinned_label, unpin_label};
+    use super::{offers_jump, pinned_label, sort_search_results, unpin_label};
     use serde_json::json;
 
     #[test]
@@ -4883,6 +4853,29 @@ mod jump_tests {
             "adminがピン留め"
         );
         assert_eq!(unpin_label("ja"), "ピン留めを解除");
+    }
+
+    #[test]
+    fn search_results_are_newest_first() {
+        let message = |id: &str, ts: &str| zocket_protocol::ChatMessage {
+            id: id.into(),
+            room_id: "r".into(),
+            text: String::new(),
+            username: "u".into(),
+            name: String::new(),
+            ts: ts.into(),
+            kind: String::new(),
+            raw: json!({}),
+        };
+        let mut results = vec![
+            message("old", "2026-12-20T10:00:00.000Z"),
+            message("new", "2026-12-23T10:00:00.000Z"),
+            message("mid", "2026-12-22T10:00:00.000Z"),
+            message("new-b", "2026-12-23T10:00:00.000Z"),
+        ];
+        sort_search_results(&mut results);
+        let ids: Vec<_> = results.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["new-b", "new", "mid", "old"]);
     }
 
     #[test]

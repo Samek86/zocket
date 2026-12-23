@@ -401,6 +401,39 @@ mod tests {
     }
 
     #[test]
+    fn system_messages_delete_by_own_or_permission_not_by_systemness() {
+        // A pin announcement by me: deletable like my other messages.
+        let mine = Subject {
+            own: true,
+            system: true,
+            ts: TS,
+        };
+        assert!(show_delete(&policy(), &mine));
+        // Someone else's system message: only with a delete permission
+        // (admin / moderator), never by default.
+        let theirs = Subject {
+            own: false,
+            system: true,
+            ts: TS,
+        };
+        assert!(!show_delete(&policy(), &theirs));
+        let mut admin = policy();
+        admin.can_delete = true;
+        assert!(show_delete(&admin, &theirs));
+        let mut force = policy();
+        force.can_force_delete = true;
+        force.block_delete_minutes = 1;
+        assert!(show_delete(&force, &theirs), "force ignores the block");
+        // Deleting switched off server-wide: own system rows hide too,
+        // unless a permission overrides the setting.
+        let mut off = policy();
+        off.allow_delete = false;
+        assert!(!show_delete(&off, &mine));
+        off.can_delete = true;
+        assert!(show_delete(&off, &mine));
+    }
+
+    #[test]
     fn missing_timestamp_hides_the_menu_but_still_opens_from_the_composer() {
         let message = Subject {
             own: true,
