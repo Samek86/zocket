@@ -240,16 +240,26 @@ pub struct Line {
     pub code_w: f32,
 }
 
-/// Body line box. The chip is 18px tall and sits 3px from the top of the line
-/// (`room.slint`), so the box is taller than the pill and the next line cannot
-/// start on it. An emoji-only line keeps the 44px image plus padding.
-pub const TEXT_LINE: f32 = 24.0;
-/// Fenced code leading: contiguous lines on the panel, like `pre`.
+/// Body line box, exactly the 0.74.3 web client's: `body` is
+/// `font-size: var(--text-small-size)` (0.875rem = 14px) and `.message` is
+/// `line-height: 20px` (`base_old.css`; `.rc-text__small` is the same
+/// 0.875rem/1.25rem pair in `typography.css`). Paragraphs add nothing:
+/// the reset zeroes `p` margins, so a blank line is one more 20px line.
+/// The 18px mention chip sits 1px from the top of the line (`room.slint`),
+/// inside this box.
+pub const TEXT_LINE: f32 = 20.0;
+/// Fenced code leading: `.rc-old code` inherits the same 20px line-height.
 pub const CODE_LINE: f32 = 20.0;
 /// Inner panel padding, like the web client's `pre`.
 pub const CODE_PAD_X: f32 = 12.0;
 pub const CODE_PAD_Y: f32 = 8.0;
-pub const EMOJI_LINE: f32 = 48.0;
+/// A line holding an inline 22px `.emoji` (`vertical-align: middle`) grows
+/// past the 20px strut in the web client; measured 22.25px in Chromium
+/// with the client's font stack (the exact excess is font-metric
+/// dependent, the 20px text line is not).
+pub const EMOJI_INLINE_LINE: f32 = 22.25;
+/// Emoji-only line: the 44px `.emoji.big` image is the whole line box.
+pub const EMOJI_LINE: f32 = 44.0;
 
 pub fn height(lines: &[Line]) -> f32 {
     lines.last().map(|line| line.y + line.h).unwrap_or(0.0)
@@ -398,8 +408,10 @@ fn place(mut lines: Vec<Line>) -> Vec<Line> {
         } else {
             let math_only =
                 !line.pieces.is_empty() && line.pieces.iter().all(|piece| piece.math.is_some());
+            // Baseline 15px from the line top, 5px below it: 20px total,
+            // the `.message` line-height. Math aligns to that baseline.
             let text_ascent = 15.0_f32;
-            let text_depth = 9.0_f32;
+            let text_depth = TEXT_LINE - text_ascent;
             let mut ascent = if math_only { 0.0_f32 } else { text_ascent };
             let mut depth = if math_only { 0.0_f32 } else { text_depth };
             for piece in &line.pieces {
@@ -430,6 +442,23 @@ fn place(mut lines: Vec<Line>) -> Vec<Line> {
                 } else {
                     ascent - text_ascent
                 };
+            }
+            // An inline emoji expands the line box like the web client's
+            // `vertical-align: middle` image. `shift` grows the piece box
+            // (`room.slint` centers the 22px image in `TEXT_LINE + shift`),
+            // putting the image top 0.25px into the line, as measured.
+            if !line.code
+                && line
+                    .pieces
+                    .iter()
+                    .any(|piece| piece.kind == "emoji" && !piece.big)
+            {
+                line.h = line.h.max(EMOJI_INLINE_LINE);
+                for piece in &mut line.pieces {
+                    if piece.kind == "emoji" && !piece.big {
+                        piece.shift = piece.shift.max(2.5);
+                    }
+                }
             }
         }
         line.y = y;
@@ -1989,6 +2018,70 @@ mod tests {
             y += line.h;
         }
         assert!((super::height(lines) - y).abs() < 0.01);
+    }
+
+    #[test]
+    fn body_lines_are_the_official_20px_line_height() {
+        // 0.74.3: 14px body (`--text-small-size` 0.875rem), `.message`
+        // `line-height: 20px`. Three lines advance 20px each, a blank
+        // (paragraph) line adds no extra spacing, and a mention chip does
+        // not grow its line.
+        let lines = layout(
+            "一行目です。\n二行目です。\n三行目です。",
+            &mentions(&[], false),
+            800.0,
+        )
+        .unwrap();
+        assert_eq!(lines.len(), 3);
+        for (index, line) in lines.iter().enumerate() {
+            assert!((line.h - 20.0).abs() < 0.01, "line {index} h {}", line.h);
+            assert!(
+                (line.y - index as f32 * 20.0).abs() < 0.01,
+                "line {index} y {}",
+                line.y
+            );
+        }
+        assert!((super::height(&lines) - 60.0).abs() < 0.01);
+
+        let paragraphs =
+            layout("段落ひとつ目。\n\n段落ふたつ目。", &mentions(&[], false), 800.0).unwrap();
+        assert_eq!(paragraphs.len(), 3);
+        assert!(paragraphs.iter().all(|line| (line.h - 20.0).abs() < 0.01));
+        assert!((super::height(&paragraphs) - 60.0).abs() < 0.01);
+
+        let chip = layout("@all さん\n次の行です。", &mentions(&[], false), 800.0).unwrap();
+        assert!((chip[0].h - 20.0).abs() < 0.01, "chip line h {}", chip[0].h);
+        assert!((chip[1].y - 20.0).abs() < 0.01);
+        stacked(&lines);
+        stacked(&paragraphs);
+        stacked(&chip);
+    }
+
+    #[test]
+    fn inline_emoji_grows_its_line_and_big_emoji_is_44px() {
+        // The 22px inline `.emoji` (`vertical-align: middle`) expands the
+        // 20px line box to the measured 22.25px; the next line starts
+        // below it. An emoji-only message is the 44px `.emoji.big` box.
+        let lines = layout(
+            "絵文字 :tada: を含む行です。\n次の行です。",
+            &mentions(&[], false),
+            800.0,
+        )
+        .unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            (lines[0].h - super::EMOJI_INLINE_LINE).abs() < 0.01,
+            "emoji line h {}",
+            lines[0].h
+        );
+        assert!((lines[1].y - super::EMOJI_INLINE_LINE).abs() < 0.01);
+        assert!((lines[1].h - 20.0).abs() < 0.01);
+        stacked(&lines);
+
+        let big = layout(":tada:", &mentions(&[], false), 800.0).unwrap();
+        assert_eq!(big.len(), 1);
+        assert!(big[0].big);
+        assert!((big[0].h - 44.0).abs() < 0.01, "big emoji h {}", big[0].h);
     }
 
     #[test]

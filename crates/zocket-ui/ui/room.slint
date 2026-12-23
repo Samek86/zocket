@@ -89,9 +89,10 @@ component MsgPieceView inherits Rectangle {
     in property <MsgPiece> piece;
     in property <bool> system;
     callback open-link(string);
-    // 24px matches flow::TEXT_LINE (chip is y=3, height=18). 48px is the
-    // emoji-only line. Clipping keeps the pill inside this box.
-    height: piece.big ? 48px : (piece.kind == "math" ? piece.shift + piece.math-h : 24px + piece.shift);
+    // 20px matches flow::TEXT_LINE, the 0.74.3 `.message` line-height at
+    // the 14px body size (chip is y=1, height=18, inside the line box).
+    // 44px is the emoji-only line. Clipping keeps the pill inside this box.
+    height: piece.big ? 44px : (piece.kind == "math" ? piece.shift + piece.math-h : 20px + piece.shift);
     clip: piece.kind == "mention";
     vertical-stretch: 0;
     // `indent` / `trail` are the spaces around the run. The chip itself is the
@@ -110,7 +111,7 @@ component MsgPieceView inherits Rectangle {
         visible: piece.kind == "mention";
         clip: true;
         x: piece.indent;
-        y: 3px + piece.shift;
+        y: 1px + piece.shift;
         height: 18px;
         width: label.preferred-width + 8px;
         border-radius: 2px;
@@ -1580,7 +1581,9 @@ component MessageView inherits Rectangle {
     changed anchored => { root.report-anchor(); }
     // Normal: 24 + 36 + 10 + 50. Cozy: right padding 20px. Compact: 10 + 20 + 7 + 15.
     property <length> text-width: max(0px, root.width - root.pad-left - root.avatar-px - root.col-gap - root.pad-right);
-    property <length> head-h: root.compact ? 18px : 22px;
+    // The name line is a `.message` line too: 20px line-height in 0.74.3.
+    // Compact keeps its tighter 18px head (its body is inline there).
+    property <length> head-h: root.compact ? 18px : 20px;
     property <length> row-pad: root.compact ? 5px : (root.cozy ? 4px : (root.msg.sequential ? 4px : 8px));
     property <length> row-bottom: root.compact ? 0px : (root.cozy ? 4px : (root.msg.sequential ? 4px : 8px));
     width: root.list-width;
@@ -1758,7 +1761,7 @@ component MessageView inherits Rectangle {
                 spacing: 4px;
                 alignment: start;
                 if root.msg.otr != "": Icon {
-                    y: 4px;
+                    y: 3px;
                     width: 16px;
                     height: 14px;
                     name: "key";
@@ -1800,7 +1803,7 @@ component MessageView inherits Rectangle {
                     vertical-alignment: center;
                 }
                 if root.msg.translated: Icon {
-                    y: 4px;
+                    y: 3px;
                     width: 14px;
                     height: 14px;
                     name: root.msg.translating ? "loading" : "language";
@@ -1814,7 +1817,7 @@ component MessageView inherits Rectangle {
                     tint: Theme.gray;
                 }
                 if root.msg.edited && root.msg.edited-by != "": Avatar {
-                    y: 1px;
+                    y: 0px;
                     size: 20px;
                     data: root.msg.edited-avatar;
                 }
