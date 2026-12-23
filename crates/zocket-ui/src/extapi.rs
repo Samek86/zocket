@@ -327,7 +327,7 @@ fn handle(mut stream: TcpStream) {
                     "typing"=>{session.notify_typing(&room.id,&session.auth().name,v.get("typing").and_then(|x|x.as_bool()).unwrap_or(true));Ok(json!({"ok":true}))}
                     _=>{ let name=v.get("filename").and_then(|x|x.as_str()).unwrap_or("file");
                          let mime=v.get("mime").and_then(|x|x.as_str()).unwrap_or("application/octet-stream");
-                         let data=b64_decode(v.get("data_base64").and_then(|x|x.as_str()).unwrap_or(""))?;
+                         let data=match b64_decode(v.get("data_base64").and_then(|x|x.as_str()).unwrap_or("")){Ok(d)=>d,Err(e)=>{reply(&mut stream,400,json!({"error":e}));return;}};
                          if data.len()>25_000_000 {Err("file too large (25MB cap)".into())} else {session.upload(&room.id,name,mime,data,v.get("text").and_then(|x|x.as_str()).unwrap_or("")).map_err(|e|e.to_string())} }
                 };
                 match r { Ok(v)=>{audit(action,&room.id);reply(&mut stream,200,v);} Err(e)=>reply(&mut stream,502,json!({"error":e})) }
