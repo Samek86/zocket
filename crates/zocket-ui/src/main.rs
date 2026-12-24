@@ -20788,6 +20788,10 @@ mod screens {
             "flex-otr" => flex("otr"),
             "directory" => open_directory(ui, state),
             "schedule" => open_schedule(ui, state),
+            "schedule-hour1" => {
+                open_schedule(ui, state);
+                ui.invoke_schedule_step("hour1".into(), 1);
+            }
             "presence" => open_presence_popup(ui, state),
             "long-send" => {
                 let mut text = String::from("zocket long send check");
