@@ -2599,6 +2599,8 @@ component DateTimePicker inherits Rectangle {
     // selection itself changes (preset, now, or a manual pick).
     changed selected-hour => { root.center-time(); }
     changed selected-minute => { root.center-time(); }
+    changed hours => { root.center-time(); }
+    changed minutes => { root.center-time(); }
 // Calendar date picker (left) + hour/minute lists (right), shared by
 // scheduled send and the presence status schedule. 380x224.
 Rectangle {

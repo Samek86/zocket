@@ -8702,7 +8702,7 @@ fn open_schedule(ui: &App, state: &Shared) {
     // the lists exist.
     {
         let weak = ui.as_weak();
-        slint::Timer::single_shot(std::time::Duration::from_millis(120), move || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(600), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_schedule_scroll_gen(ui.get_schedule_scroll_gen().wrapping_add(1));
             }
