@@ -3658,6 +3658,9 @@ component SchedulePage inherits Rectangle {
                 cal-days: root.cal-days;
                 hours: root.hours;
                 minutes: root.minutes;
+                selected-hour: root.selected-hour;
+                selected-minute: root.selected-minute;
+                scroll-gen: root.scroll-gen;
                 cal-nav(d) => { root.cal-nav(d); }
                 pick-day(d) => { root.pick-day(d); }
                 pick-time(f, v) => { root.pick-time(f, v); }
