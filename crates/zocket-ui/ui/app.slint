@@ -2592,11 +2592,10 @@ component TimeColumn inherits Rectangle {
     changed scroll-gen => { root.recenter(); }
     changed selected => { root.recenter(); }
     changed cells => { root.recenter(); }
-    VerticalLayout {
-        y: root.offset;
-        width: parent.width;
-        spacing: 2px;
-        for cell in root.cells: Rectangle {
+    for cell[index] in root.cells: Rectangle {
+            x: 0px;
+            y: root.offset + index * 30px;
+            width: parent.width;
             height: 28px; border-radius: 4px;
             background: cell.selected ? Theme.primary : #f3f4f6;
             Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
@@ -2608,7 +2607,6 @@ component TimeColumn inherits Rectangle {
                     return accept;
                 }
             }
-        }
     }
 }
 
