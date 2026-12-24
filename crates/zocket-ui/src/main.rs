@@ -2623,6 +2623,7 @@ fn wire(ui: &App, state: &Shared) {
             "day" => base + delta as i64 * 86400,
             "hour" => base + delta as i64 * 3600,
             "min" => base + delta as i64 * 60,
+            "now" => now,
             "hour1" => now + 3600,
             "tomorrow9" => {
                 let date = schedule::format_local(now + 86400);
@@ -2631,7 +2632,9 @@ fn wire(ui: &App, state: &Shared) {
             _ => base,
         };
         ui.set_schedule_when(schedule::format_local(next).into());
+        state.borrow_mut().schedule_cal = (0, 0);
         paint_schedule_picker(&ui, state);
+        ui.set_schedule_scroll_gen(ui.get_schedule_scroll_gen().wrapping_add(1));
     });
     on!(ui, state, on_schedule_cal_nav, |ui, state, delta| {
         let base = schedule::parse_local(ui.get_schedule_when().as_str())
@@ -2728,15 +2731,18 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_presence_step, |ui, state, field| {
         let now = now_secs();
-        let next = if field.as_str() == "tomorrow9" {
-            let date = schedule::format_local(now + 86400);
-            schedule::parse_local(&format!("{} 09:00", &date[..10])).unwrap_or(now + 86400)
-        } else {
-            now + 3600
+        let next = match field.as_str() {
+            "now" => now,
+            "tomorrow9" => {
+                let date = schedule::format_local(now + 86400);
+                schedule::parse_local(&format!("{} 09:00", &date[..10])).unwrap_or(now + 86400)
+            }
+            _ => now + 3600,
         };
         ui.set_presence_when(schedule::format_local(next).into());
         state.borrow_mut().presence_cal = (0, 0);
         paint_presence_picker(&ui, state);
+        ui.set_presence_scroll_gen(ui.get_presence_scroll_gen().wrapping_add(1));
     });
     on!(ui, state, on_presence_cal_nav, |ui, state, delta| {
         let base = schedule::parse_local(ui.get_presence_when().as_str())
@@ -8007,7 +8013,7 @@ pub(crate) fn push_sent(ui: &App, state: &Shared, message: ChatMessage) {
     view::messages(ui, state);
     if follow {
         ui.invoke_scroll_to_end();
-        schedule_scroll(ui, state);
+        schedule_scroll_force(ui, state);
     }
 }
 
@@ -8398,6 +8404,10 @@ fn paint_schedule_picker(ui: &App, state: &Shared) {
     ui.set_schedule_cal_days(model(days));
     ui.set_schedule_hours(model(hours));
     ui.set_schedule_minutes(model(minutes));
+    if let Some((_, _, _, hour, minute)) = schedule::parts(due) {
+        ui.set_schedule_selected_hour(hour as i32);
+        ui.set_schedule_selected_minute(minute as i32);
+    }
 }
 
 fn paint_presence_picker(ui: &App, state: &Shared) {
@@ -8409,6 +8419,10 @@ fn paint_presence_picker(ui: &App, state: &Shared) {
     ui.set_presence_cal_days(model(days));
     ui.set_presence_hours(model(hours));
     ui.set_presence_minutes(model(minutes));
+    if let Some((_, _, _, hour, minute)) = schedule::parts(due) {
+        ui.set_presence_selected_hour(hour as i32);
+        ui.set_presence_selected_minute(minute as i32);
+    }
 }
 
 /// Apply a manual presence status (`UserPresence:setDefaultStatus`),
@@ -8471,7 +8485,7 @@ fn open_presence_popup(ui: &App, state: &Shared) {
                 .unwrap_or("online")
                 .to_string();
             let target = if current == "online" { "away" } else { "online" }.to_string();
-            (current, target, now_secs() + 3600)
+            (current, target, now_secs())
         }
     };
     {
@@ -8483,6 +8497,7 @@ fn open_presence_popup(ui: &App, state: &Shared) {
     ui.set_presence_when(schedule::format_local(due).into());
     paint_presence(ui, state);
     paint_presence_picker(ui, state);
+    ui.set_presence_scroll_gen(ui.get_presence_scroll_gen().wrapping_add(1));
     ui.set_presence_open(true);
 }
 
@@ -8674,13 +8689,12 @@ fn open_schedule(ui: &App, state: &Shared) {
         st.schedule_files.clear();
     }
     ui.set_schedule_room_label(schedule_room_label(state).into());
-    if ui.get_schedule_when().is_empty() {
-        ui.set_schedule_when(schedule::format_local(now_secs() + 3600).into());
-    }
+    ui.set_schedule_when(schedule::format_local(now_secs()).into());
     state.borrow_mut().schedule_cal = (0, 0);
     paint_schedule(ui, state);
     paint_schedule_rooms(ui, state, "");
     paint_schedule_picker(ui, state);
+    ui.set_schedule_scroll_gen(ui.get_schedule_scroll_gen().wrapping_add(1));
     paint_schedule_files(ui, state);
     ui.set_screen("schedule".into());
     load_schedule_members(ui, state);
@@ -15507,6 +15521,30 @@ pub fn schedule_scroll(ui: &App, state: &Shared) {
                 if ui.invoke_is_pinned_bottom() && ui.invoke_is_at_bottom() {
                     ui.invoke_scroll_to_end();
                 }
+            }
+        });
+    }
+}
+
+/// Own-send variant: a tall message's row height settles late, and the
+/// at-bottom guard in `schedule_scroll` then refuses every pass, leaving
+/// the view partway through the new message. Force each pass unless the
+/// user scrolls up (which bumps scroll_gen and cancels the rest).
+pub fn schedule_scroll_force(ui: &App, state: &Shared) {
+    let gen = {
+        let mut st = state.borrow_mut();
+        st.scroll_gen = st.scroll_gen.wrapping_add(1);
+        st.scroll_gen
+    };
+    for delay in [60, 300, 700, 1200] {
+        let weak = ui.as_weak();
+        let state = state.clone();
+        slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
+            if state.borrow().scroll_gen != gen {
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_scroll_to_end();
             }
         });
     }

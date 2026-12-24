@@ -2578,11 +2578,22 @@ component DateTimePicker inherits Rectangle {
     in property <[CalDay]> cal-days;
     in property <[TimeCell]> hours;
     in property <[TimeCell]> minutes;
+    in property <int> selected-hour: 0;
+    in property <int> selected-minute: 0;
+    in property <int> scroll-gen: 0;
     callback cal-nav(int);
     callback pick-day(int);
     callback pick-time(string, int);
     width: 380px;
     height: 224px;
+    // Center the selected hour/minute (28px rows + 2px spacing in a
+    // 198px viewport) on open and whenever a preset bumps scroll-gen.
+    function center-time() {
+        hour-list.content-y = max(-520px, min(0px, 84px - root.selected-hour * 30px));
+        minute-list.content-y = max(-1600px, min(0px, 84px - root.selected-minute * 30px));
+    }
+    init => { root.center-time(); }
+    changed scroll-gen => { root.center-time(); }
 // Calendar date picker (left) + hour/minute lists (right), shared by
 // scheduled send and the presence status schedule. 380x224.
 Rectangle {
@@ -2618,7 +2629,7 @@ for cell[index] in root.cal-days: Rectangle {
     }
     if cell.day > 0: TouchArea { mouse-cursor: pointer; clicked => { root.pick-day(cell.day); } }
 }
-Flickable {
+hour-list := Flickable {
     x: 260px; y: 26px; width: 56px; height: 198px;
     content-height: hourrows.preferred-height;
     hourrows := VerticalLayout {
@@ -2631,7 +2642,7 @@ Flickable {
         }
     }
 }
-Flickable {
+minute-list := Flickable {
     x: 324px; y: 26px; width: 56px; height: 198px;
     content-height: minrows.preferred-height;
     minrows := VerticalLayout {
@@ -3363,6 +3374,9 @@ component PresencePopup inherits FocusScope {
     in property <[CalDay]> cal-days;
     in property <[TimeCell]> hours;
     in property <[TimeCell]> minutes;
+    in property <int> selected-hour: 0;
+    in property <int> selected-minute: 0;
+    in property <int> scroll-gen: 0;
     callback pick(string, string);
     callback step(string);
     callback cal-nav(int);
@@ -3412,8 +3426,8 @@ component PresencePopup inherits FocusScope {
         Text { x: 20px; y: 196px; text: "変更日時"; font-size: 12px; color: #6b7280; }
         Text { x: 20px; y: 214px; text: root.when; font-size: 16px; font-weight: 700; color: Theme.text; }
         HorizontalLayout {
-            x: parent.width - 188px; y: 207px; spacing: 8px;
-            for preset in [{ id: "hour1", label: "1時間後" }, { id: "tomorrow9", label: "明日9時" }]: Rectangle {
+            x: parent.width - 276px; y: 207px; spacing: 8px;
+            for preset in [{ id: "now", label: "現在時刻" }, { id: "hour1", label: "1時間後" }, { id: "tomorrow9", label: "明日9時" }]: Rectangle {
                 width: 80px; height: 36px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
                 Text { width: 100%; height: 100%; text: preset.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { mouse-cursor: pointer; clicked => { root.step(preset.id); } }
@@ -3425,6 +3439,9 @@ component PresencePopup inherits FocusScope {
             cal-days: root.cal-days;
             hours: root.hours;
             minutes: root.minutes;
+            selected-hour: root.selected-hour;
+            selected-minute: root.selected-minute;
+            scroll-gen: root.scroll-gen;
             cal-nav(d) => { root.cal-nav(d); }
             pick-day(d) => { root.pick-day(d); }
             pick-time(f, v) => { root.pick-time(f, v); }
@@ -3471,6 +3488,9 @@ component SchedulePage inherits Rectangle {
     in property <[CalDay]> cal-days;
     in property <[TimeCell]> hours;
     in property <[TimeCell]> minutes;
+    in property <int> selected-hour: 0;
+    in property <int> selected-minute: 0;
+    in property <int> scroll-gen: 0;
     in property <[ScheduleFileRow]> files;
     in property <int> caret: 0;
     in property <int> caret-gen: 0;
@@ -3609,7 +3629,7 @@ component SchedulePage inherits Rectangle {
             Text { x: root.form-w + 32px; y: 112px; text: root.when; font-size: 18px; font-weight: 700; color: Theme.text; }
             HorizontalLayout {
                 x: root.form-w + 32px; y: 146px; spacing: 8px;
-                for step in [{id: "hour1", d: 1, label: "1時間後"}, {id: "tomorrow9", d: 0, label: "明日9時"}]: Rectangle {
+                for step in [{id: "now", d: 0, label: "現在時刻"}, {id: "hour1", d: 1, label: "1時間後"}, {id: "tomorrow9", d: 0, label: "明日9時"}]: Rectangle {
                     width: 84px; height: 30px; border-width: 1px; border-color: #d6dae0; border-radius: 4px;
                     Text { width: 100%; height: 100%; text: step.label; font-size: 12px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
                     TouchArea { mouse-cursor: pointer; clicked => { root.step(step.id, step.d); } }
@@ -4356,6 +4376,9 @@ export component App inherits Window {
     in property <[CalDay]> schedule-cal-days;
     in property <[TimeCell]> schedule-hours;
     in property <[TimeCell]> schedule-minutes;
+    in property <int> schedule-selected-hour: 0;
+    in property <int> schedule-selected-minute: 0;
+    in-out property <int> schedule-scroll-gen: 0;
     callback schedule-cal-nav(int);
     callback schedule-pick-day(int);
     callback schedule-pick-time(string, int);
@@ -4369,6 +4392,9 @@ export component App inherits Window {
     in property <[CalDay]> presence-cal-days;
     in property <[TimeCell]> presence-hours;
     in property <[TimeCell]> presence-minutes;
+    in property <int> presence-selected-hour: 0;
+    in property <int> presence-selected-minute: 0;
+    in-out property <int> presence-scroll-gen: 0;
     callback presence-pick(string, string);
     callback presence-step(string);
     callback presence-cal-nav(int);
@@ -6429,6 +6455,9 @@ export component App inherits Window {
         cal-days: root.schedule-cal-days;
         hours: root.schedule-hours;
         minutes: root.schedule-minutes;
+        selected-hour: root.schedule-selected-hour;
+        selected-minute: root.schedule-selected-minute;
+        scroll-gen: root.schedule-scroll-gen;
         files: root.schedule-files;
         caret: root.schedule-caret;
         caret-gen: root.schedule-caret-gen;
@@ -6583,6 +6612,9 @@ export component App inherits Window {
         cal-days: root.presence-cal-days;
         hours: root.presence-hours;
         minutes: root.presence-minutes;
+        selected-hour: root.presence-selected-hour;
+        selected-minute: root.presence-selected-minute;
+        scroll-gen: root.presence-scroll-gen;
         pick(kind, id) => { root.presence-pick(kind, id); }
         step(id) => { root.presence-step(id); }
         cal-nav(d) => { root.presence-cal-nav(d); }
