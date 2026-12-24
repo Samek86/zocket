@@ -8697,6 +8697,17 @@ fn open_schedule(ui: &App, state: &Shared) {
     ui.set_schedule_scroll_gen(ui.get_schedule_scroll_gen().wrapping_add(1));
     paint_schedule_files(ui, state);
     ui.set_screen("schedule".into());
+    // The page (and its time lists) is created after this returns;
+    // centering in init is clamped before layout, so re-center once
+    // the lists exist.
+    {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(120), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_schedule_scroll_gen(ui.get_schedule_scroll_gen().wrapping_add(1));
+            }
+        });
+    }
     load_schedule_members(ui, state);
 }
 
