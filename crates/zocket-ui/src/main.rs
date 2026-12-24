@@ -20778,7 +20778,7 @@ mod screens {
             "directory" => open_directory(ui, state),
             "schedule" => open_schedule(ui, state),
             "presence" => open_presence_popup(ui, state),
-            "act-long-send" => {
+            "long-send" => {
                 let mut text = String::from("zocket long send check");
                 for i in 1..=30 {
                     text.push_str(&format!("\nlong line {i}"));

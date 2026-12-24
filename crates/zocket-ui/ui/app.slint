@@ -2594,6 +2594,11 @@ component DateTimePicker inherits Rectangle {
     }
     init => { root.center-time(); }
     changed scroll-gen => { root.center-time(); }
+    // The schedule page is created before its selected values land, so
+    // centering only in init leaves its lists at 0. Re-center when the
+    // selection itself changes (preset, now, or a manual pick).
+    changed selected-hour => { root.center-time(); }
+    changed selected-minute => { root.center-time(); }
 // Calendar date picker (left) + hour/minute lists (right), shared by
 // scheduled send and the presence status schedule. 380x224.
 Rectangle {
