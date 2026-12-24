@@ -2573,6 +2573,45 @@ component ConferencePanel inherits Rectangle {
 }
 
 
+// Hour/minute column. A Flickable nested in the schedule page's own
+// Flickable ignores programmatic content-y, so the rows are offset
+// directly and the wheel moves the offset.
+component TimeColumn inherits Rectangle {
+    in property <[TimeCell]> cells;
+    in property <int> selected: 0;
+    in property <int> scroll-gen: 0;
+    callback pick(int);
+    width: 56px;
+    height: 198px;
+    clip: true;
+    property <length> offset: 0px;
+    function center() {
+        root.offset = max(root.height - root.cells.length * 30px + 2px, min(0px, 84px - root.selected * 30px));
+    }
+    init => { root.center(); }
+    changed scroll-gen => { root.center(); }
+    changed selected => { root.center(); }
+    changed cells => { root.center(); }
+    VerticalLayout {
+        y: root.offset;
+        width: parent.width;
+        spacing: 2px;
+        for cell in root.cells: Rectangle {
+            height: 28px; border-radius: 4px;
+            background: cell.selected ? Theme.primary : #f3f4f6;
+            Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.pick(cell.value); }
+                scroll-event(event) => {
+                    root.offset = max(root.height - root.cells.length * 30px + 2px, min(0px, root.offset + event.delta-y));
+                    return accept;
+                }
+            }
+        }
+    }
+}
+
 component DateTimePicker inherits Rectangle {
     in property <string> cal-title;
     in property <[CalDay]> cal-days;
@@ -2586,23 +2625,6 @@ component DateTimePicker inherits Rectangle {
     callback pick-time(string, int);
     width: 380px;
     height: 224px;
-    // Center the selected hour/minute (28px rows + 2px spacing in a
-    // 198px viewport) on open and whenever a preset bumps scroll-gen.
-    function center-time() {
-        hour-list.content-y = max(-520px, min(0px, 84px - root.selected-hour * 30px));
-        minute-list.content-y = max(-1600px, min(0px, 84px - root.selected-minute * 30px));
-        hour-list.viewport-y = hour-list.content-y;
-        minute-list.viewport-y = minute-list.content-y;
-    }
-    init => { root.center-time(); }
-    changed scroll-gen => { root.center-time(); }
-    // The schedule page is created before its selected values land, so
-    // centering only in init leaves its lists at 0. Re-center when the
-    // selection itself changes (preset, now, or a manual pick).
-    changed selected-hour => { root.center-time(); }
-    changed selected-minute => { root.center-time(); }
-    changed hours => { root.center-time(); }
-    changed minutes => { root.center-time(); }
 // Calendar date picker (left) + hour/minute lists (right), shared by
 // scheduled send and the presence status schedule. 380x224.
 Rectangle {
@@ -2638,31 +2660,19 @@ for cell[index] in root.cal-days: Rectangle {
     }
     if cell.day > 0: TouchArea { mouse-cursor: pointer; clicked => { root.pick-day(cell.day); } }
 }
-hour-list := Flickable {
-    x: 260px; y: 26px; width: 56px; height: 198px;
-    content-height: hourrows.preferred-height;
-    hourrows := VerticalLayout {
-        spacing: 2px;
-        for cell in root.hours: Rectangle {
-            height: 28px; border-radius: 4px;
-            background: cell.selected ? Theme.primary : #f3f4f6;
-            Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.pick-time("hour", cell.value); } }
-        }
-    }
+TimeColumn {
+    x: 260px; y: 26px;
+    cells: root.hours;
+    selected: root.selected-hour;
+    scroll-gen: root.scroll-gen;
+    pick(v) => { root.pick-time("hour", v); }
 }
-minute-list := Flickable {
-    x: 324px; y: 26px; width: 56px; height: 198px;
-    content-height: minrows.preferred-height;
-    minrows := VerticalLayout {
-        spacing: 2px;
-        for cell in root.minutes: Rectangle {
-            height: 28px; border-radius: 4px;
-            background: cell.selected ? Theme.primary : #f3f4f6;
-            Text { width: 100%; height: 100%; text: cell.label; font-size: 13px; color: cell.selected ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.pick-time("min", cell.value); } }
-        }
-    }
+TimeColumn {
+    x: 324px; y: 26px;
+    cells: root.minutes;
+    selected: root.selected-minute;
+    scroll-gen: root.scroll-gen;
+    pick(v) => { root.pick-time("min", v); }
 }
 }
 
