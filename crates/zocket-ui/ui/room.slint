@@ -2406,7 +2406,23 @@ export component MessageList inherits Rectangle {
     public function scroll-to-top() {
         root.pin-bottom = false;
         root.hold-scroll = false;
+        root.restore-pending = false;
         list.content-y = 0px;
+    }
+    // Restore a saved search-results position. Results may not be laid
+    // out yet (content-height still small), so keep it pending and
+    // re-apply as content grows until the position is reachable.
+    property <bool> restore-pending: false;
+    property <length> restore-y: 0px;
+    public function restore-scroll(y: length) {
+        root.pin-bottom = false;
+        root.hold-scroll = false;
+        root.restore-y = min(0px, y);
+        root.restore-pending = true;
+        list.content-y = max(min(0px, list.height - list.content-height), root.restore-y);
+        if list.height - list.content-height <= root.restore-y {
+            root.restore-pending = false;
+        }
     }
     public function scroll-by(dy: length) {
         root.pin-bottom = false;
@@ -2480,10 +2496,17 @@ export component MessageList inherits Rectangle {
             if root.hold-scroll {
                 root.apply-hold();
             } else if root.top-anchored {
-                // Results arriving (or older ones appended below)
-                // must not drag the viewport to the bottom: keep the
-                // current position, clamped to the new content.
-                self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y));
+                if root.restore-pending {
+                    self.content-y = max(min(0px, self.height - self.content-height), root.restore-y);
+                    if self.height - self.content-height <= root.restore-y {
+                        root.restore-pending = false;
+                    }
+                } else {
+                    // Results arriving (or older ones appended below)
+                    // must not drag the viewport to the bottom: keep the
+                    // current position, clamped to the new content.
+                    self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y));
+                }
             } else if root.pin-bottom && self.content-y <= self.height - self.previous-content-height + 2px {
                 // A tall last message (many line breaks) is measured
                 // after scroll-to-end ran; re-pin so its last line is
@@ -2539,7 +2562,7 @@ export component MessageList inherits Rectangle {
             link-hover-id: root.link-hover-id;
             selection-rects: root.selection-rects;
             body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
-            wheel(dy) => { root.scroll-by(-dy); }
+            wheel(dy) => { root.restore-pending = false; root.scroll-by(-dy); }
             anchored: root.highlight-id != "" && msg.id == root.highlight-id;
             anchor-ready(y, h) => { root.anchor-ready(y, h); }
         }

@@ -1854,9 +1854,14 @@ component SearchPanel inherits Rectangle {
     // width and each global result carries its own jump button.
     in property <int> scroll-gen: 0;
     changed scroll-gen => { results.scroll-to-top(); }
+    // Reopening global search restores the saved scroll position.
+    in property <int> restore-gen: 0;
+    in property <length> restore-y: 0px;
+    changed restore-gen => { if root.global-mode { results.restore-scroll(root.restore-y); } }
     in-out property <string> query;
     callback query-edited(string);
     callback submit(string);
+    callback clear-search();
     callback cancel-search();
     callback search-older();
     callback global-toggled(bool);
@@ -1892,12 +1897,37 @@ component SearchPanel inherits Rectangle {
             color: Theme.dark;
             wrap: word-wrap;
         }
-        RcInput {
-            text <=> root.query;
-            icon: "magnifier";
-            placeholder: T.tr("Search_Messages");
-            edited(text) => { root.query-edited(text); }
-            accepted(text) => { if root.global-mode { root.submit(text); } }
+        HorizontalLayout {
+            spacing: 10px;
+            RcInput {
+                horizontal-stretch: 1;
+                text <=> root.query;
+                icon: "magnifier";
+                placeholder: T.tr("Search_Messages");
+                edited(text) => { root.query-edited(text); }
+                accepted(text) => { if root.global-mode { root.submit(text); } }
+            }
+            if root.global-mode: Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: #b8c2cc;
+                background: clear-touch.has-hover ? Theme.gray-lightest : #ffffff;
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "×";
+                    font-size: 18px;
+                    color: Theme.dark;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                clear-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clear-search(); }
+                }
+            }
         }
         if root.global-mode: HorizontalLayout {
             height: 36px;
@@ -3664,6 +3694,8 @@ component FlexPanel inherits Rectangle {
     in property <bool> search-has-older: false;
     in property <string> search-selected-id;
     in property <int> search-scroll-gen: 0;
+    in property <int> search-restore-gen: 0;
+    in property <length> search-restore-y: 0px;
     in-out property <bool> search-all: false;
     in property <RoomInfoData> info;
     in property <[MemberRow]> members;
@@ -3696,6 +3728,7 @@ component FlexPanel inherits Rectangle {
     callback close();
     callback search-edited(string);
     callback search-submit(string);
+    callback search-clear();
     callback search-cancel();
     callback search-older();
     callback global-toggled(bool);
@@ -3944,11 +3977,14 @@ component FlexPanel inherits Rectangle {
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
                 submit(text) => { root.search-submit(text); }
+                clear-search() => { root.search-clear(); }
                 cancel-search() => { root.search-cancel(); }
                 search-status: root.search-status;
                 has-older: root.search-has-older;
                 selected-id: root.search-selected-id;
                 scroll-gen: root.search-scroll-gen;
+                restore-gen: root.search-restore-gen;
+                restore-y: root.search-restore-y;
                 search-older() => { root.search-older(); }
                 global-toggled(on) => { root.global-toggled(on); }
                 scrolled(previous, y, visible, content) => { root.messages-scrolled(previous, y, visible, content); }
@@ -4228,6 +4264,8 @@ export component App inherits Window {
     in property <bool> flex-search-has-older: false;
     in property <string> flex-search-selected-id;
     in property <int> flex-search-scroll-gen: 0;
+    in property <int> flex-search-restore-gen: 0;
+    in property <length> flex-search-restore-y: 0px;
     in-out property <bool> flex-search-all: false;
     in property <RoomInfoData> flex-info;
     in property <[MemberRow]> flex-members;
@@ -4598,6 +4636,7 @@ export component App inherits Window {
     callback flex-search-edited(string);
     callback flex-global-toggled(bool);
     callback flex-search-submit(string);
+    callback flex-search-clear();
     callback flex-search-cancel();
     callback flex-search-older();
     callback flex-action(string);
@@ -5589,6 +5628,8 @@ export component App inherits Window {
             search-has-older: root.flex-search-has-older;
             search-selected-id: root.flex-search-selected-id;
             search-scroll-gen: root.flex-search-scroll-gen;
+            search-restore-gen: root.flex-search-restore-gen;
+            search-restore-y: root.flex-search-restore-y;
             search-all <=> root.flex-search-all;
             info: root.flex-info;
             members: root.flex-members;
@@ -5637,6 +5678,7 @@ export component App inherits Window {
             close => { root.close-flex(); }
             search-edited(text) => { root.flex-search-edited(text); }
             search-submit(text) => { root.flex-search-submit(text); }
+            search-clear() => { root.flex-search-clear(); }
             search-cancel() => { root.flex-search-cancel(); }
             search-older() => { root.flex-search-older(); }
             global-toggled(on) => { root.flex-global-toggled(on); }

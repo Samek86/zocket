@@ -91,6 +91,25 @@ use zocket_protocol::{
 
 slint::include_modules!();
 
+/// Global-search state kept while the user jumps to a result (or closes
+/// the panel), so reopening 全検索 shows exactly where they left off.
+/// Only the clear button (or a new search / logout) discards it.
+#[derive(Clone, Default)]
+pub struct SavedGlobalSearch {
+    pub query: String,
+    pub submitted: String,
+    pub messages: Vec<ChatMessage>,
+    pub cursors: Vec<zocket_protocol::SearchCursor>,
+    pub selected: String,
+    pub scroll_y: f32,
+    pub has_older: bool,
+    pub scanned: usize,
+    pub rooms_total: usize,
+    pub error: String,
+    pub loaded: bool,
+    pub has_more: bool,
+}
+
 pub struct State {
     pub server: String,
     pub lang: String,
@@ -183,6 +202,12 @@ pub struct State {
     /// Bumped on every new search so the results list scrolls to the
     /// top (newest first) instead of staying where the last one left it.
     pub search_scroll_gen: i32,
+    /// Results-list content-y of the open global search (<= 0).
+    pub search_scroll_y: f32,
+    /// Bumped when a saved global search is restored, so the results
+    /// list returns to `search_scroll_y` instead of the top.
+    pub search_restore_gen: i32,
+    pub saved_global_search: Option<SavedGlobalSearch>,
     pub search_older_pending: bool,
     pub search_scanned: usize,
     pub search_has_older: bool,
@@ -851,6 +876,9 @@ impl State {
             search_cursors: Vec::new(),
             search_selected: String::new(),
             search_scroll_gen: 0,
+            search_scroll_y: 0.0,
+            search_restore_gen: 0,
+            saved_global_search: None,
             search_older_pending: false,
             search_scanned: 0,
             search_has_older: false,
@@ -1185,6 +1213,8 @@ impl State {
         self.search_has_older = false;
         self.search_rooms_total = 0;
         self.search_error.clear();
+        self.search_scroll_y = 0.0;
+        self.saved_global_search = None;
         if let Some(cancel) = self.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -3630,6 +3660,8 @@ fn wire(ui: &App, state: &Shared) {
             st.search_progress = (0, 0);
             st.search_cursors.clear();
             st.search_selected.clear();
+            st.search_scroll_y = 0.0;
+            st.saved_global_search = None;
             st.search_older_pending = false;
             st.search_scanned = 0;
             st.search_has_older = false;
@@ -3642,6 +3674,35 @@ fn wire(ui: &App, state: &Shared) {
         bump_search_scroll(&ui, state);
         view::flex(&ui, state);
         reload_flex(&ui, state);
+    });
+    on!(ui, state, on_flex_search_clear, |ui, state| {
+        {
+            let mut st = state.borrow_mut();
+            st.flex_query.clear();
+            st.search_submitted.clear();
+            st.flex_messages.clear();
+            st.flex_loaded = false;
+            st.flex_has_more = false;
+            st.flex_loading = false;
+            st.flex_gen = st.flex_gen.wrapping_add(1);
+            st.search_progress = (0, 0);
+            st.search_cursors.clear();
+            st.search_selected.clear();
+            st.search_scroll_y = 0.0;
+            st.saved_global_search = None;
+            st.search_older_pending = false;
+            st.search_scanned = 0;
+            st.search_has_older = false;
+            st.search_rooms_total = 0;
+            st.search_error.clear();
+            if let Some(cancel) = st.search_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            st.search_cancel = Some(Arc::new(AtomicBool::new(false)));
+        }
+        bump_search_scroll(&ui, state);
+        view::flex(&ui, state);
+        view::paint_flex_messages(&ui, state);
     });
     on!(ui, state, on_flex_search_cancel, |ui, state| {
         {
@@ -7152,6 +7213,12 @@ fn apply_latest(ui: &App, state: &Shared, latest: LatestLoad) {
 /// and does not subscribe again.
 fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f32, content: f32) {
     hide_reaction_tip(ui, state);
+    {
+        let mut st = state.borrow_mut();
+        if st.flex == "rocket-search" && st.search_global_mode {
+            st.search_scroll_y = y.min(0.0);
+        }
+    }
     if !scroll::reached_bottom(previous, y, visible, content) {
         return;
     }
@@ -8930,6 +8997,35 @@ fn bump_search_scroll(ui: &App, state: &Shared) {
     ui.set_flex_search_scroll_gen(gen);
 }
 
+/// Snapshot the open global search so jumping to a result (or closing
+/// the panel) does not lose the query, results, or scroll position.
+fn save_global_search(state: &Shared) {
+    let mut st = state.borrow_mut();
+    if st.flex != "rocket-search" || !st.search_global_mode {
+        return;
+    }
+    if st.flex_query.trim().is_empty()
+        && st.search_submitted.trim().is_empty()
+        && st.flex_messages.is_empty()
+    {
+        return;
+    }
+    st.saved_global_search = Some(SavedGlobalSearch {
+        query: st.flex_query.clone(),
+        submitted: st.search_submitted.clone(),
+        messages: st.flex_messages.clone(),
+        cursors: st.search_cursors.clone(),
+        selected: st.search_selected.clone(),
+        scroll_y: st.search_scroll_y,
+        has_older: st.search_has_older,
+        scanned: st.search_scanned,
+        rooms_total: st.search_rooms_total,
+        error: st.search_error.clone(),
+        loaded: st.flex_loaded,
+        has_more: st.flex_has_more,
+    });
+}
+
 fn open_global_search(ui: &App, state: &Shared) {
     // Panel manager: the flex panel only renders on the main screen, so
     // opening global search over a full page (directory) must switch to
@@ -8938,6 +9034,59 @@ fn open_global_search(ui: &App, state: &Shared) {
     if screen != "main" {
         state.borrow_mut().panel_return = screen;
         ui.set_screen("main".into());
+    }
+    // Already open: leave query/results/scroll exactly as they are.
+    if state.borrow().flex == "rocket-search" && state.borrow().search_global_mode {
+        ui.set_flex_global_search(true);
+        view::flex(ui, state);
+        return;
+    }
+    // Restore the previous global search (jumped away / closed) instead
+    // of starting blank. Only the clear button discards it.
+    let saved = state.borrow().saved_global_search.clone();
+    if let Some(saved) = saved {
+        {
+            let mut st = state.borrow_mut();
+            st.flex = "rocket-search".into();
+            st.flex_user.clear();
+            st.flex_profile = None;
+            st.menu_user_id.clear();
+            st.flex_query = saved.query;
+            st.search_submitted = saved.submitted;
+            st.flex_messages = saved.messages;
+            st.search_cursors = saved.cursors;
+            st.search_selected = saved.selected;
+            st.search_scroll_y = saved.scroll_y;
+            st.search_has_older = saved.has_older;
+            st.search_scanned = saved.scanned;
+            st.search_rooms_total = saved.rooms_total;
+            st.search_error = saved.error;
+            st.flex_loaded = saved.loaded;
+            st.flex_has_more = saved.has_more;
+            st.flex_loading = false;
+            st.search_all = Some(true);
+            st.search_global_mode = true;
+            st.search_progress = (0, 0);
+            st.search_older_pending = false;
+            if let Some(cancel) = st.search_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            st.search_cancel = Some(Arc::new(AtomicBool::new(false)));
+            st.flex_gen = st.flex_gen.wrapping_add(1);
+        }
+        ui.set_flex_global_search(true);
+        ui.set_flex_search_all(true);
+        ui.set_flex_search_restore_y(state.borrow().search_scroll_y);
+        view::flex(ui, state);
+        // Bump after the panel exists so its changed handler restores
+        // the scroll position (pending until results are laid out).
+        let gen = {
+            let mut st = state.borrow_mut();
+            st.search_restore_gen = st.search_restore_gen.wrapping_add(1);
+            st.search_restore_gen
+        };
+        ui.set_flex_search_restore_gen(gen);
+        return;
     }
     if state.borrow().flex != "rocket-search" {
         open_flex(ui, state, "rocket-search".into());
@@ -8954,10 +9103,12 @@ fn open_global_search(ui: &App, state: &Shared) {
         st.search_progress = (0, 0);
         st.search_cursors.clear();
         st.search_selected.clear();
+        st.search_scroll_y = 0.0;
         st.search_older_pending = false;
         st.search_scanned = 0;
         st.search_has_older = false;
         st.search_rooms_total = 0;
+        st.search_error.clear();
         if let Some(cancel) = st.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -8970,6 +9121,9 @@ fn open_global_search(ui: &App, state: &Shared) {
 }
 
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
+    if id != "rocket-search" {
+        save_global_search(state);
+    }
     if id == "user-info" {
         show_user_info(ui, state, dm_peer(state));
         return;
@@ -14161,6 +14315,7 @@ fn save_alerts(_ui: &App, state: &Shared) {
 }
 
 pub(crate) fn close_flex_tab(ui: &App, state: &Shared) {
+    save_global_search(state);
     close_room_forms(ui, state);
     let mut st = state.borrow_mut();
     st.attach.preview = false;
