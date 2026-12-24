@@ -2591,6 +2591,8 @@ component DateTimePicker inherits Rectangle {
     function center-time() {
         hour-list.content-y = max(-520px, min(0px, 84px - root.selected-hour * 30px));
         minute-list.content-y = max(-1600px, min(0px, 84px - root.selected-minute * 30px));
+        hour-list.viewport-y = hour-list.content-y;
+        minute-list.viewport-y = minute-list.content-y;
     }
     init => { root.center-time(); }
     changed scroll-gen => { root.center-time(); }
