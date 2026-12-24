@@ -2585,13 +2585,13 @@ component TimeColumn inherits Rectangle {
     height: 198px;
     clip: true;
     property <length> offset: 0px;
-    function center() {
+    function recenter() {
         root.offset = max(root.height - root.cells.length * 30px + 2px, min(0px, 84px - root.selected * 30px));
     }
-    init => { root.center(); }
-    changed scroll-gen => { root.center(); }
-    changed selected => { root.center(); }
-    changed cells => { root.center(); }
+    init => { root.recenter(); }
+    changed scroll-gen => { root.recenter(); }
+    changed selected => { root.recenter(); }
+    changed cells => { root.recenter(); }
     VerticalLayout {
         y: root.offset;
         width: parent.width;
