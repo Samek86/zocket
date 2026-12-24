@@ -20600,6 +20600,9 @@ mod screens {
                 if current == 21 && screen.starts_with("act-") {
                     verify(&state, &screen);
                 }
+                if current == 21 && screen.starts_with("global-search-") {
+                    global_search_phase(&ui, &state, &screen);
+                }
                 if current == 22 {
                     match ui.window().take_snapshot() {
                         Ok(buffer) => {
@@ -20770,11 +20773,11 @@ mod screens {
                     reload_flex(ui, state);
                 }
             }
-            "global-search" => {
+            "global-search" | "global-search-preserve" | "global-search-clear" => {
                 open_global_search(ui, state);
-                if let Ok(query) = std::env::var("ZOCKET_SEARCH_QUERY") {
-                    ui.invoke_flex_search_submit(query.into());
-                }
+                let query = std::env::var("ZOCKET_SEARCH_QUERY")
+                    .unwrap_or_else(|_| "zocket".into());
+                ui.invoke_flex_search_submit(query.into());
             }
             "flex-members" => flex("members-list"),
             "flex-add-users" => flex("addUsers"),
@@ -20805,6 +20808,29 @@ mod screens {
             _ => {}
         }
         ui.invoke_scroll_to_end();
+    }
+
+    /// Second phase for global-search checks: after results land,
+    /// jump to the first result and reopen (preserve), or clear.
+    fn global_search_phase(ui: &App, state: &Shared, screen: &str) {
+        let count = state.borrow().flex_messages.len();
+        println!("GLOBAL-SEARCH phase {screen} results={count}");
+        if screen == "global-search-clear" {
+            ui.invoke_flex_search_clear();
+            return;
+        }
+        let Some(id) = state
+            .borrow()
+            .flex_messages
+            .first()
+            .map(|message| message.id.clone())
+        else {
+            return;
+        };
+        // Simulate a scrolled list so restore has a position to keep.
+        state.borrow_mut().search_scroll_y = -120.0;
+        ui.invoke_flex_message_action("jump".into(), id.into(), 0.0, 0.0);
+        open_global_search(ui, state);
     }
 
     /// Re-reads the target message from the server and prints whether the action landed.
