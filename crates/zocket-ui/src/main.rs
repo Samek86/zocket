@@ -15339,7 +15339,10 @@ pub fn schedule_scroll(ui: &App, state: &Shared) {
                 return;
             }
             if let Some(ui) = weak.upgrade() {
-                if ui.invoke_is_pinned_bottom() {
+                // Pinned alone is not enough: if the user already
+                // wheeled up after jump-to-recent, the list is off
+                // the bottom and this pass must not yank it back.
+                if ui.invoke_is_pinned_bottom() && ui.invoke_is_at_bottom() {
                     ui.invoke_scroll_to_end();
                 }
             }

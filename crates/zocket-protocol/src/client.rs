@@ -610,68 +610,225 @@ impl Rc0743Session {
             vec![room_id.to_string()]
         };
         on_progress(0, rooms.len());
-        // Fan out per room in parallel (cap 8): sequential chat.search
-        // over every joined room made global search take rooms x RTT.
+        // One search call per room is the only route when the server's
+        // GlobalSearchEnabled setting is off (messageSearch with no room
+        // returns empty then), but both transports are rate limited on a
+        // stock 0.74.3: REST chat.search allows 10 calls/60s per endpoint
+        // and DDP messageSearch 10 calls/10s per method. Fanning 170
+        // rooms out at once therefore failed 167 of them with
+        // too-many-requests. So: use the single global call when the
+        // provider allows it, otherwise queue the rooms over both
+        // transports (separate quotas), pace batches once a rate limit
+        // is seen, and retry rate-limited rooms after the wait the
+        // server names instead of counting them failed. Partial results
+        // and progress stream as rooms complete; cancel stops the queue.
+        if search_all && rooms.len() > 1 {
+            if let Some(outcome) = self.global_search_once(text, count, &rooms, cancel) {
+                on_progress(rooms.len(), rooms.len());
+                on_partial(outcome.messages.clone());
+                return Ok(outcome);
+            }
+        }
+        #[derive(Clone, Copy, PartialEq)]
+        enum Lane {
+            Ddp,
+            Rest,
+        }
+        struct Pending {
+            rid: String,
+            lane: Lane,
+            tried_ddp: bool,
+            tried_rest: bool,
+            attempts: usize,
+        }
+        let mut pending: VecDeque<Pending> = rooms
+            .iter()
+            .enumerate()
+            .map(|(index, rid)| Pending {
+                rid: rid.clone(),
+                // The first rooms ride the REST quota in parallel with
+                // the DDP lane; the rest queue on DDP (6x the quota).
+                lane: if search_all && index < 8 { Lane::Rest } else { Lane::Ddp },
+                tried_ddp: false,
+                tried_rest: false,
+                attempts: 0,
+            })
+            .collect();
         let mut messages: Vec<ChatMessage> = Vec::new();
         let mut done = 0usize;
         let mut failed = 0usize;
         let mut first_error: Option<String> = None;
         let mut cancelled = false;
         let mut cursors: Vec<SearchCursor> = Vec::new();
-        for chunk in rooms.chunks(8) {
+        let mut ddp_paced = false;
+        let mut ddp_next = std::time::Instant::now();
+        let mut rest_next = std::time::Instant::now();
+        while !pending.is_empty() {
             if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
                 cancelled = true;
                 break;
             }
-            let found: Vec<(String, Vec<ChatMessage>, Option<String>)> = std::thread::scope(|scope| {
-                let handles: Vec<_> = chunk
-                    .iter()
-                    .map(|rid| {
-                        scope.spawn(move || {
-                            let (messages, error) = collect_search_pages(count, cancel, |message: &ChatMessage| message.id.clone(), |want, offset| {
-                                let path = chat_search_path(rid, text, want, offset);
-                                self.get_json(&path)
-                                    .map(|body| {
-                                        body.get("messages")
-                                            .and_then(|v| v.as_array())
-                                            .into_iter()
-                                            .flatten()
-                                            .map(message_from_value)
-                                            .collect::<Vec<_>>()
-                                    })
-                                    .map_err(|err| err.to_string())
-                            });
-                            (rid.clone(), messages, error)
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| match h.join() {
-                        Ok(part) => part,
-                        Err(_) => (String::new(), Vec::new(), Some("search thread panicked".to_string())),
-                    })
-                    .collect()
-            });
-            for (rid, mut part, error) in found {
-                if !rid.is_empty() {
-                    // Single-room search gets a cursor too: past the
-                    // server's 100-match cap, older matches in this
-                    // room are reached by the loadHistory walk.
-                    cursors.push(initial_search_cursor(&rid, &part, count, error.is_some()));
+            let now = std::time::Instant::now();
+            let mut batch: Vec<Pending> = Vec::new();
+            let mut rest: VecDeque<Pending> = VecDeque::new();
+            let (mut ddp_taken, mut rest_taken) = (0usize, 0usize);
+            while let Some(item) = pending.pop_front() {
+                let take = match item.lane {
+                    Lane::Ddp => ddp_taken < 8 && (!ddp_paced || now >= ddp_next),
+                    Lane::Rest => rest_taken < 8 && now >= rest_next,
+                };
+                if take {
+                    match item.lane {
+                        Lane::Ddp => ddp_taken += 1,
+                        Lane::Rest => rest_taken += 1,
+                    }
+                    batch.push(item);
+                } else {
+                    rest.push_back(item);
                 }
-                if let Some(error) = error {
-                    failed += 1;
-                    eprintln!("zocket: chat.search failed for one room: {error}");
-                    if first_error.is_none() {
-                        first_error = Some(error);
+            }
+            pending = rest;
+            if batch.is_empty() {
+                // Every queued room is cooling down; wait for the
+                // earliest lane, in slices so cancel stays responsive.
+                let wake = pending
+                    .iter()
+                    .map(|item| match item.lane {
+                        Lane::Ddp => ddp_next,
+                        Lane::Rest => rest_next,
+                    })
+                    .min()
+                    .unwrap_or(now);
+                if !sleep_until_cancel(wake, cancel) {
+                    cancelled = true;
+                    break;
+                }
+                continue;
+            }
+            let batch_start = std::time::Instant::now();
+            let found: Vec<(Pending, Vec<ChatMessage>, Option<String>)> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = batch
+                        .into_iter()
+                        .map(|item| {
+                            scope.spawn(move || {
+                                let result = match item.lane {
+                                    Lane::Ddp => self
+                                        .call(
+                                            "messageSearch",
+                                            json!([server_search_text(text), item.rid, count]),
+                                        )
+                                        .map(|body| {
+                                            body.pointer("/message/docs")
+                                                .and_then(|v| v.as_array())
+                                                .into_iter()
+                                                .flatten()
+                                                .map(message_from_value)
+                                                .collect::<Vec<_>>()
+                                        })
+                                        .map_err(|err| err.to_string()),
+                                    Lane::Rest => self
+                                        .get_json(&chat_search_path(&item.rid, text, count, 0))
+                                        .map(|body| {
+                                            body.get("messages")
+                                                .and_then(|v| v.as_array())
+                                                .into_iter()
+                                                .flatten()
+                                                .map(message_from_value)
+                                                .collect::<Vec<_>>()
+                                        })
+                                        .map_err(|err| err.to_string()),
+                                };
+                                match result {
+                                    Ok(part) => (item, part, None),
+                                    Err(error) => (item, Vec::new(), Some(error)),
+                                }
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .filter_map(|h| h.join().ok())
+                        .collect()
+                });
+            let mut retry: Vec<Pending> = Vec::new();
+            for (mut item, mut part, error) in found {
+                match item.lane {
+                    Lane::Ddp => item.tried_ddp = true,
+                    Lane::Rest => item.tried_rest = true,
+                }
+                item.attempts += 1;
+                match error {
+                    None => {
+                        cursors.push(initial_search_cursor(&item.rid, &part, count, false));
+                        messages.append(&mut part);
+                        done += 1;
+                    }
+                    Some(error) if is_rate_limit_error(&error) && item.attempts < 60 => {
+                        let wait = rate_wait_secs(&error);
+                        match item.lane {
+                            Lane::Ddp => {
+                                ddp_paced = true;
+                                // 10 calls/10s stock: an 8-room batch
+                                // every 8.5s stays under it, and the
+                                // server-named wait wins when longer.
+                                ddp_next = (batch_start + Duration::from_millis(8500))
+                                    .max(std::time::Instant::now() + Duration::from_secs(wait));
+                                if !item.tried_rest && std::time::Instant::now() >= rest_next {
+                                    item.lane = Lane::Rest;
+                                }
+                            }
+                            Lane::Rest => {
+                                rest_next =
+                                    std::time::Instant::now() + Duration::from_secs(wait.max(1));
+                                item.lane = Lane::Ddp;
+                            }
+                        }
+                        retry.push(item);
+                    }
+                    Some(error)
+                        if (item.lane == Lane::Ddp && !item.tried_rest)
+                            || (item.lane == Lane::Rest && !item.tried_ddp) =>
+                    {
+                        eprintln!(
+                            "zocket: search lane failed for one room, trying the other: {error}"
+                        );
+                        item.lane = match item.lane {
+                            Lane::Ddp => Lane::Rest,
+                            Lane::Rest => Lane::Ddp,
+                        };
+                        retry.push(item);
+                    }
+                    Some(error) => {
+                        cursors.push(initial_search_cursor(&item.rid, &part, count, true));
+                        messages.append(&mut part);
+                        failed += 1;
+                        done += 1;
+                        eprintln!("zocket: search failed for one room: {error}");
+                        if first_error.is_none() {
+                            first_error = Some(error);
+                        }
                     }
                 }
-                messages.append(&mut part);
             }
-            done += chunk.len();
+            // Retries go back at the front so progress order stays
+            // roughly room order and a cooling lane does not starve
+            // rooms behind it (the batch picker skips cooling lanes).
+            for item in retry.into_iter().rev() {
+                pending.push_front(item);
+            }
             on_progress(done, rooms.len());
-            { let mut partial=messages.clone(); partial.sort_by(|a,b|b.ts.cmp(&a.ts)); partial.dedup_by(|a,b|a.id==b.id); partial.truncate(count as usize); on_partial(partial); }
+            let mut partial = messages.clone();
+            partial.sort_by(|a, b| b.ts.cmp(&a.ts));
+            partial.dedup_by(|a, b| a.id == b.id);
+            partial.truncate(count as usize);
+            on_partial(partial);
+            if ddp_paced && pending.iter().any(|item| item.lane == Lane::Ddp) {
+                if !sleep_until_cancel(ddp_next, cancel) {
+                    cancelled = true;
+                    break;
+                }
+            }
         }
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
         messages.dedup_by(|a, b| a.id == b.id);
@@ -702,6 +859,77 @@ impl Rc0743Session {
         })
     }
 
+    /// Single-call all-rooms search, when the server provider has
+    /// GlobalSearchEnabled on: `messageSearch` with no room searches
+    /// every room the user can access in one DDP call, so no fan-out
+    /// and no rate-limit queue. With the setting off the same call
+    /// returns empty docs (indistinguishable from no matches), so the
+    /// provider flag is checked first and `None` falls back to the
+    /// queued per-room search. A rate-limited or failed call also
+    /// falls back rather than reporting a false empty result.
+    fn global_search_once(
+        &self,
+        text: &str,
+        count: i64,
+        rooms: &[String],
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Option<SearchOutcome> {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
+        }
+        let provider = self.call("rocketchatSearch.getProvider", json!([])).ok()?;
+        let enabled = provider
+            .pointer("/settings/GlobalSearchEnabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !enabled {
+            return None;
+        }
+        let body = self
+            .call(
+                "messageSearch",
+                json!([server_search_text(text), Value::Null, count]),
+            )
+            .ok()?;
+        let mut messages: Vec<ChatMessage> = body
+            .pointer("/message/docs")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .map(message_from_value)
+            .collect();
+        messages.sort_by(|a, b| b.ts.cmp(&a.ts));
+        messages.dedup_by(|a, b| a.id == b.id);
+        let truncated = messages.len() as i64 >= count;
+        messages.truncate(count as usize);
+        // Cursors for the older-history walk: a truncated global page
+        // may hide older matches in any room, so no room is exhausted
+        // then; an untruncated page proves every room is done.
+        let cursors = rooms
+            .iter()
+            .map(|rid| {
+                let mine: Vec<ChatMessage> = messages
+                    .iter()
+                    .filter(|message| &message.room_id == rid)
+                    .cloned()
+                    .collect();
+                let mut cursor = initial_search_cursor(rid, &mine, count, false);
+                cursor.exhausted = !truncated;
+                cursor
+            })
+            .collect::<Vec<_>>();
+        let has_older = cursors.iter().any(|cursor| !cursor.exhausted);
+        Some(SearchOutcome {
+            messages,
+            rooms_total: rooms.len(),
+            rooms_failed: 0,
+            first_error: None,
+            cursors,
+            scanned: 0,
+            has_older,
+        })
+    }
+
     /// Expand a search (all rooms, or the single room's cursor) into
     /// older history. 0.74.3
     /// `chat.search` ignores `offset` and caps at 100 matches per room,
@@ -726,21 +954,40 @@ impl Rc0743Session {
         let mut first_error = None;
         let mut scanned_total = 0usize;
         let mut done = 0usize;
-        for chunk in active.chunks(8) {
+        // loadHistory is a DDP method too (10 calls/10s stock), and a
+        // room walk can need many pages: pace batches and retry
+        // rate-limited rooms from their cursor instead of failing
+        // them, same as the initial search queue.
+        let mut queue: VecDeque<(SearchCursor, Vec<ChatMessage>, usize, usize)> = active
+            .iter()
+            .cloned()
+            .map(|cursor| (cursor, Vec::new(), 0, 0))
+            .collect();
+        let mut paced = false;
+        let mut next_batch = std::time::Instant::now();
+        while !queue.is_empty() {
             if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
-                out_cursors.extend(chunk.iter().cloned());
-                continue;
+                out_cursors.extend(queue.into_iter().map(|(cursor, _, _, _)| cursor));
+                break;
             }
-            let results: Vec<(SearchCursor, Vec<ChatMessage>, usize, Option<String>)> =
+            if paced && !sleep_until_cancel(next_batch, cancel) {
+                out_cursors.extend(queue.into_iter().map(|(cursor, _, _, _)| cursor));
+                break;
+            }
+            let chunk: Vec<(SearchCursor, Vec<ChatMessage>, usize, usize)> =
+                queue.drain(..queue.len().min(8)).collect();
+            let chunk_len = chunk.len();
+            let batch_start = std::time::Instant::now();
+            let results: Vec<(SearchCursor, Vec<ChatMessage>, usize, usize, Option<String>)> =
                 std::thread::scope(|scope| {
                     let handles: Vec<_> = chunk
-                        .iter()
-                        .map(|cursor| {
+                        .into_iter()
+                        .map(|(cursor, found, scanned, attempts)| {
                             let matcher = &matcher;
                             scope.spawn(move || {
-                                let mut cursor = cursor.clone();
-                                let mut found = Vec::new();
-                                let mut scanned = 0usize;
+                                let mut cursor = cursor;
+                                let mut found = found;
+                                let mut scanned = scanned;
                                 let mut error = None;
                                 while found.len() < limit.max(1) as usize && scanned < 2000 {
                                     if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -784,16 +1031,29 @@ impl Rc0743Session {
                                         }
                                     }
                                 }
-                                (cursor, found, scanned, error)
+                                (cursor, found, scanned, attempts + 1, error)
                             })
                         })
                         .collect();
                     handles
                         .into_iter()
-                        .map(|h| h.join().unwrap_or_else(|_| (SearchCursor::default(), Vec::new(), 0, Some("search thread panicked".to_string()))))
+                        .map(|h| h.join().unwrap_or_else(|_| (SearchCursor::default(), Vec::new(), 0, 1, Some("search thread panicked".to_string()))))
                         .collect()
                 });
-            for (cursor, mut found, scanned, error) in results {
+            let mut finished = 0usize;
+            for (cursor, mut found, scanned, attempts, error) in results {
+                if let Some(error) = &error {
+                    if is_rate_limit_error(error) && attempts < 60 && !cursor.room_id.is_empty() {
+                        paced = true;
+                        next_batch = (batch_start + Duration::from_millis(8500)).max(
+                            std::time::Instant::now()
+                                + Duration::from_secs(rate_wait_secs(error)),
+                        );
+                        queue.push_back((cursor, found, scanned, attempts));
+                        continue;
+                    }
+                }
+                finished += 1;
                 if !cursor.room_id.is_empty() {
                     out_cursors.push(cursor);
                 }
@@ -806,7 +1066,8 @@ impl Rc0743Session {
                 }
                 messages.append(&mut found);
             }
-            done += chunk.len();
+            let _ = chunk_len;
+            done += finished;
             on_progress(done, active.len());
         }
         messages.sort_by(|a, b| b.ts.cmp(&a.ts));
@@ -2487,6 +2748,49 @@ where
     (collected, None)
 }
 
+/// A rate-limit rejection from either transport. REST answers 429 with
+/// `error-too-many-requests`; DDP answers a Meteor.Error with the same
+/// code. `read_json`/`parse_result` keep only the human text, which
+/// still carries "too many requests" and the wait in seconds.
+fn is_rate_limit_error(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("too-many-requests") || lower.contains("too many requests")
+}
+
+/// Seconds the server asked us to wait ("You must wait 60 seconds
+/// before trying this endpoint again"), defaulting to the DDP method
+/// window when the text carries no number.
+fn rate_wait_secs(error: &str) -> u64 {
+    let lower = error.to_lowercase();
+    if let Some(pos) = lower.find("wait ") {
+        let digits: String = lower[pos + 5..]
+            .chars()
+            .take_while(|ch| ch.is_ascii_digit())
+            .collect();
+        if let Ok(secs) = digits.parse::<u64>() {
+            return secs.clamp(1, 300);
+        }
+    }
+    10
+}
+
+/// Sleep until `wake`, returning false when cancelled meanwhile.
+fn sleep_until_cancel(
+    wake: std::time::Instant,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> bool {
+    loop {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if now >= wake {
+            return true;
+        }
+        std::thread::sleep((wake - now).min(Duration::from_millis(100)));
+    }
+}
+
 /// Joined-room ids for an all-rooms search: the current room first, then
 /// every room the caller already knows (the sidebar list), then
 /// `subscriptions.get` (`update[].rid`, the joined list) and `rooms.get`
@@ -2539,12 +2843,25 @@ pub fn ws_url(server: &str) -> Result<String, String> {
 mod tests {
     use super::{
         auth_from_login, chat_search_path, classify_login_frame, collect_search_pages, initial_search_cursor, SearchMatcher,
-        is_connected_frame, joined_room_ids, parse_result, push_buffered, server_search_text,
+        is_connected_frame, is_rate_limit_error, joined_room_ids, parse_result, push_buffered, rate_wait_secs, server_search_text,
         ws_url, CancelledIds,
         Command, MAX_BUFFERED_COMMANDS, MAX_CANCELLED_IDS,
     };
     use crate::{connect, Error, Session};
     use serde_json::json;
+
+    #[test]
+    fn rate_limit_errors_carry_their_wait() {
+        // Stock 0.74.3 REST (10/60s) and DDP method (10/10s) texts.
+        let rest = "Error, too many requests. Please slow down. You must wait 60 seconds before trying this endpoint again [error-too-many-requests]";
+        assert!(is_rate_limit_error(rest));
+        assert_eq!(rate_wait_secs(rest), 60);
+        let ddp = "Error, too many requests. Please slow down. You must wait 3 seconds before trying again.";
+        assert!(is_rate_limit_error(ddp));
+        assert_eq!(rate_wait_secs(ddp), 3);
+        assert!(!is_rate_limit_error("error-room-not-found"));
+        assert_eq!(rate_wait_secs("too-many-requests"), 10);
+    }
 
     #[test]
     fn global_search_covers_every_joined_room() {

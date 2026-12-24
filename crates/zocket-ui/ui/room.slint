@@ -2437,6 +2437,7 @@ export component MessageList inherits Rectangle {
         property <bool> watch-scroll: false;
         property <length> previous-y: 0px;
         property <length> previous-height: 0px;
+        property <length> previous-content-height: 0px;
         // The composer growing (Shift+Enter) shrinks this list. Without
         // moving content-y the latest messages slide under the composer,
         // as if scrolled up. Mirror of `scroll::after_visible_resize`:
@@ -2456,7 +2457,12 @@ export component MessageList inherits Rectangle {
         }
         changed content-y => {
             if self.watch-scroll {
-                if root.pin-bottom && self.content-y > self.previous-y + 0.5px && self.content-y > self.height - self.content-height + 2px {
+                // Any upward move landing off the exact bottom is the
+                // user taking over (wheel right after jump-to-recent
+                // included): unpin at once so a content-height change
+                // or a pending auto-scroll cannot yank the list back
+                // down and swallow the wheel.
+                if root.pin-bottom && self.content-y > self.previous-y + 0.5px && self.content-y > self.height - self.content-height + 0.5px {
                     root.pin-bottom = false;
                 }
                 root.scrolled(self.previous-y, self.content-y, self.height, self.content-height);
@@ -2472,12 +2478,16 @@ export component MessageList inherits Rectangle {
                 // must not drag the viewport to the bottom: keep the
                 // current position, clamped to the new content.
                 self.content-y = max(min(0px, self.height - self.content-height), min(0px, self.content-y));
-            } else if root.pin-bottom {
+            } else if root.pin-bottom && self.content-y <= self.height - self.previous-content-height + 2px {
                 // A tall last message (many line breaks) is measured
                 // after scroll-to-end ran; re-pin so its last line is
-                // not left under the composer.
+                // not left under the composer. Only while still sitting
+                // on the old bottom: a user who wheeled up after
+                // jump-to-recent must not be dragged back down by a
+                // late image/row height change.
                 self.content-y = min(0px, self.height - self.content-height);
             }
+            self.previous-content-height = self.content-height;
         }
         for msg in root.messages: MessageView {
             msg: msg;
