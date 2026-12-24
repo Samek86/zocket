@@ -20776,6 +20776,16 @@ mod screens {
             "flex-user-info" => flex("user-info"),
             "flex-otr" => flex("otr"),
             "directory" => open_directory(ui, state),
+            "schedule" => open_schedule(ui, state),
+            "presence" => open_presence_popup(ui, state),
+            "act-long-send" => {
+                let mut text = String::from("zocket long send check");
+                for i in 1..=30 {
+                    text.push_str(&format!("\nlong line {i}"));
+                }
+                send_message(ui, state, text);
+                return;
+            }
             "create-channel" => open_create(ui, state),
             _ => {}
         }
