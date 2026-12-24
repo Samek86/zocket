@@ -5925,6 +5925,10 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
             && state.borrow().rooms.iter().any(|room| room.id == last_room)
         {
             open_room(ui, state, last_room);
+            // Establish keyboard/window focus in the restored room, as a
+            // room-switch click would; without it the first wheel over
+            // the startup room could be swallowed.
+            ui.invoke_focus_composer();
         } else {
             state.borrow_mut().selected.clear();
             ui.set_room_open(false);
@@ -15293,7 +15297,10 @@ fn poll(ui: &App, state: &Shared) {
         view::flex(ui, state);
     }
     if changed {
-        let follow = ui.invoke_is_at_bottom();
+        // Only follow while still pinned: at-bottom slack alone let a
+        // startup stream event yank back a small first wheel-up and
+        // re-pin, reading as the wheel being ignored.
+        let follow = ui.invoke_is_pinned_bottom() && ui.invoke_is_at_bottom();
         {
             let mut st = state.borrow_mut();
             if follow {

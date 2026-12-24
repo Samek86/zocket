@@ -1509,6 +1509,10 @@ component MessageView inherits Rectangle {
     in property <[SelRect]> selection-rects;
     // Message id, phase (0 down, 1 move, 2 up, 3 cancel), and body coordinates.
     callback body-pointer(string, int, length, length);
+    // Wheel over the row: the row TouchAreas sit above the ListView, so
+    // forward the delta explicitly instead of relying on propagation
+    // (which the startup-restored room could lose, swallowing the wheel).
+    callback wheel(length);
     // The jumped-to row. Reports its content y and height so the list can center it.
     in property <bool> anchored;
     callback anchor-ready(length, length);
@@ -1667,6 +1671,7 @@ component MessageView inherits Rectangle {
         width: 100%;
         height: content.preferred-height;
         clicked => { if root.selectable && !root.is-banner { root.action("select", root.msg.id, 0px, 0px); } }
+        scroll-event(event) => { root.wheel(event.delta-y); accept }
         if (root.hovered || root.selected) && !root.is-banner: Rectangle {
             x: 0px;
             y: 0px;
@@ -2142,6 +2147,7 @@ component MessageView inherits Rectangle {
         height: 100%;
         mouse-cursor: root.selectable ? pointer : (root.msg.id == root.link-hover-id ? pointer : text);
         clicked => { if root.selectable { root.action("select", root.msg.id, 0px, 0px); } }
+        scroll-event(event) => { root.wheel(event.delta-y); accept }
         changed pressed => {
             if self.pressed {
                 root.body-pointer(root.msg.id, 0, self.mouse-x, self.mouse-y);
@@ -2533,6 +2539,7 @@ export component MessageList inherits Rectangle {
             link-hover-id: root.link-hover-id;
             selection-rects: root.selection-rects;
             body-pointer(id, phase, x, y) => { root.body-pointer(id, phase, x, y); }
+            wheel(dy) => { root.scroll-by(-dy); }
             anchored: root.highlight-id != "" && msg.id == root.highlight-id;
             anchor-ready(y, h) => { root.anchor-ready(y, h); }
         }
