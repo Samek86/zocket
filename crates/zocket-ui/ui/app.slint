@@ -2681,26 +2681,24 @@ TimeColumn {
 // selects/previews; jumping needs the explicit メッセージへ移動 button.
 component AttachChipRow inherits Flickable {
     in property <[AttachChip]> chips;
-    // Column count follows the panel width so chips stay pill-sized
-    // (~200px) and wrap to more rows instead of stretching full-width.
-    // AttachPanel mirrors this formula to size the row heights.
-    property <int> columns: root.width >= 1600px ? 8 : root.width >= 1400px ? 7 : root.width >= 1200px ? 6 : root.width >= 1000px ? 5 : root.width >= 800px ? 4 : root.width >= 600px ? 3 : 2;
     callback picked(string);
+    // Flow panel (design sample target/design/attach-chip-flow-sample.html):
+    // chip width fits its text + 24px padding, capped at 100px with
+    // ellipsis; chips wrap to the next row when they run out of width.
+    preferred-height: layout.preferred-height;
     content-height: layout.preferred-height;
-    layout := GridLayout {
-        // Cap the grid at pill width per chip so a short row (kinds)
-        // does not stretch its cells across the whole panel.
+    layout := FlexboxLayout {
         x: 0px;
-        width: min(root.width, root.chips.length * 186px);
+        width: root.width;
         spacing: 6px;
-        for chip[index] in root.chips: Rectangle {
-            row: index / root.columns;
-            col: mod(index, root.columns);
+        alignment: start;
+        for chip in root.chips: Rectangle {
+            width: min(100px, max(40px, label.preferred-width + 24px));
             height: 28px;
             border-radius: 14px;
             background: chip.selected ? Theme.primary : (chip-touch.has-hover ? #e8eaed : #f2f3f5);
             label := Text {
-                width: 100%; height: 100%; text: chip.label; font-size: 12px;
+                x: 12px; width: parent.width - 24px; height: 100%; text: chip.label; font-size: 12px;
                 color: chip.selected ? #ffffff : Theme.text;
                 horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
@@ -2778,15 +2776,14 @@ component AttachPanel inherits FocusScope {
             return false;
         }
     }
-    property <int> chip-cols: root.width >= 1600px ? 8 : root.width >= 1400px ? 7 : root.width >= 1200px ? 6 : root.width >= 1000px ? 5 : root.width >= 800px ? 4 : root.width >= 600px ? 3 : 2;
-    property <length> kinds-h: min(136px, max(28px, ((root.kinds.length + root.chip-cols - 1) / root.chip-cols) * 34px - 6px));
-    property <length> rooms-h: min(136px, max(28px, ((root.rooms.length + root.chip-cols - 1) / root.chip-cols) * 34px - 6px));
-    AttachChipRow {
+    property <length> kinds-h: min(136px, max(28px, kinds-row.preferred-height));
+    property <length> rooms-h: min(136px, max(28px, rooms-row.preferred-height));
+    kinds-row := AttachChipRow {
         x: 0px; y: 52px; width: 100%; height: root.kinds-h;
         chips: root.kinds;
         picked(id) => { root.focus(); root.kind-picked(id); }
     }
-    AttachChipRow {
+    rooms-row := AttachChipRow {
         x: 0px; y: 60px + root.kinds-h; width: 100%; height: root.rooms-h;
         chips: root.rooms;
         picked(id) => { root.focus(); root.room-picked(id); }
