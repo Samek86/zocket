@@ -20791,6 +20791,11 @@ mod screens {
             "flex-otr" => flex("otr"),
             "directory" => open_directory(ui, state),
             "schedule" => open_schedule(ui, state),
+            "schedule-list" => {
+                open_schedule(ui, state);
+                ui.set_schedule_list_open(true);
+            }
+            "attachments" => attachments::open(ui, state),
             "schedule-hour1" => {
                 open_schedule(ui, state);
                 ui.invoke_schedule_step("hour1".into(), 1);

@@ -3527,7 +3527,7 @@ component SchedulePage inherits Rectangle {
     callback popup-pick(int);
     callback popup-hover(int);
     background: #ffffff;
-    property <bool> list-open: false;
+    in-out property <bool> list-open: false;
     property <length> content-w: min(1120px, root.width - 80px);
     property <length> content-x: (root.width - root.content-w) / 2;
     property <length> form-w: root.content-w - 412px;
@@ -4398,6 +4398,7 @@ export component App inherits Window {
     in-out property <bool> modal-open;
     in property <int> schedule-missed: 0;
     in property <[ScheduleRow]> schedule-rows;
+    in-out property <bool> schedule-list-open: false;
     in property <string> schedule-room-label;
     in-out property <string> schedule-text;
     in-out property <string> schedule-when;
@@ -6492,6 +6493,7 @@ export component App inherits Window {
         width: parent.width - Theme.sidebar-width;
         height: parent.height;
         rows: root.schedule-rows;
+        list-open <=> root.schedule-list-open;
         room-label: root.schedule-room-label;
         text <=> root.schedule-text;
         when <=> root.schedule-when;
