@@ -2681,26 +2681,24 @@ TimeColumn {
 // selects/previews; jumping needs the explicit メッセージへ移動 button.
 component AttachChipRow inherits Flickable {
     in property <[AttachChip]> chips;
-    // Column count follows the panel width so chips stay pill-sized
-    // (~200px) and wrap to more rows instead of stretching full-width.
-    // AttachPanel mirrors this formula to size the row heights.
-    property <int> columns: root.width >= 1600px ? 8 : root.width >= 1400px ? 7 : root.width >= 1200px ? 6 : root.width >= 1000px ? 5 : root.width >= 800px ? 4 : root.width >= 600px ? 3 : 2;
     callback picked(string);
+    // Flow panel (design sample target/design/attach-chip-flow-sample.html):
+    // chip width fits its text + 24px padding, capped at 100px with
+    // ellipsis; chips wrap to the next row when they run out of width.
+    preferred-height: layout.preferred-height;
     content-height: layout.preferred-height;
-    layout := GridLayout {
-        // Cap the grid at pill width per chip so a short row (kinds)
-        // does not stretch its cells across the whole panel.
+    layout := FlexboxLayout {
         x: 0px;
-        width: min(root.width, root.chips.length * 186px);
+        width: root.width;
         spacing: 6px;
-        for chip[index] in root.chips: Rectangle {
-            row: index / root.columns;
-            col: mod(index, root.columns);
+        alignment: start;
+        for chip in root.chips: Rectangle {
+            width: min(100px, max(40px, label.preferred-width + 24px));
             height: 28px;
             border-radius: 14px;
             background: chip.selected ? Theme.primary : (chip-touch.has-hover ? #e8eaed : #f2f3f5);
             label := Text {
-                width: 100%; height: 100%; text: chip.label; font-size: 12px;
+                x: 12px; width: parent.width - 24px; height: 100%; text: chip.label; font-size: 12px;
                 color: chip.selected ? #ffffff : Theme.text;
                 horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
@@ -2778,15 +2776,14 @@ component AttachPanel inherits FocusScope {
             return false;
         }
     }
-    property <int> chip-cols: root.width >= 1600px ? 8 : root.width >= 1400px ? 7 : root.width >= 1200px ? 6 : root.width >= 1000px ? 5 : root.width >= 800px ? 4 : root.width >= 600px ? 3 : 2;
-    property <length> kinds-h: min(136px, max(28px, ((root.kinds.length + root.chip-cols - 1) / root.chip-cols) * 34px - 6px));
-    property <length> rooms-h: min(136px, max(28px, ((root.rooms.length + root.chip-cols - 1) / root.chip-cols) * 34px - 6px));
-    AttachChipRow {
+    property <length> kinds-h: min(136px, max(28px, kinds-row.preferred-height));
+    property <length> rooms-h: min(136px, max(28px, rooms-row.preferred-height));
+    kinds-row := AttachChipRow {
         x: 0px; y: 52px; width: 100%; height: root.kinds-h;
         chips: root.kinds;
         picked(id) => { root.focus(); root.kind-picked(id); }
     }
-    AttachChipRow {
+    rooms-row := AttachChipRow {
         x: 0px; y: 60px + root.kinds-h; width: 100%; height: root.rooms-h;
         chips: root.rooms;
         picked(id) => { root.focus(); root.room-picked(id); }
@@ -3530,19 +3527,32 @@ component SchedulePage inherits Rectangle {
     callback popup-pick(int);
     callback popup-hover(int);
     background: #ffffff;
+    in-out property <bool> list-open: false;
     property <length> content-w: min(1120px, root.width - 80px);
     property <length> content-x: (root.width - root.content-w) / 2;
     property <length> form-w: root.content-w - 412px;
     Flickable {
         width: 100%;
         height: 100%;
-        content-height: 1000px;
+        content-height: 760px;
         Rectangle {
             x: root.content-x;
             width: root.content-w;
-            height: 1000px;
+            height: 760px;
             Text { x: 0px; y: 24px; text: "予約送信"; font-size: 22px; font-weight: 700; color: Theme.darkest; }
             Text { x: 0px; y: 56px; text: "指定日時にメッセージと添付ファイルを送信します（アプリ起動中のみ）"; font-size: 13px; color: #6b7280; }
+            Rectangle {
+                x: parent.width - 176px; y: 20px; width: 128px; height: 36px;
+                border-width: 1px; border-color: #d6dae0; border-radius: 6px;
+                background: list-touch.has-hover ? #f0f6ff : #ffffff;
+                Text { x: 14px; height: 100%; text: "予約一覧"; font-size: 13px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                Rectangle {
+                    x: parent.width - 34px; y: 8px; width: max(20px, count-label.preferred-width + 10px); height: 20px;
+                    border-radius: 10px; background: Theme.primary;
+                    count-label := Text { width: 100%; height: 100%; text: root.rows.length; font-size: 12px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                list-touch := TouchArea { mouse-cursor: pointer; clicked => { root.list-open = true; } }
+            }
             TouchArea {
                 x: parent.width - 36px; y: 20px; width: 36px; height: 36px;
                 mouse-cursor: pointer;
@@ -3570,10 +3580,13 @@ component SchedulePage inherits Rectangle {
                 roomrows := VerticalLayout {
                     spacing: 2px;
                     for row in root.room-rows: Rectangle {
-                        height: 30px; border-radius: 4px;
-                        background: row.room == root.room-label ? #e8f1fe : #ffffff;
-                        Text { x: 12px; width: parent.width - 24px; height: 100%; text: row.room; font-size: 13px; color: Theme.text; vertical-alignment: center; overflow: elide; }
-                        TouchArea { mouse-cursor: pointer; clicked => { root.pick(row.id); } }
+                        height: 36px; border-radius: 6px;
+                        border-width: 1px;
+                        border-color: row.room == root.room-label || room-touch.has-hover ? Theme.primary : #e2e6ec;
+                        background: row.room == root.room-label ? #e8f1fe : (room-touch.has-hover ? #f0f6ff : #ffffff);
+                        Text { x: 12px; width: parent.width - 110px; height: 100%; text: row.room; font-size: 13px; font-weight: row.room == root.room-label ? 700 : 400; color: row.room == root.room-label ? Theme.primary : Theme.text; vertical-alignment: center; overflow: elide; }
+                        Text { x: parent.width - 92px; width: 80px; height: 100%; text: row.room == root.room-label ? "✓ 選択中" : "›"; font-size: 13px; font-weight: 700; color: Theme.primary; horizontal-alignment: right; vertical-alignment: center; }
+                        room-touch := TouchArea { mouse-cursor: pointer; clicked => { root.pick(row.id); } }
                     }
                 }
             }
@@ -3676,27 +3689,40 @@ component SchedulePage inherits Rectangle {
                 text: "期限を過ぎた予約は自動送信されません。一覧から今すぐ送信できます。";
                 font-size: 12px; color: #6b7280; wrap: word-wrap;
             }
-            // Scheduled list.
-            Text { x: 0px; y: 744px; text: "予約一覧"; font-size: 14px; font-weight: 700; color: Theme.text; }
+        }
+    }
+    if root.list-open: Rectangle {
+        width: 100%; height: 100%; background: #00000055;
+        TouchArea { clicked => { root.list-open = false; } }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(760px, parent.width - 48px); height: min(560px, parent.height - 48px);
+            background: #ffffff; border-radius: 10px; border-width: 1px; border-color: #d6dae0;
+            drop-shadow-blur: 36px; drop-shadow-color: #00000033;
+            TouchArea { }
+            Text { x: 20px; y: 16px; text: "予約一覧"; font-size: 18px; font-weight: 700; color: Theme.text; }
+            TouchArea {
+                x: parent.width - 52px; y: 12px; width: 36px; height: 36px; mouse-cursor: pointer;
+                clicked => { root.list-open = false; }
+                Text { width: 100%; height: 100%; text: "×"; font-size: 24px; color: Theme.gray; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if root.rows.length == 0: Text { width: 100%; y: 120px; text: "予約はありません"; font-size: 14px; color: Theme.gray; horizontal-alignment: center; }
             Flickable {
-                x: 0px; y: 772px; width: parent.width; height: 216px;
-                content-height: rows.preferred-height;
-                rows := VerticalLayout {
-                    spacing: 8px;
+                x: 20px; y: 60px; width: parent.width - 40px; height: parent.height - 80px;
+                content-height: listrows.preferred-height;
+                listrows := VerticalLayout {
+                    spacing: 10px;
                     for row in root.rows: Rectangle {
-                        height: 76px;
-                        border-width: 1px;
-                        border-color: row.missed ? #e01e2b : #e2e6ec;
-                        border-radius: 6px;
+                        height: 92px; border-width: 1px; border-color: row.missed ? #e01e2b : #e2e6ec; border-radius: 8px;
                         background: row.missed ? #fff5f5 : #ffffff;
-                        Text { x: 14px; y: 8px; width: parent.width - 28px; text: row.when + "  " + row.room + "  " + row.status + (row.files != "" ? "  " + row.files : ""); font-size: 12px; font-weight: 700; color: row.missed ? #e01e2b : Theme.text; overflow: elide; }
-                        Text { x: 14px; y: 28px; width: parent.width - 28px; text: row.text; font-size: 13px; color: #444444; overflow: elide; }
+                        Text { x: 14px; y: 10px; width: parent.width - 28px; text: row.when + "  " + row.room + "  " + row.status + (row.files != "" ? "  " + row.files : ""); font-size: 12px; font-weight: 700; color: row.missed ? #e01e2b : Theme.text; overflow: elide; }
+                        Text { x: 14px; y: 32px; width: parent.width - 28px; text: row.text; font-size: 13px; color: #444444; overflow: elide; }
                         HorizontalLayout {
-                            x: 14px; y: 48px; spacing: 16px;
-                            for act in [{id: "send-now", label: "今すぐ送信"}, {id: "edit", label: "編集"}, {id: "cancel", label: "取消"}]: TouchArea {
-                                width: 84px; height: 20px; mouse-cursor: pointer;
-                                clicked => { root.act(act.id, row.id); }
-                                Text { text: act.label; font-size: 12px; color: Theme.primary; }
+                            x: 14px; y: 58px; spacing: 18px;
+                            for act in [{id: "send-now", label: "今すぐ送信"}, {id: "edit", label: "編集"}, {id: "cancel", label: "削除"}]: TouchArea {
+                                width: 84px; height: 24px; mouse-cursor: pointer;
+                                clicked => { if act.id == "edit" { root.list-open = false; } root.act(act.id, row.id); }
+                                Text { text: act.label; font-size: 13px; color: act.id == "cancel" ? #e01e2b : Theme.primary; }
                             }
                         }
                     }
@@ -4372,6 +4398,7 @@ export component App inherits Window {
     in-out property <bool> modal-open;
     in property <int> schedule-missed: 0;
     in property <[ScheduleRow]> schedule-rows;
+    in-out property <bool> schedule-list-open: false;
     in property <string> schedule-room-label;
     in-out property <string> schedule-text;
     in-out property <string> schedule-when;
@@ -6466,6 +6493,7 @@ export component App inherits Window {
         width: parent.width - Theme.sidebar-width;
         height: parent.height;
         rows: root.schedule-rows;
+        list-open <=> root.schedule-list-open;
         room-label: root.schedule-room-label;
         text <=> root.schedule-text;
         when <=> root.schedule-when;
