@@ -3734,12 +3734,15 @@ component SchedulePage inherits Rectangle {
                 listrows := VerticalLayout {
                     spacing: 10px;
                     for row in root.rows: Rectangle {
-                        height: 92px; border-width: 1px; border-color: row.missed ? #e01e2b : #e2e6ec; border-radius: 8px;
+                        height: 116px; border-width: 1px; border-color: row.missed ? #e01e2b : #e2e6ec; border-radius: 8px;
                         background: row.missed ? #fff5f5 : #ffffff;
                         Text { x: 14px; y: 10px; width: parent.width - 28px; text: row.when + "  " + row.room + "  " + row.status + (row.files != "" ? "  " + row.files : ""); font-size: 12px; font-weight: 700; color: row.missed ? #e01e2b : Theme.text; overflow: elide; }
-                        Text { x: 14px; y: 32px; width: parent.width - 28px; text: row.text; font-size: 13px; color: #444444; overflow: elide; }
+                        Rectangle {
+                            x: 14px; y: 32px; width: parent.width - 28px; height: 38px; clip: true;
+                            Text { width: 100%; text: row.text; font-size: 13px; color: #444444; wrap: word-wrap; overflow: elide; }
+                        }
                         HorizontalLayout {
-                            x: 14px; y: 58px; spacing: 18px;
+                            x: 14px; y: 82px; spacing: 18px;
                             for act in [{id: "send-now", label: "今すぐ送信"}, {id: "edit", label: "編集"}, {id: "cancel", label: "削除"}]: TouchArea {
                                 width: 84px; height: 24px; mouse-cursor: pointer;
                                 clicked => { if act.id == "edit" { root.list-open = false; } root.act(act.id, row.id); }
@@ -6428,7 +6431,7 @@ export component App inherits Window {
                 catchup-rows-layout := VerticalLayout {
                     spacing: 12px;
                     for row[index] in root.catchup-rows: Rectangle {
-                        height: 106px; border-radius: 10px;
+                        height: 126px; border-radius: 10px;
                         border-width: row.selected ? 2px : 1px;
                         border-color: row.selected ? Theme.primary : #e1e5e8;
                         background: row.selected ? #eef5ff : #ffffff;
@@ -6447,9 +6450,12 @@ export component App inherits Window {
                             tag-label := Text { width: 100%; height: 100%; text: row.tag + (row.unread > 1 ? " " + row.unread + "件" : ""); font-size: 11px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
                         }
                         Text { x: parent.width - 76px; y: 17px; width: 56px; text: row.time; font-size: 13px; color: #6c727a; horizontal-alignment: right; }
-                        Text { x: 74px; y: 40px; width: parent.width - 94px; text: row.text; font-size: 14px; color: Theme.text; overflow: elide; }
+                        Rectangle {
+                            x: 74px; y: 40px; width: parent.width - 94px; height: 40px; clip: true;
+                            Text { width: 100%; text: row.text; font-size: 14px; color: Theme.text; wrap: word-wrap; overflow: elide; }
+                        }
                         HorizontalLayout {
-                            x: 74px; y: 66px; spacing: 10px;
+                            x: 74px; y: 88px; spacing: 10px;
                             for act in [{id: "reply", label: "返信する"}, {id: "read-next", label: "既読にして次へ"}, {id: "snooze", label: "あとで"}, {id: "open", label: "部屋を開く"}]: Rectangle {
                                 width: act-label.preferred-width + 28px; height: 28px; border-radius: 6px;
                                 border-width: 1px; border-color: act.id == "reply" ? Theme.primary : #e1e5e8;
@@ -6999,12 +7005,16 @@ export component App inherits Window {
                 reminder-list-rows := VerticalLayout {
                     spacing: 10px;
                     for row in root.reminder-rows: Rectangle {
-                        height: 88px; border-width: 1px; border-color: row.due ? #f5455c : #e2e6ec; border-radius: 8px;
+                        height: 124px; border-width: 1px; border-color: row.due ? #f5455c : #e2e6ec; border-radius: 8px;
                         background: row.due ? #fff5f5 : #f2f3f5;
                         Text { x: 16px; y: 10px; text: row.when + (row.due ? "　期限到達" : ""); font-size: 13px; font-weight: 700; color: row.due ? #f5455c : Theme.primary; }
-                        Text { x: 16px; y: 32px; width: parent.width - 32px; text: row.author + " ・ " + row.room + "　" + row.text; font-size: 13px; color: Theme.text; overflow: elide; }
+                        Text { x: 16px; y: 32px; width: parent.width - 32px; text: row.author + " ・ " + row.room; font-size: 12px; color: Theme.gray; overflow: elide; }
+                        Rectangle {
+                            x: 16px; y: 50px; width: parent.width - 32px; height: 38px; clip: true;
+                            Text { width: 100%; text: row.text; font-size: 13px; color: Theme.text; wrap: word-wrap; overflow: elide; }
+                        }
                         HorizontalLayout {
-                            x: parent.width - 236px; y: 56px; spacing: 8px;
+                            x: parent.width - 236px; y: 92px; spacing: 8px;
                             for act in [{id: "open", label: "開く"}, {id: "snooze", label: "再スヌーズ"}, {id: "delete", label: "削除"}]: Rectangle {
                                 width: act.id == "snooze" ? 96px : 56px; height: 24px;
                                 border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
