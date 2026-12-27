@@ -340,6 +340,8 @@ pub struct State {
     pub catchup_queue: Vec<catchup::RoomSnap>,
     pub catchup_rooms_done: usize,
     pub catchup_rooms_total: usize,
+    /// Item key the inline catch-up reply targets; empty when closed.
+    pub catchup_reply_key: String,
     pub schedule_room: usize,
     pub schedule_edit: String,
     /// Month shown in the schedule calendar picker; `(0, 0)` follows the
@@ -979,6 +981,7 @@ impl State {
             catchup_queue: Vec::new(),
             catchup_rooms_done: 0,
             catchup_rooms_total: 0,
+            catchup_reply_key: String::new(),
             schedule_room: 0,
             schedule_edit: String::new(),
             schedule_cal: (0, 0),
@@ -9723,36 +9726,109 @@ fn catchup_act(ui: &App, state: &Shared, act: &str, id: &str) {
             jump_to_message_id(ui, state, &item.room_id, &item.message_id);
         }
         "reply" => {
-            let Some(item) = catchup_selected_item(state) else {
+            // Inline reply: compose and send without leaving catch-up.
+            let item = if id.is_empty() {
+                catchup_selected_item(state)
+            } else {
+                state
+                    .borrow()
+                    .catchup_items
+                    .iter()
+                    .find(|item| item.key == id)
+                    .cloned()
+            };
+            let Some(item) = item else {
                 return;
             };
-            let kind = state
-                .borrow()
-                .rooms
-                .iter()
-                .find(|room| room.id == item.room_id)
-                .map(|room| room.kind.clone())
-                .unwrap_or_else(|| "c".into());
-            if item.priority == 0 {
-                reminder_act(ui, state, "delete", &item.reminder_id);
-            }
-            catchup_remove_room(state, &item.room_id);
-            ui.set_screen("main".into());
-            jump_to_message_id(ui, state, &item.room_id, &item.message_id);
-            state.borrow_mut().reply = Some(zocket_protocol::ReplyDraft {
-                message_id: item.message_id.clone(),
-                room_id: item.room_id.clone(),
-                source_room_id: item.room_id.clone(),
-                room_kind: kind,
-                author: item.username.clone(),
-                text: item.text.clone(),
-                mention: true,
-            });
-            view::paint_reply(ui, state);
-            ui.invoke_focus_composer();
+            state.borrow_mut().catchup_reply_key = item.key.clone();
+            ui.set_catchup_reply_label(
+                format!("{} ・ {} へ返信", item.author, item.room_label).into(),
+            );
+            ui.set_catchup_reply_text("".into());
+            ui.set_catchup_reply_open(true);
+            ui.set_catchup_reply_focus_gen(ui.get_catchup_reply_focus_gen().wrapping_add(1));
+        }
+        "reply-send" => catchup_reply_send(ui, state),
+        "reply-cancel" => {
+            state.borrow_mut().catchup_reply_key.clear();
+            ui.set_catchup_reply_open(false);
+            ui.set_catchup_focus_gen(ui.get_catchup_focus_gen().wrapping_add(1));
         }
         _ => {}
     }
+}
+
+fn catchup_reply_send(ui: &App, state: &Shared) {
+    let text = ui.get_catchup_reply_text().to_string();
+    if text.trim().is_empty() {
+        return;
+    }
+    let key = state.borrow().catchup_reply_key.clone();
+    let Some(item) = state
+        .borrow()
+        .catchup_items
+        .iter()
+        .find(|item| item.key == key)
+        .cloned()
+    else {
+        ui.set_catchup_reply_open(false);
+        return;
+    };
+    let Some(session) = session(state) else {
+        notice(ui, not_signed_in(&state.borrow().lang));
+        return;
+    };
+    let body = {
+        let st = state.borrow();
+        let kind = st
+            .rooms
+            .iter()
+            .find(|room| room.id == item.room_id)
+            .map(|room| room.kind.clone())
+            .unwrap_or_else(|| "c".into());
+        let draft = zocket_protocol::ReplyDraft {
+            message_id: item.message_id.clone(),
+            room_id: item.room_id.clone(),
+            source_room_id: item.room_id.clone(),
+            room_kind: kind,
+            author: item.username.clone(),
+            text: item.text.clone(),
+            mention: true,
+        };
+        let link = reply_permalink(&st, &draft);
+        let me = st.my_username();
+        zocket_protocol::reply_message(text.trim(), Some(&draft), &link, &me)
+    };
+    let room_id = item.room_id.clone();
+    background(
+        move || {
+            let result = session.send(&room_id, &body).map_err(|err| err.to_string());
+            (key, result)
+        },
+        |ui, state, (key, result)| match result {
+            Ok(_) => {
+                let item = {
+                    let mut st = state.borrow_mut();
+                    let item = st.catchup_items.iter().find(|item| item.key == key).cloned();
+                    st.catchup_items.retain(|item| item.key != key);
+                    st.catchup_processed += 1;
+                    st.catchup_reply_key.clear();
+                    item
+                };
+                if let Some(item) = item {
+                    if item.priority == 0 {
+                        reminder_act(ui, state, "delete", &item.reminder_id);
+                    }
+                }
+                ui.set_catchup_reply_open(false);
+                ui.set_catchup_reply_text("".into());
+                paint_catchup(ui, state);
+                ui.set_catchup_focus_gen(ui.get_catchup_focus_gen().wrapping_add(1));
+                notice(ui, "返信を送信しました");
+            }
+            Err(err) => notice(ui, err),
+        },
+    );
 }
 
 fn tick_schedule(ui: &App, state: &Shared) {
