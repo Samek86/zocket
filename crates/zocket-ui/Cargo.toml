@@ -1,6 +1,6 @@
 [package]
 name = "zocket-ui"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
 publish = false
 description = "Slint spike for the zocket desktop client"
@@ -49,6 +49,8 @@ windows = { version = "0.58", features = [
     # WinRT HttpClient for auto-update: system proxy + certificate
     # store, so the company proxy does not block GitHub downloads.
     "Foundation",
+    "Graphics_Imaging",
+    "Media_Ocr",
     "Storage_Streams",
     "Web",
     "Web_Http",
