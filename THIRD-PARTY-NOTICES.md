@@ -1,4 +1,4 @@
-# Third-party notices
+﻿# Third-party notices
 
 ## Image editor (enquadre)
 
@@ -11,7 +11,9 @@ this project in Rust + Slint: no enquadre source code, icons, fonts or
 other assets are copied or included. Only the editing part is modeled;
 enquadre's screenshot capture, tray app, OCR engines (PaddleOCR),
 updater and settings are not included. OCR in zocket uses the Windows
-system OCR API.
+system OCR API. Zocket.Chat itself is licensed under AGPL-3.0 (see
+LICENSE), so enquadre code may be incorporated directly in the future
+provided its AGPL-3.0 obligations and notices are preserved.
 
 ## Slint
 

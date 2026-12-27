@@ -1,4 +1,4 @@
-# Zocket.Chat
+﻿# Zocket.Chat
 
 Rust で作り直した、軽くて速い Rocket.Chat クライアントです。Electron を使わず Rust ネイティブ実装で、メモリ使用量は実測で公式クライアント約 580MB に対して約 68MB（約 1/8）です。
 
@@ -12,7 +12,7 @@ Zocket.Chat is a from-scratch Rust + Slint desktop client for an existing Rocket
 - 添付ファイル一覧 (all-rooms attachments: type/room/search filters, thumbnails, Space QuickLook, click jumps to the exact message)
 - 外部API (local REST + SSE on 127.0.0.1, off by default, token + scopes; see `docs/external-api-design.md`)
 - ファイルサーバー UNC パスのリンク化 (\\server\share paths open the folder in Explorer)
-- 画像編集 (paste image editor modeled on enquadre: pen/highlight/arrow/rectangle/text/redact/crop/frame/spotlight/step/color picker, rotate/flip, zoom, copy/save PNG·JPEG, paste layer, Windows OCR; see THIRD-PARTY-NOTICES.md)
+- 画像編集 (paste image editor modeled on enquadre: pen/highlight/arrow/rectangle/text/redact/crop/frame/spotlight/step/color picker, rotate/flip, zoom, copy, paste layer, Windows OCR; see THIRD-PARTY-NOTICES.md)
 - Single instance, tray resident, Japanese IME, GitHub-release auto-update
 - First launch imports the official client's server and login session
 
@@ -72,3 +72,11 @@ python3 tools/extract_protocol_0743.py --source /tmp/Rocket.Chat --out docs/prot
 ```
 
 Hand-written notes live in `tools/protocol-0.74.3.notes.md` and are spliced in on every run.
+
+## License
+
+Zocket.Chat is free software licensed under the **GNU Affero General
+Public License v3.0** (AGPL-3.0). See [LICENSE](LICENSE) for the full
+text. The image editor is modeled on
+[Microck/enquadre](https://github.com/Microck/enquadre), which is also
+AGPL-3.0; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
