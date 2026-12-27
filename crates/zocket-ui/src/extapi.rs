@@ -157,6 +157,71 @@ fn resolve(session: &Rc0743Session, spec: &str) -> Result<Room, String> {
     rooms.into_iter().find(|r| r.id == spec || r.name == spec).ok_or_else(|| "room not found".into())
 }
 
+fn reminder_json(e: &crate::reminders::Entry) -> Value {
+    json!({"id":e.id,"room_id":e.room_id,"room_label":e.room_label,"message_id":e.message_id,"author":e.author,"text":e.text,"due":e.due,"status":e.status,"created":e.created})
+}
+fn catchup_json(i: &crate::catchup::Item) -> Value {
+    json!({"key":i.key,"priority":i.priority,"category":i.category,"tag":i.tag,"room_id":i.room_id,"room_label":i.room_label,"message_id":i.message_id,"reminder_id":i.reminder_id,"author":i.author,"username":i.username,"text":i.text,"ts":i.ts,"unread":i.unread})
+}
+fn room_snap(r: &Room) -> crate::catchup::RoomSnap {
+    crate::catchup::RoomSnap {
+        id: r.id.clone(),
+        label: if r.kind == "d" { r.name.clone() } else if r.name.is_empty() { r.id.clone() } else { format!("#{}", r.name) },
+        kind: r.kind.clone(),
+        unread: r.unread,
+        user_mentions: r.sub.get("userMentions").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+        group_mentions: r.sub.get("groupMentions").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+        favorite: r.favorite,
+        muted: crate::catchup::muted(&r.sub),
+        ls: zocket_protocol::ts_string(r.sub.get("ls")),
+        attempts: 0,
+    }
+}
+/// Catch-up items over the REST API. Same queue discipline as the UI:
+/// batches of four rooms, paced, one retry on too-many-requests.
+/// `loadHistory` only, so fetching never marks anything read.
+fn catchup_items(session: &Rc0743Session, limit: usize) -> Result<Vec<crate::catchup::Item>, String> {
+    let me = session.auth().username.clone();
+    let rooms = session.rooms().map_err(|e| e.to_string())?;
+    let mut queue: Vec<crate::catchup::RoomSnap> = rooms.iter().map(room_snap)
+        .filter(|r| !r.muted && (r.unread > 0 || r.user_mentions > 0)).collect();
+    let now = now() as i64;
+    let mut items: Vec<crate::catchup::Item> = crate::reminders::load().iter()
+        .filter(|e| e.status == "due")
+        .map(|e| crate::catchup::reminder_item(e, now)).collect();
+    let mut first = true;
+    while !queue.is_empty() {
+        if !first { std::thread::sleep(Duration::from_millis(250)); }
+        first = false;
+        let batch: Vec<_> = queue.drain(..queue.len().min(4)).collect();
+        let results = crate::jobs::parallel_map(batch, 4, |room| {
+            let want = (room.unread as i64).clamp(1, 50);
+            let ls = if room.ls.is_empty() { None } else { Some(json!(room.ls)) };
+            match session.load_history(&room.id, None, want, ls.as_ref()) {
+                Ok(page) => (room.clone(), page.messages.iter()
+                    .filter(|m| room.ls.is_empty() || m.ts > room.ls)
+                    .filter_map(|m| crate::catchup::classify(&room, m, &me)).collect::<Vec<_>>(), None),
+                Err(err) => (room, Vec::new(), Some(err.to_string())),
+            }
+        });
+        let mut rate = false;
+        for (room, found, error) in results {
+            match error {
+                None => items.extend(found),
+                Some(e) if crate::catchup::is_rate_limited(&e) && room.attempts == 0 => {
+                    rate = true;
+                    let mut retry = room; retry.attempts += 1; queue.push(retry);
+                }
+                Some(_) => {}
+            }
+        }
+        if rate && !queue.is_empty() { std::thread::sleep(Duration::from_secs(5)); }
+    }
+    crate::catchup::sort_items(&mut items);
+    items.truncate(limit);
+    Ok(items)
+}
+
 fn handle(mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -191,7 +256,7 @@ fn handle(mut stream: TcpStream) {
     // rate limit
     {
         let mut h = hub().lock().unwrap();
-        let key = if method == "POST" { "send" } else { "read" };
+        let key = if method == "GET" { "read" } else { "send" };
         let e = h.rate.entry(key.into()).or_insert((now(), 0));
         if now() - e.0 >= 60 { *e = (now(), 0); }
         e.1 += 1;
@@ -269,6 +334,64 @@ fn handle(mut stream: TcpStream) {
                 }
                 Err(e)=>reply(&mut stream,502,json!({"error":e.to_string()}))
             }
+        }
+        ("GET", "/v1/catchup") => {
+            if !need(scopes.read, &mut stream) { return; }
+            let limit: usize = q.get("limit").and_then(|v| v.parse().ok()).unwrap_or(100).clamp(1, 500);
+            match catchup_items(&session, limit) {
+                Ok(items) => { audit("catchup", ""); reply(&mut stream, 200, json!({"items": items.iter().map(catchup_json).collect::<Vec<_>>() })); }
+                Err(e) => reply(&mut stream, 502, json!({"error":e})),
+            }
+        }
+        ("GET", "/v1/reminders") => {
+            if !need(scopes.read, &mut stream) { return; }
+            let entries = crate::reminders::load();
+            audit("reminders", "");
+            reply(&mut stream, 200, json!({"reminders": entries.iter().map(reminder_json).collect::<Vec<_>>() }));
+        }
+        ("POST", "/v1/reminders") => {
+            if !need(scopes.send, &mut stream) { return; }
+            let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let room_spec = v.get("room").and_then(|x| x.as_str()).unwrap_or("");
+            let message_id = v.get("message_id").and_then(|x| x.as_str()).unwrap_or("");
+            let now = now() as i64;
+            let due = v.get("due").and_then(|x| x.as_i64())
+                .or_else(|| v.get("preset").and_then(|x| x.as_str()).and_then(|p| crate::reminders::preset_due(p, now)));
+            let Some(due) = due.filter(|due| *due > now) else {
+                reply(&mut stream, 400, json!({"error":"due (future unix seconds) or preset 20m|1h|3h|tomorrow9|monday9 required"})); return;
+            };
+            if room_spec.is_empty() || message_id.is_empty() { reply(&mut stream, 400, json!({"error":"room and message_id required"})); return; }
+            match resolve(&session, room_spec) {
+                Ok(room) => {
+                    let mut entries = crate::reminders::load();
+                    let entry = crate::reminders::Entry {
+                        id: format!("{}-{}-{}", now, message_id, entries.len()),
+                        room_id: room.id.clone(),
+                        room_label: room_snap(&room).label,
+                        message_id: message_id.to_string(),
+                        author: v.get("author").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        text: v.get("text").and_then(|x| x.as_str()).unwrap_or("").chars().take(140).collect(),
+                        due, status: "pending".into(), created: now,
+                    };
+                    entries.push(entry.clone());
+                    crate::reminders::sort_oldest_first(&mut entries);
+                    crate::reminders::save(&entries);
+                    audit("reminder-create", &room.id);
+                    reply(&mut stream, 201, reminder_json(&entry));
+                }
+                Err(e) => reply(&mut stream, 404, json!({"error":e})),
+            }
+        }
+        ("DELETE", p) if p.starts_with("/v1/reminders/") => {
+            if !need(scopes.send, &mut stream) { return; }
+            let id = p.trim_start_matches("/v1/reminders/").trim_matches('/');
+            let mut entries = crate::reminders::load();
+            let before = entries.len();
+            entries.retain(|e| e.id != id);
+            if entries.len() == before { reply(&mut stream, 404, json!({"error":"reminder not found"})); return; }
+            crate::reminders::save(&entries);
+            audit("reminder-delete", "");
+            reply(&mut stream, 200, json!({"ok":true,"id":id}));
         }
         ("GET", "/v1/search") => {
             if !need(scopes.read, &mut stream) { return; }
@@ -452,7 +575,11 @@ fn mcp_tools() -> Value { json!([
  {"name":"set_presence","description":"Set own presence status","inputSchema":{"type":"object","properties":{"status":{"type":"string","enum":["online","away","busy","offline"]},"status_text":{"type":"string"}},"required":["status"]}},
  {"name":"open_dm","description":"Open/create a DM with a user","inputSchema":{"type":"object","properties":{"username":{"type":"string"}},"required":["username"]}},
  {"name":"upload_file","description":"Upload a file (base64, 25MB cap) to a room","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"filename":{"type":"string"},"mime":{"type":"string"},"data_base64":{"type":"string"},"text":{"type":"string"}},"required":["room","filename","data_base64"]}},
- {"name":"send_message","description":"Send a message as the user (send scope required)","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"text":{"type":"string"},"idempotency_key":{"type":"string"}},"required":["room","text"]}}
+ {"name":"send_message","description":"Send a message as the user (send scope required)","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"text":{"type":"string"},"idempotency_key":{"type":"string"}},"required":["room","text"]}},
+ {"name":"get_catchup","description":"Catch-up inbox: overdue reminders, mentions, DMs, favorites, group mentions, unread (priority, oldest first). Fetching does not mark read","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":500}}}},
+ {"name":"list_reminders","description":"List local message reminders, oldest first","inputSchema":{"type":"object","properties":{}}},
+ {"name":"create_reminder","description":"Remind about a message later (send scope). preset 20m|1h|3h|tomorrow9|monday9 or due unix seconds","inputSchema":{"type":"object","properties":{"room":{"type":"string"},"message_id":{"type":"string"},"preset":{"type":"string","enum":["20m","1h","3h","tomorrow9","monday9"]},"due":{"type":"integer"},"author":{"type":"string"},"text":{"type":"string"}},"required":["room","message_id"]}},
+ {"name":"delete_reminder","description":"Delete a reminder by id (send scope)","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}
 ])}
 fn pct_enc(s:&str)->String{ s.bytes().map(|b| match b { b'A'..=b'Z'|b'a'..=b'z'|b'0'..=b'9'|b'-'|b'_'|b'.'|b'~' => (b as char).to_string(), _=>format!("%{b:02X}") }).collect() }
 fn mcp_http(method:&str, path:&str, body:Option<Value>) -> Result<Value,String> {
@@ -489,6 +616,10 @@ fn mcp_call(name:&str, a:&Value) -> Result<Value,String> {
         "open_dm"=>mcp_http("POST","/v1/dm",Some(json!({"username":s("username")}))),
         "upload_file"=>mcp_http("POST",&format!("/v1/rooms/{}/upload",pct_enc(&s("room"))),Some(json!({"filename":s("filename"),"mime":s("mime"),"data_base64":s("data_base64"),"text":s("text")}))),
         "send_message"=>mcp_http("POST","/v1/messages",Some(json!({"room":s("room"),"text":s("text"),"idempotency_key":a.get("idempotency_key").cloned().unwrap_or(Value::Null)}))),
+        "get_catchup"=>mcp_http("GET",&format!("/v1/catchup?limit={}",a.get("limit").and_then(|v|v.as_i64()).unwrap_or(100)),None),
+        "list_reminders"=>mcp_http("GET","/v1/reminders",None),
+        "create_reminder"=>mcp_http("POST","/v1/reminders",Some(json!({"room":s("room"),"message_id":s("message_id"),"preset":a.get("preset").cloned().unwrap_or(Value::Null),"due":a.get("due").cloned().unwrap_or(Value::Null),"author":s("author"),"text":s("text")}))),
+        "delete_reminder"=>mcp_http("DELETE",&format!("/v1/reminders/{}",pct_enc(&s("id"))),None),
         _=>Err(format!("unknown tool {name}")),
     }
 }
@@ -497,6 +628,7 @@ fn mcp_call(name:&str, a:&Value) -> Result<Value,String> {
 mod tests {
     use super::*;
     #[test] fn mcp_tools_include_unread() { let t=mcp_tools(); assert!(t.as_array().unwrap().iter().any(|x|x["name"]=="get_unread")); assert_eq!(pct_enc("#general"),"%23general"); }
+    #[test] fn mcp_tools_include_catchup_and_reminders() { let t=mcp_tools(); for name in ["get_catchup","list_reminders","create_reminder","delete_reminder"] { assert!(t.as_array().unwrap().iter().any(|x|x["name"]==name), "{name}"); } }
     #[test] fn auth_ct_and_query() {
         assert!(ct_eq("abc", "abc")); assert!(!ct_eq("abc", "abd"));
         assert_eq!(query("q=%E3%81%82&room=%23general").get("room").unwrap(), "#general");

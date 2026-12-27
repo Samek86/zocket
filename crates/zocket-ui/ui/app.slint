@@ -4481,6 +4481,10 @@ export component App inherits Window {
     callback catchup-act(string, string);
     callback catchup-chip(string);
     callback catchup-pick(int);
+    in-out property <bool> catchup-reply-open: false;
+    in-out property <string> catchup-reply-text;
+    in property <string> catchup-reply-label;
+    in-out property <int> catchup-reply-focus-gen: 0;
     // Presence status schedule popup.
     in-out property <bool> presence-open: false;
     in property <string> presence-now: "online";
@@ -6367,6 +6371,7 @@ export component App inherits Window {
             }
         }
         key-pressed(event) => {
+            if root.catchup-reply-open { return reject; }
             if event.text == Key.UpArrow { root.catchup-act("up", ""); return accept; }
             if event.text == Key.DownArrow { root.catchup-act("down", ""); return accept; }
             if event.text == Key.Return { root.catchup-act("reply", ""); return accept; }
@@ -6460,6 +6465,53 @@ export component App inherits Window {
                 x: 28px; y: parent.height - 32px;
                 text: "↑↓ 選択　Enter 返信　E 既読にして次へ　S あとで（スヌーズ）　Esc 閉じる";
                 font-size: 12px; color: #9ea2a8;
+            }
+            if root.catchup-reply-open: Rectangle {
+                x: 28px; y: parent.height - 132px; width: parent.width - 56px; height: 92px;
+                border-radius: 10px; border-width: 2px; border-color: Theme.primary;
+                background: #eef5ff;
+                Text { x: 16px; y: 10px; text: root.catchup-reply-label; font-size: 12px; font-weight: 700; color: Theme.primary; }
+                Rectangle {
+                    x: 16px; y: 34px; width: parent.width - 196px; height: 44px;
+                    border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
+                    reply-field := TextInput {
+                        x: 12px; width: parent.width - 24px; height: 100%;
+                        text <=> root.catchup-reply-text;
+                        font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
+                        init => { self.focus(); }
+                        changed has-focus => { InputFocus.field(self.has-focus); }
+                        changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
+                        property <int> seen-gen: root.catchup-reply-focus-gen;
+                        changed seen-gen => { self.focus(); }
+                        key-pressed(event) => {
+                            if event.text == Key.Return && self.preedit-text == "" {
+                                root.catchup-act("reply-send", "");
+                                return accept;
+                            }
+                            if event.text == Key.Escape {
+                                root.catchup-act("reply-cancel", "");
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                    if root.catchup-reply-text == "": Text {
+                        x: 12px; height: 100%; text: "返信を入力（Enterで送信）";
+                        font-size: 13px; color: Theme.gray-medium; vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    x: parent.width - 164px; y: 34px; width: 72px; height: 44px;
+                    border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
+                    Text { width: 100%; height: 100%; text: "取消"; font-size: 13px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.catchup-act("reply-cancel", ""); } }
+                }
+                Rectangle {
+                    x: parent.width - 84px; y: 34px; width: 68px; height: 44px;
+                    border-radius: 6px; background: Theme.primary;
+                    Text { width: 100%; height: 100%; text: "送信"; font-size: 14px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.catchup-act("reply-send", ""); } }
+                }
             }
         }
     }
