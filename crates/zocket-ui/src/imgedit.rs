@@ -2114,9 +2114,9 @@ mod tests {
         assert!(!png.is_empty());
 
         editor.set_tool("crop");
-        editor.pointer(0, 10.0, 10.0, false);
-        editor.pointer(1, 110.0, 60.0, false);
-        editor.pointer(2, 110.0, 60.0, false);
+        editor.pointer(0, 20.0, 20.0, false);
+        editor.pointer(1, 120.0, 70.0, false);
+        editor.pointer(2, 120.0, 70.0, false);
         let rendered = editor.render(false).expect("render");
         assert_eq!(rendered.dimensions(), (100, 50));
         editor.undo();
