@@ -152,6 +152,7 @@ export component Sidebar inherits Rectangle {
     in property <int> schedule-missed: 0;
     in property <int> reminder-count: 0;
     in property <int> reminder-due: 0;
+    in property <int> catchup-count: 0;
     in-out property <string> search-text;
     in property <string> search-placeholder;
     in property <string> search-empty;
@@ -333,7 +334,7 @@ export component Sidebar inherits Rectangle {
         { id: "global-search", icon: "magnifier", label: "全検索" },
         { id: "schedule-send", icon: "clock", label: "予約" },
         { id: "attachments", icon: "clip", label: "添付" },
-        { id: "reminders", icon: "bell", label: "思い出" },
+        { id: "catchup", icon: "at", label: "キャッチ" },
     ]: Rectangle {
         x: 24px + index * 59px;
         y: 58px;
@@ -375,17 +376,17 @@ export component Sidebar inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if btn.id == "reminders" && root.reminder-count > 0: Rectangle {
+        if btn.id == "catchup" && root.catchup-count > 0: Rectangle {
             x: parent.width - 16px;
             y: -6px;
             width: max(18px, reminder-badge-label.preferred-width + 8px);
             height: 18px;
             border-radius: 9px;
-            background: root.reminder-due > 0 ? #f5455c : #5a616b;
+            background: #f5455c;
             reminder-badge-label := Text {
                 width: 100%;
                 height: 100%;
-                text: root.reminder-count;
+                text: root.catchup-count;
                 font-size: 11px;
                 font-weight: 700;
                 color: #ffffff;

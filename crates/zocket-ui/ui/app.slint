@@ -43,6 +43,18 @@ export struct ScheduleRow {
     files: string,
 }
 
+export struct CatchupRow {
+    key: string,
+    author: string,
+    room: string,
+    tag: string,
+    category: string,
+    text: string,
+    time: string,
+    unread: int,
+    selected: bool,
+}
+
 export struct ReminderRow {
     id: string,
     when: string,
@@ -4457,6 +4469,18 @@ export component App inherits Window {
     callback reminder-pick-day(int);
     callback reminder-pick-time(string, int);
     callback reminder-picker-act(string);
+    // Catch-up inbox.
+    in property <int> catchup-count: 0;
+    in property <[CatchupRow]> catchup-rows;
+    in property <[AttachChip]> catchup-chips;
+    in property <string> catchup-header;
+    in property <float> catchup-progress: 0;
+    in property <string> catchup-empty;
+    in property <int> catchup-selected: 0;
+    in-out property <int> catchup-focus-gen: 0;
+    callback catchup-act(string, string);
+    callback catchup-chip(string);
+    callback catchup-pick(int);
     // Presence status schedule popup.
     in-out property <bool> presence-open: false;
     in property <string> presence-now: "online";
@@ -5295,6 +5319,7 @@ export component App inherits Window {
             schedule-missed: root.schedule-missed;
             reminder-count: root.reminder-count;
             reminder-due: root.reminder-due;
+            catchup-count: root.catchup-count;
             tool(id, x) => { root.tool(id, x); }
             avatar-clicked => { root.avatar-clicked(); }
             open(id) => { root.open-room(id); }
@@ -6322,6 +6347,121 @@ export component App inherits Window {
         anchor-y: root.tip-y;
         anchor-w: root.tip-w;
         anchor-h: root.tip-h;
+    }
+
+    if root.screen == "catchup": catchup-scope := FocusScope {
+        x: Theme.sidebar-width;
+        width: parent.width - Theme.sidebar-width;
+        height: parent.height;
+        init => { catchup-scope.focus(); }
+        property <int> seen-focus-gen: root.catchup-focus-gen;
+        changed seen-focus-gen => { catchup-scope.focus(); }
+        property <int> seen-selected: root.catchup-selected;
+        changed seen-selected => {
+            if root.catchup-selected >= 0 {
+                if root.catchup-selected * 118px + catchup-list.content-y < 0px {
+                    catchup-list.content-y = -root.catchup-selected * 118px;
+                } else if (root.catchup-selected + 1) * 118px + catchup-list.content-y > catchup-list.height {
+                    catchup-list.content-y = catchup-list.height - (root.catchup-selected + 1) * 118px;
+                }
+            }
+        }
+        key-pressed(event) => {
+            if event.text == Key.UpArrow { root.catchup-act("up", ""); return accept; }
+            if event.text == Key.DownArrow { root.catchup-act("down", ""); return accept; }
+            if event.text == Key.Return { root.catchup-act("reply", ""); return accept; }
+            if event.text == "e" || event.text == "E" { root.catchup-act("read-next", ""); return accept; }
+            if event.text == "s" || event.text == "S" { root.catchup-act("snooze", ""); return accept; }
+            if event.text == Key.Escape { root.catchup-act("close", ""); return accept; }
+            reject
+        }
+        Rectangle {
+            width: 100%; height: 100%; background: #ffffff;
+            Text { x: 28px; y: 20px; text: "キャッチアップ"; font-size: 20px; font-weight: 700; color: #1f2329; }
+            Text { x: 196px; y: 26px; text: root.catchup-header; font-size: 13px; color: #6c727a; }
+            Rectangle {
+                x: parent.width - 216px; y: 18px; width: 140px; height: 32px;
+                border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
+                Text { width: 100%; height: 100%; text: "リマインド一覧" + (root.reminder-count > 0 ? " " + root.reminder-count : ""); font-size: 12px; font-weight: 700; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.catchup-act("reminders", ""); } }
+            }
+            TouchArea {
+                x: parent.width - 64px; y: 16px; width: 40px; height: 40px; mouse-cursor: pointer;
+                clicked => { root.catchup-act("close", ""); }
+                Text { width: 100%; height: 100%; text: "×"; font-size: 24px; color: Theme.gray; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Rectangle {
+                x: 28px; y: 58px; width: parent.width - 56px; height: 6px;
+                border-radius: 3px; background: #e1e5e8;
+                Rectangle {
+                    width: parent.width * root.catchup-progress; height: 100%;
+                    border-radius: 3px; background: Theme.primary;
+                }
+            }
+            HorizontalLayout {
+                x: 28px; y: 78px; spacing: 10px;
+                for chip in root.catchup-chips: Rectangle {
+                    width: chip-label.preferred-width + 28px; height: 30px; border-radius: 15px;
+                    background: chip.selected ? Theme.primary : #f2f3f5;
+                    border-width: 1px; border-color: chip.selected ? Theme.primary : #e1e5e8;
+                    chip-label := Text {
+                        width: 100%; height: 100%; text: chip.label; font-size: 13px;
+                        font-weight: chip.selected ? 700 : 400;
+                        color: chip.selected ? #ffffff : Theme.text;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.catchup-chip(chip.id); } }
+                }
+            }
+            if root.catchup-rows.length == 0: Text {
+                width: 100%; y: 180px; text: root.catchup-empty;
+                font-size: 15px; color: Theme.gray; horizontal-alignment: center;
+            }
+            catchup-list := Flickable {
+                x: 28px; y: 122px; width: parent.width - 56px; height: parent.height - 122px - 44px;
+                content-height: catchup-rows-layout.preferred-height;
+                catchup-rows-layout := VerticalLayout {
+                    spacing: 12px;
+                    for row[index] in root.catchup-rows: Rectangle {
+                        height: 106px; border-radius: 10px;
+                        border-width: row.selected ? 2px : 1px;
+                        border-color: row.selected ? Theme.primary : #e1e5e8;
+                        background: row.selected ? #eef5ff : #ffffff;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.catchup-pick(index); } }
+                        Rectangle {
+                            x: 20px; y: 16px; width: 40px; height: 40px; border-radius: 20px;
+                            background: row.category == "reminder" ? #f5455c : (row.category == "mention" ? #1d74f5 : (row.category == "dm" ? #f5a623 : #5a616b));
+                            Text { width: 100%; height: 100%; text: row.author; font-size: 11px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                        }
+                        Text { x: 74px; y: 16px; text: row.author; font-size: 14px; font-weight: 700; color: #1f2329; }
+                        Text { x: 74px + author-w.preferred-width + 10px; y: 18px; text: row.room; font-size: 13px; color: #6c727a; }
+                        author-w := Text { visible: false; text: row.author; font-size: 14px; font-weight: 700; }
+                        Rectangle {
+                            x: parent.width - 190px; y: 14px; width: tag-label.preferred-width + 18px; height: 22px; border-radius: 11px;
+                            background: row.category == "mention" || row.category == "reminder" ? #f5455c : #5a616b;
+                            tag-label := Text { width: 100%; height: 100%; text: row.tag + (row.unread > 1 ? " " + row.unread + "件" : ""); font-size: 11px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Text { x: parent.width - 76px; y: 17px; width: 56px; text: row.time; font-size: 13px; color: #6c727a; horizontal-alignment: right; }
+                        Text { x: 74px; y: 40px; width: parent.width - 94px; text: row.text; font-size: 14px; color: Theme.text; overflow: elide; }
+                        HorizontalLayout {
+                            x: 74px; y: 66px; spacing: 10px;
+                            for act in [{id: "reply", label: "返信する"}, {id: "read-next", label: "既読にして次へ"}, {id: "snooze", label: "あとで"}, {id: "open", label: "部屋を開く"}]: Rectangle {
+                                width: act-label.preferred-width + 28px; height: 28px; border-radius: 6px;
+                                border-width: 1px; border-color: act.id == "reply" ? Theme.primary : #e1e5e8;
+                                background: act.id == "reply" ? Theme.primary : #ffffff;
+                                act-label := Text { width: 100%; height: 100%; text: act.label; font-size: 13px; font-weight: act.id == "reply" ? 700 : 400; color: act.id == "reply" ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.catchup-pick(index); root.catchup-act(act.id, row.key); } }
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                x: 28px; y: parent.height - 32px;
+                text: "↑↓ 選択　Enter 返信　E 既読にして次へ　S あとで（スヌーズ）　Esc 閉じる";
+                font-size: 12px; color: #9ea2a8;
+            }
+        }
     }
 
     if root.popover-open: Popover {

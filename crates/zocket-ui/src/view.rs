@@ -234,6 +234,7 @@ fn avatar_key(room: &Room) -> String {
 
 pub fn sidebar(ui: &App, state: &Shared) {
     tools(ui, state);
+    crate::paint_catchup_badge(ui, state);
     let placeholder = {
         let lang = state.borrow().lang.clone();
         crate::shortcut::search_placeholder(&t(&lang, "Search"), cfg!(target_os = "macos"))
