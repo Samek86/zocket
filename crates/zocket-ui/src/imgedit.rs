@@ -1872,11 +1872,6 @@ pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
         repaint!(weak);
     });
     let weak = window.as_weak();
-    window.on_save_as(move |format, quality| {
-        save_as(format.as_str(), quality);
-        repaint!(weak);
-    });
-    let weak = window.as_weak();
     let app_weak = ui.as_weak();
     let shared = state.clone();
     window.on_act(move |act| {
@@ -1985,35 +1980,6 @@ pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
     paint(&window);
     let _ = window.show();
     WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
-}
-
-fn save_as(format: &str, quality: i32) {
-    let rendered = EDITOR.with(|slot| {
-        slot.borrow().as_ref().and_then(|editor| editor.render(false))
-    });
-    let Some(image) = rendered else {
-        set_status("保存できませんでした");
-        return;
-    };
-    let jpeg = format.eq_ignore_ascii_case("jpeg");
-    let name = if jpeg { "pasted-image.jpg" } else { "pasted-image.png" };
-    let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
-        return;
-    };
-    let result = if jpeg {
-        let rgb = image::DynamicImage::ImageRgba8(image).to_rgb8();
-        let mut bytes = Vec::new();
-        let encoder =
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(10, 100) as u8);
-        rgb.write_with_encoder(encoder)
-            .and_then(|()| std::fs::write(&path, bytes).map_err(image::ImageError::IoError))
-    } else {
-        image.save_with_format(&path, image::ImageFormat::Png)
-    };
-    match result {
-        Ok(()) => set_status("Saved"),
-        Err(_) => set_status("保存できませんでした"),
-    }
 }
 
 /// Windows system OCR (offline). Returns recognized text.
