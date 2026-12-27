@@ -6366,10 +6366,10 @@ export component App inherits Window {
         property <int> seen-selected: root.catchup-selected;
         changed seen-selected => {
             if root.catchup-selected >= 0 {
-                if root.catchup-selected * 118px + catchup-list.content-y < 0px {
-                    catchup-list.content-y = -root.catchup-selected * 118px;
-                } else if (root.catchup-selected + 1) * 118px + catchup-list.content-y > catchup-list.height {
-                    catchup-list.content-y = catchup-list.height - (root.catchup-selected + 1) * 118px;
+                if root.catchup-selected * 138px + catchup-list.content-y < 0px {
+                    catchup-list.content-y = -root.catchup-selected * 138px;
+                } else if (root.catchup-selected + 1) * 138px + catchup-list.content-y > catchup-list.height {
+                    catchup-list.content-y = catchup-list.height - (root.catchup-selected + 1) * 138px;
                 }
             }
         }
