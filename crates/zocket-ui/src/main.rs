@@ -8479,6 +8479,21 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// One-paragraph snippet for list cards (reminder / scheduled / catch-up).
+/// Collapses every run of whitespace (newlines included) to a single space
+/// and truncates with an ellipsis, so a long multiline message can never
+/// paint past its fixed-height card. The Slint side additionally clips the
+/// text to two lines.
+fn card_snippet(text: &str, max_chars: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max_chars {
+        flat
+    } else {
+        let cut: String = flat.chars().take(max_chars).collect();
+        format!("{}…", cut.trim_end())
+    }
+}
+
 fn paint_schedule(ui: &App, state: &Shared) {
     let st = state.borrow();
     ui.set_schedule_missed(schedule::missed_count(&st.scheduled));
@@ -8489,7 +8504,7 @@ fn paint_schedule(ui: &App, state: &Shared) {
             id: entry.id.clone().into(),
             when: schedule::format_local(entry.due).into(),
             room: entry.room_label.clone().into(),
-            text: entry.text.lines().next().unwrap_or("").chars().take(80).collect::<String>().into(),
+            text: card_snippet(&entry.text, 100).into(),
             status: schedule::status_label(&entry.status).into(),
             missed: entry.status == "missed",
             files: if entry.files.is_empty() {
@@ -9161,7 +9176,7 @@ fn paint_reminders(ui: &App, state: &Shared) {
             when: reminders::due_label(entry.due, now).into(),
             room: entry.room_label.clone().into(),
             author: entry.author.clone().into(),
-            text: entry.text.lines().next().unwrap_or("").chars().take(80).collect::<String>().into(),
+            text: card_snippet(&entry.text, 72).into(),
             due: entry.status == "due",
         })
         .collect();
@@ -9583,7 +9598,7 @@ fn paint_catchup(ui: &App, state: &Shared) {
             room: item.room_label.clone().into(),
             tag: item.tag.clone().into(),
             category: item.category.clone().into(),
-            text: item.text.clone().into(),
+            text: card_snippet(&item.text, 96).into(),
             time: item.time_label.clone().into(),
             unread: item.unread,
             selected: index == selected,
@@ -21961,5 +21976,23 @@ mod server_url_tests {
         assert!(!server_url_missing(true, "https://chat.example"));
         // Server already known: the field is hidden and its text is not asked for.
         assert!(!server_url_missing(false, ""));
+    }
+}
+
+#[cfg(test)]
+mod card_snippet_tests {
+    use super::card_snippet;
+
+    #[test]
+    fn multiline_snippet_is_flattened_and_clamped() {
+        let long = "おはよう\nありがとうございます。\nごちそうさまでした\nお誕生日おめでとう\nははははは\nこれぐらい\n長い\n文章を書くと\nスクロールがおかしくなる";
+        let out = card_snippet(long, 72);
+        assert!(!out.contains('\n'), "{out}");
+        assert!(out.chars().count() <= 73, "{out}");
+        let huge = "あ".repeat(500);
+        let out = card_snippet(&huge, 72);
+        assert_eq!(out.chars().count(), 73);
+        assert!(out.ends_with('…'));
+        assert_eq!(card_snippet("  短い\n文  ", 72), "短い 文");
     }
 }
