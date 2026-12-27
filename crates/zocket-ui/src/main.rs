@@ -6,6 +6,7 @@ mod avatar;
 mod away;
 mod badge;
 mod bcast;
+mod catchup;
 mod brand;
 mod call;
 mod compose;
@@ -330,6 +331,15 @@ pub struct State {
     /// What the reminder preset menu / picker acts on: `new` (the
     /// message in `target`), an entry id (resnooze), or empty.
     pub reminder_context: String,
+    pub catchup_items: Vec<catchup::Item>,
+    pub catchup_filter: String,
+    pub catchup_selected: usize,
+    pub catchup_processed: usize,
+    pub catchup_loading: bool,
+    pub catchup_gen: u64,
+    pub catchup_queue: Vec<catchup::RoomSnap>,
+    pub catchup_rooms_done: usize,
+    pub catchup_rooms_total: usize,
     pub schedule_room: usize,
     pub schedule_edit: String,
     /// Month shown in the schedule calendar picker; `(0, 0)` follows the
@@ -960,6 +970,15 @@ impl State {
             reminders: Vec::new(),
             reminder_cal: (0, 0),
             reminder_context: String::new(),
+            catchup_items: Vec::new(),
+            catchup_filter: "all".into(),
+            catchup_selected: 0,
+            catchup_processed: 0,
+            catchup_loading: false,
+            catchup_gen: 0,
+            catchup_queue: Vec::new(),
+            catchup_rooms_done: 0,
+            catchup_rooms_total: 0,
             schedule_room: 0,
             schedule_edit: String::new(),
             schedule_cal: (0, 0),
@@ -2643,6 +2662,7 @@ fn wire(ui: &App, state: &Shared) {
             "schedule-send" => open_schedule(&ui, state),
             "attachments" => attachments::open(&ui, state),
             "reminders" => open_reminders(&ui, state),
+            "catchup" => open_catchup(&ui, state),
             "create" => open_create(&ui, state),
             other => view::open_popover(&ui, state, other, x, 56.0, false),
         }
@@ -2741,6 +2761,23 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_schedule_close, |ui, state| {
         popup::close(&ui, state);
         ui.set_screen("main".into());
+    });
+    on!(ui, state, on_catchup_act, |ui, state, act, id| {
+        catchup_act(&ui, state, act.as_str(), id.as_str());
+    });
+    on!(ui, state, on_catchup_chip, |ui, state, id| {
+        {
+            let mut st = state.borrow_mut();
+            st.catchup_filter = id.to_string();
+            st.catchup_selected = 0;
+        }
+        paint_catchup(&ui, state);
+    });
+    on!(ui, state, on_catchup_pick, |ui, state, index| {
+        if index >= 0 {
+            state.borrow_mut().catchup_selected = index as usize;
+            paint_catchup(&ui, state);
+        }
     });
     on!(ui, state, on_reminder_act, |ui, state, act, id| {
         reminder_act(&ui, state, act.as_str(), id.as_str());
@@ -9258,6 +9295,52 @@ fn apply_reminder_due(ui: &App, state: &Shared, due: i64) {
             reminders::sort_oldest_first(&mut st.reminders);
             reminders::save(&st.reminders);
         }
+    } else if let Some(key) = context.strip_prefix("catchup:") {
+        let key = key.to_string();
+        let item = {
+            let mut st = state.borrow_mut();
+            let item = st.catchup_items.iter().find(|item| item.key == key).cloned();
+            if item.is_some() {
+                st.catchup_items.retain(|item| item.key != key);
+                st.catchup_processed += 1;
+            }
+            item
+        };
+        let Some(item) = item else {
+            return;
+        };
+        if !item.reminder_id.is_empty() {
+            // Snoozing an overdue reminder resnoozes that entry.
+            let mut st = state.borrow_mut();
+            if let Some(entry) = st
+                .reminders
+                .iter_mut()
+                .find(|entry| entry.id == item.reminder_id)
+            {
+                entry.due = due;
+                entry.status = "pending".into();
+            }
+            reminders::sort_oldest_first(&mut st.reminders);
+            reminders::save(&st.reminders);
+        } else {
+            let now = now_secs();
+            let entry = reminders::Entry {
+                id: format!("{}-{}-{}", now, item.message_id, state.borrow().reminders.len()),
+                room_id: item.room_id.clone(),
+                room_label: item.room_label.clone(),
+                message_id: item.message_id.clone(),
+                author: item.author.clone(),
+                text: item.text.clone(),
+                due,
+                status: "pending".into(),
+                created: now,
+            };
+            let mut st = state.borrow_mut();
+            st.reminders.push(entry);
+            reminders::sort_oldest_first(&mut st.reminders);
+            reminders::save(&st.reminders);
+        }
+        paint_catchup(ui, state);
     } else if !context.is_empty() {
         let mut st = state.borrow_mut();
         if let Some(entry) = st.reminders.iter_mut().find(|entry| entry.id == context) {
@@ -9299,6 +9382,376 @@ fn tick_reminders(ui: &App, state: &Shared) {
             &entry.room_id,
             &entry.message_id,
         );
+    }
+}
+
+fn catchup_room_snaps(state: &Shared) -> Vec<catchup::RoomSnap> {
+    let st = state.borrow();
+    st.rooms
+        .iter()
+        .map(|room| catchup::RoomSnap {
+            id: room.id.clone(),
+            label: if room.kind == "d" {
+                room.name.clone()
+            } else if room.name.is_empty() {
+                room.id.clone()
+            } else {
+                format!("#{}", room.name)
+            },
+            kind: room.kind.clone(),
+            unread: room.unread,
+            user_mentions: room
+                .sub
+                .get("userMentions")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0) as i32,
+            group_mentions: room
+                .sub
+                .get("groupMentions")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0) as i32,
+            favorite: room.favorite,
+            muted: catchup::muted(&room.sub),
+            ls: zocket_protocol::ts_string(room.sub.get("ls")),
+            attempts: 0,
+        })
+        .collect()
+}
+
+pub fn paint_catchup_badge(ui: &App, state: &Shared) {
+    let snaps = catchup_room_snaps(state);
+    let due = reminders::due_count(&state.borrow().reminders);
+    ui.set_catchup_count(catchup::badge_count(&snaps, due));
+}
+
+fn open_catchup(ui: &App, state: &Shared) {
+    if ui.get_screen().as_str() == "catchup" {
+        ui.set_screen("main".into());
+        return;
+    }
+    if !state.borrow().flex.is_empty() {
+        close_flex_tab(ui, state);
+    }
+    ui.set_popover_open(false);
+    let queue: Vec<catchup::RoomSnap> = catchup_room_snaps(state)
+        .into_iter()
+        .filter(|room| !room.muted && (room.unread > 0 || room.user_mentions > 0))
+        .collect();
+    let now = now_secs();
+    let reminder_items: Vec<catchup::Item> = state
+        .borrow()
+        .reminders
+        .iter()
+        .filter(|entry| entry.status == "due")
+        .map(|entry| catchup::reminder_item(entry, now))
+        .collect();
+    {
+        let mut st = state.borrow_mut();
+        st.catchup_gen = st.catchup_gen.wrapping_add(1);
+        st.catchup_items = reminder_items;
+        st.catchup_filter = "all".into();
+        st.catchup_selected = 0;
+        st.catchup_processed = 0;
+        st.catchup_rooms_done = 0;
+        st.catchup_rooms_total = queue.len();
+        st.catchup_loading = !queue.is_empty();
+        st.catchup_queue = queue;
+    }
+    ui.set_screen("catchup".into());
+    paint_catchup(ui, state);
+    ui.set_catchup_focus_gen(ui.get_catchup_focus_gen().wrapping_add(1));
+    catchup_fetch_batch(ui, state);
+}
+
+/// Rate-limit-aware unread fetch: batches of four rooms, a short pace
+/// between batches, and one retry after a longer wait when the server
+/// answers too-many-requests (the global-search queue's discipline).
+/// `loadHistory` only: opening catch-up never marks anything read.
+fn catchup_fetch_batch(ui: &App, state: &Shared) {
+    let (gen, batch, me) = {
+        let mut st = state.borrow_mut();
+        if st.catchup_queue.is_empty() {
+            st.catchup_loading = false;
+            paint_catchup(ui, state);
+            return;
+        }
+        let take = st.catchup_queue.len().min(4);
+        let batch: Vec<catchup::RoomSnap> = st.catchup_queue.drain(..take).collect();
+        (st.catchup_gen, batch, st.my_username())
+    };
+    let Some(session) = session(state) else {
+        state.borrow_mut().catchup_loading = false;
+        paint_catchup(ui, state);
+        return;
+    };
+    background(
+        move || {
+            let results = jobs::parallel_map(batch, 4, |room| {
+                let want = (room.unread as i64).clamp(1, 50);
+                let ls = if room.ls.is_empty() {
+                    None
+                } else {
+                    Some(json!(room.ls))
+                };
+                match session.load_history(&room.id, None, want, ls.as_ref()) {
+                    Ok(page) => {
+                        let items: Vec<catchup::Item> = page
+                            .messages
+                            .iter()
+                            .filter(|message| room.ls.is_empty() || message.ts > room.ls)
+                            .filter_map(|message| catchup::classify(&room, message, &me))
+                            .collect();
+                        (room, items, None)
+                    }
+                    Err(err) => (room, Vec::new(), Some(err.to_string())),
+                }
+            });
+            (gen, results)
+        },
+        catchup_batch_done,
+    );
+}
+
+fn catchup_batch_done(
+    ui: &App,
+    state: &Shared,
+    loaded: (u64, Vec<(catchup::RoomSnap, Vec<catchup::Item>, Option<String>)>),
+) {
+    let (gen, results) = loaded;
+    if state.borrow().catchup_gen != gen {
+        return;
+    }
+    let mut rate_limited = false;
+    {
+        let mut st = state.borrow_mut();
+        for (room, items, error) in results {
+            match error {
+                None => {
+                    st.catchup_rooms_done += 1;
+                    for item in items {
+                        if !st.catchup_items.iter().any(|known| known.key == item.key) {
+                            st.catchup_items.push(item);
+                        }
+                    }
+                }
+                Some(error) if catchup::is_rate_limited(&error) && room.attempts == 0 => {
+                    rate_limited = true;
+                    let mut retry = room;
+                    retry.attempts += 1;
+                    st.catchup_queue.push(retry);
+                }
+                Some(_) => {
+                    st.catchup_rooms_done += 1;
+                }
+            }
+        }
+        catchup::sort_items(&mut st.catchup_items);
+    }
+    paint_catchup(ui, state);
+    if state.borrow().catchup_queue.is_empty() {
+        state.borrow_mut().catchup_loading = false;
+        paint_catchup(ui, state);
+        return;
+    }
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    slint::Timer::single_shot(
+        std::time::Duration::from_millis(if rate_limited { 5000 } else { 250 }),
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                if shared.borrow().catchup_gen == gen {
+                    catchup_fetch_batch(&ui, &shared);
+                }
+            }
+        },
+    );
+}
+
+fn paint_catchup(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    let visible = catchup::filtered(&st.catchup_items, &st.catchup_filter);
+    let selected = st.catchup_selected.min(visible.len().saturating_sub(1));
+    let rows: Vec<CatchupRow> = visible
+        .iter()
+        .enumerate()
+        .map(|(index, item)| CatchupRow {
+            key: item.key.clone().into(),
+            author: item.author.clone().into(),
+            room: item.room_label.clone().into(),
+            tag: item.tag.clone().into(),
+            category: item.category.clone().into(),
+            text: item.text.clone().into(),
+            time: item.time_label.clone().into(),
+            unread: item.unread,
+            selected: index == selected,
+        })
+        .collect();
+    let chips: Vec<AttachChip> = catchup::chip_counts(&st.catchup_items)
+        .into_iter()
+        .map(|(id, label, count)| AttachChip {
+            id: id.into(),
+            label: format!("{label} {count}").into(),
+            selected: st.catchup_filter == id,
+        })
+        .collect();
+    let total = st.catchup_processed + st.catchup_items.len();
+    let progress = if total == 0 {
+        0.0
+    } else {
+        st.catchup_processed as f32 / total as f32
+    };
+    let header = format!(
+        "{}件 ・ {}/{} 処理済み{}",
+        st.catchup_items.len(),
+        st.catchup_processed,
+        total,
+        if st.catchup_loading {
+            format!(
+                " ・ 読み込み中 {}/{} 部屋",
+                st.catchup_rooms_done, st.catchup_rooms_total
+            )
+        } else {
+            String::new()
+        }
+    );
+    let empty = if st.catchup_loading {
+        "未読を読み込んでいます…"
+    } else if total > 0 && st.catchup_items.is_empty() {
+        "すべて処理しました"
+    } else {
+        "未読はありません"
+    };
+    drop(st);
+    ui.set_catchup_rows(model(rows));
+    ui.set_catchup_chips(model(chips));
+    ui.set_catchup_header(header.into());
+    ui.set_catchup_progress(progress);
+    ui.set_catchup_empty(empty.into());
+    ui.set_catchup_selected(selected as i32);
+    paint_catchup_badge(ui, state);
+}
+
+fn catchup_selected_item(state: &Shared) -> Option<catchup::Item> {
+    let st = state.borrow();
+    let visible = catchup::filtered(&st.catchup_items, &st.catchup_filter);
+    visible
+        .get(st.catchup_selected.min(visible.len().saturating_sub(1)))
+        .map(|item| (*item).clone())
+}
+
+fn catchup_remove_room(state: &Shared, room_id: &str) {
+    let mut st = state.borrow_mut();
+    let before = st.catchup_items.len();
+    st.catchup_items.retain(|item| item.room_id != room_id);
+    st.catchup_processed += before - st.catchup_items.len();
+}
+
+fn catchup_act(ui: &App, state: &Shared, act: &str, id: &str) {
+    match act {
+        "close" => {
+            state.borrow_mut().catchup_gen = state.borrow().catchup_gen.wrapping_add(1);
+            ui.set_screen("main".into());
+        }
+        "reminders" => open_reminders(ui, state),
+        "up" | "down" => {
+            let mut st = state.borrow_mut();
+            let len = catchup::filtered(&st.catchup_items, &st.catchup_filter).len();
+            if len > 0 {
+                st.catchup_selected = if act == "down" {
+                    (st.catchup_selected + 1).min(len - 1)
+                } else {
+                    st.catchup_selected.saturating_sub(1)
+                };
+            }
+            drop(st);
+            paint_catchup(ui, state);
+        }
+        "read-next" => {
+            let Some(item) = catchup_selected_item(state) else {
+                return;
+            };
+            if item.priority == 0 {
+                // A reminder is handled by opening/snoozing/deleting;
+                // read-next just drops the entry.
+                reminder_act(ui, state, "delete", &item.reminder_id);
+                let mut st = state.borrow_mut();
+                st.catchup_items.retain(|known| known.key != item.key);
+                st.catchup_processed += 1;
+                drop(st);
+                paint_catchup(ui, state);
+                return;
+            }
+            if let Some(session) = session(state) {
+                session.mark_read(&item.room_id);
+            }
+            {
+                let mut st = state.borrow_mut();
+                if let Some(room) = st.rooms.iter_mut().find(|room| room.id == item.room_id) {
+                    mark_room_read(room);
+                }
+            }
+            catchup_remove_room(state, &item.room_id);
+            view::sidebar(ui, state);
+            paint_catchup(ui, state);
+        }
+        "snooze" => {
+            let Some(item) = catchup_selected_item(state) else {
+                return;
+            };
+            state.borrow_mut().reminder_context = format!("catchup:{}", item.key);
+            view::open_popover(ui, state, "reminder", 320.0, 140.0, false);
+        }
+        "open" => {
+            let item = if id.is_empty() {
+                catchup_selected_item(state)
+            } else {
+                state
+                    .borrow()
+                    .catchup_items
+                    .iter()
+                    .find(|item| item.key == id)
+                    .cloned()
+            };
+            let Some(item) = item else {
+                return;
+            };
+            if item.priority == 0 {
+                reminder_act(ui, state, "delete", &item.reminder_id);
+            }
+            catchup_remove_room(state, &item.room_id);
+            ui.set_screen("main".into());
+            jump_to_message_id(ui, state, &item.room_id, &item.message_id);
+        }
+        "reply" => {
+            let Some(item) = catchup_selected_item(state) else {
+                return;
+            };
+            let kind = state
+                .borrow()
+                .rooms
+                .iter()
+                .find(|room| room.id == item.room_id)
+                .map(|room| room.kind.clone())
+                .unwrap_or_else(|| "c".into());
+            if item.priority == 0 {
+                reminder_act(ui, state, "delete", &item.reminder_id);
+            }
+            catchup_remove_room(state, &item.room_id);
+            ui.set_screen("main".into());
+            jump_to_message_id(ui, state, &item.room_id, &item.message_id);
+            state.borrow_mut().reply = Some(zocket_protocol::ReplyDraft {
+                message_id: item.message_id.clone(),
+                room_id: item.room_id.clone(),
+                source_room_id: item.room_id.clone(),
+                room_kind: kind,
+                author: item.username.clone(),
+                text: item.text.clone(),
+                mention: true,
+            });
+            view::paint_reply(ui, state);
+            ui.invoke_focus_composer();
+        }
+        _ => {}
     }
 }
 
