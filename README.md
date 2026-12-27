@@ -12,6 +12,7 @@ Zocket.Chat is a from-scratch Rust + Slint desktop client for an existing Rocket
 - 添付ファイル一覧 (all-rooms attachments: type/room/search filters, thumbnails, Space QuickLook, click jumps to the exact message)
 - 外部API (local REST + SSE on 127.0.0.1, off by default, token + scopes; see `docs/external-api-design.md`)
 - ファイルサーバー UNC パスのリンク化 (\\server\share paths open the folder in Explorer)
+- 画像編集 (paste image editor modeled on enquadre: pen/highlight/arrow/rectangle/text/redact/crop/frame/spotlight/step/color picker, rotate/flip, zoom, copy/save PNG·JPEG, paste layer, Windows OCR; see THIRD-PARTY-NOTICES.md)
 - Single instance, tray resident, Japanese IME, GitHub-release auto-update
 - First launch imports the official client's server and login session
 

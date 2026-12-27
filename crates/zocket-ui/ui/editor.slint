@@ -1,26 +1,58 @@
-// Image paste pre-send editor (PicPick-like vector objects), separate
-// window. The object layer is rendered by Rust from the same SVG model
-// used for the final PNG, so preview and sent image match.
+// Image paste pre-send editor modeled on the enquadre editor window
+// (floating dock + tool tray on a dark dotted stage). Editing only:
+// no screenshot capture. Send uploads to the room open at paste time.
 import { Theme } from "theme.slint";
-import { Icon } from "icons.slint";
 
-component ToolButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected;
+component IconBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    in property <string> badge;
     callback picked();
-    width: label-text.preferred-width + 24px;
+    width: 32px;
     height: 32px;
-    border-radius: 4px;
-    border-width: 1px;
-    border-color: root.selected ? Theme.primary : #d6dae0;
-    background: root.selected ? Theme.primary : (touch.has-hover ? #f2f3f5 : #ffffff);
+    border-radius: 8px;
+    background: root.selected ? #2a2a2e : (touch.has-hover && root.enabled ? #80808a26 : transparent);
+    border-width: root.selected ? 1px : 0px;
+    border-color: #80808a33;
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.glyph;
+        font-size: 16px;
+        color: root.enabled ? #fafafa : #80808a;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.badge != "": Text {
+        x: parent.width - 11px;
+        y: parent.height - 13px;
+        width: 10px;
+        text: root.badge;
+        font-size: 10px;
+        color: #ababb4;
+        horizontal-alignment: right;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { if root.enabled { root.picked(); } }
+    }
+}
+
+component TextBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback picked();
+    width: label-text.preferred-width + 16px;
+    height: 26px;
+    border-radius: 6px;
+    background: root.selected ? #2a2a2e : (touch.has-hover ? #80808a26 : transparent);
     label-text := Text {
         width: 100%;
         height: 100%;
         text: root.label;
-        font-size: 13px;
-        font-weight: root.selected ? 700 : 400;
-        color: root.selected ? #ffffff : Theme.text;
+        font-size: 12px;
+        color: root.selected ? #fafafa : #ababb4;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -30,62 +62,223 @@ component ToolButton inherits Rectangle {
     }
 }
 
+component Swatch inherits Rectangle {
+    in property <color> fill-color;
+    in property <bool> selected: false;
+    callback picked();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: touch.has-hover ? #80808a26 : transparent;
+    Rectangle {
+        x: 5px;
+        y: 5px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.fill-color;
+        border-width: 1px;
+        border-color: #fafafa26;
+        if root.selected: Text {
+            width: 100%;
+            height: 100%;
+            text: "✓";
+            font-size: 11px;
+            font-weight: 700;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+}
+
+component MiniSlider inherits Rectangle {
+    in property <string> label;
+    in property <float> value; // 0..1
+    in property <string> value-text;
+    callback changed(float);
+    width: 168px;
+    height: 28px;
+    Text {
+        x: 0px;
+        width: 44px;
+        height: 100%;
+        text: root.label;
+        font-size: 12px;
+        color: #9696a0;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        x: 48px;
+        y: 12px;
+        width: 76px;
+        height: 4px;
+        border-radius: 2px;
+        background: #3b3b40;
+        Rectangle {
+            x: 0px;
+            width: parent.width * clamp(root.value, 0, 1);
+            height: 100%;
+            border-radius: 2px;
+            background: #e07a95;
+        }
+        Rectangle {
+            x: parent.width * clamp(root.value, 0, 1) - 7px;
+            y: -5px;
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: #202023;
+            border-width: 2px;
+            border-color: #e07a95;
+        }
+    }
+    Text {
+        x: 128px;
+        width: 40px;
+        height: 100%;
+        text: root.value-text;
+        font-size: 12px;
+        color: #ababb4;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        x: 44px;
+        width: 84px;
+        height: 100%;
+        mouse-cursor: ew-resize;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.changed(clamp((self.mouse-x - 4px) / 76px, 0, 1));
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.changed(clamp((self.mouse-x - 4px) / 76px, 0, 1));
+            }
+        }
+    }
+}
+
+component Divider inherits Rectangle {
+    width: 1px;
+    height: 20px;
+    background: #ffffff1a;
+}
+
 export component ImageEditorWindow inherits Window {
     title: "画像を編集";
-    preferred-width: 1220px;
-    preferred-height: 780px;
-    min-width: 760px;
-    min-height: 560px;
-    background: #3a3f47;
+    preferred-width: 1080px;
+    preferred-height: 700px;
+    min-width: 880px;
+    min-height: 520px;
+    background: #171719;
     default-font-family: Theme.font;
-    default-font-size: Theme.font-size;
+    default-font-size: 13px;
 
-    in property <image> base-image;
-    in property <image> overlay-image;
+    in property <image> preview-image;
     in property <int> img-w: 1;
     in property <int> img-h: 1;
     in property <string> tool: "pen";
-    in property <string> ink: "#e01e2b";
-    in property <int> stroke: 4;
-    in property <bool> fill-on: false;
-    property <bool> shift-down: false;
+    in property <string> ink: "#ff3b30";
+    in property <float> size-value: 4;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> has-selection: false;
-    // Selection / crop rectangles in image coordinates; w<=0 hides.
     in property <float> sel-x;
     in property <float> sel-y;
     in property <float> sel-w;
     in property <float> sel-h;
+    in property <bool> crop-mode: false;
     in property <float> crop-x;
     in property <float> crop-y;
     in property <float> crop-w;
     in property <float> crop-h;
+    in property <string> crop-dims;
+    in property <int> crop-aspect: 0;
+    in property <string> redact-style: "pixels";
+    in property <bool> redact-outside: false;
+    in property <float> strength: 0.6;
+    in property <bool> frame-on: false;
+    in property <int> frame-bg: 0; // -1 none, 0..9 preset, 10 custom
+    in property <float> frame-padding: 48;
+    in property <float> frame-radius: 16;
+    in property <bool> frame-shadow: true;
+    in property <float> frame-angle: 135;
+    in property <int> gradient-stop: 0;
+    in property <string> picker-hex: "#ff3b30";
+    in property <string> picker-rgb: "";
+    in property <string> status;
     in property <bool> text-editing: false;
     in property <float> text-x;
     in property <float> text-y;
     in property <float> text-size: 28;
     in-out property <string> text-draft;
-    in property <string> status;
-    property <bool> confirm-reset: false;
+    in-out property <string> hex-draft;
+    in property <float> hsv-h: 0;
+    in property <float> hsv-s: 1;
+    in property <float> hsv-v: 1;
+
+    property <bool> shift-down: false;
+    property <bool> show-shortcuts: false;
+    property <bool> show-picker: false;
+    property <bool> show-format: false;
+    property <string> save-format: "PNG";
+    property <int> jpeg-quality: 92;
+    property <float> zoom: 1; // relative to fit
+    property <length> pan-x: 0px;
+    property <length> pan-y: 0px;
 
     callback tool-picked(string);
     callback color-picked(string);
-    callback stroke-picked(int);
     callback act(string);
-    // phase: 0 down, 1 move (pressed), 2 up, 3 double-click.
-    // Coordinates are image pixels.
+    callback slider(string, float);
     callback canvas-pointer(int, float, float, bool);
+    callback canvas-hover(float, float);
     callback text-commit();
     callback text-cancel();
+    callback hex-commit(string);
+    callback save-as(string, int);
 
-    property <length> canvas-y: 104px;
-    property <length> canvas-h: root.height - 104px - 56px;
-    property <float> scale: min(root.width / 1px / max(1, root.img-w), root.canvas-h / 1px / max(1, root.img-h)) * 0.96;
+    property <length> stage-y: 168px;
+    property <length> stage-h: root.height - 168px - 24px;
+    property <float> fit: min((root.width - 64px) / 1px / max(1, root.img-w), root.stage-h / 1px / max(1, root.img-h));
+    property <float> scale: root.fit * root.zoom;
     property <length> disp-w: root.img-w * root.scale * 1px;
     property <length> disp-h: root.img-h * root.scale * 1px;
-    property <length> ox: (root.width - root.disp-w) / 2;
-    property <length> oy: root.canvas-y + (root.canvas-h - root.disp-h) / 2;
+    property <length> ox: (root.width - root.disp-w) / 2 + root.pan-x;
+    property <length> oy: root.stage-y + (root.stage-h - root.disp-h) / 2 + root.pan-y;
+
+    function tray-label() -> string {
+        if root.has-selection && root.tool != "crop" && root.tool != "picker" { return "Selection"; }
+        if root.tool == "select" { return "Select"; }
+        if root.tool == "pen" { return "Pen"; }
+        if root.tool == "highlight" { return "Highlight"; }
+        if root.tool == "arrow" { return "Arrow"; }
+        if root.tool == "rect" { return "Rectangle"; }
+        if root.tool == "text" { return "Text"; }
+        if root.tool == "redact" { return "Redact"; }
+        if root.tool == "crop" { return "Crop"; }
+        if root.tool == "frame" { return "Frame"; }
+        if root.tool == "spotlight" { return "Spotlight"; }
+        if root.tool == "step" { return "Step"; }
+        return "Color picker";
+    }
+    function colored() -> bool {
+        return root.tool == "pen" || root.tool == "highlight" || root.tool == "arrow"
+            || root.tool == "rect" || root.tool == "text" || root.tool == "step"
+            || (root.has-selection && root.tool == "select");
+    }
+    function sized() -> bool {
+        return root.tool == "pen" || root.tool == "arrow" || root.tool == "rect"
+            || root.tool == "text" || root.tool == "step"
+            || (root.has-selection && root.tool == "select");
+    }
 
     FocusScope {
         x: 0px;
@@ -94,250 +287,684 @@ export component ImageEditorWindow inherits Window {
         height: 100%;
         init => { self.focus(); }
         key-pressed(event) => {
-            if event.text == Key.Shift {
-                root.shift-down = true;
-            }
-            if root.text-editing {
-                return reject;
-            }
-            if event.modifiers.control && (event.text == "d" || event.text == "D") {
-                root.act("duplicate");
-                return accept;
-            }
-            if event.text == Key.PageUp {
-                root.act("front");
-                return accept;
-            }
-            if event.text == Key.PageDown {
-                root.act("back");
-                return accept;
-            }
-            if !event.modifiers.control && !event.modifiers.alt {
-                if event.text == "v" || event.text == "V" { root.tool-picked("select"); return accept; }
-                if event.text == "p" || event.text == "P" { root.tool-picked("pen"); return accept; }
-                if event.text == "l" || event.text == "L" { root.tool-picked("line"); return accept; }
-                if event.text == "a" || event.text == "A" { root.tool-picked("arrow"); return accept; }
-                if event.text == "r" || event.text == "R" { root.tool-picked("rect"); return accept; }
-                if event.text == "e" || event.text == "E" { root.tool-picked("circle"); return accept; }
-                if event.text == "h" || event.text == "H" { root.tool-picked("highlight"); return accept; }
-                if event.text == "n" || event.text == "N" { root.tool-picked("step"); return accept; }
-                if event.text == "b" || event.text == "B" { root.tool-picked("mosaic"); return accept; }
-                if event.text == "t" || event.text == "T" { root.tool-picked("text"); return accept; }
-                if event.text == "c" || event.text == "C" { root.tool-picked("crop"); return accept; }
-                if event.text == "f" || event.text == "F" { root.act("fill"); return accept; }
-            }
+            if event.text == Key.Shift { root.shift-down = true; }
+            if root.text-editing || root.show-picker { return reject; }
             if event.modifiers.control && (event.text == "z" || event.text == "Z") {
-                root.act(event.modifiers.shift ? "redo" : "undo");
-                return accept;
+                root.act(event.modifiers.shift ? "redo" : "undo"); return accept;
             }
-            if event.modifiers.control && (event.text == "y" || event.text == "Y") {
-                root.act("redo");
-                return accept;
+            if event.modifiers.control && (event.text == "y" || event.text == "Y") { root.act("redo"); return accept; }
+            if event.modifiers.control && event.modifiers.shift && (event.text == "c" || event.text == "C") { root.act("ocr"); return accept; }
+            if event.modifiers.control && (event.text == "c" || event.text == "C") { root.act("copy"); return accept; }
+            if event.modifiers.control && event.modifiers.shift && (event.text == "s" || event.text == "S") {
+                root.save-as(root.save-format, root.jpeg-quality); return accept;
             }
-            if event.text == Key.Delete || event.text == Key.Backspace {
-                root.act("delete");
-                return accept;
+            if event.modifiers.control && (event.text == "s" || event.text == "S") {
+                root.save-as(root.save-format, root.jpeg-quality); return accept;
             }
+            if event.modifiers.control && (event.text == "v" || event.text == "V") { root.act("paste-layer"); return accept; }
+            if event.modifiers.control && (event.text == "d" || event.text == "D") { root.act("duplicate"); return accept; }
+            if event.modifiers.control && event.text == "]" { root.act("forward"); return accept; }
+            if event.modifiers.control && event.text == "[" { root.act("backward"); return accept; }
+            if event.modifiers.control && event.text == "1" { root.zoom = 1 / max(0.01, root.fit); root.pan-x = 0px; root.pan-y = 0px; return accept; }
+            if event.text == Key.Delete || event.text == Key.Backspace { root.act("delete"); return accept; }
             if event.text == Key.Escape {
-                root.act("cancel");
-                return accept;
+                if root.show-shortcuts { root.show-shortcuts = false; return accept; }
+                if root.show-format { root.show-format = false; return accept; }
+                if root.tool == "crop" { root.tool-picked("select"); return accept; }
+                root.act("cancel"); return accept;
+            }
+            if event.text == Key.Return && root.tool == "crop" { root.tool-picked("select"); return accept; }
+            if event.text == Key.LeftArrow { root.act(root.shift-down ? "nudge-left-10" : "nudge-left"); return accept; }
+            if event.text == Key.RightArrow { root.act(root.shift-down ? "nudge-right-10" : "nudge-right"); return accept; }
+            if event.text == Key.UpArrow { root.act(root.shift-down ? "nudge-up-10" : "nudge-up"); return accept; }
+            if event.text == Key.DownArrow { root.act(root.shift-down ? "nudge-down-10" : "nudge-down"); return accept; }
+            if !event.modifiers.control && !event.modifiers.alt {
+                if event.text == "?" { root.show-shortcuts = !root.show-shortcuts; return accept; }
+                if event.text == "1" || event.text == "v" || event.text == "V" { root.tool-picked("select"); return accept; }
+                if event.text == "2" || event.text == "p" || event.text == "P" { root.tool-picked("pen"); return accept; }
+                if event.text == "3" || event.text == "h" || event.text == "H" { root.tool-picked("highlight"); return accept; }
+                if event.text == "4" || event.text == "a" || event.text == "A" { root.tool-picked("arrow"); return accept; }
+                if event.text == "5" || event.text == "u" || event.text == "U" { root.tool-picked("rect"); return accept; }
+                if event.text == "6" || event.text == "x" || event.text == "X" { root.tool-picked("text"); return accept; }
+                if event.text == "7" || event.text == "r" || event.text == "R" { root.tool-picked("redact"); return accept; }
+                if event.text == "8" || event.text == "c" || event.text == "C" { root.tool-picked("crop"); return accept; }
+                if event.text == "9" || event.text == "b" || event.text == "B" { root.tool-picked("frame"); return accept; }
+                if event.text == "s" || event.text == "S" { root.tool-picked("spotlight"); return accept; }
+                if event.text == "n" || event.text == "N" { root.tool-picked("step"); return accept; }
+                if event.text == "i" || event.text == "I" { root.tool-picked("picker"); return accept; }
+                if event.text == "]" { root.act("rotate"); return accept; }
+                if event.text == "f" || event.text == "F" { root.act("flip"); return accept; }
+                if event.text == "0" { root.act("reset-orient"); return accept; }
+                if event.text == "=" || event.text == "+" { root.zoom = min(16, root.zoom * 1.25); return accept; }
+                if event.text == "-" { root.zoom = max(0.05, root.zoom / 1.25); return accept; }
+                if event.text == "z" || event.text == "Z" { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; return accept; }
             }
             reject
         }
         key-released(event) => {
-            if event.text == Key.Shift {
-                root.shift-down = false;
-            }
+            if event.text == Key.Shift { root.shift-down = false; }
             reject
         }
 
-        // Toolbar, two rows: tools, then colors / widths / history.
+        // Header (52px).
         Rectangle {
-            x: 0px;
-            y: 0px;
-            width: 100%;
-            height: 104px;
-            background: #ffffff;
+            x: 0px; y: 0px; width: 100%; height: 52px;
+            background: #171719;
             HorizontalLayout {
-                x: 12px;
-                y: 10px;
-                spacing: 6px;
-                alignment: start;
-                for tool in [
-                    { id: "select", label: "選択 V" },
-                    { id: "pen", label: "ペン P" },
-                    { id: "line", label: "直線 L" },
-                    { id: "arrow", label: "矢印 A" },
-                    { id: "rect", label: "四角 R" },
-                    { id: "circle", label: "円 E" },
-                    { id: "highlight", label: "蛍光 H" },
-                    { id: "step", label: "番号 N" },
-                    { id: "mosaic", label: "モザイク B" },
-                    { id: "text", label: "テキスト T" },
-                    { id: "crop", label: "切り抜き C" },
-                ]: ToolButton {
-                    label: tool.label;
-                    selected: root.tool == tool.id;
-                    picked => { root.tool-picked(tool.id); }
-                }
-                Rectangle { width: 12px; }
-                ToolButton { label: "切り抜き解除"; selected: false; picked => { root.act("crop-reset"); } }
-            }
-            HorizontalLayout {
-                x: 12px;
-                y: 56px;
+                x: 20px; y: 0px; width: parent.width - 36px; height: 52px;
                 spacing: 8px;
                 alignment: start;
-                for swatch in ["#e01e2b", "#1d74f5", "#f59e0b", "#16a34a", "#9333ea", "#111111", "#ffffff"]: Rectangle {
-                    width: 26px;
-                    height: 26px;
-                    border-radius: 13px;
-                    background: swatch == "#e01e2b" ? #e01e2b : (swatch == "#1d74f5" ? #1d74f5 : (swatch == "#f59e0b" ? #f59e0b : (swatch == "#16a34a" ? #16a34a : (swatch == "#9333ea" ? #9333ea : (swatch == "#111111" ? #111111 : #ffffff)))));
-                    border-width: root.ink == swatch ? 3px : 1px;
-                    border-color: root.ink == swatch ? Theme.primary : #bbbbbb;
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.color-picked(swatch); }
-                    }
-                }
-                Rectangle { width: 8px; }
-                Text { text: "太さ"; font-size: 12px; color: #6b7280; vertical-alignment: center; }
-                for width-px in [2, 4, 8, 14]: ToolButton {
-                    label: "\{width-px}";
-                    selected: root.stroke == width-px;
-                    picked => { root.stroke-picked(width-px); }
+                Text {
+                    text: "画像を編集";
+                    font-size: 16px;
+                    font-weight: 650;
+                    color: #fafafa;
+                    vertical-alignment: center;
                 }
                 Rectangle { width: 12px; }
-                ToolButton { label: "塗りつぶし F"; selected: root.fill-on; picked => { root.act("fill"); } }
-                ToolButton { label: "↩ 元に戻す"; selected: false; picked => { root.act("undo"); } }
-                ToolButton { label: "↪ やり直し"; selected: false; picked => { root.act("redo"); } }
-                ToolButton { label: "削除"; selected: false; picked => { root.act("delete"); } }
-                ToolButton { label: "元画像に戻す"; selected: false; picked => { root.confirm-reset = true; } }
+                Text {
+                    text: "▧ pasted-image.png";
+                    font-size: 13px;
+                    color: #cdcdd3;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "\{root.img-w} × \{root.img-h}";
+                    font-size: 12px;
+                    color: #9696a0;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.status;
+                    font-size: 12px;
+                    color: #ababb4;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; IconBtn { glyph: "⌨"; picked => { root.show-shortcuts = !root.show-shortcuts; } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "⌗"; picked => { root.act("ocr"); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "↩"; enabled: root.can-undo; picked => { root.act("undo"); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "↪"; enabled: root.can-redo; picked => { root.act("redo"); } } }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 96px; height: 32px; border-radius: 8px;
+                        background: copy-touch.has-hover ? #232326 : #2a2a2e;
+                        border-width: 1px; border-color: #80808a33;
+                        Text {
+                            width: 100%; height: 100%; text: "Copy";
+                            font-size: 13px; font-weight: 600; color: #fafafa;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        copy-touch := TouchArea { mouse-cursor: pointer; clicked => { root.act("copy"); } }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            width: 104px; height: 32px; border-radius: 8px;
+                            background: #2a2a2e;
+                            border-width: 1px; border-color: #80808a33;
+                            Text {
+                                width: 100%; height: 100%;
+                                text: "Save \{root.save-format}";
+                                font-size: 13px; font-weight: 600; color: #fafafa;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.save-as(root.save-format, root.jpeg-quality); }
+                            }
+                        }
+                        Rectangle {
+                            width: 28px; height: 32px; border-radius: 8px;
+                            background: #2a2a2e;
+                            border-width: 1px; border-color: #80808a33;
+                            Text {
+                                width: 100%; height: 100%; text: "⌄";
+                                font-size: 14px; color: #fafafa;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.show-format = !root.show-format; } }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 88px; height: 32px; border-radius: 8px;
+                        background: @linear-gradient(180deg, #a43459 0%, #8d264a 100%);
+                        border-width: 1px; border-color: #80808a33;
+                        Text {
+                            width: 100%; height: 100%; text: "送信";
+                            font-size: 13px; font-weight: 700; color: #ffffff;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.act("send"); } }
+                    }
+                }
             }
         }
 
-        // Canvas: checkerboard, base image, vector overlay.
+        // Stage image.
         Image {
             x: root.ox;
             y: root.oy;
             width: root.disp-w;
             height: root.disp-h;
-            source: root.base-image;
+            source: root.preview-image;
             image-fit: fill;
             image-rendering: smooth;
         }
-        Image {
-            x: root.ox;
-            y: root.oy;
-            width: root.disp-w;
-            height: root.disp-h;
-            source: root.overlay-image;
-            image-fit: fill;
-            image-rendering: smooth;
+        // Crop dim + frame.
+        if root.crop-mode && root.crop-w > 0: Rectangle {
+            x: root.ox; y: root.oy;
+            width: root.crop-x * root.scale * 1px; height: root.disp-h;
+            background: #00000099;
         }
-        // Crop dim + border.
-        if root.crop-w > 0: Rectangle {
-            x: root.ox;
-            y: root.oy;
-            width: root.crop-x * root.scale * 1px;
-            height: root.disp-h;
-            background: #00000080;
+        if root.crop-mode && root.crop-w > 0: Rectangle {
+            x: root.ox + (root.crop-x + root.crop-w) * root.scale * 1px; y: root.oy;
+            width: root.disp-w - (root.crop-x + root.crop-w) * root.scale * 1px; height: root.disp-h;
+            background: #00000099;
         }
-        if root.crop-w > 0: Rectangle {
-            x: root.ox + (root.crop-x + root.crop-w) * root.scale * 1px;
-            y: root.oy;
-            width: root.disp-w - (root.crop-x + root.crop-w) * root.scale * 1px;
-            height: root.disp-h;
-            background: #00000080;
+        if root.crop-mode && root.crop-w > 0: Rectangle {
+            x: root.ox + root.crop-x * root.scale * 1px; y: root.oy;
+            width: root.crop-w * root.scale * 1px; height: root.crop-y * root.scale * 1px;
+            background: #00000099;
         }
-        if root.crop-w > 0: Rectangle {
-            x: root.ox + root.crop-x * root.scale * 1px;
-            y: root.oy;
-            width: root.crop-w * root.scale * 1px;
-            height: root.crop-y * root.scale * 1px;
-            background: #00000080;
-        }
-        if root.crop-w > 0: Rectangle {
+        if root.crop-mode && root.crop-w > 0: Rectangle {
             x: root.ox + root.crop-x * root.scale * 1px;
             y: root.oy + (root.crop-y + root.crop-h) * root.scale * 1px;
             width: root.crop-w * root.scale * 1px;
             height: root.disp-h - (root.crop-y + root.crop-h) * root.scale * 1px;
-            background: #00000080;
+            background: #00000099;
         }
-        if root.crop-w > 0: Rectangle {
+        if root.crop-mode && root.crop-w > 0: Rectangle {
             x: root.ox + root.crop-x * root.scale * 1px;
             y: root.oy + root.crop-y * root.scale * 1px;
             width: root.crop-w * root.scale * 1px;
             height: root.crop-h * root.scale * 1px;
-            border-width: 2px;
-            border-color: Theme.primary;
+            border-width: 1px;
+            border-color: #fafafa;
         }
-        // Selection bbox + corner handles.
-        if root.sel-w > 0: Rectangle {
+        // Selection outline + handles.
+        if root.has-selection && root.sel-w > 0 && !root.crop-mode: Rectangle {
             x: root.ox + root.sel-x * root.scale * 1px;
             y: root.oy + root.sel-y * root.scale * 1px;
             width: root.sel-w * root.scale * 1px;
             height: root.sel-h * root.scale * 1px;
             border-width: 1px;
-            border-color: Theme.primary;
+            border-color: #e07a95;
         }
-        if root.sel-w > 0: Rectangle {
-            x: root.ox + root.sel-x * root.scale * 1px - 5px;
-            y: root.oy + root.sel-y * root.scale * 1px - 5px;
-            width: 10px; height: 10px;
-            background: #ffffff; border-width: 2px; border-color: Theme.primary;
-        }
-        if root.sel-w > 0: Rectangle {
-            x: root.ox + (root.sel-x + root.sel-w) * root.scale * 1px - 5px;
-            y: root.oy + root.sel-y * root.scale * 1px - 5px;
-            width: 10px; height: 10px;
-            background: #ffffff; border-width: 2px; border-color: Theme.primary;
-        }
-        if root.sel-w > 0: Rectangle {
-            x: root.ox + root.sel-x * root.scale * 1px - 5px;
-            y: root.oy + (root.sel-y + root.sel-h) * root.scale * 1px - 5px;
-            width: 10px; height: 10px;
-            background: #ffffff; border-width: 2px; border-color: Theme.primary;
-        }
-        if root.sel-w > 0: Rectangle {
-            x: root.ox + (root.sel-x + root.sel-w) * root.scale * 1px - 5px;
-            y: root.oy + (root.sel-y + root.sel-h) * root.scale * 1px - 5px;
-            width: 10px; height: 10px;
-            background: #ffffff; border-width: 2px; border-color: Theme.primary;
+        for corner in [[0, 0], [1, 0], [1, 1], [0, 1]]: Rectangle {
+            visible: root.has-selection && root.sel-w > 0 && !root.crop-mode;
+            x: root.ox + (root.sel-x + corner[0] * root.sel-w) * root.scale * 1px - 4.5px;
+            y: root.oy + (root.sel-y + corner[1] * root.sel-h) * root.scale * 1px - 4.5px;
+            width: 9px; height: 9px;
+            background: #fafafa;
+            border-width: 1px;
+            border-color: #721e3b;
         }
 
         canvas-touch := TouchArea {
             x: 0px;
-            y: root.canvas-y;
+            y: 52px;
             width: root.width;
-            height: root.canvas-h;
-            mouse-cursor: root.tool == "select" ? pointer : crosshair;
+            height: root.height - 52px;
+            mouse-cursor: root.tool == "text" ? text : (root.tool == "select" ? pointer : crosshair);
+            scroll-event(event) => {
+                if event.modifiers.control {
+                    root.zoom = clamp(root.zoom * (event.delta-y > 0 ? 1.1 : 0.9), 0.05, 16);
+                } else {
+                    root.pan-x += event.delta-x;
+                    root.pan-y += event.delta-y;
+                }
+                accept
+            }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
-                    root.canvas-pointer(0, (self.mouse-x - root.ox) / 1px / root.scale, (self.mouse-y + root.canvas-y - root.oy) / 1px / root.scale, root.shift-down);
+                    root.canvas-pointer(0, (self.mouse-x - root.ox) / 1px / root.scale,
+                        (self.mouse-y + 52px - root.oy) / 1px / root.scale, root.shift-down);
                 }
                 if event.kind == PointerEventKind.up {
-                    root.canvas-pointer(2, (self.mouse-x - root.ox) / 1px / root.scale, (self.mouse-y + root.canvas-y - root.oy) / 1px / root.scale, root.shift-down);
+                    root.canvas-pointer(2, (self.mouse-x - root.ox) / 1px / root.scale,
+                        (self.mouse-y + 52px - root.oy) / 1px / root.scale, root.shift-down);
+                }
+                if event.kind == PointerEventKind.move {
+                    root.canvas-hover((self.mouse-x - root.ox) / 1px / root.scale,
+                        (self.mouse-y + 52px - root.oy) / 1px / root.scale);
                 }
             }
             moved => {
                 if self.pressed {
-                    root.canvas-pointer(1, (self.mouse-x - root.ox) / 1px / root.scale, (self.mouse-y + root.canvas-y - root.oy) / 1px / root.scale, root.shift-down);
+                    root.canvas-pointer(1, (self.mouse-x - root.ox) / 1px / root.scale,
+                        (self.mouse-y + 52px - root.oy) / 1px / root.scale, root.shift-down);
                 }
             }
             double-clicked => {
-                root.canvas-pointer(3, (self.mouse-x - root.ox) / 1px / root.scale, (self.mouse-y + root.canvas-y - root.oy) / 1px / root.scale, root.shift-down);
+                root.canvas-pointer(3, (self.mouse-x - root.ox) / 1px / root.scale,
+                    (self.mouse-y + 52px - root.oy) / 1px / root.scale, root.shift-down);
             }
         }
 
+        // Floating dock.
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: 60px;
+            width: dock-layout.preferred-width + 8px;
+            height: 40px;
+            border-radius: 12px;
+            background: #202023;
+            border-width: 1px;
+            border-color: #ffffff14;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: #00000088;
+            dock-layout := HorizontalLayout {
+                x: 4px; y: 4px;
+                spacing: 2px;
+                alignment: start;
+                for tool in [
+                    { id: "select", glyph: "⌖", badge: "1" },
+                    { id: "pen", glyph: "✎", badge: "2" },
+                    { id: "highlight", glyph: "▭", badge: "3" },
+                    { id: "arrow", glyph: "↗", badge: "4" },
+                    { id: "rect", glyph: "□", badge: "5" },
+                    { id: "text", glyph: "T", badge: "6" },
+                ]: IconBtn {
+                    glyph: tool.glyph;
+                    badge: tool.badge;
+                    selected: root.tool == tool.id;
+                    picked => { root.tool-picked(tool.id); }
+                }
+                VerticalLayout { alignment: center; Divider { } }
+                for tool in [
+                    { id: "redact", glyph: "▦", badge: "7" },
+                    { id: "crop", glyph: "⌗", badge: "8" },
+                    { id: "frame", glyph: "▣", badge: "9" },
+                    { id: "spotlight", glyph: "◉", badge: "" },
+                    { id: "step", glyph: "①", badge: "" },
+                    { id: "picker", glyph: "◐", badge: "" },
+                ]: IconBtn {
+                    glyph: tool.glyph;
+                    badge: tool.badge;
+                    selected: root.tool == tool.id;
+                    picked => { root.tool-picked(tool.id); }
+                }
+                VerticalLayout { alignment: center; Divider { } }
+                IconBtn { glyph: "⟳"; picked => { root.act("rotate"); } }
+                IconBtn { glyph: "⇋"; picked => { root.act("flip"); } }
+                IconBtn { glyph: "⌂"; picked => { root.act("reset-orient"); } }
+            }
+        }
+
+        // Tool tray.
+        Rectangle {
+            x: (root.width - self.width) / 2;
+            y: 108px;
+            width: tray-layout.preferred-width + 16px;
+            height: 36px;
+            border-radius: 10px;
+            background: #202023;
+            border-width: 1px;
+            border-color: #ffffff14;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: #00000066;
+            tray-layout := HorizontalLayout {
+                x: 6px; y: 0px; height: 36px;
+                spacing: 10px;
+                alignment: start;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: tray-label-text.preferred-width + 16px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: #2a2a2e;
+                        tray-label-text := Text {
+                            width: 100%; height: 100%;
+                            text: root.tray-label();
+                            font-size: 12px;
+                            font-weight: 650;
+                            color: #fafafa;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.colored(): HorizontalLayout {
+                    spacing: 0px;
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "Color"; font-size: 12px; color: #9696a0; }
+                    }
+                    Rectangle { width: 6px; }
+                    for swatch in [
+                        { hex: "#ff3b30", c: #ff3b30 },
+                        { hex: "#ff9500", c: #ff9500 },
+                        { hex: "#ffcc00", c: #ffcc00 },
+                        { hex: "#34c759", c: #34c759 },
+                        { hex: "#0a84ff", c: #0a84ff },
+                        { hex: "#af52de", c: #af52de },
+                        { hex: "#ffffff", c: #ffffff },
+                        { hex: "#1c1c1e", c: #1c1c1e },
+                    ]: VerticalLayout {
+                        alignment: center;
+                        Swatch {
+                            fill-color: swatch.c;
+                            selected: root.ink == swatch.hex;
+                            picked => { root.color-picked(swatch.hex); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 28px; height: 28px; border-radius: 14px;
+                            background: custom-touch.has-hover ? #80808a26 : transparent;
+                            Rectangle {
+                                x: 5px; y: 5px; width: 18px; height: 18px; border-radius: 9px;
+                                background: @linear-gradient(135deg, #ff3b30 0%, #0a84ff 100%);
+                                border-width: 1px; border-color: #fafafa26;
+                            }
+                            custom-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.hex-draft = root.ink; root.show-picker = true; }
+                            }
+                        }
+                    }
+                }
+                if root.sized(): VerticalLayout { alignment: center; Divider { } }
+                if root.sized(): VerticalLayout {
+                    alignment: center;
+                    MiniSlider {
+                        label: "Size";
+                        value: (root.size-value - 1) / 23;
+                        value-text: "\{round(root.size-value)}";
+                        changed(v) => { root.slider("size", v); }
+                    }
+                }
+                if root.tool == "redact" || (root.has-selection && root.tool == "select" && !root.colored()): HorizontalLayout {
+                    spacing: 2px;
+                    for style in [
+                        { id: "pixels", label: "Pixels" },
+                        { id: "blur", label: "Blur" },
+                        { id: "black", label: "Black" },
+                    ]: VerticalLayout {
+                        alignment: center;
+                        TextBtn {
+                            label: style.label;
+                            selected: root.redact-style == style.id;
+                            picked => { root.act("redact-style:" + style.id); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextBtn {
+                            label: "Outside";
+                            selected: root.redact-outside;
+                            picked => { root.act("redact-outside"); }
+                        }
+                    }
+                    if root.redact-style != "black": VerticalLayout { alignment: center; Divider { } }
+                    if root.redact-style != "black": VerticalLayout {
+                        alignment: center;
+                        MiniSlider {
+                            label: "Strength";
+                            value: root.strength;
+                            value-text: "\{round(root.strength * 100)}%";
+                            changed(v) => { root.slider("strength", v); }
+                        }
+                    }
+                }
+                if root.tool == "crop": HorizontalLayout {
+                    spacing: 2px;
+                    for aspect in [
+                        { id: 0, label: "Free" },
+                        { id: 1, label: "1:1" },
+                        { id: 2, label: "4:3" },
+                        { id: 3, label: "16:9" },
+                        { id: 4, label: "9:16" },
+                    ]: VerticalLayout {
+                        alignment: center;
+                        TextBtn {
+                            label: aspect.label;
+                            selected: root.crop-aspect == aspect.id;
+                            picked => { root.act("crop-aspect:" + aspect.id); }
+                        }
+                    }
+                    VerticalLayout { alignment: center; Divider { } }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: root.crop-dims; font-size: 12px; color: #ababb4; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextBtn {
+                            label: "✓ Done";
+                            selected: true;
+                            picked => { root.tool-picked("select"); }
+                        }
+                    }
+                }
+                if root.tool == "frame": HorizontalLayout {
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        TextBtn {
+                            label: root.frame-on ? "On" : "Off";
+                            selected: root.frame-on;
+                            picked => { root.act("frame-on"); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 24px; height: 24px; border-radius: 12px;
+                            background: none-touch.has-hover ? #80808a26 : transparent;
+                            border-width: root.frame-bg == -1 ? 1px : 0px;
+                            border-color: #fafafa;
+                            Text {
+                                width: 100%; height: 100%; text: "⊘";
+                                font-size: 14px; color: #ababb4;
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                            none-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.act("frame-bg:-1"); }
+                            }
+                        }
+                    }
+                    for preset in [
+                        { id: 0, a: #5c78ee, b: #f5a382 },
+                        { id: 1, a: #4da3f5, b: #5cd2e8 },
+                        { id: 2, a: #2e82bc, b: #2bc4b2 },
+                        { id: 3, a: #5ca678, b: #dbe094 },
+                        { id: 4, a: #e07a95, b: #f5a382 },
+                        { id: 5, a: #af52de, b: #0a84ff },
+                        { id: 6, a: #ff9500, b: #ff3b30 },
+                        { id: 7, a: #34c759, b: #0a84ff },
+                        { id: 8, a: #3b3b40, b: #171719 },
+                        { id: 9, a: #fafafa, b: #ababb4 },
+                    ]: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 24px; height: 24px; border-radius: 12px;
+                            background: preset-touch.has-hover ? #80808a26 : transparent;
+                            border-width: root.frame-bg == preset.id ? 1px : 0px;
+                            border-color: #fafafa;
+                            Rectangle {
+                                x: 3px; y: 3px; width: 18px; height: 18px; border-radius: 9px;
+                                background: @linear-gradient(135deg, preset.a 0%, preset.b 100%);
+                            }
+                            preset-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.act("frame-bg:" + preset.id); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 24px; height: 24px; border-radius: 12px;
+                            background: frame-custom-touch.has-hover ? #80808a26 : transparent;
+                            border-width: root.frame-bg == 10 ? 1px : 0px;
+                            border-color: #fafafa;
+                            Rectangle {
+                                x: 3px; y: 3px; width: 18px; height: 18px; border-radius: 9px;
+                                background: @linear-gradient(135deg, #ff3b30 0%, #af52de 50%, #0a84ff 100%);
+                            }
+                            frame-custom-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.act("frame-bg:10"); root.hex-draft = root.ink; root.show-picker = true; }
+                            }
+                        }
+                    }
+                    VerticalLayout { alignment: center; Divider { } }
+                    VerticalLayout {
+                        alignment: center;
+                        MiniSlider {
+                            label: "Padding";
+                            value: root.frame-padding / 400;
+                            value-text: "\{round(root.frame-padding)}";
+                            changed(v) => { root.slider("padding", v); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        MiniSlider {
+                            label: "Radius";
+                            value: root.frame-radius / 120;
+                            value-text: "\{round(root.frame-radius)}";
+                            changed(v) => { root.slider("radius", v); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        TextBtn {
+                            label: "Shadow";
+                            selected: root.frame-shadow;
+                            picked => { root.act("frame-shadow"); }
+                        }
+                    }
+                }
+                if root.tool == "picker": HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: root.picker-hex; font-size: 12px; color: #fafafa; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: root.picker-rgb; font-size: 12px; color: #9696a0; }
+                    }
+                    VerticalLayout { alignment: center; Divider { } }
+                    VerticalLayout {
+                        alignment: center;
+                        TextBtn {
+                            label: "Copy hex";
+                            picked => { root.act("copy-hex"); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Click the image to pick and copy";
+                            font-size: 12px;
+                            color: #9696a0;
+                        }
+                    }
+                }
+                if root.tool == "select" && !root.has-selection: VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: "Click a drawing to select it, then drag to move it";
+                        font-size: 12px;
+                        color: #9696a0;
+                    }
+                }
+                if root.tool == "highlight": VerticalLayout {
+                    alignment: center;
+                    Text { text: "Drag across the image"; font-size: 12px; color: #9696a0; }
+                }
+                if root.tool == "text": VerticalLayout {
+                    alignment: center;
+                    Text { text: "Click to type"; font-size: 12px; color: #9696a0; }
+                }
+                if root.tool == "spotlight": VerticalLayout {
+                    alignment: center;
+                    Text { text: "Drag around the area to keep bright"; font-size: 12px; color: #9696a0; }
+                }
+                if root.tool == "step": VerticalLayout {
+                    alignment: center;
+                    Text { text: "Click to place the next number"; font-size: 12px; color: #9696a0; }
+                }
+                if root.has-selection && root.tool != "crop" && root.tool != "picker": HorizontalLayout {
+                    spacing: 2px;
+                    VerticalLayout { alignment: center; Divider { } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "⤒"; picked => { root.act("forward"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "⤓"; picked => { root.act("backward"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "⧉"; picked => { root.act("duplicate"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "🗑"; picked => { root.act("delete"); } } }
+                }
+            }
+        }
+
+        // Zoom pill.
+        Rectangle {
+            x: root.width - self.width - 18px;
+            y: root.height - 48px;
+            width: 132px;
+            height: 32px;
+            border-radius: 16px;
+            background: #202023;
+            border-width: 1px;
+            border-color: #ffffff14;
+            HorizontalLayout {
+                spacing: 2px;
+                alignment: center;
+                VerticalLayout { alignment: center; IconBtn { glyph: "−"; picked => { root.zoom = max(0.05, root.zoom / 1.25); } } }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        width: 52px;
+                        text: "\{round(root.scale * 100)}%";
+                        font-size: 12px;
+                        color: #ababb4;
+                        horizontal-alignment: center;
+                    }
+                }
+                VerticalLayout { alignment: center; IconBtn { glyph: "+"; picked => { root.zoom = min(16, root.zoom * 1.25); } } }
+            }
+        }
+        // Cancel.
+        Rectangle {
+            x: 18px;
+            y: root.height - 48px;
+            width: 96px;
+            height: 32px;
+            border-radius: 8px;
+            background: cancel-touch.has-hover ? #232326 : #2a2a2e;
+            border-width: 1px;
+            border-color: #80808a33;
+            Text {
+                width: 100%; height: 100%; text: "キャンセル";
+                font-size: 13px; color: #fafafa;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            cancel-touch := TouchArea { mouse-cursor: pointer; clicked => { root.act("cancel"); } }
+        }
+
+        // Text editing overlay.
         if root.text-editing: Rectangle {
             x: root.ox + root.text-x * root.scale * 1px - 4px;
             y: root.oy + root.text-y * root.scale * 1px - 4px;
-            width: 320px;
+            width: 340px;
             height: root.text-size * root.scale * 1px + 16px;
             background: #ffffffee;
             border-width: 1px;
-            border-color: Theme.primary;
+            border-color: #e07a95;
             border-radius: 4px;
             TextInput {
                 x: 8px;
@@ -346,112 +973,296 @@ export component ImageEditorWindow inherits Window {
                 text <=> root.text-draft;
                 font-size: root.text-size * root.scale * 1px;
                 font-weight: 700;
-                color: Theme.text;
+                color: #111111;
                 single-line: true;
                 vertical-alignment: center;
                 init => { self.focus(); self.select-all(); }
                 key-pressed(event) => {
-                    if event.text == Key.Return {
-                        root.text-commit();
-                        return accept;
-                    }
-                    if event.text == Key.Escape {
-                        root.text-cancel();
-                        return accept;
-                    }
+                    if event.text == Key.Return { root.text-commit(); return accept; }
+                    if event.text == Key.Escape { root.text-cancel(); return accept; }
                     reject
                 }
             }
         }
 
-        if root.confirm-reset: Rectangle {
-            width: 100%;
-            height: 100%;
-            background: #00000080;
-            TouchArea { clicked => { root.confirm-reset = false; } }
-            Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 380px;
-                height: 170px;
-                border-radius: 10px;
-                background: #ffffff;
-                TouchArea { }
-                Text {
-                    x: 24px; y: 22px; width: parent.width - 48px;
-                    text: "元画像に戻しますか？";
-                    font-size: 16px; font-weight: 700; color: #111111;
-                }
-                Text {
-                    x: 24px; y: 54px; width: parent.width - 48px;
-                    text: "すべての編集（オブジェクトと切り抜き）が消えます。Ctrl+Zで戻せます。";
-                    font-size: 13px; color: #6b7280; wrap: word-wrap;
-                }
-                ToolButton {
-                    x: parent.width - 216px; y: parent.height - 52px;
-                    label: "キャンセル"; selected: false;
-                    picked => { root.confirm-reset = false; }
-                }
-                Rectangle {
-                    x: parent.width - 120px; y: parent.height - 52px;
-                    width: 96px; height: 32px; border-radius: 4px;
-                    background: #e01e2b;
+        // Format menu.
+        if root.show-format: Rectangle {
+            x: root.width - 330px;
+            y: 56px;
+            width: 190px;
+            height: 148px;
+            border-radius: 12px;
+            background: #202023;
+            border-width: 1px;
+            border-color: #ffffff14;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #00000088;
+            VerticalLayout {
+                x: 4px; y: 4px; width: parent.width - 8px;
+                spacing: 0px;
+                for format in ["PNG", "JPEG"]: Rectangle {
+                    height: 30px;
+                    border-radius: 8px;
+                    background: format-touch.has-hover ? #80808a26 : transparent;
                     Text {
-                        width: 100%; height: 100%; text: "戻す";
-                        font-size: 13px; font-weight: 700; color: #ffffff;
-                        horizontal-alignment: center; vertical-alignment: center;
+                        x: 8px; height: 100%;
+                        text: format + " image";
+                        font-size: 13px; color: #fafafa;
+                        vertical-alignment: center;
                     }
-                    TouchArea {
+                    if root.save-format == format: Text {
+                        x: parent.width - 28px; height: 100%; text: "✓";
+                        font-size: 13px; color: #fafafa;
+                        vertical-alignment: center;
+                    }
+                    format-touch := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.confirm-reset = false; root.act("reset"); }
+                        clicked => { root.save-format = format; }
+                    }
+                }
+                Rectangle { height: 1px; background: #ffffff1a; }
+                HorizontalLayout {
+                    height: 30px;
+                    spacing: 4px;
+                    Text {
+                        text: "JPEG quality";
+                        font-size: 12px; color: #ababb4;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "−"; picked => { root.jpeg-quality = max(10, root.jpeg-quality - 5); } } }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            width: 28px;
+                            text: "\{root.jpeg-quality}";
+                            font-size: 12px; color: #fafafa;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "+"; picked => { root.jpeg-quality = min(100, root.jpeg-quality + 5); } } }
+                }
+                Rectangle { height: 1px; background: #ffffff1a; }
+                Rectangle {
+                    height: 30px;
+                    border-radius: 8px;
+                    background: save-as-touch.has-hover ? #80808a26 : transparent;
+                    Text {
+                        x: 8px; height: 100%; text: "Save as…";
+                        font-size: 13px; color: #fafafa;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        x: parent.width - 92px; height: 100%; text: "Ctrl+Shift+S";
+                        font-size: 11px; color: #9696a0;
+                        vertical-alignment: center;
+                    }
+                    save-as-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-format = false;
+                            root.save-as(root.save-format, root.jpeg-quality);
+                        }
                     }
                 }
             }
         }
 
-        // Footer.
-        Rectangle {
-            y: root.height - 56px;
+        // Custom color picker.
+        if root.show-picker: Rectangle {
             width: 100%;
-            height: 56px;
-            background: #ffffff;
-            Text {
-                x: 12px;
-                width: parent.width - 300px;
-                height: 100%;
-                text: root.status;
-                font-size: 12px;
-                color: #6b7280;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            ToolButton {
-                x: parent.width - 248px;
-                y: 12px;
-                label: "キャンセル";
-                selected: false;
-                picked => { root.act("cancel"); }
-            }
+            height: 100%;
+            background: #00000066;
+            TouchArea { clicked => { root.show-picker = false; } }
             Rectangle {
-                x: parent.width - 132px;
-                y: 10px;
-                width: 120px;
-                height: 36px;
-                border-radius: 4px;
-                background: Theme.primary;
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: "送信";
-                    font-size: 14px;
-                    font-weight: 700;
-                    color: #ffffff;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                x: (parent.width - self.width) / 2;
+                y: 156px;
+                width: 300px;
+                height: root.tool == "frame" ? 300px : 252px;
+                border-radius: 12px;
+                background: #202023;
+                border-width: 1px;
+                border-color: #ffffff14;
+                drop-shadow-blur: 28px;
+                drop-shadow-color: #000000aa;
+                TouchArea { }
+                VerticalLayout {
+                    x: 16px; y: 14px; width: parent.width - 32px;
+                    spacing: 10px;
+                    Text {
+                        text: "Custom color";
+                        font-size: 14px;
+                        font-weight: 650;
+                        color: #fafafa;
+                    }
+                    if root.tool == "frame": HorizontalLayout {
+                        spacing: 6px;
+                        TextBtn {
+                            label: "Stop 1";
+                            selected: root.gradient-stop == 0;
+                            picked => { root.act("gradient-stop:0"); }
+                        }
+                        TextBtn {
+                            label: "Stop 2";
+                            selected: root.gradient-stop == 1;
+                            picked => { root.act("gradient-stop:1"); }
+                        }
+                        TextBtn {
+                            label: "Sample";
+                            picked => { root.show-picker = false; root.act("sample-color"); }
+                        }
+                    }
+                    MiniSlider {
+                        label: "Hue";
+                        value: root.hsv-h;
+                        value-text: "\{round(root.hsv-h * 360)}°";
+                        changed(v) => { root.slider("hsv-h", v); }
+                    }
+                    MiniSlider {
+                        label: "Sat";
+                        value: root.hsv-s;
+                        value-text: "\{round(root.hsv-s * 100)}%";
+                        changed(v) => { root.slider("hsv-s", v); }
+                    }
+                    MiniSlider {
+                        label: "Value";
+                        value: root.hsv-v;
+                        value-text: "\{round(root.hsv-v * 100)}%";
+                        changed(v) => { root.slider("hsv-v", v); }
+                    }
+                    if root.tool == "frame": MiniSlider {
+                        label: "Angle";
+                        value: root.frame-angle / 360;
+                        value-text: "\{round(root.frame-angle)}°";
+                        changed(v) => { root.slider("angle", v); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            width: 120px;
+                            height: 32px;
+                            border-radius: 8px;
+                            background: #171719;
+                            border-width: 1px;
+                            border-color: #80808a33;
+                            TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: 100%;
+                                text <=> root.hex-draft;
+                                font-size: 13px;
+                                color: #fafafa;
+                                single-line: true;
+                                vertical-alignment: center;
+                                key-pressed(event) => {
+                                    if event.text == Key.Return {
+                                        root.hex-commit(root.hex-draft);
+                                        root.show-picker = false;
+                                        return accept;
+                                    }
+                                    if event.text == Key.Escape {
+                                        root.show-picker = false;
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                        }
+                        TextBtn {
+                            label: "Copy hex";
+                            picked => { root.act("copy-hex"); }
+                        }
+                        TextBtn {
+                            label: "Sample";
+                            picked => { root.show-picker = false; root.act("sample-color"); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        TextBtn {
+                            label: "Done";
+                            selected: true;
+                            picked => { root.show-picker = false; }
+                        }
+                    }
                 }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.act("send"); }
+            }
+        }
+
+        // Shortcuts panel.
+        if root.show-shortcuts: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #0000008c;
+            TouchArea { clicked => { root.show-shortcuts = false; } }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 820px;
+                height: 330px;
+                border-radius: 12px;
+                background: #202023;
+                border-width: 1px;
+                border-color: #ffffff14;
+                TouchArea { }
+                VerticalLayout {
+                    x: 20px; y: 18px; width: parent.width - 40px;
+                    spacing: 14px;
+                    Text {
+                        text: "Keyboard shortcuts";
+                        font-size: 16px;
+                        font-weight: 650;
+                        color: #fafafa;
+                    }
+                    HorizontalLayout {
+                        spacing: 28px;
+                        VerticalLayout {
+                            width: 250px;
+                            spacing: 6px;
+                            Text { text: "Tools"; font-size: 12px; font-weight: 650; color: #9696a0; }
+                            for row in [
+                                "Select and move        1 · V",
+                                "Pen                    2 · P",
+                                "Highlight              3 · H",
+                                "Arrow                  4 · A",
+                                "Rectangle              5 · U",
+                                "Text                   6 · X",
+                                "Redact                 7 · R",
+                                "Crop                   8 · C",
+                                "Frame                  9 · B",
+                                "Spotlight              S",
+                                "Numbered step          N",
+                                "Color picker           I",
+                            ]: Text { text: row; font-size: 13px; color: #fafafa; }
+                        }
+                        VerticalLayout {
+                            width: 250px;
+                            spacing: 6px;
+                            Text { text: "Edit"; font-size: 12px; font-weight: 650; color: #9696a0; }
+                            for row in [
+                                "Undo / redo            Ctrl+Z · Ctrl+Y",
+                                "Copy image             Ctrl+C",
+                                "Copy text (OCR)        Ctrl+Shift+C",
+                                "Save / Save as         Ctrl+S · Ctrl+Shift+S",
+                                "Paste image as layer   Ctrl+V",
+                                "Delete selection       Del",
+                                "Duplicate              Ctrl+D",
+                                "Forward / backward     Ctrl+] · Ctrl+[",
+                                "Nudge (Shift: 10 px)   Arrows",
+                                "Rotate / flip / reset  ] · F · 0",
+                                "Finish crop or text    Enter · Esc",
+                            ]: Text { text: row; font-size: 13px; color: #fafafa; }
+                        }
+                        VerticalLayout {
+                            width: 220px;
+                            spacing: 6px;
+                            Text { text: "View"; font-size: 12px; font-weight: 650; color: #9696a0; }
+                            for row in [
+                                "Zoom in / out   = · -",
+                                "Fit / 100%      Z · Ctrl+1",
+                                "Pan when zoomed Wheel",
+                                "Zoom            Ctrl+Wheel",
+                            ]: Text { text: row; font-size: 13px; color: #fafafa; }
+                        }
+                    }
                 }
             }
         }
