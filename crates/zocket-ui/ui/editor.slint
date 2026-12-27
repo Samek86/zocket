@@ -382,8 +382,8 @@ export component ImageEditorWindow inherits Window {
                     overflow: elide;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                VerticalLayout { alignment: center; IconBtn { glyph: "⌨"; picked => { root.show-shortcuts = !root.show-shortcuts; } } }
-                VerticalLayout { alignment: center; IconBtn { glyph: "⌗"; picked => { root.act("ocr"); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "?"; picked => { root.show-shortcuts = !root.show-shortcuts; } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "文"; picked => { root.act("ocr"); } } }
                 VerticalLayout { alignment: center; IconBtn { glyph: "↩"; enabled: root.can-undo; picked => { root.act("undo"); } } }
                 VerticalLayout { alignment: center; IconBtn { glyph: "↪"; enabled: root.can-redo; picked => { root.act("redo"); } } }
                 VerticalLayout {
@@ -424,7 +424,7 @@ export component ImageEditorWindow inherits Window {
                             background: #2a2a2e;
                             border-width: 1px; border-color: #80808a33;
                             Text {
-                                width: 100%; height: 100%; text: "⌄";
+                                width: 100%; height: 100%; text: "∨";
                                 font-size: 14px; color: #fafafa;
                                 horizontal-alignment: center; vertical-alignment: center;
                             }
@@ -567,7 +567,7 @@ export component ImageEditorWindow inherits Window {
                 spacing: 2px;
                 alignment: start;
                 for tool in [
-                    { id: "select", glyph: "⌖", badge: "1" },
+                    { id: "select", glyph: "↖", badge: "1" },
                     { id: "pen", glyph: "✎", badge: "2" },
                     { id: "highlight", glyph: "▭", badge: "3" },
                     { id: "arrow", glyph: "↗", badge: "4" },
@@ -582,7 +582,7 @@ export component ImageEditorWindow inherits Window {
                 VerticalLayout { alignment: center; Divider { } }
                 for tool in [
                     { id: "redact", glyph: "▦", badge: "7" },
-                    { id: "crop", glyph: "⌗", badge: "8" },
+                    { id: "crop", glyph: "✂", badge: "8" },
                     { id: "frame", glyph: "▣", badge: "9" },
                     { id: "spotlight", glyph: "◉", badge: "" },
                     { id: "step", glyph: "①", badge: "" },
@@ -594,9 +594,9 @@ export component ImageEditorWindow inherits Window {
                     picked => { root.tool-picked(tool.id); }
                 }
                 VerticalLayout { alignment: center; Divider { } }
-                IconBtn { glyph: "⟳"; picked => { root.act("rotate"); } }
-                IconBtn { glyph: "⇋"; picked => { root.act("flip"); } }
-                IconBtn { glyph: "⌂"; picked => { root.act("reset-orient"); } }
+                IconBtn { glyph: "↻"; picked => { root.act("rotate"); } }
+                IconBtn { glyph: "⇄"; picked => { root.act("flip"); } }
+                IconBtn { glyph: "⌫"; picked => { root.act("reset-orient"); } }
             }
         }
 
@@ -903,10 +903,10 @@ export component ImageEditorWindow inherits Window {
                 if root.has-selection && root.tool != "crop" && root.tool != "picker": HorizontalLayout {
                     spacing: 2px;
                     VerticalLayout { alignment: center; Divider { } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "⤒"; picked => { root.act("forward"); } } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "⤓"; picked => { root.act("backward"); } } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "⧉"; picked => { root.act("duplicate"); } } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "🗑"; picked => { root.act("delete"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "↑"; picked => { root.act("forward"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "↓"; picked => { root.act("backward"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "❐"; picked => { root.act("duplicate"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "×"; picked => { root.act("delete"); } } }
                 }
             }
         }
@@ -978,8 +978,8 @@ export component ImageEditorWindow inherits Window {
                 vertical-alignment: center;
                 init => { self.focus(); self.select-all(); }
                 key-pressed(event) => {
-                    if event.text == Key.Return { root.text-commit(); return accept; }
-                    if event.text == Key.Escape { root.text-cancel(); return accept; }
+                    if event.text == Key.Return { root.text-commit(); root.focus(); return accept; }
+                    if event.text == Key.Escape { root.text-cancel(); root.focus(); return accept; }
                     reject
                 }
             }
@@ -1158,10 +1158,12 @@ export component ImageEditorWindow inherits Window {
                                     if event.text == Key.Return {
                                         root.hex-commit(root.hex-draft);
                                         root.show-picker = false;
+                                        root.focus();
                                         return accept;
                                     }
                                     if event.text == Key.Escape {
                                         root.show-picker = false;
+                                        root.focus();
                                         return accept;
                                     }
                                     reject

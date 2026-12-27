@@ -386,6 +386,7 @@ impl Editor {
     }
 
     pub fn set_tool(&mut self, tool: &str) {
+        self.commit_text();
         self.tool = tool.to_string();
         if tool != "select" {
             self.selected = None;
