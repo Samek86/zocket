@@ -280,7 +280,7 @@ export component ImageEditorWindow inherits Window {
             || (root.has-selection && root.tool == "select");
     }
 
-    FocusScope {
+    keys := FocusScope {
         x: 0px;
         y: 0px;
         width: 100%;
@@ -978,8 +978,8 @@ export component ImageEditorWindow inherits Window {
                 vertical-alignment: center;
                 init => { self.focus(); self.select-all(); }
                 key-pressed(event) => {
-                    if event.text == Key.Return { root.text-commit(); root.focus(); return accept; }
-                    if event.text == Key.Escape { root.text-cancel(); root.focus(); return accept; }
+                    if event.text == Key.Return { root.text-commit(); keys.focus(); return accept; }
+                    if event.text == Key.Escape { root.text-cancel(); keys.focus(); return accept; }
                     reject
                 }
             }
@@ -1158,12 +1158,12 @@ export component ImageEditorWindow inherits Window {
                                     if event.text == Key.Return {
                                         root.hex-commit(root.hex-draft);
                                         root.show-picker = false;
-                                        root.focus();
+                                        keys.focus();
                                         return accept;
                                     }
                                     if event.text == Key.Escape {
                                         root.show-picker = false;
-                                        root.focus();
+                                        keys.focus();
                                         return accept;
                                     }
                                     reject
