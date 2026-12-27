@@ -199,6 +199,7 @@ pub fn on_desktop(ui: &App, state: &Shared, notice: &DesktopNotice) {
             state,
             notice,
             effective_duration(notice.duration, snapshot.seconds),
+            false,
         );
     }
 }
@@ -243,7 +244,7 @@ pub fn show_test(ui: &App, state: &Shared) {
         sender: "rocket.cat".into(),
         message_type: String::new(),
     };
-    show_notice(ui, state, &notice, seconds.max(0));
+    show_notice(ui, state, &notice, seconds.max(0), false);
 }
 
 pub fn maybe_new_room(
@@ -292,16 +293,52 @@ pub fn clear_room_sound(state: &Shared, room_id: &str) {
 
 pub fn open_toast(ui: &App, state: &Shared) {
     ui.set_toast_open(false);
-    let room = state.borrow().toast_room.clone();
+    let (room, message) = {
+        let mut st = state.borrow_mut();
+        (
+            std::mem::take(&mut st.toast_room),
+            std::mem::take(&mut st.toast_message),
+        )
+    };
     if room.is_empty() {
         return;
     }
     ui.window().set_minimized(false);
     let _ = ui.show();
-    crate::open_room(ui, state, room);
+    if message.is_empty() {
+        crate::open_room(ui, state, room);
+    } else {
+        crate::jump_to_message_id(ui, state, &room, &message);
+    }
 }
 
-fn show_notice(ui: &App, state: &Shared, notice: &DesktopNotice, seconds: i64) {
+/// Reminder toast: the user asked for this one explicitly, so it shows
+/// regardless of desktop-notification permission or room mute; the
+/// native/in-app choice still follows the toast settings. Clicking
+/// jumps to the exact message.
+pub fn show_reminder(
+    ui: &App,
+    state: &Shared,
+    title: &str,
+    body: &str,
+    room_id: &str,
+    message_id: &str,
+) {
+    let notice = DesktopNotice {
+        title: title.to_string(),
+        text: body.to_string(),
+        duration: Some(0),
+        message_id: message_id.to_string(),
+        room_id: room_id.to_string(),
+        room_type: String::new(),
+        room_name: String::new(),
+        sender: String::new(),
+        message_type: String::new(),
+    };
+    show_notice(ui, state, &notice, 0, true);
+}
+
+fn show_notice(ui: &App, state: &Shared, notice: &DesktopNotice, seconds: i64, force: bool) {
     let (lang, toast, content, room_muted) = {
         let st = state.borrow();
         // Per-room: room notification settings (disable / desktop=nothing)
@@ -312,7 +349,7 @@ fn show_notice(ui: &App, state: &Shared, notice: &DesktopNotice, seconds: i64) {
         });
         (st.lang.clone(), st.hosts.toast_enabled, st.hosts.toast_show_content, muted)
     };
-    if room_muted {
+    if room_muted && !force {
         return;
     }
     let body = if notice.message_type == "e2e" {
@@ -320,7 +357,15 @@ fn show_notice(ui: &App, state: &Shared, notice: &DesktopNotice, seconds: i64) {
     } else {
         strip_tags(&notice.text)
     };
-    state.borrow_mut().toast_room = notice.room_id.clone();
+    {
+        let mut st = state.borrow_mut();
+        st.toast_room = notice.room_id.clone();
+        st.toast_message = if force {
+            notice.message_id.clone()
+        } else {
+            String::new()
+        };
+    }
     if toast {
         // Native Windows toast replaces the in-app card. Sender-only mode
         // hides the message text.

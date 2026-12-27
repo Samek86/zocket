@@ -48,6 +48,7 @@ mod prefs;
 mod present;
 mod qr;
 mod record;
+mod reminders;
 mod room_cache;
 mod rtc;
 mod schedule;
@@ -323,6 +324,12 @@ pub struct State {
     pub confirm: Option<(String, String)>,
     pub pending_update: Option<update::UpdateInfo>,
     pub scheduled: Vec<schedule::Entry>,
+    pub reminders: Vec<reminders::Entry>,
+    /// Month shown in the reminder calendar picker; `(0, 0)` follows due.
+    pub reminder_cal: (i32, u32),
+    /// What the reminder preset menu / picker acts on: `new` (the
+    /// message in `target`), an entry id (resnooze), or empty.
+    pub reminder_context: String,
     pub schedule_room: usize,
     pub schedule_edit: String,
     /// Month shown in the schedule calendar picker; `(0, 0)` follows the
@@ -365,6 +372,8 @@ pub struct State {
     pub alerts: Option<view::RoomAlerts>,
     pub alerts_saved: Option<view::RoomAlerts>,
     pub toast_room: String,
+    /// Message the toast jumps to (reminders); empty opens the room.
+    pub toast_message: String,
     pub toast_gen: u64,
     pub rung: HashSet<String>,
     /// Servers saved by the desktop shell (Electron `rocket.chat.hosts`).
@@ -948,6 +957,9 @@ impl State {
             confirm: None,
             pending_update: None,
             scheduled: Vec::new(),
+            reminders: Vec::new(),
+            reminder_cal: (0, 0),
+            reminder_context: String::new(),
             schedule_room: 0,
             schedule_edit: String::new(),
             schedule_cal: (0, 0),
@@ -995,6 +1007,7 @@ impl State {
             alerts: None,
             alerts_saved: None,
             toast_room: String::new(),
+            toast_message: String::new(),
             toast_gen: 0,
             rung: HashSet::new(),
             hosts: hosts::Book::default(),
@@ -1308,6 +1321,7 @@ impl State {
         self.alerts = None;
         self.alerts_saved = None;
         self.toast_room.clear();
+        self.toast_message.clear();
         self.toast_gen = self.toast_gen.wrapping_add(1);
         self.rung.clear();
         self.security_busy = false;
@@ -1779,6 +1793,39 @@ fn main() -> Result<(), slint::PlatformError> {
         state.borrow_mut().scheduled = entries;
         state.borrow_mut().presence_plan = presence_sched::load();
         paint_schedule(&ui, &state);
+        {
+            let mut entries = reminders::load();
+            let missed = reminders::mark_missed(&mut entries, now);
+            if !missed.is_empty() {
+                reminders::save(&entries);
+            }
+            state.borrow_mut().reminders = entries;
+            paint_reminders(&ui, &state);
+            if !missed.is_empty() {
+                // Missed while closed: announce once on startup. The
+                // persisted `due` status keeps this from repeating.
+                let weak = ui.as_weak();
+                let shared = state.clone();
+                slint::Timer::single_shot(std::time::Duration::from_secs(3), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        let first = &missed[0];
+                        let body = if missed.len() == 1 {
+                            format!("{} ・ {}", first.room_label, first.text)
+                        } else {
+                            format!("{}件のリマインドが期限を過ぎています", missed.len())
+                        };
+                        present::show_reminder(
+                            &ui,
+                            &shared,
+                            "リマインド",
+                            &body,
+                            &first.room_id,
+                            &first.message_id,
+                        );
+                    }
+                });
+            }
+        }
         let weak = ui.as_weak();
         let shared = state.clone();
         let timer = slint::Timer::default();
@@ -1789,6 +1836,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some(ui) = weak.upgrade() {
                     tick_schedule(&ui, &shared);
                     tick_presence(&ui, &shared);
+                    tick_reminders(&ui, &shared);
                 }
             },
         );
@@ -2594,6 +2642,7 @@ fn wire(ui: &App, state: &Shared) {
             "global-search" => open_global_search(&ui, state),
             "schedule-send" => open_schedule(&ui, state),
             "attachments" => attachments::open(&ui, state),
+            "reminders" => open_reminders(&ui, state),
             "create" => open_create(&ui, state),
             other => view::open_popover(&ui, state, other, x, 56.0, false),
         }
@@ -2692,6 +2741,69 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_schedule_close, |ui, state| {
         popup::close(&ui, state);
         ui.set_screen("main".into());
+    });
+    on!(ui, state, on_reminder_act, |ui, state, act, id| {
+        reminder_act(&ui, state, act.as_str(), id.as_str());
+    });
+    on!(ui, state, on_reminder_cal_nav, |ui, state, delta| {
+        let base = schedule::parse_local(ui.get_reminder_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let shown = {
+            let st = state.borrow();
+            if st.reminder_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.reminder_cal
+            }
+        };
+        state.borrow_mut().reminder_cal = schedule::shift_month(shown.0, shown.1, delta);
+        paint_reminder_picker(&ui, state);
+    });
+    on!(ui, state, on_reminder_pick_day, |ui, state, day| {
+        let base = schedule::parse_local(ui.get_reminder_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let (year, month) = {
+            let st = state.borrow();
+            if st.reminder_cal.0 == 0 {
+                schedule::parts(base).map(|(y, m, _, _, _)| (y, m)).unwrap_or((2026, 1))
+            } else {
+                st.reminder_cal
+            }
+        };
+        if let Some(next) = schedule::with_date(base, year, month, day as u32) {
+            ui.set_reminder_when(schedule::format_local(next).into());
+        }
+        paint_reminder_picker(&ui, state);
+    });
+    on!(ui, state, on_reminder_pick_time, |ui, state, field, value| {
+        let base = schedule::parse_local(ui.get_reminder_when().as_str())
+            .unwrap_or_else(|| now_secs() + 3600);
+        let Some((_, _, _, hour, minute)) = schedule::parts(base) else {
+            return;
+        };
+        let next = if field.as_str() == "hour" {
+            schedule::with_time(base, value as u32, minute)
+        } else {
+            schedule::with_time(base, hour, value as u32)
+        };
+        if let Some(next) = next {
+            ui.set_reminder_when(schedule::format_local(next).into());
+        }
+        paint_reminder_picker(&ui, state);
+    });
+    on!(ui, state, on_reminder_picker_act, |ui, state, act| {
+        if act.as_str() == "register" {
+            let due = schedule::parse_local(ui.get_reminder_when().as_str());
+            match due {
+                Some(due) if due > now_secs() => {
+                    ui.set_reminder_picker_open(false);
+                    apply_reminder_due(&ui, state, due);
+                }
+                _ => notice(&ui, "未来の日時を指定してください"),
+            }
+        } else {
+            ui.set_reminder_picker_open(false);
+        }
     });
     on!(ui, state, on_schedule_add_file, |ui, state| {
         add_schedule_files(&ui, state);
@@ -8337,7 +8449,7 @@ fn paint_schedule(ui: &App, state: &Shared) {
             id: entry.id.clone().into(),
             when: schedule::format_local(entry.due).into(),
             room: entry.room_label.clone().into(),
-            text: entry.text.clone().into(),
+            text: entry.text.lines().next().unwrap_or("").chars().take(80).collect::<String>().into(),
             status: schedule::status_label(&entry.status).into(),
             missed: entry.status == "missed",
             files: if entry.files.is_empty() {
@@ -8994,6 +9106,200 @@ fn send_scheduled(ui: &App, state: &Shared, id: &str) {
             );
         },
     );
+}
+
+fn paint_reminders(ui: &App, state: &Shared) {
+    let st = state.borrow();
+    ui.set_reminder_count(st.reminders.len() as i32);
+    ui.set_reminder_due(reminders::due_count(&st.reminders));
+    let now = now_secs();
+    let rows: Vec<ReminderRow> = st
+        .reminders
+        .iter()
+        .map(|entry| ReminderRow {
+            id: entry.id.clone().into(),
+            when: reminders::due_label(entry.due, now).into(),
+            room: entry.room_label.clone().into(),
+            author: entry.author.clone().into(),
+            text: entry.text.lines().next().unwrap_or("").chars().take(80).collect::<String>().into(),
+            due: entry.status == "due",
+        })
+        .collect();
+    drop(st);
+    ui.set_reminder_rows(model(rows));
+}
+
+fn open_reminders(ui: &App, state: &Shared) {
+    paint_reminders(ui, state);
+    ui.set_reminder_list_open(true);
+}
+
+fn reminder_act(ui: &App, state: &Shared, act: &str, id: &str) {
+    match act {
+        "close" => ui.set_reminder_list_open(false),
+        "delete" => {
+            {
+                let mut st = state.borrow_mut();
+                st.reminders.retain(|entry| entry.id != id);
+                reminders::save(&st.reminders);
+            }
+            paint_reminders(ui, state);
+        }
+        "open" => {
+            let entry = {
+                let mut st = state.borrow_mut();
+                let found = st.reminders.iter().find(|entry| entry.id == id).cloned();
+                if found.is_some() {
+                    // Opening handles it: jump and drop the entry.
+                    st.reminders.retain(|entry| entry.id != id);
+                    reminders::save(&st.reminders);
+                }
+                found
+            };
+            paint_reminders(ui, state);
+            if let Some(entry) = entry {
+                ui.set_reminder_list_open(false);
+                ui.set_screen("main".into());
+                jump_to_message_id(ui, state, &entry.room_id, &entry.message_id);
+            }
+        }
+        "snooze" => {
+            state.borrow_mut().reminder_context = id.to_string();
+            ui.set_reminder_list_open(false);
+            view::open_popover(ui, state, "reminder", 300.0, 120.0, false);
+        }
+        _ => {}
+    }
+}
+
+fn reminder_preset(ui: &App, state: &Shared, preset: &str) {
+    if preset == "custom" {
+        state.borrow_mut().reminder_cal = (0, 0);
+        ui.set_reminder_when(schedule::format_local(now_secs() + 3600).into());
+        paint_reminder_picker(ui, state);
+        ui.set_reminder_picker_open(true);
+        ui.set_reminder_scroll_gen(ui.get_reminder_scroll_gen().wrapping_add(1));
+        return;
+    }
+    if let Some(due) = reminders::preset_due(preset, now_secs()) {
+        apply_reminder_due(ui, state, due);
+    }
+}
+
+fn paint_reminder_picker(ui: &App, state: &Shared) {
+    let due = schedule::parse_local(ui.get_reminder_when().as_str())
+        .unwrap_or_else(|| now_secs() + 3600);
+    let shown = state.borrow().reminder_cal;
+    let (title, days, hours, minutes) = picker_models(due, shown);
+    ui.set_reminder_cal_title(title.into());
+    ui.set_reminder_cal_days(model(days));
+    ui.set_reminder_hours(model(hours));
+    ui.set_reminder_minutes(model(minutes));
+    if let Some((_, _, _, hour, minute)) = schedule::parts(due) {
+        ui.set_reminder_selected_hour(hour as i32);
+        ui.set_reminder_selected_minute(minute as i32);
+    }
+}
+
+/// Create (context `new`, message in `target`) or resnooze (context is
+/// an entry id) at `due`, persist, and confirm with a notice.
+fn apply_reminder_due(ui: &App, state: &Shared, due: i64) {
+    let context = state.borrow().reminder_context.clone();
+    if context == "new" {
+        let snapshot = {
+            let st = state.borrow();
+            let id = st.target.clone();
+            let message = st
+                .messages
+                .iter()
+                .find(|m| m.id == id)
+                .or_else(|| st.flex_messages.iter().find(|m| m.id == id))
+                .cloned();
+            message.map(|message| {
+                let room_label = st
+                    .rooms
+                    .iter()
+                    .find(|room| room.id == message.room_id)
+                    .map(|room| {
+                        if room.kind == "d" {
+                            message.name.clone()
+                        } else if room.name.is_empty() {
+                            room.id.clone()
+                        } else {
+                            format!("#{}", room.name)
+                        }
+                    })
+                    .unwrap_or_default();
+                (message, room_label)
+            })
+        };
+        let Some((message, room_label)) = snapshot else {
+            return;
+        };
+        let now = now_secs();
+        let entry = reminders::Entry {
+            id: format!("{}-{}-{}", now, message.id, state.borrow().reminders.len()),
+            room_id: message.room_id.clone(),
+            room_label,
+            message_id: message.id.clone(),
+            author: if message.name.is_empty() {
+                message.username.clone()
+            } else {
+                message.name.clone()
+            },
+            text: message.text.chars().take(140).collect(),
+            due,
+            status: "pending".into(),
+            created: now,
+        };
+        {
+            let mut st = state.borrow_mut();
+            st.reminders.push(entry);
+            reminders::sort_oldest_first(&mut st.reminders);
+            reminders::save(&st.reminders);
+        }
+    } else if !context.is_empty() {
+        let mut st = state.borrow_mut();
+        if let Some(entry) = st.reminders.iter_mut().find(|entry| entry.id == context) {
+            entry.due = due;
+            entry.status = "pending".into();
+        }
+        reminders::sort_oldest_first(&mut st.reminders);
+        reminders::save(&st.reminders);
+    } else {
+        return;
+    }
+    state.borrow_mut().reminder_context.clear();
+    paint_reminders(ui, state);
+    notice(
+        ui,
+        format!("{} に思い出します", reminders::due_label(due, now_secs())),
+    );
+}
+
+fn tick_reminders(ui: &App, state: &Shared) {
+    let due = {
+        let mut st = state.borrow_mut();
+        let due = reminders::take_due(&mut st.reminders, now_secs());
+        if !due.is_empty() {
+            reminders::save(&st.reminders);
+        }
+        due
+    };
+    if due.is_empty() {
+        return;
+    }
+    paint_reminders(ui, state);
+    for entry in &due {
+        present::show_reminder(
+            ui,
+            state,
+            "リマインド",
+            &format!("{} ・ {}", entry.room_label, entry.text),
+            &entry.room_id,
+            &entry.message_id,
+        );
+    }
 }
 
 fn tick_schedule(ui: &App, state: &Shared) {
@@ -11098,6 +11404,10 @@ fn popover_action(ui: &App, state: &Shared, id: String) {
         message_menu(ui, state, action);
         return;
     }
+    if let Some(preset) = id.strip_prefix("remind:") {
+        reminder_preset(ui, state, preset);
+        return;
+    }
     if let Some(action) = id.strip_prefix("flex:") {
         open_flex(ui, state, action.to_string());
         return;
@@ -11289,6 +11599,17 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         "snippet" => ask_snippet(ui, state, &id),
         "translate" => toggle_translation(ui, state, &id),
         "webdav" => open_webdav_save(ui, state, &message),
+        "remind" => {
+            state.borrow_mut().reminder_context = "new".into();
+            view::open_popover(
+                ui,
+                state,
+                "reminder",
+                ui.get_popover_x(),
+                ui.get_popover_y(),
+                true,
+            );
+        }
         other => message_call(state, other, id),
     }
 }

@@ -43,6 +43,15 @@ export struct ScheduleRow {
     files: string,
 }
 
+export struct ReminderRow {
+    id: string,
+    when: string,
+    room: string,
+    author: string,
+    text: string,
+    due: bool,
+}
+
 export struct ScheduleFileRow {
     name: string,
     meta: string,
@@ -4429,6 +4438,25 @@ export component App inherits Window {
     callback schedule-cal-nav(int);
     callback schedule-pick-day(int);
     callback schedule-pick-time(string, int);
+    // Local message reminders (後で思い出す).
+    in property <int> reminder-count: 0;
+    in property <int> reminder-due: 0;
+    in property <[ReminderRow]> reminder-rows;
+    in-out property <bool> reminder-list-open: false;
+    callback reminder-act(string, string);
+    in-out property <bool> reminder-picker-open: false;
+    in-out property <string> reminder-when;
+    in property <string> reminder-cal-title;
+    in property <[CalDay]> reminder-cal-days;
+    in property <[TimeCell]> reminder-hours;
+    in property <[TimeCell]> reminder-minutes;
+    in property <int> reminder-selected-hour: 0;
+    in property <int> reminder-selected-minute: 0;
+    in-out property <int> reminder-scroll-gen: 0;
+    callback reminder-cal-nav(int);
+    callback reminder-pick-day(int);
+    callback reminder-pick-time(string, int);
+    callback reminder-picker-act(string);
     // Presence status schedule popup.
     in-out property <bool> presence-open: false;
     in property <string> presence-now: "online";
@@ -5265,6 +5293,8 @@ export component App inherits Window {
             search-empty: root.search-empty;
             search-focus: root.search-focus;
             schedule-missed: root.schedule-missed;
+            reminder-count: root.reminder-count;
+            reminder-due: root.reminder-due;
             tool(id, x) => { root.tool(id, x); }
             avatar-clicked => { root.avatar-clicked(); }
             open(id) => { root.open-room(id); }
@@ -6748,6 +6778,91 @@ export component App inherits Window {
         download => { root.lightbox-download(); }
         wheel(delta, x, y) => { root.lightbox-wheel(delta, x, y); }
         drag(dx, dy) => { root.lightbox-drag(dx, dy); }
+    }
+
+    if root.reminder-list-open: Rectangle {
+        width: 100%; height: 100%; background: #00000055;
+        TouchArea { clicked => { root.reminder-act("close", ""); } }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: min(560px, parent.width - 48px); height: min(520px, parent.height - 48px);
+            background: #ffffff; border-radius: 12px; border-width: 1px; border-color: #d6dae0;
+            drop-shadow-blur: 36px; drop-shadow-color: #00000033;
+            TouchArea { }
+            Text { x: 20px; y: 16px; text: "リマインド"; font-size: 18px; font-weight: 700; color: Theme.text; }
+            if root.reminder-count > 0: Rectangle {
+                x: 118px; y: 18px; width: max(22px, rc-label.preferred-width + 12px); height: 20px;
+                border-radius: 10px; background: root.reminder-due > 0 ? #f5455c : #5a616b;
+                rc-label := Text { width: 100%; height: 100%; text: root.reminder-count; font-size: 11px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            TouchArea {
+                x: parent.width - 52px; y: 12px; width: 36px; height: 36px; mouse-cursor: pointer;
+                clicked => { root.reminder-act("close", ""); }
+                Text { width: 100%; height: 100%; text: "×"; font-size: 24px; color: Theme.gray; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            if root.reminder-rows.length == 0: Text { width: 100%; y: 120px; text: "リマインドはありません"; font-size: 14px; color: Theme.gray; horizontal-alignment: center; }
+            Flickable {
+                x: 20px; y: 60px; width: parent.width - 40px; height: parent.height - 80px;
+                content-height: reminder-list-rows.preferred-height;
+                reminder-list-rows := VerticalLayout {
+                    spacing: 10px;
+                    for row in root.reminder-rows: Rectangle {
+                        height: 88px; border-width: 1px; border-color: row.due ? #f5455c : #e2e6ec; border-radius: 8px;
+                        background: row.due ? #fff5f5 : #f2f3f5;
+                        Text { x: 16px; y: 10px; text: row.when + (row.due ? "　期限到達" : ""); font-size: 13px; font-weight: 700; color: row.due ? #f5455c : Theme.primary; }
+                        Text { x: 16px; y: 32px; width: parent.width - 32px; text: row.author + " ・ " + row.room + "　" + row.text; font-size: 13px; color: Theme.text; overflow: elide; }
+                        HorizontalLayout {
+                            x: parent.width - 236px; y: 56px; spacing: 8px;
+                            for act in [{id: "open", label: "開く"}, {id: "snooze", label: "再スヌーズ"}, {id: "delete", label: "削除"}]: Rectangle {
+                                width: act.id == "snooze" ? 96px : 56px; height: 24px;
+                                border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
+                                Text { width: 100%; height: 100%; text: act.label; font-size: 12px; color: act.id == "delete" ? #e01e2b : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.reminder-act(act.id, row.id); } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.reminder-picker-open: Rectangle {
+        width: 100%; height: 100%; background: #00000055;
+        TouchArea { clicked => { root.reminder-picker-act("close"); } }
+        Rectangle {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 428px; height: 380px;
+            background: #ffffff; border-radius: 12px; border-width: 1px; border-color: #d6dae0;
+            drop-shadow-blur: 36px; drop-shadow-color: #00000033;
+            TouchArea { }
+            Text { x: 24px; y: 18px; text: "後で思い出す日時"; font-size: 16px; font-weight: 700; color: Theme.text; }
+            Text { x: 24px; y: 46px; text: root.reminder-when; font-size: 15px; font-weight: 700; color: Theme.primary; }
+            DateTimePicker {
+                x: 24px; y: 78px;
+                cal-title: root.reminder-cal-title;
+                cal-days: root.reminder-cal-days;
+                hours: root.reminder-hours;
+                minutes: root.reminder-minutes;
+                selected-hour: root.reminder-selected-hour;
+                selected-minute: root.reminder-selected-minute;
+                scroll-gen: root.reminder-scroll-gen;
+                cal-nav(d) => { root.reminder-cal-nav(d); }
+                pick-day(d) => { root.reminder-pick-day(d); }
+                pick-time(f, v) => { root.reminder-pick-time(f, v); }
+            }
+            Rectangle {
+                x: 24px; y: 320px; width: 180px; height: 38px;
+                border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
+                Text { width: 100%; height: 100%; text: "キャンセル"; font-size: 13px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.reminder-picker-act("close"); } }
+            }
+            Rectangle {
+                x: 224px; y: 320px; width: 180px; height: 38px;
+                border-radius: 6px; background: Theme.primary;
+                Text { width: 100%; height: 100%; text: "登録"; font-size: 14px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.reminder-picker-act("register"); } }
+            }
+        }
     }
 
     if root.toast-open: Rectangle {

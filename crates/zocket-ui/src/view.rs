@@ -5729,6 +5729,19 @@ pub fn open_popover(ui: &App, state: &Shared, kind: &str, x: f32, y: f32, right:
             ]
         }
         "message" => message_items(&st),
+        "reminder" => {
+            let mut items = vec![title("後で思い出す".to_string())];
+            for preset in crate::reminders::PRESETS {
+                items.push(item(
+                    "item",
+                    &format!("remind:{preset}"),
+                    crate::reminders::preset_label(preset).to_string(),
+                    "bell",
+                    false,
+                ));
+            }
+            items
+        }
         // Pinned/starred/search list menu: jump, plus pin/unpin so a
         // pinned message can be unpinned from the pinned list itself
         // (it only offered Jump, so unpinning there was impossible).
@@ -5933,6 +5946,13 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
     ));
     items.push(item("item", "msg:copy", t(lang, "Copy"), "copy", false));
     items.push(item("item", "msg:quote", t(lang, "Quote"), "quote", false));
+    items.push(item(
+        "item",
+        "msg:remind",
+        "後で思い出す　›".to_string(),
+        "bell",
+        false,
+    ));
     let snippeted = message
         .raw
         .get("snippeted")
