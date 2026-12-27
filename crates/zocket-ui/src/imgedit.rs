@@ -386,7 +386,6 @@ impl Editor {
     }
 
     pub fn set_tool(&mut self, tool: &str) {
-        self.commit_text();
         self.tool = tool.to_string();
         if tool != "select" {
             self.selected = None;
@@ -1773,8 +1772,13 @@ pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
 
     let weak = window.as_weak();
     window.on_tool_picked(move |tool| {
+        let draft = weak
+            .upgrade()
+            .map(|window| window.get_text_draft().to_string())
+            .unwrap_or_default();
         EDITOR.with(|slot| {
             if let Some(editor) = slot.borrow_mut().as_mut() {
+                editor.commit_text(&draft);
                 editor.set_tool(tool.as_str());
             }
         });
