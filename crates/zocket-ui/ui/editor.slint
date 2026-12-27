@@ -227,9 +227,6 @@ export component ImageEditorWindow inherits Window {
     property <bool> shift-down: false;
     property <bool> show-shortcuts: false;
     property <bool> show-picker: false;
-    property <bool> show-format: false;
-    property <string> save-format: "PNG";
-    property <int> jpeg-quality: 92;
     property <float> zoom: 1; // relative to fit
     property <length> pan-x: 0px;
     property <length> pan-y: 0px;
@@ -243,7 +240,6 @@ export component ImageEditorWindow inherits Window {
     callback text-commit();
     callback text-cancel();
     callback hex-commit(string);
-    callback save-as(string, int);
 
     property <length> stage-y: 168px;
     property <length> stage-h: root.height - 168px - 24px;
@@ -295,12 +291,6 @@ export component ImageEditorWindow inherits Window {
             if event.modifiers.control && (event.text == "y" || event.text == "Y") { root.act("redo"); return accept; }
             if event.modifiers.control && event.modifiers.shift && (event.text == "c" || event.text == "C") { root.act("ocr"); return accept; }
             if event.modifiers.control && (event.text == "c" || event.text == "C") { root.act("copy"); return accept; }
-            if event.modifiers.control && event.modifiers.shift && (event.text == "s" || event.text == "S") {
-                root.save-as(root.save-format, root.jpeg-quality); return accept;
-            }
-            if event.modifiers.control && (event.text == "s" || event.text == "S") {
-                root.save-as(root.save-format, root.jpeg-quality); return accept;
-            }
             if event.modifiers.control && (event.text == "v" || event.text == "V") { root.act("paste-layer"); return accept; }
             if event.modifiers.control && (event.text == "d" || event.text == "D") { root.act("duplicate"); return accept; }
             if event.modifiers.control && event.text == "]" { root.act("forward"); return accept; }
@@ -309,7 +299,6 @@ export component ImageEditorWindow inherits Window {
             if event.text == Key.Delete || event.text == Key.Backspace { root.act("delete"); return accept; }
             if event.text == Key.Escape {
                 if root.show-shortcuts { root.show-shortcuts = false; return accept; }
-                if root.show-format { root.show-format = false; return accept; }
                 if root.tool == "crop" { root.tool-picked("select"); return accept; }
                 root.act("cancel"); return accept;
             }
@@ -398,38 +387,6 @@ export component ImageEditorWindow inherits Window {
                             horizontal-alignment: center; vertical-alignment: center;
                         }
                         copy-touch := TouchArea { mouse-cursor: pointer; clicked => { root.act("copy"); } }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    HorizontalLayout {
-                        spacing: 0px;
-                        Rectangle {
-                            width: 104px; height: 32px; border-radius: 8px;
-                            background: #2a2a2e;
-                            border-width: 1px; border-color: #80808a33;
-                            Text {
-                                width: 100%; height: 100%;
-                                text: "Save \{root.save-format}";
-                                font-size: 13px; font-weight: 600; color: #fafafa;
-                                horizontal-alignment: center; vertical-alignment: center;
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.save-as(root.save-format, root.jpeg-quality); }
-                            }
-                        }
-                        Rectangle {
-                            width: 28px; height: 32px; border-radius: 8px;
-                            background: #2a2a2e;
-                            border-width: 1px; border-color: #80808a33;
-                            Text {
-                                width: 100%; height: 100%; text: "∨";
-                                font-size: 14px; color: #fafafa;
-                                horizontal-alignment: center; vertical-alignment: center;
-                            }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.show-format = !root.show-format; } }
-                        }
                     }
                 }
                 VerticalLayout {
@@ -985,89 +942,6 @@ export component ImageEditorWindow inherits Window {
             }
         }
 
-        // Format menu.
-        if root.show-format: Rectangle {
-            x: root.width - 330px;
-            y: 56px;
-            width: 190px;
-            height: 148px;
-            border-radius: 12px;
-            background: #202023;
-            border-width: 1px;
-            border-color: #ffffff14;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: #00000088;
-            VerticalLayout {
-                x: 4px; y: 4px; width: parent.width - 8px;
-                spacing: 0px;
-                for format in ["PNG", "JPEG"]: Rectangle {
-                    height: 30px;
-                    border-radius: 8px;
-                    background: format-touch.has-hover ? #80808a26 : transparent;
-                    Text {
-                        x: 8px; height: 100%;
-                        text: format + " image";
-                        font-size: 13px; color: #fafafa;
-                        vertical-alignment: center;
-                    }
-                    if root.save-format == format: Text {
-                        x: parent.width - 28px; height: 100%; text: "✓";
-                        font-size: 13px; color: #fafafa;
-                        vertical-alignment: center;
-                    }
-                    format-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.save-format = format; }
-                    }
-                }
-                Rectangle { height: 1px; background: #ffffff1a; }
-                HorizontalLayout {
-                    height: 30px;
-                    spacing: 4px;
-                    Text {
-                        text: "JPEG quality";
-                        font-size: 12px; color: #ababb4;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "−"; picked => { root.jpeg-quality = max(10, root.jpeg-quality - 5); } } }
-                    VerticalLayout {
-                        alignment: center;
-                        Text {
-                            width: 28px;
-                            text: "\{root.jpeg-quality}";
-                            font-size: 12px; color: #fafafa;
-                            horizontal-alignment: center;
-                        }
-                    }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "+"; picked => { root.jpeg-quality = min(100, root.jpeg-quality + 5); } } }
-                }
-                Rectangle { height: 1px; background: #ffffff1a; }
-                Rectangle {
-                    height: 30px;
-                    border-radius: 8px;
-                    background: save-as-touch.has-hover ? #80808a26 : transparent;
-                    Text {
-                        x: 8px; height: 100%; text: "Save as…";
-                        font-size: 13px; color: #fafafa;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        x: parent.width - 92px; height: 100%; text: "Ctrl+Shift+S";
-                        font-size: 11px; color: #9696a0;
-                        vertical-alignment: center;
-                    }
-                    save-as-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.show-format = false;
-                            root.save-as(root.save-format, root.jpeg-quality);
-                        }
-                    }
-                }
-            }
-        }
-
         // Custom color picker.
         if root.show-picker: Rectangle {
             width: 100%;
@@ -1243,7 +1117,6 @@ export component ImageEditorWindow inherits Window {
                                 "Undo / redo            Ctrl+Z · Ctrl+Y",
                                 "Copy image             Ctrl+C",
                                 "Copy text (OCR)        Ctrl+Shift+C",
-                                "Save / Save as         Ctrl+S · Ctrl+Shift+S",
                                 "Paste image as layer   Ctrl+V",
                                 "Delete selection       Del",
                                 "Duplicate              Ctrl+D",
