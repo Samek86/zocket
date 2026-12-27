@@ -596,7 +596,7 @@ export component ImageEditorWindow inherits Window {
                 VerticalLayout { alignment: center; Divider { } }
                 IconBtn { glyph: "↻"; picked => { root.act("rotate"); } }
                 IconBtn { glyph: "⇄"; picked => { root.act("flip"); } }
-                IconBtn { glyph: "⌫"; picked => { root.act("reset-orient"); } }
+                IconBtn { glyph: "◎"; picked => { root.act("reset-orient"); } }
             }
         }
 
@@ -1199,7 +1199,7 @@ export component ImageEditorWindow inherits Window {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 width: 820px;
-                height: 330px;
+                height: 380px;
                 border-radius: 12px;
                 background: #202023;
                 border-width: 1px;
