@@ -368,7 +368,9 @@ export component ImageEditorWindow inherits Window {
             if event.modifiers.control && event.text == "]" { root.act("forward"); return accept; }
             if event.modifiers.control && event.text == "[" { root.act("backward"); return accept; }
             if event.modifiers.control && event.text == "1" { root.zoom = 1 / max(0.01, root.fit); root.pan-x = 0px; root.pan-y = 0px; return accept; }
-            if event.text == Key.Delete || event.text == Key.Backspace { root.act("delete"); return accept; }
+            // Del only (not Backspace), and never while text editing
+            // (guarded above). "\u{7f}" is Key.Delete's code point.
+            if event.text == Key.Delete || event.text == "\u{7f}" { root.act("delete"); return accept; }
             if event.text == Key.Escape {
                 if root.show-shortcuts { root.show-shortcuts = false; return accept; }
                 if root.tool == "crop" { root.tool-picked("select"); return accept; }
@@ -554,6 +556,9 @@ export component ImageEditorWindow inherits Window {
             }
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
+                    // Clicking the canvas (selecting an element) must give
+                    // the keyboard scope focus back, or Del never arrives.
+                    keys.focus();
                     root.canvas-pointer(0, (self.mouse-x - root.ox) / 1px / root.scale,
                         (self.mouse-y + 52px - root.oy) / 1px / root.scale, root.shift-down);
                 }
