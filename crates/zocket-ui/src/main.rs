@@ -5576,7 +5576,6 @@ fn check_for_updates(ui: &App, state: &Shared) {
     background(
         move || update::check(&skip),
         |ui, state, found| {
-            stamp_update_check(state);
             match found {
                 Some(info) => {
                     ui.set_about_status("".into());
@@ -5588,32 +5587,17 @@ fn check_for_updates(ui: &App, state: &Shared) {
     );
 }
 
-fn stamp_update_check(state: &Shared) {
-    let mut st = state.borrow_mut();
-    st.hosts.update_last_check = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    if st.persist_hosts {
-        st.hosts.save();
-    }
-}
-
-/// 24-hour cadence check on startup (About checkbox gates it).
+/// Check on every startup (About checkbox gates it; a skipped version
+/// stays skipped until a newer one appears).
 fn maybe_check_updates(ui: &App, state: &Shared) {
-    let (enabled, last, skip) = {
+    let (enabled, skip) = {
         let st = state.borrow();
         (
             st.hosts.check_on_start && st.persist_hosts,
-            st.hosts.update_last_check,
             st.hosts.update_skip.clone(),
         )
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    if !enabled || now - last < 24 * 3600 {
+    if !enabled {
         return;
     }
     let _ = ui;
@@ -5621,7 +5605,6 @@ fn maybe_check_updates(ui: &App, state: &Shared) {
         jobs::Priority::Background,
         move || update::check(&skip),
         |ui, state, found| {
-            stamp_update_check(state);
             if let Some(info) = found {
                 prompt_update(ui, state, info);
             }

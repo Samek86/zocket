@@ -16,7 +16,7 @@
 //! that line again. Test builds belong to the crate version line:
 //! with `Cargo.toml` at 0.1.0, `zocket-test-44` is `0.1.0-test.44`.
 //!
-//! Check at most once per 24 hours (persisted in `servers.json`),
+//! Check on every startup (after a short delay),
 //! prompt with a skip-this-version option, download the exe plus its
 //! `.sha256` asset, verify size/MZ/digest, then hand over to a batch
 //! script that waits for this process to exit, installs the update as

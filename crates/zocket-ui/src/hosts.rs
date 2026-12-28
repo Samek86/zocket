@@ -44,7 +44,6 @@ pub struct Book {
     /// The Zocket.Chat introduction (home) page has been shown once.
     pub intro_shown: bool,
     pub menu_bar_visible: bool,
-    pub update_last_check: i64,
     pub update_skip: String,
     /// Windows native toast instead of the in-app card. Default on.
     pub toast_enabled: bool,
@@ -103,7 +102,6 @@ impl Default for Book {
             max_rooms_open: String::new(),
             intro_shown: false,
             menu_bar_visible: true,
-            update_last_check: 0,
             update_skip: String::new(),
             toast_enabled: true,
             notify_mode: "app".into(),
@@ -349,9 +347,6 @@ impl Book {
         if self.window_w > 0.0 && self.window_h > 0.0 {
             body["window"] = json!({"x":self.window_x,"y":self.window_y,"w":self.window_w,"h":self.window_h,"max":self.window_maximized});
         }
-        if self.update_last_check > 0 {
-            body["updateLastCheck"] = json!(self.update_last_check);
-        }
         if !self.update_skip.is_empty() {
             body["updateSkip"] = json!(self.update_skip);
         }
@@ -475,10 +470,6 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
             .get("menuBarVisible")
             .and_then(|v| v.as_bool())
             .unwrap_or(true),
-        update_last_check: value
-            .get("updateLastCheck")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0),
         update_skip: value
             .get("updateSkip")
             .and_then(|v| v.as_str())
