@@ -312,44 +312,66 @@ pub fn open_toast(ui: &App, state: &Shared) {
     }
 }
 
-/// Reminder toast: the user asked for this one explicitly, so it shows
+/// Reminder card: the user asked for this one explicitly, so it shows
 /// regardless of desktop-notification permission or room mute; the
-/// native/in-app choice still follows the toast settings. Clicking
-/// jumps to the exact message.
-pub fn show_reminder(
+/// app/Windows/off choice still follows the notification settings.
+pub fn show_reminder_entry(
     ui: &App,
     state: &Shared,
-    title: &str,
+    entry: &crate::reminders::Entry,
     body: &str,
-    room_id: &str,
-    message_id: &str,
 ) {
-    let notice = DesktopNotice {
-        title: title.to_string(),
-        text: body.to_string(),
-        duration: Some(0),
-        message_id: message_id.to_string(),
-        room_id: room_id.to_string(),
-        room_type: String::new(),
-        room_name: String::new(),
-        sender: String::new(),
-        message_type: String::new(),
-    };
-    show_notice(ui, state, &notice, 0, true);
+    let mode = state.borrow().hosts.notify_mode.clone();
+    if mode == "off" {
+        return;
+    }
+    if mode == "windows" {
+        let notice = DesktopNotice {
+            title: "思い出し".into(),
+            text: body.to_string(),
+            duration: Some(0),
+            message_id: entry.message_id.clone(),
+            room_id: entry.room_id.clone(),
+            room_type: String::new(),
+            room_name: entry.room_label.clone(),
+            sender: entry.username.clone(),
+            message_type: String::new(),
+        };
+        show_notice(ui, state, &notice, 0, true);
+        return;
+    }
+    crate::notify::push(
+        ui,
+        state,
+        crate::notify::Notice {
+            kind: "reminder",
+            title: "思い出し".into(),
+            body: body.to_string(),
+            meta: entry.room_label.clone(),
+            room_id: entry.room_id.clone(),
+            message_id: entry.message_id.clone(),
+            sender: entry.username.clone(),
+            reminder_id: entry.id.clone(),
+            seconds: 30,
+        },
+    );
 }
 
 fn show_notice(ui: &App, state: &Shared, notice: &DesktopNotice, seconds: i64, force: bool) {
-    let (lang, toast, content, room_muted) = {
+    let (lang, mode, content, room_muted) = {
         let st = state.borrow();
-        // Per-room: room notification settings (disable / desktop=nothing)
-        // also silence the toast for that room.
         let muted = st.rooms.iter().find(|r| r.id == notice.room_id).is_some_and(|r| {
             r.sub.get("disableNotifications").and_then(|v| v.as_bool()).unwrap_or(false)
                 || r.sub.get("desktopNotifications").and_then(|v| v.as_str()) == Some("nothing")
         });
-        (st.lang.clone(), st.hosts.toast_enabled, st.hosts.toast_show_content, muted)
+        (
+            st.lang.clone(),
+            st.hosts.notify_mode.clone(),
+            st.hosts.toast_show_content,
+            muted,
+        )
     };
-    if room_muted && !force {
+    if (room_muted && !force) || mode == "off" {
         return;
     }
     let body = if notice.message_type == "e2e" {
@@ -366,51 +388,43 @@ fn show_notice(ui: &App, state: &Shared, notice: &DesktopNotice, seconds: i64, f
             String::new()
         };
     }
-    if toast {
-        // Native Windows toast replaces the in-app card. Sender-only mode
-        // hides the message text.
+    if mode == "app" {
+        let shown = if content {
+            body.clone()
+        } else {
+            "新しいメッセージがあります".to_string()
+        };
+        crate::notify::push(
+            ui,
+            state,
+            crate::notify::Notice {
+                kind: "message",
+                title: notice.title.clone(),
+                body: shown,
+                meta: "今".into(),
+                room_id: notice.room_id.clone(),
+                message_id: notice.message_id.clone(),
+                sender: notice.sender.clone(),
+                reminder_id: String::new(),
+                seconds: if seconds > 0 { seconds as u64 } else { 8 },
+            },
+        );
+    } else {
+        // Windows native toast. Sender-only mode hides the message text.
         let shown = if content { body.clone() } else { notice.sender.clone() };
         let rx = desktop::show(&notice.title, &shown, seconds);
         let weak = ui.as_weak();
         let state = state.clone();
         let timer = slint::Timer::default();
-        let ticks = std::rc::Rc::new(std::cell::Cell::new(0u32));
         timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(400), move || {
-            ticks.set(ticks.get() + 1);
             if rx.try_recv().is_ok() {
                 if let Some(ui) = weak.upgrade() {
                     show_main_window(&ui);
                     open_toast(&ui, &state);
                 }
             }
-            if ticks.get() > 300 {
-                // ~2 minutes: stop polling (timer drops with closure cycle
-                // broken by stopping via a fresh single-shot is overkill;
-                // the receiver is simply abandoned).
-            }
         });
-        // Keep the poller alive; it is cheap and bounded by app lifetime
-        // per notification. Leak is intentional for simplicity.
         std::mem::forget(timer);
-    } else {
-        ui.set_toast_title(notice.title.clone().into());
-        ui.set_toast_body(body.clone().into());
-        ui.set_toast_open(true);
-        let gen = {
-            let mut st = state.borrow_mut();
-            st.toast_gen = st.toast_gen.wrapping_add(1);
-            st.toast_gen
-        };
-        if seconds > 0 {
-            let weak = ui.as_weak();
-            let state = state.clone();
-            slint::Timer::single_shot(std::time::Duration::from_secs(seconds as u64), move || {
-                let Some(ui) = weak.upgrade() else { return };
-                if state.borrow().toast_gen == gen {
-                    ui.set_toast_open(false);
-                }
-            });
-        }
     }
     if ui.get_show_on_unread() && ui.window().is_minimized() {
         ui.window().set_minimized(false);

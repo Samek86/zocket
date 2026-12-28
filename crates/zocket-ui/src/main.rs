@@ -44,6 +44,7 @@ mod offscreen;
 mod otr;
 mod paste;
 mod perf;
+mod notify;
 mod popup;
 mod presence_sched;
 mod prefs;
@@ -1858,14 +1859,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         } else {
                             format!("{}件のリマインドが期限を過ぎています", missed.len())
                         };
-                        present::show_reminder(
-                            &ui,
-                            &shared,
-                            "リマインド",
-                            &body,
-                            &first.room_id,
-                            &first.message_id,
-                        );
+                        present::show_reminder_entry(&ui, &shared, first, &body);
                     }
                 });
             }
@@ -9525,13 +9519,11 @@ fn tick_reminders(ui: &App, state: &Shared) {
     }
     paint_reminders(ui, state);
     for entry in &due {
-        present::show_reminder(
+        present::show_reminder_entry(
             ui,
             state,
-            "リマインド",
-            &format!("{} ・ {}", entry.room_label, entry.text),
-            &entry.room_id,
-            &entry.message_id,
+            entry,
+            &format!("{}：{}", entry.author, entry.text),
         );
     }
 }
@@ -9573,6 +9565,16 @@ pub fn paint_catchup_badge(ui: &App, state: &Shared) {
     let snaps = catchup_room_snaps(state);
     let due = reminders::due_count(&state.borrow().reminders);
     ui.set_catchup_count(catchup::badge_count(&snaps, due));
+}
+
+pub fn open_catchup_pub(ui: &App, state: &Shared) {
+    if ui.get_screen().as_str() != "catchup" {
+        open_catchup(ui, state);
+    }
+}
+
+pub fn now_secs_pub() -> i64 {
+    now_secs()
 }
 
 fn open_catchup(ui: &App, state: &Shared) {
@@ -15655,8 +15657,9 @@ fn save_preferences(ui: &App, state: &Shared) {
     let mut edits = std::mem::take(&mut state.borrow_mut().pref_edits);
     // Local-only toast settings never go to the server.
     let mut local = false;
-    if let Some(v) = edits.remove("zocketToast") {
-        state.borrow_mut().hosts.toast_enabled = v.as_bool().unwrap_or(true);
+    if let Some(v) = edits.remove("zocketNotifyMode") {
+        state.borrow_mut().hosts.notify_mode =
+            v.as_str().unwrap_or("app").to_string();
         local = true;
     }
     if let Some(v) = edits.remove("zocketToastContent") {

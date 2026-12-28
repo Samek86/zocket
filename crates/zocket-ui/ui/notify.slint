@@ -1,0 +1,211 @@
+// Zocket.Chat own desktop notification stack (bottom-right, frameless).
+// Approved mockup v3: width 360, 4px spacing ramp, 32px nowrap buttons,
+// title/body/meta hierarchy, body clamped to 2 lines.
+import { Theme } from "theme.slint";
+
+export struct NotifyCard {
+    id: int,
+    kind: string, // "message" | "reminder"
+    title: string,
+    body: string,
+    meta: string,
+    avatar: image,
+    has-avatar: bool,
+    initial: string,
+    progress: float, // 1 -> 0 remaining
+}
+
+component NBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> warn;
+    callback clicked();
+    height: 32px;
+    border-radius: 8px;
+    border-width: (primary || warn) ? 0px : 1px;
+    border-color: #cfdae6;
+    background: primary ? (ta.has-hover ? #2a72bb : #2f7fd0)
+        : warn ? (ta.has-hover ? #d8942f : #e8a33d)
+        : (ta.has-hover ? #eef4fa : #ffffff);
+    animate background { duration: 90ms; }
+    Text {
+        text: label;
+        font-size: 12px;
+        font-weight: (primary || warn) ? 600 : 400;
+        color: (primary || warn) ? #ffffff : #243447;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - 8px;
+        x: 4px;
+        height: parent.height;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NotifyWindow inherits Window {
+    title: "Zocket.Chat";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: Theme.font;
+    default-font-size: 13px;
+    preferred-width: 376px;
+
+    in property <[NotifyCard]> cards;
+    in property <int> extra-count;
+    callback act(int, string); // card id, action
+    callback hover-changed(bool);
+    callback extra-clicked();
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 12px;
+        alignment: end;
+        for card in cards: Rectangle {
+            height: card.kind == "reminder" ? 132px : 140px;
+            border-radius: 12px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #d7e0ea;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #1428462e;
+            drop-shadow-offset-y: 8px;
+            // amber accent for reminders
+            Rectangle {
+                visible: card.kind == "reminder";
+                x: 0; y: 0; width: 4px; height: parent.height;
+                background: #e8a33d;
+                border-radius: 2px;
+            }
+            body-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.act(card.id, "open"); }
+                changed has-hover => { root.hover-changed(self.has-hover); }
+            }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        width: 40px; height: 40px; border-radius: 20px;
+                        background: card.kind == "reminder" ? #fdf0d8 : #2f7fd0;
+                        clip: true;
+                        Image {
+                            visible: card.has-avatar;
+                            source: card.avatar;
+                            width: parent.width; height: parent.height;
+                            image-fit: cover;
+                        }
+                        Text {
+                            visible: !card.has-avatar;
+                            text: card.kind == "reminder" ? "⏰" : card.initial;
+                            font-size: card.kind == "reminder" ? 18px : 15px;
+                            font-weight: 700;
+                            color: #ffffff;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: card.title;
+                                font-size: 13px;
+                                font-weight: 700;
+                                color: #1c2733;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: card.meta;
+                                font-size: 11px;
+                                color: #8a97a5;
+                            }
+                        }
+                        Text {
+                            text: card.body;
+                            font-size: 13px;
+                            color: #1c2733;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            height: 40px;
+                        }
+                    }
+                    Rectangle {
+                        width: 32px; height: 32px; border-radius: 8px;
+                        background: xta.has-hover ? #eef2f6 : transparent;
+                        Text {
+                            text: "×";
+                            font-size: 16px;
+                            color: xta.has-hover ? #243447 : #8a97a5;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        xta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.act(card.id, "close"); }
+                        }
+                    }
+                }
+                if card.kind == "message": HorizontalLayout {
+                    spacing: 8px;
+                    NBtn { label: "開く"; primary: true; horizontal-stretch: 1.2; clicked => { root.act(card.id, "open"); } }
+                    NBtn { label: "返信"; horizontal-stretch: 1; clicked => { root.act(card.id, "reply"); } }
+                    NBtn { label: "後で"; horizontal-stretch: 1; clicked => { root.act(card.id, "later"); } }
+                    NBtn { label: "既読"; horizontal-stretch: 0.8; clicked => { root.act(card.id, "read"); } }
+                }
+                if card.kind == "reminder": HorizontalLayout {
+                    spacing: 8px;
+                    NBtn { label: "開く"; warn: true; horizontal-stretch: 1.2; clicked => { root.act(card.id, "open"); } }
+                    NBtn { label: "10分後"; horizontal-stretch: 1; clicked => { root.act(card.id, "snooze10"); } }
+                    NBtn { label: "1時間後"; horizontal-stretch: 1; clicked => { root.act(card.id, "snooze60"); } }
+                    NBtn { label: "完了"; horizontal-stretch: 0.8; clicked => { root.act(card.id, "done"); } }
+                }
+            }
+            // remaining-time bar
+            Rectangle {
+                x: 16px;
+                y: parent.height - 8px;
+                width: parent.width - 32px;
+                height: 4px;
+                border-radius: 2px;
+                background: #e3ebf3;
+                Rectangle {
+                    x: 0; y: 0;
+                    width: parent.width * card.progress;
+                    height: parent.height;
+                    border-radius: 2px;
+                    background: card.kind == "reminder" ? #e8a33d : #2f7fd0;
+                }
+            }
+        }
+        if extra-count > 0: HorizontalLayout {
+            alignment: end;
+            Rectangle {
+                height: 32px;
+                width: pill-text.preferred-width + 24px;
+                border-radius: 16px;
+                background: pta.has-hover ? #3d546e : #33475c;
+                pill-text := Text {
+                    text: "他 " + extra-count + "件の通知　すべて見る";
+                    font-size: 12px;
+                    color: #ffffff;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                pta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.extra-clicked(); }
+                }
+            }
+        }
+    }
+}
