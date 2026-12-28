@@ -191,6 +191,18 @@ pub fn time_label(ts: &str) -> String {
     ts.get(11..16).unwrap_or("").to_string()
 }
 
+/// User-facing summary when some rooms could not be fetched, so an
+/// empty or partial list never silently reads as "no unread".
+pub fn failure_notice(failed_rooms: usize) -> Option<String> {
+    if failed_rooms == 0 {
+        None
+    } else {
+        Some(format!(
+            "{failed_rooms}件の部屋の未読を取得できませんでした"
+        ))
+    }
+}
+
 pub fn is_rate_limited(error: &str) -> bool {
     let lower = error.to_lowercase();
     lower.contains("too-many-requests")
@@ -201,7 +213,10 @@ pub fn is_rate_limited(error: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{badge_count, chip_counts, classify, filtered, is_rate_limited, sort_items, Item, RoomSnap};
+    use super::{
+        badge_count, chip_counts, classify, failure_notice, filtered, is_rate_limited, sort_items,
+        Item, RoomSnap,
+    };
     use serde_json::json;
     use zocket_protocol::ChatMessage;
 
@@ -279,5 +294,14 @@ mod tests {
         assert!(is_rate_limited("HTTP 429"));
         assert!(!is_rate_limited("not found"));
         let _: Option<Item> = None;
+    }
+
+    #[test]
+    fn failure_notice_only_when_rooms_failed() {
+        assert_eq!(failure_notice(0), None);
+        assert_eq!(
+            failure_notice(3).as_deref(),
+            Some("3件の部屋の未読を取得できませんでした")
+        );
     }
 }
