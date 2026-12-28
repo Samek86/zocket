@@ -370,6 +370,7 @@ fn handle(mut stream: TcpStream) {
                         room_label: room_snap(&room).label,
                         message_id: message_id.to_string(),
                         author: v.get("author").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                        username: v.get("username").and_then(|x| x.as_str()).unwrap_or("").to_string(),
                         text: v.get("text").and_then(|x| x.as_str()).unwrap_or("").chars().take(140).collect(),
                         due, status: "pending".into(), created: now,
                     };

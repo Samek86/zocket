@@ -15,6 +15,8 @@ pub struct Entry {
     pub room_label: String,
     pub message_id: String,
     pub author: String,
+    /// Login name for the avatar; empty in entries saved before v0.1.17.
+    pub username: String,
     pub text: String,
     /// Unix seconds, local wall time chosen by the user.
     pub due: i64,
@@ -54,6 +56,11 @@ pub fn parse(text: &str) -> Vec<Entry> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string(),
+                username: item
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
                 text: item
                     .get("text")
                     .and_then(|v| v.as_str())
@@ -86,6 +93,7 @@ pub fn save(entries: &[Entry]) {
                     "roomLabel": entry.room_label,
                     "messageId": entry.message_id,
                     "author": entry.author,
+                    "username": entry.username,
                     "text": entry.text,
                     "due": entry.due,
                     "status": entry.status,
@@ -208,6 +216,7 @@ mod tests {
             room_label: "#general".into(),
             message_id: "m".into(),
             author: "admin".into(),
+            username: "admin".into(),
             text: "hi".into(),
             due,
             status: status.into(),

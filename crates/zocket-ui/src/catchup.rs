@@ -132,7 +132,11 @@ pub fn reminder_item(entry: &crate::reminders::Entry, now: i64) -> Item {
         message_id: entry.message_id.clone(),
         reminder_id: entry.id.clone(),
         author: entry.author.clone(),
-        username: entry.author.clone(),
+        username: if entry.username.is_empty() {
+            entry.author.clone()
+        } else {
+            entry.username.clone()
+        },
         text: entry.text.clone(),
         ts: crate::schedule::format_local(entry.due),
         time_label: crate::reminders::due_label(entry.due, now),

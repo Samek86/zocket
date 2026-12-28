@@ -9393,6 +9393,7 @@ fn apply_reminder_due(ui: &App, state: &Shared, due: i64) {
             } else {
                 message.name.clone()
             },
+            username: message.username.clone(),
             text: message.text.chars().take(140).collect(),
             due,
             status: "pending".into(),
@@ -9439,6 +9440,7 @@ fn apply_reminder_due(ui: &App, state: &Shared, due: i64) {
                 room_label: item.room_label.clone(),
                 message_id: item.message_id.clone(),
                 author: item.author.clone(),
+                username: item.username.clone(),
                 text: item.text.clone(),
                 due,
                 status: "pending".into(),
@@ -9547,13 +9549,43 @@ fn open_catchup(ui: &App, state: &Shared) {
         .filter(|room| !room.muted && (room.unread > 0 || room.user_mentions > 0))
         .collect();
     let now = now_secs();
-    let reminder_items: Vec<catchup::Item> = state
-        .borrow()
-        .reminders
-        .iter()
-        .filter(|entry| entry.status == "due")
-        .map(|entry| catchup::reminder_item(entry, now))
-        .collect();
+    let reminder_items: Vec<catchup::Item> = {
+        let st = state.borrow();
+        st.reminders
+            .iter()
+            .filter(|entry| entry.status == "due")
+            .map(|entry| {
+                let mut item = catchup::reminder_item(entry, now);
+                if entry.username.is_empty() {
+                    // Entries saved before v0.1.17 stored only the display
+                    // name, which is not an avatar key. Resolve it against
+                    // me, DM rooms and loaded messages.
+                    if item.author == st.my_real_name() || item.author == st.my_username() {
+                        item.username = st.my_username();
+                    } else if let Some(message) = st
+                        .messages
+                        .iter()
+                        .chain(st.flex_messages.iter())
+                        .find(|m| m.name == item.author)
+                    {
+                        item.username = message.username.clone();
+                    } else if let Some(room) = st.rooms.iter().find(|room| {
+                        room.kind == "d"
+                            && room
+                                .sub
+                                .get("fname")
+                                .and_then(|v| v.as_str())
+                                == Some(item.author.as_str())
+                    }) {
+                        if let Some(name) = room.sub.get("name").and_then(|v| v.as_str()) {
+                            item.username = name.to_string();
+                        }
+                    }
+                }
+                item
+            })
+            .collect()
+    };
     {
         let mut st = state.borrow_mut();
         st.catchup_gen = st.catchup_gen.wrapping_add(1);
