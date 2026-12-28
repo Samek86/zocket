@@ -387,7 +387,7 @@ fn place_native(window: &NotifyWindow, x: f32, y: f32, w: f32, h: f32) {
                     );
                     let _ = SetWindowPos(
                         hwnd,
-                        Some(HWND_TOPMOST),
+                        HWND_TOPMOST,
                         (x * scale) as i32,
                         (y * scale) as i32,
                         (w * scale) as i32,
