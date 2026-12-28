@@ -46,8 +46,10 @@ thread_local! {
 const MAX_VISIBLE: usize = 3;
 const WIDTH: f32 = 376.0;
 
-fn card_height(kind: &str) -> f32 {
-    if kind == "reminder" { 132.0 } else { 140.0 }
+fn card_height(_kind: &str) -> f32 {
+    // title 16 + body 40 + buttons 32 + paddings/spacing = 136, plus
+    // room for the remaining-time bar under the buttons.
+    148.0
 }
 
 pub fn stack_height(kinds: &[&str], extra: usize) -> f32 {
@@ -244,6 +246,10 @@ fn repaint(ui: &App, state: &Shared) {
             changed
         });
         if needs_place {
+            // Show first, then place: positioning a not-yet-shown winit
+            // window is discarded and it lands at the platform default
+            // (top-left), same as the image editor placement.
+            let _ = window.show();
             window.window().set_size(slint::LogicalSize::new(WIDTH, height));
             let area = crate::imgedit::main_work_area(ui);
             let (x, y) = stack_origin(area, height);
@@ -254,7 +260,6 @@ fn repaint(ui: &App, state: &Shared) {
                 ));
                 win.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
             });
-            let _ = window.show();
             no_activate(window);
         }
     });
@@ -349,9 +354,9 @@ mod tests {
 
     #[test]
     fn stack_height_and_origin() {
-        assert_eq!(stack_height(&["message"], 0), 156.0);
-        assert_eq!(stack_height(&["message", "reminder"], 0), 16.0 + 140.0 + 12.0 + 132.0);
-        assert_eq!(stack_height(&["message"; 5], 2), 16.0 + 3.0 * 140.0 + 24.0 + 44.0);
+        assert_eq!(stack_height(&["message"], 0), 164.0);
+        assert_eq!(stack_height(&["message", "reminder"], 0), 16.0 + 148.0 + 12.0 + 148.0);
+        assert_eq!(stack_height(&["message"; 5], 2), 16.0 + 3.0 * 148.0 + 24.0 + 44.0);
         let (x, y) = stack_origin((0.0, 0.0, 1920.0, 1040.0), 300.0);
         assert_eq!((x, y), (1920.0 - 376.0 - 16.0, 1040.0 - 300.0 - 16.0));
     }
