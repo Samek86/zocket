@@ -46,10 +46,11 @@ thread_local! {
 const MAX_VISIBLE: usize = 3;
 const WIDTH: f32 = 376.0;
 
-fn card_height(_kind: &str) -> f32 {
-    // title 16 + body 40 + buttons 32 + paddings/spacing = 136, plus
-    // room for the remaining-time bar under the buttons.
-    148.0
+fn card_height(kind: &str) -> f32 {
+    // Mockup v3: padding 16 + header (title 16 + gap 4 + body 40,
+    // reminder adds gap 4 + meta 16) + gap 12 + buttons 32; message
+    // adds gap 12 + progress 4; bottom padding 16.
+    if kind == "reminder" { 156.0 } else { 152.0 }
 }
 
 pub fn stack_height(kinds: &[&str], extra: usize) -> f32 {
@@ -349,9 +350,9 @@ mod tests {
 
     #[test]
     fn stack_height_and_origin() {
-        assert_eq!(stack_height(&["message"], 0), 164.0);
-        assert_eq!(stack_height(&["message", "reminder"], 0), 16.0 + 148.0 + 12.0 + 148.0);
-        assert_eq!(stack_height(&["message"; 5], 2), 16.0 + 3.0 * 148.0 + 24.0 + 44.0);
+        assert_eq!(stack_height(&["message"], 0), 168.0);
+        assert_eq!(stack_height(&["message", "reminder"], 0), 16.0 + 152.0 + 12.0 + 156.0);
+        assert_eq!(stack_height(&["message"; 5], 2), 16.0 + 3.0 * 152.0 + 24.0 + 44.0);
         let (x, y) = stack_origin((0.0, 0.0, 1920.0, 1040.0), 300.0);
         assert_eq!((x, y), (1920.0 - 376.0 - 16.0, 1040.0 - 300.0 - 16.0));
     }
