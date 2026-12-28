@@ -7695,7 +7695,11 @@ fn escape_edit(ui: &App, state: &Shared) {
         show_composer(ui, &original, true);
         return;
     }
-    if let Some(id) = state.borrow().editing.clone() {
+    // Bind first: a temporary Ref in an if-let scrutinee lives through
+    // the body, so borrow_mut inside panicked on the second Escape
+    // (the "internal error" toast while cancelling an edit).
+    let editing_id = state.borrow().editing.clone();
+    if let Some(id) = editing_id {
         state.borrow_mut().edit_drafts.remove(&id);
     }
     leave_edit(ui, state);
