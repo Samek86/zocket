@@ -12296,9 +12296,26 @@ fn apply_announce_toggles(
         return;
     }
     let me = state.borrow().my_username();
+    // Sequential, one thread: two concurrent chat.react calls on the
+    // same message race on the server's reaction update and one is
+    // lost (re-register dropped the 📢 add, kept the 🔕 removal).
+    if let Some(session) = session(state) {
+        let id = message_id.to_string();
+        let emojis: Vec<&'static str> = toggles
+            .iter()
+            .map(|toggle| announce::toggle_emoji(*toggle))
+            .collect();
+        std::thread::spawn(move || {
+            for emoji in emojis {
+                let _ = session.post_json(
+                    "/api/v1/chat.react",
+                    json!({"messageId": id, "emoji": emoji}),
+                );
+            }
+        });
+    }
     for toggle in toggles {
         let emoji = announce::toggle_emoji(*toggle);
-        react(state, message_id.to_string(), emoji.to_string());
         let add = matches!(
             toggle,
             announce::Toggle::AddMega | announce::Toggle::AddNoBell
