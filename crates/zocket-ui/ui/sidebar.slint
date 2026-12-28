@@ -203,7 +203,7 @@ export component Sidebar inherits Rectangle {
     property <length> bar-w: 189px;
     property <length> gap: root.tools.length > 1 ? (root.bar-w - 23px * root.tools.length) / (root.tools.length - 1) : 0px;
     if !root.searching: Rectangle {
-        for tool[index] in root.tools: Rectangle {
+        for tool[index] in root.tools: tool-btn := Rectangle {
             x: root.bar-x + (23px + root.gap) * index;
             y: 25px;
             width: 23px;
@@ -229,16 +229,16 @@ export component Sidebar inherits Rectangle {
             property <bool> tip-on: false;
             Timer {
                 interval: 450ms;
-                running: touch.has-hover && !parent.tip-on;
-                triggered => { parent.tip-on = true; }
+                running: touch.has-hover && !tool-btn.tip-on;
+                triggered => { tool-btn.tip-on = true; }
             }
             property <bool> touch-has-hover: touch.has-hover;
             changed touch-has-hover => {
                 if !self.touch-has-hover { self.tip-on = false; }
             }
-            if parent.tip-on && tool.tooltip != "": Rectangle {
+            if tool-btn.tip-on && tool.tooltip != "": Rectangle {
                 property <length> tip-w: tip-text.preferred-width + 16px;
-                x: clamp(11px - self.tip-w / 2, -parent.x + 4px, root.width - parent.x - self.tip-w - 4px);
+                x: clamp(11px - self.tip-w / 2, -tool-btn.x + 4px, root.width - tool-btn.x - self.tip-w - 4px);
                 y: 30px;
                 width: self.tip-w;
                 height: 24px;
