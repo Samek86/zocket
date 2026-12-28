@@ -71,6 +71,9 @@ export component NotifyWindow inherits Window {
             background: #ffffff;
             border-width: 1px;
             border-color: #d7e0ea;
+            // Clip children to the 12px card radius so the reminder accent
+            // bar follows the rounded corners instead of sticking out square.
+            clip: true;
             drop-shadow-blur: 24px;
             drop-shadow-color: #1428462e;
             drop-shadow-offset-y: 8px;
@@ -79,7 +82,6 @@ export component NotifyWindow inherits Window {
                 visible: card.kind == "reminder";
                 x: 0; y: 0; width: 4px; height: parent.height;
                 background: #e8a33d;
-                border-radius: 2px;
             }
             body-ta := TouchArea {
                 mouse-cursor: pointer;
