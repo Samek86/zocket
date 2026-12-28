@@ -340,6 +340,9 @@ pub struct State {
     pub catchup_queue: Vec<catchup::RoomSnap>,
     pub catchup_rooms_done: usize,
     pub catchup_rooms_total: usize,
+    /// Rooms whose unread fetch failed in the current catch-up load;
+    /// reported to the user instead of silently showing an empty list.
+    pub catchup_failed: usize,
     /// Item key the inline catch-up reply targets; empty when closed.
     pub catchup_reply_key: String,
     pub schedule_room: usize,
@@ -981,6 +984,7 @@ impl State {
             catchup_queue: Vec::new(),
             catchup_rooms_done: 0,
             catchup_rooms_total: 0,
+            catchup_failed: 0,
             catchup_reply_key: String::new(),
             schedule_room: 0,
             schedule_edit: String::new(),
@@ -9471,6 +9475,7 @@ fn open_catchup(ui: &App, state: &Shared) {
         st.catchup_selected = 0;
         st.catchup_processed = 0;
         st.catchup_rooms_done = 0;
+        st.catchup_failed = 0;
         st.catchup_rooms_total = queue.len();
         st.catchup_loading = !queue.is_empty();
         st.catchup_queue = queue;
@@ -9486,20 +9491,29 @@ fn open_catchup(ui: &App, state: &Shared) {
 /// answers too-many-requests (the global-search queue's discipline).
 /// `loadHistory` only: opening catch-up never marks anything read.
 fn catchup_fetch_batch(ui: &App, state: &Shared) {
-    let (gen, batch, me) = {
+    // Never paint while holding the borrow: paint_catchup borrows the
+    // state again, so painting under borrow_mut panics with
+    // BorrowMutError. That was the internal-error toast shown when
+    // catch-up opened with no unread rooms (empty queue).
+    let next = {
         let mut st = state.borrow_mut();
         if st.catchup_queue.is_empty() {
             st.catchup_loading = false;
-            paint_catchup(ui, state);
-            return;
+            None
+        } else {
+            let take = st.catchup_queue.len().min(4);
+            let batch: Vec<catchup::RoomSnap> = st.catchup_queue.drain(..take).collect();
+            Some((st.catchup_gen, batch, st.my_username()))
         }
-        let take = st.catchup_queue.len().min(4);
-        let batch: Vec<catchup::RoomSnap> = st.catchup_queue.drain(..take).collect();
-        (st.catchup_gen, batch, st.my_username())
+    };
+    let Some((gen, batch, me)) = next else {
+        paint_catchup(ui, state);
+        return;
     };
     let Some(session) = session(state) else {
         state.borrow_mut().catchup_loading = false;
         paint_catchup(ui, state);
+        notice(ui, "未読を取得できませんでした（サーバーに接続していません）");
         return;
     };
     background(
@@ -9558,8 +9572,15 @@ fn catchup_batch_done(
                     retry.attempts += 1;
                     st.catchup_queue.push(retry);
                 }
-                Some(_) => {
+                Some(error) => {
+                    // A failed room must not silently read as "no
+                    // unread": count it and report after the load.
+                    eprintln!(
+                        "zocket: catchup fetch failed for {} ({}): {error}",
+                        room.label, room.id
+                    );
                     st.catchup_rooms_done += 1;
+                    st.catchup_failed += 1;
                 }
             }
         }
@@ -9569,6 +9590,9 @@ fn catchup_batch_done(
     if state.borrow().catchup_queue.is_empty() {
         state.borrow_mut().catchup_loading = false;
         paint_catchup(ui, state);
+        if let Some(text) = catchup::failure_notice(state.borrow().catchup_failed) {
+            notice(ui, text);
+        }
         return;
     }
     let weak = ui.as_weak();
@@ -9667,7 +9691,9 @@ fn catchup_remove_room(state: &Shared, room_id: &str) {
 fn catchup_act(ui: &App, state: &Shared, act: &str, id: &str) {
     match act {
         "close" => {
-            state.borrow_mut().catchup_gen = state.borrow().catchup_gen.wrapping_add(1);
+            let mut st = state.borrow_mut();
+            st.catchup_gen = st.catchup_gen.wrapping_add(1);
+            drop(st);
             ui.set_screen("main".into());
         }
         "reminders" => open_reminders(ui, state),
@@ -21661,6 +21687,8 @@ mod screens {
                 ui.set_schedule_list_open(true);
             }
             "attachments" => attachments::open(ui, state),
+            "catchup" => open_catchup(ui, state),
+            "reminders" => open_reminders(ui, state),
             "schedule-hour1" => {
                 open_schedule(ui, state);
                 ui.invoke_schedule_step("hour1".into(), 1);
