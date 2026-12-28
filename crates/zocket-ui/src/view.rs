@@ -1209,6 +1209,36 @@ pub fn messages(ui: &App, state: &Shared) {
     let jobs = crate::otr::reveal_all(state);
     crate::otr::dispatch_acks(state, jobs);
     let scale = ui_scale(ui);
+    {
+        // LINE-style announce banner: latest 📢 in the loaded history,
+        // repainted with the list so realtime reaction changes land here.
+        let st = state.borrow();
+        let current = crate::announce::current(&st.messages, &st.selected, &st.announce_hidden);
+        match current {
+            Some(message) => {
+                let author = if message.name.is_empty() {
+                    message.username.clone()
+                } else {
+                    message.name.clone()
+                };
+                let snippet = message
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                ui.set_announce_id(message.id.clone().into());
+                ui.set_announce_author(author.into());
+                ui.set_announce_text(snippet.into());
+            }
+            None => {
+                ui.set_announce_id("".into());
+                ui.set_announce_author("".into());
+                ui.set_announce_text("".into());
+            }
+        }
+    }
     let st = state.borrow();
     let flags = apply_render_flags(ui, &st);
     let highlights = prefs::highlight_words(&merged_prefs(&st));
@@ -5947,6 +5977,13 @@ fn message_items(st: &crate::State) -> Vec<PopItem> {
     ));
     items.push(item("item", "msg:copy", t(lang, "Copy"), "copy", false));
     items.push(item("item", "msg:quote", t(lang, "Quote"), "quote", false));
+    items.push(item(
+        "item",
+        "msg:announce",
+        "アナウンスに登録".to_string(),
+        "bell",
+        false,
+    ));
     items.push(item(
         "item",
         "msg:remind",

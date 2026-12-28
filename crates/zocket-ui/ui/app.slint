@@ -4755,6 +4755,11 @@ export component App inherits Window {
     callback favorite();
     callback header-action(string, length);
     callback announcement-clicked();
+    // LINE-style announce banner (latest 📢 reaction in the room).
+    in property <string> announce-id;
+    in property <string> announce-author;
+    in property <string> announce-text;
+    callback announce-act(string);
     callback popover-picked(string);
     callback submit-message(string);
     callback composer-key(string, bool, bool, bool, bool, bool, int, int) -> int;
@@ -5521,7 +5526,8 @@ export component App inherits Window {
             width: parent.width - Theme.sidebar-width - (root.flex-open ? root.flex-panel-width : 0px);
             height: parent.height;
             background: #ffffff;
-            property <length> banner: root.header.announcement != "" ? 40px : 0px;
+            property <length> banner: (root.header.announcement != "" ? 40px : 0px)
+                + (root.announce-id != "" ? 44px : 0px);
             list := MessageList {
                 y: Theme.room-header + room.banner + (room.banner > 0px ? 8px : 0px);
                 clip: true;
@@ -5663,6 +5669,45 @@ export component App inherits Window {
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.announcement-clicked(); }
+                }
+            }
+            // LINE-style announce: fixed under the header, independent of
+            // message scroll. Click jumps; 隠す is this PC only, 終了 ends
+            // it for everyone.
+            if root.announce-id != "": Rectangle {
+                y: Theme.room-header + (root.header.announcement != "" ? 40px : 0px);
+                height: 44px;
+                background: #fff8e6;
+                border-width: 1px;
+                border-color: #f0dfae;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.announce-act("jump"); }
+                }
+                Text {
+                    x: 16px; width: 24px; height: 100%;
+                    text: "📢"; font-size: 16px; vertical-alignment: center;
+                }
+                Text {
+                    x: 44px; width: parent.width - 44px - 150px; height: 100%;
+                    text: root.announce-author + "：" + root.announce-text;
+                    font-size: 13.5px; color: Theme.text;
+                    vertical-alignment: center; overflow: elide;
+                }
+                for btn[index] in [{id: "hide", label: "隠す"}, {id: "end", label: "終了"}]: Rectangle {
+                    x: parent.width - 140px + index * 68px;
+                    y: 8px; width: 60px; height: 28px;
+                    border-radius: 6px; background: #ffffff;
+                    border-width: 1px; border-color: #d6dae0;
+                    Text {
+                        width: 100%; height: 100%; text: btn.label;
+                        font-size: 12.5px; color: Theme.text;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.announce-act(btn.id); }
+                    }
                 }
             }
             // `.upload-progress`: 28px rows under the header, `[n%] name` and Cancel.

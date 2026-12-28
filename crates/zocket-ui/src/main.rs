@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod admin_extra;
+mod announce;
 mod attachments;
 mod avatar;
 mod away;
@@ -326,6 +327,8 @@ pub struct State {
     pub pending_update: Option<update::UpdateInfo>,
     pub scheduled: Vec<schedule::Entry>,
     pub reminders: Vec<reminders::Entry>,
+    /// LINE-style announces hidden on this PC: (room id, message id).
+    pub announce_hidden: HashSet<(String, String)>,
     /// Month shown in the reminder calendar picker; `(0, 0)` follows due.
     pub reminder_cal: (i32, u32),
     /// What the reminder preset menu / picker acts on: `new` (the
@@ -973,6 +976,7 @@ impl State {
             pending_update: None,
             scheduled: Vec::new(),
             reminders: Vec::new(),
+            announce_hidden: HashSet::new(),
             reminder_cal: (0, 0),
             reminder_context: String::new(),
             catchup_items: Vec::new(),
@@ -1826,6 +1830,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 reminders::save(&entries);
             }
             state.borrow_mut().reminders = entries;
+            state.borrow_mut().announce_hidden = announce::load_hidden();
             paint_reminders(&ui, &state);
             if !missed.is_empty() {
                 // Missed while closed: announce once on startup. The
@@ -3030,6 +3035,9 @@ fn wire(ui: &App, state: &Shared) {
     });
     on!(ui, state, on_announcement_clicked, |ui, state| {
         live::open_announcement(&ui, state);
+    });
+    on!(ui, state, on_announce_act, |ui, state, action| {
+        announce_act(&ui, state, action.as_str());
     });
     {
         let weak = ui.as_weak();
@@ -12244,6 +12252,12 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
         "snippet" => ask_snippet(ui, state, &id),
         "translate" => toggle_translation(ui, state, &id),
         "webdav" => open_webdav_save(ui, state, &message),
+        "announce" => {
+            let me = state.borrow().my_username();
+            let toggles = announce::register_toggles(&message, &me);
+            apply_announce_toggles(ui, state, &id, &toggles);
+            notice(ui, "アナウンスに登録しました".to_string());
+        }
         "remind" => {
             state.borrow_mut().reminder_context = "new".into();
             view::open_popover(
@@ -12256,6 +12270,88 @@ fn message_menu(ui: &App, state: &Shared, action: &str) {
             );
         }
         other => message_call(state, other, id),
+    }
+}
+
+/// Send announce reaction toggles and mirror them locally at once; the
+/// realtime reaction update then confirms the same state.
+fn apply_announce_toggles(
+    ui: &App,
+    state: &Shared,
+    message_id: &str,
+    toggles: &[announce::Toggle],
+) {
+    if toggles.is_empty() {
+        return;
+    }
+    let me = state.borrow().my_username();
+    for toggle in toggles {
+        let emoji = announce::toggle_emoji(*toggle);
+        react(state, message_id.to_string(), emoji.to_string());
+        let add = matches!(
+            toggle,
+            announce::Toggle::AddMega | announce::Toggle::AddNoBell
+        );
+        let mut st = state.borrow_mut();
+        for message in st.messages.iter_mut().filter(|m| m.id == message_id) {
+            let reactions = message
+                .raw
+                .as_object_mut()
+                .map(|raw| {
+                    raw.entry("reactions")
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                })
+                .flatten();
+            if let Some(reactions) = reactions {
+                let entry = reactions
+                    .entry(emoji.to_string())
+                    .or_insert_with(|| json!({"usernames": []}));
+                if let Some(users) = entry
+                    .get_mut("usernames")
+                    .and_then(|value| value.as_array_mut())
+                {
+                    if add {
+                        if !users.iter().any(|user| user.as_str() == Some(me.as_str())) {
+                            users.push(json!(me));
+                        }
+                    } else {
+                        users.retain(|user| user.as_str() != Some(me.as_str()));
+                    }
+                }
+            }
+        }
+    }
+    view::messages(ui, state);
+}
+
+/// Banner buttons: jump to the message, hide it on this PC only, or end
+/// the announce for everyone (own 📢 off, other's gets 🔕).
+fn announce_act(ui: &App, state: &Shared, action: &str) {
+    let (room_id, message) = {
+        let st = state.borrow();
+        let message = announce::current(&st.messages, &st.selected, &st.announce_hidden)
+            .cloned();
+        (st.selected.clone(), message)
+    };
+    let Some(message) = message else { return };
+    match action {
+        "jump" => jump_to_message_id(ui, state, &room_id, &message.id),
+        "hide" => {
+            {
+                let mut st = state.borrow_mut();
+                st.announce_hidden
+                    .insert((room_id.clone(), message.id.clone()));
+                announce::save_hidden(&st.announce_hidden);
+            }
+            view::messages(ui, state);
+        }
+        "end" => {
+            let me = state.borrow().my_username();
+            let toggles = announce::end_toggles(&message, &me);
+            apply_announce_toggles(ui, state, &message.id, &toggles);
+        }
+        _ => {}
     }
 }
 
