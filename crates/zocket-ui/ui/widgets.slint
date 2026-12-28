@@ -10,6 +10,19 @@ import "../fonts/fontello.ttf";
 
 export { Icon }
 
+// Result of inserting a newline at the caret. `caret` is a UTF-8 byte offset.
+export struct NewlineEdit {
+    text: string,
+    caret: int,
+}
+
+// Windows delivers Return as "\r", which Slint's TextInput insertion
+// ignores as a control character, so multiline fields splice the newline
+// through Rust instead of relying on the default key handling.
+export global TextEdit {
+    callback insert-newline(string, int, int) -> NewlineEdit;
+}
+
 // How many plain text fields are focused, and whether the composer is.
 // Menu shortcuts must not steal Ctrl+V from a field that is already focused.
 export global InputFocus {
@@ -289,8 +302,14 @@ export component RcInput inherits Rectangle {
                 } else {
                     reject
                 }
-            } else if root.submit-on-enter && event.text == "\n" {
+            } else if root.submit-on-enter && (event.text == "\n" || event.text == "\r") {
                 root.submitted(self.text);
+                accept
+            } else if root.area && !root.read-only && (event.text == Key.Return || event.text == "\r") {
+                let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                self.text = edited.text;
+                self.set-selection-offsets(edited.caret, edited.caret);
+                root.edited(self.text);
                 accept
             } else {
                 reject

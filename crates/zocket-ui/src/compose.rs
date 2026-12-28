@@ -177,6 +177,22 @@ pub fn insert_at_caret(text: &str, cursor: i32, chunk: &str) -> (String, i32) {
     (out, caret)
 }
 
+/// Insert a newline, replacing the selection between anchor and cursor.
+/// Windows delivers Return as `\r`, which Slint's TextInput insertion
+/// ignores, so multiline fields splice through here. The caller must not
+/// use this while an IME preedit is open.
+pub fn insert_newline(text: &str, anchor: i32, cursor: i32) -> (String, i32) {
+    let a = clamp_boundary(text, anchor);
+    let b = clamp_boundary(text, cursor);
+    let (start, end) = if a <= b { (a, b) } else { (b, a) };
+    let mut out = String::with_capacity(text.len() + 1);
+    out.push_str(&text[..start]);
+    out.push('\n');
+    out.push_str(&text[end..]);
+    let caret = i32::try_from(start + 1).unwrap_or(i32::MAX);
+    (out, caret)
+}
+
 fn clamp_boundary(text: &str, offset: i32) -> usize {
     if offset <= 0 {
         return 0;
@@ -584,6 +600,16 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn newline_replaces_selection() {
+        let (text, caret) = super::insert_newline("abc\ndef", 1, 4);
+        assert_eq!(text, "a\ndef");
+        assert_eq!(caret, 2);
+        let (text, caret) = super::insert_newline("あいう", 3, 3);
+        assert_eq!(text, "あ\nいう");
+        assert_eq!(caret, 4);
+    }
+
     fn caret_at_either_end() {
         let (text, caret) = super::insert_at_caret("abc", 0, ":ok:");
         assert_eq!(text, ":ok:abc");

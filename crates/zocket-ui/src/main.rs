@@ -2530,6 +2530,29 @@ fn wire(ui: &App, state: &Shared) {
     on!(ui, state, on_popup_hover, |ui, state, index| {
         popup::hover(&ui, state, index);
     });
+    ui.global::<TextEdit>()
+        .on_insert_newline(|text, anchor, cursor| {
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                let (edited, caret) = compose::insert_newline(&text, anchor, cursor);
+                NewlineEdit {
+                    text: edited.into(),
+                    caret,
+                }
+            }));
+            match caught {
+                Ok(edit) => edit,
+                Err(payload) => {
+                    eprintln!(
+                        "zocket: insert-newline panicked: {}",
+                        panic_payload(payload.as_ref())
+                    );
+                    NewlineEdit {
+                        text,
+                        caret: cursor,
+                    }
+                }
+            }
+        });
     ui.on_splice_composer(|text, cursor, chunk| {
         // Borrow `text` inside the guard so a panic can still return it.
         let caught = catch_unwind(AssertUnwindSafe(|| {

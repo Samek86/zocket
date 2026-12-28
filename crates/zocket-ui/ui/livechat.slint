@@ -5,7 +5,7 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Avatar, AvatarData, InputFocus, RcButton, RcInput, RcRadio, RcSwitch } from "widgets.slint";
+import { Avatar, AvatarData, InputFocus, RcButton, RcInput, RcRadio, RcSwitch, TextEdit } from "widgets.slint";
 import "../fonts/fontello.ttf";
 
 export struct LivechatNavItem {
@@ -1118,8 +1118,13 @@ component TrackedInput inherits Rectangle {
             }
         }
         key-pressed(event) => {
-            if self.preedit-text != "" {
-                reject
+            if self.preedit-text == "" && root.area && !root.read-only
+                && (event.text == Key.Return || event.text == "\r") {
+                let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                self.text = edited.text;
+                self.set-selection-offsets(edited.caret, edited.caret);
+                root.edited(self.text);
+                accept
             } else {
                 reject
             }

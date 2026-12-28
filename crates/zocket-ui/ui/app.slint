@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow, VideoCallPanel, CallButton, CallTile } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, TextEdit, NewlineEdit, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow, VideoCallPanel, CallButton, CallTile } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
@@ -21,7 +21,7 @@ import { ImageEditorWindow } from "editor.slint";
 export { ImageEditorWindow }
 import { LivechatNav, CurrentChatsPage, VisitorPanel, QueuePage, PastChatsPanel, KnowledgePanel, LivechatManagerPage, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, LivechatAppearanceSeed, LivechatDay, LivechatNotice, LivechatMetric, LivechatPoint, LivechatPageRow, LivechatPair } from "livechat.slint";
 
-export { Theme, T, InputFocus, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, DirectoryAlignProbe, RoomColumnShot, ComposerShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow, CallButton, CallTile }
+export { Theme, T, InputFocus, TextEdit, NewlineEdit, AvatarData, RoomRow, ToolButton, PopItem, RoomHeaderData, HeaderAction, Msg, MsgAction, MsgLine, MsgPiece, Attachment, Reaction, CaretEdit, EmojiCell, EmojiTab, EmojiShot, PrefRow, PrefOption, ProfileData, TokenRow, DirectoryRow, DirectoryShot, DirectoryAlignProbe, RoomColumnShot, ComposerShot, UserChip, TokenChip, AdminNavItem, AdminLine, AdminUserRow, AdminRoomRow, AdminEmojiRow, AdminSoundRow, AdminSettingRow, AdminChoice, AdminPermRole, AdminPermCell, AdminPermRow, AdminIntegrationRow, AdminRoleUser, AdminLogLine, AdminHistoryRow, AdminHistoryField, AdminForm, AdminExtra, ExtraRow, AppField, ExtraChoice, MessageRowProbe, PopupRow, PopupShot, LightboxShot, RoomForm, LiveForm, InviteForm, ReceiptRow, PruneForm, MailForm, MailPick, LivechatNavItem, LivechatChoice, LivechatChatRow, VisitorLine, VisitorPage, VisitorData, QueueLine, PastChatRow, LivechatDeptRow, LivechatFieldRow, LivechatAgentEdit, LivechatTriggerRow, LivechatCondition, LivechatAction, LivechatPersonRow, LivechatSuggestRow, WebdavAccountRow, WebdavFileRow, CallButton, CallTile }
 
 // One `.upload-progress` row (`room.html`): `[n%] name` and Cancel, or the error and close.
 export struct UploadBar {
@@ -3628,7 +3628,19 @@ component SchedulePage inherits Rectangle {
                         self.focus();
                     }
                     key-pressed(event) => {
-                        let action = root.text-key(event.text, self.preedit-text != "");
+                        // A live preedit owns Enter: confirming a candidate
+                        // must not insert a newline.
+                        if self.preedit-text != "" {
+                            return reject;
+                        }
+                        let action = root.text-key(event.text, false);
+                        if action == 3 {
+                            let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                            self.text = edited.text;
+                            self.set-selection-offsets(edited.caret, edited.caret);
+                            root.text-edited(self.text, edited.caret, false);
+                            return accept;
+                        }
                         if action == 2 {
                             return accept;
                         }
@@ -6483,15 +6495,21 @@ export component App inherits Window {
                     reply-field := TextInput {
                         x: 12px; width: parent.width - 24px; height: 100%;
                         text <=> root.catchup-reply-text;
-                        font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
+                        font-size: 14px; color: Theme.text; single-line: false; wrap: word-wrap; vertical-alignment: center;
                         init => { self.focus(); }
                         changed has-focus => { InputFocus.field(self.has-focus); }
                         changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
                         property <int> seen-gen: root.catchup-reply-focus-gen;
                         changed seen-gen => { self.focus(); }
                         key-pressed(event) => {
-                            if event.text == Key.Return && self.preedit-text == "" {
-                                root.catchup-act("reply-send", "");
+                            if (event.text == Key.Return || event.text == "\r") && self.preedit-text == "" {
+                                if event.modifiers.shift {
+                                    let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                                    self.text = edited.text;
+                                    self.set-selection-offsets(edited.caret, edited.caret);
+                                } else {
+                                    root.catchup-act("reply-send", "");
+                                }
                                 return accept;
                             }
                             if event.text == Key.Escape {
@@ -6502,7 +6520,7 @@ export component App inherits Window {
                         }
                     }
                     if root.catchup-reply-text == "": Text {
-                        x: 12px; height: 100%; text: "返信を入力（Enterで送信）";
+                        x: 12px; height: 100%; text: "返信を入力（Enterで送信、Shift+Enterで改行）";
                         font-size: 13px; color: Theme.gray-medium; vertical-alignment: center;
                     }
                 }

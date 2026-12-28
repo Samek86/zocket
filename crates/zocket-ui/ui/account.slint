@@ -4,7 +4,7 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Icon, Avatar, AvatarData, InputFocus, RcButton, RcInput, RcSwitch, RcRadio, RcSelect, WebdavAccountRow } from "widgets.slint";
+import { Icon, Avatar, AvatarData, InputFocus, RcButton, RcInput, RcSwitch, RcRadio, RcSelect, TextEdit, WebdavAccountRow } from "widgets.slint";
 
 export { WebdavAccountRow }
 
@@ -246,6 +246,17 @@ component PrefLine inherits Rectangle {
                 font-size: 14px;
                 color: Theme.dark-medium;
                 edited => { root.changed(root.data.key, self.text); }
+                key-pressed(event) => {
+                    if self.preedit-text == "" && (event.text == Key.Return || event.text == "\r") {
+                        let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                        self.text = edited.text;
+                        self.set-selection-offsets(edited.caret, edited.caret);
+                        root.changed(root.data.key, self.text);
+                        accept
+                    } else {
+                        reject
+                    }
+                }
                 property <bool> tracked: false;
                 changed has-focus => {
                     if self.has-focus && !tracked {

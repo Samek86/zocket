@@ -777,7 +777,11 @@ pub fn on_key_schedule(
     }
     let open = state.borrow().popup.open && state.borrow().popup.target_schedule;
     if !open {
-        return 0;
+        // Enter (plain or Shift) inserts a newline; it never registers.
+        // Windows delivers Return as "\r", which Slint's own TextInput
+        // insertion ignores as a control character, so the field splices
+        // the newline itself on code 3 (same as the room composer).
+        return if key == "\n" || key == "\r" { 3 } else { 0 };
     }
     match key {
         KEY_UP => {
