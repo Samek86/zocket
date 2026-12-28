@@ -8,6 +8,8 @@ component IconBtn inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> enabled: true;
     in property <string> badge;
+    in property <string> tip;
+    in property <bool> tip-above: false;
     callback picked();
     width: 32px;
     height: 32px;
@@ -36,6 +38,22 @@ component IconBtn inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { if root.enabled { root.picked(); } }
+    }
+    if root.tip != "" && touch.has-hover: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.tip-above ? -34px : 38px;
+        width: tip-label.preferred-width + 16px;
+        height: 26px;
+        border-radius: 6px;
+        background: #2a2a2e;
+        border-width: 1px;
+        border-color: #ffffff26;
+        tip-label := Text {
+            width: 100%; height: 100%;
+            text: root.tip;
+            font-size: 12px; color: #fafafa;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
     }
 }
 
@@ -371,10 +389,10 @@ export component ImageEditorWindow inherits Window {
                     overflow: elide;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                VerticalLayout { alignment: center; IconBtn { glyph: "?"; picked => { root.show-shortcuts = !root.show-shortcuts; } } }
-                VerticalLayout { alignment: center; IconBtn { glyph: "文"; picked => { root.act("ocr"); } } }
-                VerticalLayout { alignment: center; IconBtn { glyph: "↩"; enabled: root.can-undo; picked => { root.act("undo"); } } }
-                VerticalLayout { alignment: center; IconBtn { glyph: "↪"; enabled: root.can-redo; picked => { root.act("redo"); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "?"; tip: "キーボードショートカット"; picked => { root.show-shortcuts = !root.show-shortcuts; } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "文"; tip: "文字認識（OCR）してコピー"; picked => { root.act("ocr"); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "↩"; tip: "元に戻す"; enabled: root.can-undo; picked => { root.act("undo"); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "↪"; tip: "やり直す"; enabled: root.can-redo; picked => { root.act("redo"); } } }
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
@@ -524,36 +542,40 @@ export component ImageEditorWindow inherits Window {
                 spacing: 2px;
                 alignment: start;
                 for tool in [
-                    { id: "select", glyph: "↖", badge: "1" },
-                    { id: "pen", glyph: "✎", badge: "2" },
-                    { id: "highlight", glyph: "▭", badge: "3" },
-                    { id: "arrow", glyph: "↗", badge: "4" },
-                    { id: "rect", glyph: "□", badge: "5" },
-                    { id: "text", glyph: "T", badge: "6" },
+                    { id: "select", glyph: "↖", badge: "1", tip: "選択・移動" },
+                    { id: "pen", glyph: "✎", badge: "2", tip: "ペン" },
+                    { id: "highlight", glyph: "▭", badge: "3", tip: "ハイライト" },
+                    { id: "arrow", glyph: "↗", badge: "4", tip: "矢印" },
+                    { id: "rect", glyph: "□", badge: "5", tip: "四角形" },
+                    { id: "text", glyph: "T", badge: "6", tip: "テキストを追加" },
                 ]: IconBtn {
                     glyph: tool.glyph;
                     badge: tool.badge;
+                    tip: tool.tip;
+                    tip-above: true;
                     selected: root.tool == tool.id;
                     picked => { root.tool-picked(tool.id); }
                 }
                 VerticalLayout { alignment: center; Divider { } }
                 for tool in [
-                    { id: "redact", glyph: "▦", badge: "7" },
-                    { id: "crop", glyph: "✂", badge: "8" },
-                    { id: "frame", glyph: "▣", badge: "9" },
-                    { id: "spotlight", glyph: "◉", badge: "" },
-                    { id: "step", glyph: "①", badge: "" },
-                    { id: "picker", glyph: "◐", badge: "" },
+                    { id: "redact", glyph: "▦", badge: "7", tip: "隠す（モザイク・ぼかし）" },
+                    { id: "crop", glyph: "✂", badge: "8", tip: "切り抜き" },
+                    { id: "frame", glyph: "▣", badge: "9", tip: "フレーム・背景" },
+                    { id: "spotlight", glyph: "◉", badge: "", tip: "スポットライト" },
+                    { id: "step", glyph: "①", badge: "", tip: "番号ステップ" },
+                    { id: "picker", glyph: "◐", badge: "", tip: "カラーピッカー" },
                 ]: IconBtn {
                     glyph: tool.glyph;
                     badge: tool.badge;
+                    tip: tool.tip;
+                    tip-above: true;
                     selected: root.tool == tool.id;
                     picked => { root.tool-picked(tool.id); }
                 }
                 VerticalLayout { alignment: center; Divider { } }
-                IconBtn { glyph: "↻"; picked => { root.act("rotate"); } }
-                IconBtn { glyph: "⇄"; picked => { root.act("flip"); } }
-                IconBtn { glyph: "◎"; picked => { root.act("reset-orient"); } }
+                IconBtn { glyph: "↻"; tip: "回転"; tip-above: true; picked => { root.act("rotate"); } }
+                IconBtn { glyph: "⇄"; tip: "反転"; tip-above: true; picked => { root.act("flip"); } }
+                IconBtn { glyph: "◎"; tip: "向きをリセット"; tip-above: true; picked => { root.act("reset-orient"); } }
             }
         }
 
@@ -1072,16 +1094,20 @@ export component ImageEditorWindow inherits Window {
             Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: 820px;
-                height: 380px;
+                width: min(820px, parent.width - 32px);
+                height: min(460px, parent.height - 32px);
                 border-radius: 12px;
                 background: #202023;
                 border-width: 1px;
                 border-color: #ffffff14;
                 TouchArea { }
-                VerticalLayout {
-                    x: 20px; y: 18px; width: parent.width - 40px;
-                    spacing: 14px;
+                Flickable {
+                    x: 20px; y: 18px;
+                    width: parent.width - 40px;
+                    height: parent.height - 36px;
+                    content-height: shortcuts-content.preferred-height;
+                    shortcuts-content := VerticalLayout {
+                    spacing: 12px;
                     Text {
                         text: "Keyboard shortcuts";
                         font-size: 16px;
@@ -1137,6 +1163,7 @@ export component ImageEditorWindow inherits Window {
                                 "Zoom            Ctrl+Wheel",
                             ]: Text { text: row; font-size: 13px; color: #fafafa; }
                         }
+                    }
                     }
                 }
             }

@@ -1741,6 +1741,87 @@ fn set_status(text: impl Into<String>) {
     });
 }
 
+/// Center a window of preferred logical size in a logical work area,
+/// clamping the size to the area (with a margin) but never below the
+/// window minimum unless the area itself is smaller.
+fn centered_rect(
+    area: (f32, f32, f32, f32),
+    preferred: (f32, f32),
+    minimum: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    let (ax, ay, aw, ah) = area;
+    let margin = 24.0;
+    let w = preferred.0.min((aw - margin).max(minimum.0.min(aw)));
+    let h = preferred.1.min((ah - margin).max(minimum.1.min(ah)));
+    (ax + (aw - w) / 2.0, ay + (ah - h) / 2.0, w, h)
+}
+
+/// Logical work area of the monitor containing the main window.
+/// Windows: MonitorFromWindow + rcWork, scaled by the window DPI.
+/// Elsewhere (or on failure): the main window rectangle itself.
+fn main_work_area(ui: &App) -> (f32, f32, f32, f32) {
+    #[cfg(windows)]
+    {
+        if let Some(hwnd) = crate::taskbar::hwnd(ui) {
+            use std::ffi::c_void;
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::Graphics::Gdi::{
+                GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+            };
+            use windows::Win32::UI::HiDpi::GetDpiForWindow;
+            unsafe {
+                let hwnd = HWND(hwnd as *mut c_void);
+                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut info = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                    let dpi = match GetDpiForWindow(hwnd) {
+                        0 => 96,
+                        dpi => dpi,
+                    } as f32;
+                    let scale = 96.0 / dpi;
+                    let work = info.rcWork;
+                    return (
+                        work.left as f32 * scale,
+                        work.top as f32 * scale,
+                        (work.right - work.left) as f32 * scale,
+                        (work.bottom - work.top) as f32 * scale,
+                    );
+                }
+            }
+        }
+    }
+    let pos = ui.window().position();
+    let size = ui.window().size();
+    let scale = ui.window().scale_factor().max(0.1);
+    (
+        pos.x as f32 / scale,
+        pos.y as f32 / scale,
+        size.width as f32 / scale,
+        size.height as f32 / scale,
+    )
+}
+
+/// Place the editor centered on the main window's monitor work area
+/// instead of the platform default (100, 100 on the main display).
+fn place_editor(ui: &App, window: &ImageEditorWindow) {
+    let area = main_work_area(ui);
+    let (x, y, w, h) = centered_rect(area, (1080.0, 700.0), (880.0, 520.0));
+    window.window().set_size(slint::LogicalSize::new(w, h));
+    use slint::winit_030::WinitWindowAccessor;
+    let _ = window.window().with_winit_window(|win| {
+        win.set_outer_position(slint::winit_030::winit::dpi::LogicalPosition::new(
+            x as f64, y as f64,
+        ));
+    });
+    eprintln!(
+        "zocket: editor window at {x:.0},{y:.0} size {w:.0}x{h:.0} work-area {:.0},{:.0} {:.0}x{:.0}",
+        area.0, area.1, area.2, area.3
+    );
+}
+
 /// Open the editor for a pasted image. Send uploads the rendered PNG
 /// straight to the room that was open at paste time.
 pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
@@ -1978,7 +2059,11 @@ pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
         slint::CloseRequestResponse::HideWindow
     });
     paint(&window);
+    place_editor(ui, &window);
     let _ = window.show();
+    // The winit window may only exist after show(); place again so the
+    // position sticks even when the pre-show call was a no-op.
+    place_editor(ui, &window);
     WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
 }
 
@@ -2012,6 +2097,17 @@ fn ocr_png(_png: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_window_centers_and_clamps_to_work_area() {
+        // Second monitor to the right, 1920x1040 work area.
+        let (x, y, w, h) = centered_rect((1920.0, 0.0, 1920.0, 1040.0), (1080.0, 700.0), (880.0, 520.0));
+        assert_eq!((x, y, w, h), (2340.0, 170.0, 1080.0, 700.0));
+        // Small work area: size clamps inside it.
+        let (x, y, w, h) = centered_rect((0.0, 0.0, 900.0, 560.0), (1080.0, 700.0), (880.0, 520.0));
+        assert!(x >= 0.0 && y >= 0.0 && x + w <= 900.0 && y + h <= 560.0);
+        assert_eq!((w, h), (880.0, 536.0));
+    }
 
     fn editor() -> Editor {
         Editor::new(
