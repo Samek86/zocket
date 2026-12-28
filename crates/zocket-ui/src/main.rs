@@ -5603,11 +5603,21 @@ pub fn check_updates_from_tray() {
         return;
     };
     present::show_main_window(&ui);
+    update::log_update("tray manual update check");
     notice(&ui, "アップデートを確認しています…");
     let _ = state;
     background(
         move || update::check_detailed(""),
-        |ui, state, found| match found {
+        |ui, state, found| {
+            update::log_update(&format!(
+                "tray manual update check result: {}",
+                match &found {
+                    Ok(Some(info)) => format!("update {}", info.version),
+                    Ok(None) => "up to date".to_string(),
+                    Err(err) => format!("error {err}"),
+                }
+            ));
+            match found {
             Ok(Some(info)) => prompt_update(ui, state, info),
             Ok(None) => show_modal(
                 ui,
@@ -5636,6 +5646,7 @@ pub fn check_updates_from_tray() {
                 false,
                 "",
             ),
+            }
         },
     );
 }
