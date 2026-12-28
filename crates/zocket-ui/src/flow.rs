@@ -1362,6 +1362,15 @@ fn measure(span: &Span) -> f32 {
 }
 
 fn text_width(text: &str, bold: bool, italic: bool, code: bool) -> f32 {
+    if text.contains('\u{3000}') {
+        // A full-width space indents one em; shaped advances for it in
+        // the fallback stack measure narrower than the glyphs around it.
+        return text
+            .split('\u{3000}')
+            .map(|part| text_width(part, bold, italic, code))
+            .sum::<f32>()
+            + 14.0 * text.matches('\u{3000}').count() as f32;
+    }
     if text.contains('\t') {
         // A tab indents by four spaces wherever it lands; shaped advances
         // for the control character itself are zero or undefined.
