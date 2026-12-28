@@ -48,6 +48,8 @@ pub struct Book {
     pub update_skip: String,
     /// Windows native toast instead of the in-app card. Default on.
     pub toast_enabled: bool,
+    /// "app" (own bottom-right window, default) | "windows" | "off".
+    pub notify_mode: String,
     /// Toast body shows message content; off = sender/room only.
     pub toast_show_content: bool,
     pub api_enabled: bool,
@@ -104,6 +106,7 @@ impl Default for Book {
             update_last_check: 0,
             update_skip: String::new(),
             toast_enabled: true,
+            notify_mode: "app".into(),
             toast_show_content: true,
             api_enabled: false,
             api_token_kind: String::new(),
@@ -352,6 +355,9 @@ impl Book {
         if !self.update_skip.is_empty() {
             body["updateSkip"] = json!(self.update_skip);
         }
+        if self.notify_mode != "app" {
+            body["notifyMode"] = json!(self.notify_mode);
+        }
         if !self.toast_enabled {
             body["toastEnabled"] = json!(false);
         }
@@ -479,6 +485,7 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
             .unwrap_or("")
             .to_string(),
         toast_enabled: value.get("toastEnabled").and_then(|v| v.as_bool()).unwrap_or(true),
+        notify_mode: value.get("notifyMode").and_then(|v| v.as_str()).filter(|v| ["app","windows","off"].contains(v)).unwrap_or("app").to_string(),
         toast_show_content: value.get("toastShowContent").and_then(|v| v.as_bool()).unwrap_or(true),
         api_enabled: value.get("apiEnabled").and_then(|v| v.as_bool()).unwrap_or(false),
         api_token_kind: value.pointer("/apiToken/kind").and_then(|v| v.as_str()).unwrap_or("").into(),

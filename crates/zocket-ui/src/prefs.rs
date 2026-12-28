@@ -26,6 +26,11 @@ enum Kind {
 
 const TRUE_FALSE: &[(&str, &str)] = &[("true", "True"), ("false", "False")];
 const ON_OFF: &[(&str, &str)] = &[("true", "On"), ("false", "Off")];
+const NOTIFY_MODE: &[(&str, &str)] = &[
+    ("app", "Zocket.Chat通知（右下）"),
+    ("windows", "Windows通知"),
+    ("off", "オフ"),
+];
 const NOTIFY: &[(&str, &str)] = &[
     ("default", "Default"),
     ("all", "All_messages"),
@@ -83,7 +88,7 @@ const FORM: &[(&str, &str, Kind, &str)] = &[
         Kind::Button("Test_Desktop_Notifications"),
         "Desktop_Notifications_Enabled",
     ),
-    ("zocketToast", "Windows通知（Zocket.Chat）", Kind::Radio(ON_OFF), ""),
+    ("zocketNotifyMode", "デスクトップ通知（Zocket.Chat）", Kind::Select(NOTIFY_MODE), ""),
     ("zocketToastContent", "通知にメッセージ内容を表示", Kind::Radio(ON_OFF), ""),
     (
         "desktopNotificationDuration",
@@ -225,7 +230,8 @@ fn default_value(key: &str) -> &'static str {
     match key {
         "enableAutoAway" | "useEmojis" | "convertAsciiEmoji" | "autoImageLoad"
         | "saveMobileBandwidth" | "unreadAlert"
-        | "muteFocusedConversations" | "zocketToast" | "zocketToastContent" => "true",
+        | "muteFocusedConversations" | "zocketToastContent" => "true",
+        "zocketNotifyMode" => "app",
         "collapseMediaByDefault" | "hideUsernames" | "hideRoles" | "hideFlexTab"
         | "hideAvatars" | "roomCounterSidebar" => "false",
         "idleTimeLimit" => "300",

@@ -1789,7 +1789,7 @@ fn centered_rect(
 /// Logical work area of the monitor containing the main window.
 /// Windows: MonitorFromWindow + rcWork, scaled by the window DPI.
 /// Elsewhere (or on failure): the main window rectangle itself.
-fn main_work_area(ui: &App) -> (f32, f32, f32, f32) {
+pub fn main_work_area(ui: &App) -> (f32, f32, f32, f32) {
     #[cfg(windows)]
     {
         if let Some(hwnd) = crate::taskbar::hwnd(ui) {
