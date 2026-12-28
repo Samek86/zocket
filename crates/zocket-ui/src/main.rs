@@ -210,6 +210,15 @@ pub struct State {
     /// Bumped when a saved global search is restored, so the results
     /// list returns to `search_scroll_y` instead of the top.
     pub search_restore_gen: i32,
+    /// Identifies one restore attempt; delayed re-applies from an older
+    /// attempt (panel closed / new search meanwhile) stand down.
+    pub search_restore_token: u64,
+    /// While a restore is settling, the recreated list reports clamped
+    /// positions (often the top) through the scrolled callback. Those
+    /// programmatic reports must not overwrite the saved position, or
+    /// the delayed re-apply sees a changed `search_scroll_y` and the
+    /// restore is lost.
+    pub search_restore_until: Option<std::time::Instant>,
     pub saved_global_search: Option<SavedGlobalSearch>,
     pub search_older_pending: bool,
     pub search_scanned: usize,
@@ -905,6 +914,8 @@ impl State {
             search_scroll_gen: 0,
             search_scroll_y: 0.0,
             search_restore_gen: 0,
+            search_restore_token: 0,
+            search_restore_until: None,
             saved_global_search: None,
             search_older_pending: false,
             search_scanned: 0,
@@ -1257,6 +1268,8 @@ impl State {
         self.search_rooms_total = 0;
         self.search_error.clear();
         self.search_scroll_y = 0.0;
+        self.search_restore_token = self.search_restore_token.wrapping_add(1);
+        self.search_restore_until = None;
         self.saved_global_search = None;
         if let Some(cancel) = self.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
@@ -3887,6 +3900,8 @@ fn wire(ui: &App, state: &Shared) {
             st.search_cursors.clear();
             st.search_selected.clear();
             st.search_scroll_y = 0.0;
+            st.search_restore_token = st.search_restore_token.wrapping_add(1);
+            st.search_restore_until = None;
             st.saved_global_search = None;
             st.search_older_pending = false;
             st.search_scanned = 0;
@@ -3915,6 +3930,8 @@ fn wire(ui: &App, state: &Shared) {
             st.search_cursors.clear();
             st.search_selected.clear();
             st.search_scroll_y = 0.0;
+            st.search_restore_token = st.search_restore_token.wrapping_add(1);
+            st.search_restore_until = None;
             st.saved_global_search = None;
             st.search_older_pending = false;
             st.search_scanned = 0;
@@ -7452,7 +7469,12 @@ fn on_flex_scrolled(ui: &App, state: &Shared, previous: f32, y: f32, visible: f3
     {
         let mut st = state.borrow_mut();
         if st.flex == "rocket-search" && st.search_global_mode {
-            st.search_scroll_y = y.min(0.0);
+            let restoring = st
+                .search_restore_until
+                .is_some_and(|until| std::time::Instant::now() < until);
+            if !restoring {
+                st.search_scroll_y = y.min(0.0);
+            }
         }
     }
     if !scroll::reached_bottom(previous, y, visible, content) {
@@ -10132,10 +10154,20 @@ fn open_global_search(ui: &App, state: &Shared) {
         };
         ui.set_flex_search_restore_gen(gen);
         // The panel is recreated on reopen; the immediate restore can
-        // land before results are laid out and get clamped to the top.
-        // Re-apply once layout settles, unless the user already scrolled.
+        // land before results are laid out and get clamped to the top,
+        // and that clamped position is reported back through the
+        // scrolled callback. Guard the saved position until layout
+        // settles and re-apply it then; comparing `search_scroll_y`
+        // here instead would see the clamped report and stand down.
         let saved_y = state.borrow().search_scroll_y;
         if saved_y < 0.0 {
+            let token = {
+                let mut st = state.borrow_mut();
+                st.search_restore_token = st.search_restore_token.wrapping_add(1);
+                st.search_restore_until =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(750));
+                st.search_restore_token
+            };
             for delay in [250u64, 700] {
                 let weak = ui.as_weak();
                 let shared = state.clone();
@@ -10145,7 +10177,7 @@ fn open_global_search(ui: &App, state: &Shared) {
                         let st = shared.borrow();
                         st.flex == "rocket-search"
                             && st.search_global_mode
-                            && (st.search_scroll_y - saved_y).abs() < 1.0
+                            && st.search_restore_token == token
                     };
                     if !applies {
                         return;
@@ -10153,6 +10185,7 @@ fn open_global_search(ui: &App, state: &Shared) {
                     ui.set_flex_search_restore_y(saved_y);
                     let gen = {
                         let mut st = shared.borrow_mut();
+                        st.search_scroll_y = saved_y;
                         st.search_restore_gen = st.search_restore_gen.wrapping_add(1);
                         st.search_restore_gen
                     };
@@ -15518,6 +15551,8 @@ pub(crate) fn close_flex_tab(ui: &App, state: &Shared) {
     }
     st.flex_loading = false;
     st.search_progress = (0, 0);
+    st.search_restore_token = st.search_restore_token.wrapping_add(1);
+    st.search_restore_until = None;
     st.flex.clear();
     let back = std::mem::take(&mut st.panel_return);
     st.mail = view::MailView {
