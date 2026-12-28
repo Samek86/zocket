@@ -6517,6 +6517,16 @@ fn schedule_restore_scroll(ui: &App, state: &Shared, scroll: kept::RoomScroll) {
 }
 
 pub fn open_room(ui: &App, state: &Shared, id: String) {
+    // Clicking a room leaves any full-page panel (global search,
+    // attachments, catch-up, schedule) and shows that room. Global
+    // search state is saved by close_flex_tab for reopening.
+    if state.borrow().flex == "rocket-search" && state.borrow().search_global_mode {
+        close_flex_tab(ui, state);
+    }
+    if matches!(ui.get_screen().as_str(), "attachments" | "catchup" | "schedule") {
+        ui.set_screen("main".into());
+    }
+    ui.set_reminder_list_open(false);
     // A pending auto-scroll belongs to the room being left.
     {
         let mut st = state.borrow_mut();
@@ -8916,6 +8926,10 @@ fn paint_schedule_rooms(ui: &App, state: &Shared, query: &str) {
 }
 
 fn open_schedule(ui: &App, state: &Shared) {
+    if ui.get_screen().as_str() == "schedule" {
+        ui.set_screen("main".into());
+        return;
+    }
     // Full main view like Directory: replaces any open flex panel.
     if !state.borrow().flex.is_empty() {
         close_flex_tab(ui, state);
@@ -9276,6 +9290,10 @@ fn paint_reminders(ui: &App, state: &Shared) {
 }
 
 fn open_reminders(ui: &App, state: &Shared) {
+    if ui.get_reminder_list_open() {
+        ui.set_reminder_list_open(false);
+        return;
+    }
     paint_reminders(ui, state);
     ui.set_reminder_list_open(true);
 }
@@ -10062,10 +10080,10 @@ fn open_global_search(ui: &App, state: &Shared) {
         state.borrow_mut().panel_return = screen;
         ui.set_screen("main".into());
     }
-    // Already open: leave query/results/scroll exactly as they are.
+    // Already open: 全検索 toggles it closed. close_flex_tab saves
+    // query/results/scroll, so reopening restores them.
     if state.borrow().flex == "rocket-search" && state.borrow().search_global_mode {
-        ui.set_flex_global_search(true);
-        view::flex(ui, state);
+        close_flex_tab(ui, state);
         return;
     }
     // Restore the previous global search (jumped away / closed) instead
