@@ -246,21 +246,19 @@ fn repaint(ui: &App, state: &Shared) {
             changed
         });
         if needs_place {
-            // Show first, then place: positioning a not-yet-shown winit
-            // window is discarded and it lands at the platform default
-            // (top-left), same as the image editor placement.
+            // Show first, then place natively: winit logical positioning
+            // of this frameless window landed at the platform default
+            // (top-left) on the real desktop, so set the physical rect
+            // with SetWindowPos + SWP_NOACTIVATE instead.
             let _ = window.show();
             window.window().set_size(slint::LogicalSize::new(WIDTH, height));
             let area = crate::imgedit::main_work_area(ui);
             let (x, y) = stack_origin(area, height);
-            use slint::winit_030::WinitWindowAccessor;
-            let _ = window.window().with_winit_window(|win| {
-                win.set_outer_position(slint::winit_030::winit::dpi::LogicalPosition::new(
-                    x as f64, y as f64,
-                ));
-                win.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
-            });
-            no_activate(window);
+            eprintln!(
+                "zocket: notify stack at {x:.0},{y:.0} size {WIDTH:.0}x{height:.0} work-area {:.0},{:.0} {:.0}x{:.0}",
+                area.0, area.1, area.2, area.3
+            );
+            place_native(window, x, y, WIDTH, height);
         }
     });
 }
@@ -362,19 +360,20 @@ mod tests {
     }
 }
 
-/// WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW: clicking a card button must not
-/// take keyboard focus away from the app the user is typing in, and the
-/// stack stays out of the taskbar / Alt-Tab.
-fn no_activate(window: &NotifyWindow) {
+/// Physical placement + WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW: clicking a
+/// card button must not take keyboard focus away from the app the user
+/// is typing in, and the stack stays out of the taskbar / Alt-Tab.
+fn place_native(window: &NotifyWindow, x: f32, y: f32, w: f32, h: f32) {
     #[cfg(windows)]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use std::ffi::c_void;
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW,
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+            SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         };
+        let scale = window.window().scale_factor().max(0.1);
         let handle = window.window().window_handle();
         if let Ok(raw) = handle.window_handle() {
             if let RawWindowHandle::Win32(win32) = raw.as_raw() {
@@ -386,10 +385,21 @@ fn no_activate(window: &NotifyWindow) {
                         GWL_EXSTYLE,
                         style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
                     );
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        (x * scale) as i32,
+                        (y * scale) as i32,
+                        (w * scale) as i32,
+                        (h * scale) as i32,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
                 }
             }
         }
     }
     #[cfg(not(windows))]
-    let _ = window;
+    {
+        let _ = (window, x, y, w, h);
+    }
 }
