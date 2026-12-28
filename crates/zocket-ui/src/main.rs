@@ -10131,6 +10131,35 @@ fn open_global_search(ui: &App, state: &Shared) {
             st.search_restore_gen
         };
         ui.set_flex_search_restore_gen(gen);
+        // The panel is recreated on reopen; the immediate restore can
+        // land before results are laid out and get clamped to the top.
+        // Re-apply once layout settles, unless the user already scrolled.
+        let saved_y = state.borrow().search_scroll_y;
+        if saved_y < 0.0 {
+            for delay in [250u64, 700] {
+                let weak = ui.as_weak();
+                let shared = state.clone();
+                slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    let applies = {
+                        let st = shared.borrow();
+                        st.flex == "rocket-search"
+                            && st.search_global_mode
+                            && (st.search_scroll_y - saved_y).abs() < 1.0
+                    };
+                    if !applies {
+                        return;
+                    }
+                    ui.set_flex_search_restore_y(saved_y);
+                    let gen = {
+                        let mut st = shared.borrow_mut();
+                        st.search_restore_gen = st.search_restore_gen.wrapping_add(1);
+                        st.search_restore_gen
+                    };
+                    ui.set_flex_search_restore_gen(gen);
+                });
+            }
+        }
         return;
     }
     if state.borrow().flex != "rocket-search" {
