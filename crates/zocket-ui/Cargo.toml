@@ -50,8 +50,6 @@ windows = { version = "0.58", features = [
     # WinRT HttpClient for auto-update: system proxy + certificate
     # store, so the company proxy does not block GitHub downloads.
     "Foundation",
-    "Graphics_Imaging",
-    "Media_Ocr",
     "Storage_Streams",
     "Web",
     "Web_Http",

@@ -2,7 +2,7 @@
 //! (floating dock + tool tray on a dark stage): select, pen, highlight,
 //! arrow, rectangle, text, redact, crop, frame/background, spotlight,
 //! numbered step and color picker, plus rotate/flip, zoom, copy/save,
-//! paste-as-layer and Windows OCR. Editing only; no screenshot capture.
+//! paste-as-layer. Editing only; no screenshot capture.
 //! Original implementation written for zocket (see THIRD-PARTY-NOTICES.md).
 //!
 //! Objects live in document coordinates (base image pixels, possibly
@@ -2022,30 +2022,6 @@ pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
                     None => set_status("クリップボードに画像がありません"),
                 }
             }
-            "ocr" => {
-                let png = EDITOR.with(|slot| {
-                    slot.borrow().as_ref().and_then(|editor| editor.render_png())
-                });
-                set_status("Reading text…");
-                repaint!(weak);
-                let weak2 = weak.clone();
-                std::thread::spawn(move || {
-                    let result = png.and_then(|bytes| ocr_png(&bytes));
-                    let _ = slint::invoke_from_event_loop(move || {
-                        match result {
-                            Some(text) if !text.trim().is_empty() => {
-                                copy_text(text.trim());
-                                set_status("Copied text");
-                            }
-                            _ => set_status("テキストを読み取れませんでした"),
-                        }
-                        if let Some(window) = weak2.upgrade() {
-                            paint(&window);
-                        }
-                    });
-                });
-                return;
-            }
             other => EDITOR.with(|slot| {
                 if let Some(editor) = slot.borrow_mut().as_mut() {
                     editor.act(other);
@@ -2065,33 +2041,6 @@ pub fn open(ui: &App, state: &Shared, png: Vec<u8>) {
     // position sticks even when the pre-show call was a no-op.
     place_editor(ui, &window);
     WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
-}
-
-/// Windows system OCR (offline). Returns recognized text.
-#[cfg(windows)]
-fn ocr_png(png: &[u8]) -> Option<String> {
-    use windows::core::HSTRING;
-    use windows::Graphics::Imaging::BitmapDecoder;
-    use windows::Media::Ocr::OcrEngine;
-    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
-
-    let stream = InMemoryRandomAccessStream::new().ok()?;
-    let writer = DataWriter::CreateDataWriter(&stream).ok()?;
-    writer.WriteBytes(png).ok()?;
-    writer.StoreAsync().ok()?.get().ok()?;
-    writer.FlushAsync().ok()?.get().ok()?;
-    stream.Seek(0).ok()?;
-    let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.get().ok()?;
-    let bitmap = decoder.GetSoftwareBitmapAsync().ok()?.get().ok()?;
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok()?;
-    let result = engine.RecognizeAsync(&bitmap).ok()?.get().ok()?;
-    let text: HSTRING = result.Text().ok()?;
-    Some(text.to_string())
-}
-
-#[cfg(not(windows))]
-fn ocr_png(_png: &[u8]) -> Option<String> {
-    None
 }
 
 #[cfg(test)]

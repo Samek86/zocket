@@ -38,8 +38,15 @@ component IconBtn inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { if root.enabled { root.picked(); } }
+        changed has-hover => { if !self.has-hover { root.tip-shown = false; } }
     }
-    if root.tip != "" && touch.has-hover: Rectangle {
+    property <bool> tip-shown: false;
+    Timer {
+        interval: 450ms;
+        running: touch.has-hover && !root.tip-shown;
+        triggered => { root.tip-shown = true; }
+    }
+    if root.tip != "" && touch.has-hover && root.tip-shown: Rectangle {
         x: (parent.width - self.width) / 2;
         y: root.tip-above ? -34px : 38px;
         width: tip-label.preferred-width + 16px;
@@ -60,6 +67,7 @@ component IconBtn inherits Rectangle {
 component TextBtn inherits Rectangle {
     in property <string> label;
     in property <bool> selected: false;
+    in property <string> tip;
     callback picked();
     width: label-text.preferred-width + 16px;
     height: 26px;
@@ -77,12 +85,36 @@ component TextBtn inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.picked(); }
+        changed has-hover => { if !self.has-hover { root.tip-shown = false; } }
+    }
+    property <bool> tip-shown: false;
+    Timer {
+        interval: 450ms;
+        running: touch.has-hover && !root.tip-shown;
+        triggered => { root.tip-shown = true; }
+    }
+    if root.tip != "" && touch.has-hover && root.tip-shown: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 32px;
+        width: tip-label.preferred-width + 16px;
+        height: 26px;
+        border-radius: 6px;
+        background: #2a2a2e;
+        border-width: 1px;
+        border-color: #ffffff26;
+        tip-label := Text {
+            width: 100%; height: 100%;
+            text: root.tip;
+            font-size: 12px; color: #fafafa;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
     }
 }
 
 component Swatch inherits Rectangle {
     in property <color> fill-color;
     in property <bool> selected: false;
+    in property <string> tip;
     callback picked();
     width: 28px;
     height: 28px;
@@ -111,6 +143,29 @@ component Swatch inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.picked(); }
+        changed has-hover => { if !self.has-hover { root.tip-shown = false; } }
+    }
+    property <bool> tip-shown: false;
+    Timer {
+        interval: 450ms;
+        running: touch.has-hover && !root.tip-shown;
+        triggered => { root.tip-shown = true; }
+    }
+    if root.tip != "" && touch.has-hover && root.tip-shown: Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 34px;
+        width: tip-label.preferred-width + 16px;
+        height: 26px;
+        border-radius: 6px;
+        background: #2a2a2e;
+        border-width: 1px;
+        border-color: #ffffff26;
+        tip-label := Text {
+            width: 100%; height: 100%;
+            text: root.tip;
+            font-size: 12px; color: #fafafa;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
     }
 }
 
@@ -307,7 +362,6 @@ export component ImageEditorWindow inherits Window {
                 root.act(event.modifiers.shift ? "redo" : "undo"); return accept;
             }
             if event.modifiers.control && (event.text == "y" || event.text == "Y") { root.act("redo"); return accept; }
-            if event.modifiers.control && event.modifiers.shift && (event.text == "c" || event.text == "C") { root.act("ocr"); return accept; }
             if event.modifiers.control && (event.text == "c" || event.text == "C") { root.act("copy"); return accept; }
             if event.modifiers.control && (event.text == "v" || event.text == "V") { root.act("paste-layer"); return accept; }
             if event.modifiers.control && (event.text == "d" || event.text == "D") { root.act("duplicate"); return accept; }
@@ -390,7 +444,6 @@ export component ImageEditorWindow inherits Window {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 VerticalLayout { alignment: center; IconBtn { glyph: "?"; tip: "キーボードショートカット"; picked => { root.show-shortcuts = !root.show-shortcuts; } } }
-                VerticalLayout { alignment: center; IconBtn { glyph: "文"; tip: "文字認識（OCR）してコピー"; picked => { root.act("ocr"); } } }
                 VerticalLayout { alignment: center; IconBtn { glyph: "↩"; tip: "元に戻す"; enabled: root.can-undo; picked => { root.act("undo"); } } }
                 VerticalLayout { alignment: center; IconBtn { glyph: "↪"; tip: "やり直す"; enabled: root.can-redo; picked => { root.act("redo"); } } }
                 VerticalLayout {
@@ -621,17 +674,18 @@ export component ImageEditorWindow inherits Window {
                     }
                     Rectangle { width: 6px; }
                     for swatch in [
-                        { hex: "#ff3b30", c: #ff3b30 },
-                        { hex: "#ff9500", c: #ff9500 },
-                        { hex: "#ffcc00", c: #ffcc00 },
-                        { hex: "#34c759", c: #34c759 },
-                        { hex: "#0a84ff", c: #0a84ff },
-                        { hex: "#af52de", c: #af52de },
-                        { hex: "#ffffff", c: #ffffff },
-                        { hex: "#1c1c1e", c: #1c1c1e },
+                        { hex: "#ff3b30", name: "赤", c: #ff3b30 },
+                        { hex: "#ff9500", name: "オレンジ", c: #ff9500 },
+                        { hex: "#ffcc00", name: "黄色", c: #ffcc00 },
+                        { hex: "#34c759", name: "緑", c: #34c759 },
+                        { hex: "#0a84ff", name: "青", c: #0a84ff },
+                        { hex: "#af52de", name: "紫", c: #af52de },
+                        { hex: "#ffffff", name: "白", c: #ffffff },
+                        { hex: "#1c1c1e", name: "黒", c: #1c1c1e },
                     ]: VerticalLayout {
                         alignment: center;
                         Swatch {
+                            tip: swatch.name;
                             fill-color: swatch.c;
                             selected: root.ink == swatch.hex;
                             picked => { root.color-picked(swatch.hex); }
@@ -650,6 +704,13 @@ export component ImageEditorWindow inherits Window {
                             custom-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.hex-draft = root.ink; root.show-picker = true; }
+                            }
+                            if custom-touch.has-hover: Rectangle {
+                                x: (parent.width - self.width) / 2; y: 34px;
+                                width: tip-t.preferred-width + 16px; height: 26px;
+                                border-radius: 6px; background: #2a2a2e;
+                                border-width: 1px; border-color: #ffffff26;
+                                tip-t := Text { width: 100%; height: 100%; text: "カスタムカラー"; font-size: 12px; color: #fafafa; horizontal-alignment: center; vertical-alignment: center; }
                             }
                         }
                     }
@@ -674,6 +735,7 @@ export component ImageEditorWindow inherits Window {
                         alignment: center;
                         TextBtn {
                             label: style.label;
+                            tip: style.id == "pixels" ? "モザイクで隠す" : (style.id == "blur" ? "ぼかして隠す" : "黒で塗りつぶす");
                             selected: root.redact-style == style.id;
                             picked => { root.act("redact-style:" + style.id); }
                         }
@@ -681,7 +743,7 @@ export component ImageEditorWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         TextBtn {
-                            label: "Outside";
+                            label: "Outside"; tip: "選択範囲の外側を隠す";
                             selected: root.redact-outside;
                             picked => { root.act("redact-outside"); }
                         }
@@ -709,6 +771,7 @@ export component ImageEditorWindow inherits Window {
                         alignment: center;
                         TextBtn {
                             label: aspect.label;
+                            tip: "切り抜き比率";
                             selected: root.crop-aspect == aspect.id;
                             picked => { root.act("crop-aspect:" + aspect.id); }
                         }
@@ -721,7 +784,7 @@ export component ImageEditorWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         TextBtn {
-                            label: "✓ Done";
+                            label: "✓ Done"; tip: "切り抜きを確定";
                             selected: true;
                             picked => { root.tool-picked("select"); }
                         }
@@ -732,7 +795,7 @@ export component ImageEditorWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         TextBtn {
-                            label: root.frame-on ? "On" : "Off";
+                            label: root.frame-on ? "On" : "Off"; tip: "フレームのオン・オフ";
                             selected: root.frame-on;
                             picked => { root.act("frame-on"); }
                         }
@@ -752,6 +815,13 @@ export component ImageEditorWindow inherits Window {
                             none-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.act("frame-bg:-1"); }
+                            }
+                            if none-touch.has-hover: Rectangle {
+                                x: (parent.width - self.width) / 2; y: 30px;
+                                width: tip-t.preferred-width + 16px; height: 26px;
+                                border-radius: 6px; background: #2a2a2e;
+                                border-width: 1px; border-color: #ffffff26;
+                                tip-t := Text { width: 100%; height: 100%; text: "背景なし"; font-size: 12px; color: #fafafa; horizontal-alignment: center; vertical-alignment: center; }
                             }
                         }
                     }
@@ -781,6 +851,13 @@ export component ImageEditorWindow inherits Window {
                                 mouse-cursor: pointer;
                                 clicked => { root.act("frame-bg:" + preset.id); }
                             }
+                            if preset-touch.has-hover: Rectangle {
+                                x: (parent.width - self.width) / 2; y: 30px;
+                                width: tip-t.preferred-width + 16px; height: 26px;
+                                border-radius: 6px; background: #2a2a2e;
+                                border-width: 1px; border-color: #ffffff26;
+                                tip-t := Text { width: 100%; height: 100%; text: "背景グラデーション"; font-size: 12px; color: #fafafa; horizontal-alignment: center; vertical-alignment: center; }
+                            }
                         }
                     }
                     VerticalLayout {
@@ -797,6 +874,13 @@ export component ImageEditorWindow inherits Window {
                             frame-custom-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.act("frame-bg:10"); root.hex-draft = root.ink; root.show-picker = true; }
+                            }
+                            if frame-custom-touch.has-hover: Rectangle {
+                                x: (parent.width - self.width) / 2; y: 30px;
+                                width: tip-t.preferred-width + 16px; height: 26px;
+                                border-radius: 6px; background: #2a2a2e;
+                                border-width: 1px; border-color: #ffffff26;
+                                tip-t := Text { width: 100%; height: 100%; text: "カスタムグラデーション"; font-size: 12px; color: #fafafa; horizontal-alignment: center; vertical-alignment: center; }
                             }
                         }
                     }
@@ -822,7 +906,7 @@ export component ImageEditorWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         TextBtn {
-                            label: "Shadow";
+                            label: "Shadow"; tip: "影を付ける";
                             selected: root.frame-shadow;
                             picked => { root.act("frame-shadow"); }
                         }
@@ -842,7 +926,7 @@ export component ImageEditorWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         TextBtn {
-                            label: "Copy hex";
+                            label: "Copy hex"; tip: "カラーコードをコピー";
                             picked => { root.act("copy-hex"); }
                         }
                     }
@@ -882,10 +966,10 @@ export component ImageEditorWindow inherits Window {
                 if root.has-selection && root.tool != "crop" && root.tool != "picker": HorizontalLayout {
                     spacing: 2px;
                     VerticalLayout { alignment: center; Divider { } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "↑"; picked => { root.act("forward"); } } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "↓"; picked => { root.act("backward"); } } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "❐"; picked => { root.act("duplicate"); } } }
-                    VerticalLayout { alignment: center; IconBtn { glyph: "×"; picked => { root.act("delete"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "↑"; tip: "前面へ"; tip-above: true; picked => { root.act("forward"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "↓"; tip: "背面へ"; tip-above: true; picked => { root.act("backward"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "❐"; tip: "複製"; tip-above: true; picked => { root.act("duplicate"); } } }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "×"; tip: "削除"; tip-above: true; picked => { root.act("delete"); } } }
                 }
             }
         }
@@ -903,7 +987,7 @@ export component ImageEditorWindow inherits Window {
             HorizontalLayout {
                 spacing: 2px;
                 alignment: center;
-                VerticalLayout { alignment: center; IconBtn { glyph: "−"; picked => { root.zoom = max(0.05, root.zoom / 1.25); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "−"; tip: "縮小"; tip-above: true; picked => { root.zoom = max(0.05, root.zoom / 1.25); } } }
                 VerticalLayout {
                     alignment: center;
                     Text {
@@ -914,7 +998,7 @@ export component ImageEditorWindow inherits Window {
                         horizontal-alignment: center;
                     }
                 }
-                VerticalLayout { alignment: center; IconBtn { glyph: "+"; picked => { root.zoom = min(16, root.zoom * 1.25); } } }
+                VerticalLayout { alignment: center; IconBtn { glyph: "+"; tip: "拡大"; tip-above: true; picked => { root.zoom = min(16, root.zoom * 1.25); } } }
             }
         }
         // Cancel.
@@ -994,17 +1078,17 @@ export component ImageEditorWindow inherits Window {
                     if root.tool == "frame": HorizontalLayout {
                         spacing: 6px;
                         TextBtn {
-                            label: "Stop 1";
+                            label: "Stop 1"; tip: "グラデーションの開始色";
                             selected: root.gradient-stop == 0;
                             picked => { root.act("gradient-stop:0"); }
                         }
                         TextBtn {
-                            label: "Stop 2";
+                            label: "Stop 2"; tip: "グラデーションの終了色";
                             selected: root.gradient-stop == 1;
                             picked => { root.act("gradient-stop:1"); }
                         }
                         TextBtn {
-                            label: "Sample";
+                            label: "Sample"; tip: "画像から色を取る";
                             picked => { root.show-picker = false; root.act("sample-color"); }
                         }
                     }
@@ -1067,16 +1151,16 @@ export component ImageEditorWindow inherits Window {
                             }
                         }
                         TextBtn {
-                            label: "Copy hex";
+                            label: "Copy hex"; tip: "カラーコードをコピー";
                             picked => { root.act("copy-hex"); }
                         }
                         TextBtn {
-                            label: "Sample";
+                            label: "Sample"; tip: "画像から色を取る";
                             picked => { root.show-picker = false; root.act("sample-color"); }
                         }
                         Rectangle { horizontal-stretch: 1; }
                         TextBtn {
-                            label: "Done";
+                            label: "Done"; tip: "閉じる";
                             selected: true;
                             picked => { root.show-picker = false; }
                         }
@@ -1142,7 +1226,6 @@ export component ImageEditorWindow inherits Window {
                             for row in [
                                 "Undo / redo            Ctrl+Z · Ctrl+Y",
                                 "Copy image             Ctrl+C",
-                                "Copy text (OCR)        Ctrl+Shift+C",
                                 "Paste image as layer   Ctrl+V",
                                 "Delete selection       Del",
                                 "Duplicate              Ctrl+D",
