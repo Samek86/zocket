@@ -68,14 +68,25 @@ export component NotifyWindow inherits Window {
         for card in cards: Rectangle {
             height: card.kind == "reminder" ? 156px : 152px;
             border-radius: 12px;
-            background: #ffffff;
-            border-width: 1px;
+            // Reminder accent: amber rounded layer behind, white card
+            // offset 4px right on top, both radius 12 so the visible
+            // amber strip follows the corner curve exactly (mockup v3).
+            background: card.kind == "reminder" ? #e8a33d : #ffffff;
+            border-width: card.kind == "reminder" ? 0px : 1px;
             border-color: #d7e0ea;
-            // Clip children to the 12px card radius (mockup v3).
-            clip: true;
             drop-shadow-blur: 24px;
             drop-shadow-color: #1428462e;
             drop-shadow-offset-y: 8px;
+            Rectangle {
+                x: card.kind == "reminder" ? 4px : 0px;
+                y: 0px;
+                width: parent.width - (card.kind == "reminder" ? 4px : 0px);
+                height: parent.height;
+                border-radius: 12px;
+                background: #ffffff;
+                border-width: 1px;
+                border-color: #d7e0ea;
+                clip: true;
             body-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.act(card.id, "open"); }
@@ -190,6 +201,7 @@ export component NotifyWindow inherits Window {
                     border-radius: 2px;
                     background: card.kind == "reminder" ? #e8a33d : #2f7fd0;
                 }
+            }
             }
         }
         if extra-count > 0: HorizontalLayout {
