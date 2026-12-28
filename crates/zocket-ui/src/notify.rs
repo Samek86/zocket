@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
+use zocket_protocol::Session;
 
 use crate::{avatar, model, reminders, App, NotifyCard, NotifyWindow, Shared};
 
@@ -39,6 +40,7 @@ thread_local! {
     static NEXT_ID: RefCell<i32> = const { RefCell::new(1) };
     static HOVER: RefCell<bool> = const { RefCell::new(false) };
     static TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    static SHOWN_HEIGHT: RefCell<f32> = const { RefCell::new(0.0) };
 }
 
 const MAX_VISIBLE: usize = 3;
@@ -167,6 +169,7 @@ fn ensure_timer(ui: &App, state: &Shared) {
                         let _ = window.hide();
                     }
                 });
+                SHOWN_HEIGHT.with(|h| *h.borrow_mut() = 0.0);
                 TIMER.with(|t| *t.borrow_mut() = None);
                 return;
             }
@@ -222,6 +225,7 @@ fn repaint(ui: &App, state: &Shared) {
                 let _ = window.hide();
             }
         });
+        SHOWN_HEIGHT.with(|h| *h.borrow_mut() = 0.0);
         return;
     }
     let height = stack_height(&kinds, extra);
@@ -230,21 +234,29 @@ fn repaint(ui: &App, state: &Shared) {
         let Some(window) = slot.as_ref() else { return };
         window.set_cards(model(rows));
         window.set_extra_count(extra as i32);
-        window.window().set_size(slint::LogicalSize::new(WIDTH, height));
-        let area = crate::imgedit::main_work_area(ui);
-        let (x, y) = stack_origin(area, height);
-        use slint::winit_030::WinitWindowAccessor;
-        let _ = window.window().with_winit_window(|win| {
-            win.set_outer_position(slint::winit_030::winit::dpi::LogicalPosition::new(
-                x as f64, y as f64,
-            ));
-            // Never steal focus from what the user is typing in.
-            win.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
+        // The 100ms timer repaints the progress bar; only touch the
+        // native window when the stack height changes or it is hidden,
+        // so we never re-activate it while the user types elsewhere.
+        let needs_place = SHOWN_HEIGHT.with(|h| {
+            let mut h = h.borrow_mut();
+            let changed = (*h - height).abs() > 0.5;
+            *h = height;
+            changed
         });
-        let _ = window.show();
-        // Slint show() may activate; push focus back is not possible, so
-        // rely on winit not focusing a frameless always-on-top window
-        // shown while another app window is active. Verified on device.
+        if needs_place {
+            window.window().set_size(slint::LogicalSize::new(WIDTH, height));
+            let area = crate::imgedit::main_work_area(ui);
+            let (x, y) = stack_origin(area, height);
+            use slint::winit_030::WinitWindowAccessor;
+            let _ = window.window().with_winit_window(|win| {
+                win.set_outer_position(slint::winit_030::winit::dpi::LogicalPosition::new(
+                    x as f64, y as f64,
+                ));
+                win.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop);
+            });
+            let _ = window.show();
+            no_activate(window);
+        }
     });
 }
 
@@ -343,4 +355,36 @@ mod tests {
         let (x, y) = stack_origin((0.0, 0.0, 1920.0, 1040.0), 300.0);
         assert_eq!((x, y), (1920.0 - 376.0 - 16.0, 1040.0 - 300.0 - 16.0));
     }
+}
+
+/// WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW: clicking a card button must not
+/// take keyboard focus away from the app the user is typing in, and the
+/// stack stays out of the taskbar / Alt-Tab.
+fn no_activate(window: &NotifyWindow) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
+        };
+        let handle = window.window().window_handle();
+        if let Ok(raw) = handle.window_handle() {
+            if let RawWindowHandle::Win32(win32) = raw.as_raw() {
+                unsafe {
+                    let hwnd = HWND(win32.hwnd.get() as *mut c_void);
+                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    SetWindowLongPtrW(
+                        hwnd,
+                        GWL_EXSTYLE,
+                        style | WS_EX_NOACTIVATE.0 as isize | WS_EX_TOOLWINDOW.0 as isize,
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }
