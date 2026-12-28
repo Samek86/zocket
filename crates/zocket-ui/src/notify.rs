@@ -246,20 +246,17 @@ fn repaint(ui: &App, state: &Shared) {
             changed
         });
         if needs_place {
-            // Show first, then place natively: winit logical positioning
-            // of this frameless window landed at the platform default
-            // (top-left) on the real desktop, so set the physical rect
-            // with SetWindowPos + SWP_NOACTIVATE instead.
             let _ = window.show();
             window.window().set_size(slint::LogicalSize::new(WIDTH, height));
-            let area = crate::imgedit::main_work_area(ui);
-            let (x, y) = stack_origin(area, height);
-            eprintln!(
-                "zocket: notify stack at {x:.0},{y:.0} size {WIDTH:.0}x{height:.0} work-area {:.0},{:.0} {:.0}x{:.0}",
-                area.0, area.1, area.2, area.3
-            );
-            place_native(window, x, y, WIDTH, height);
         }
+        // Place natively on every repaint tick: positioning right after
+        // show() landed at the platform default (top-left) on the real
+        // desktop because the native window is not ready yet, and a
+        // SetWindowPos with SWP_NOACTIVATE is cheap and focus-safe.
+        // This also follows the main window across monitors.
+        let area = crate::imgedit::main_work_area(ui);
+        let (x, y) = stack_origin(area, height);
+        place_native(window, x, y, WIDTH, height);
     });
 }
 
