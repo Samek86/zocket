@@ -31,14 +31,18 @@ pub fn install(ui: &App, tray: ZocketTray) {
             toggle_main_window(&ui);
         }
     });
+    tray.on_check_updates(|| {
+        crate::check_updates_from_tray();
+    });
     tray.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
     tray.set_shown(ui.get_show_tray());
     tray.set_mark(badge::tray_icon(TrayMark::None).image());
     tray.set_tip("zocket".into());
-    let (show, quit) = tray_menu(false, ui.global::<crate::T>().get_lang() == "ja");
+    let (show, update, quit) = tray_menu(false, ui.global::<crate::T>().get_lang() == "ja");
     tray.set_show_label(show.into());
+    tray.set_update_label(update.into());
     tray.set_quit_label(quit.into());
     TRAY.with(|slot| *slot.borrow_mut() = Some(tray));
 }
@@ -83,10 +87,11 @@ pub fn close_choice(tray_visible: bool) -> CloseAction {
 
 pub fn refresh_words(ui: &App) {
     let hidden = HIDDEN.with(|cell| cell.get());
-    let (show, quit) = tray_menu(hidden, ui.global::<crate::T>().get_lang() == "ja");
+    let (show, update, quit) = tray_menu(hidden, ui.global::<crate::T>().get_lang() == "ja");
     TRAY.with(|slot| {
         if let Some(tray) = slot.borrow().as_ref() {
             tray.set_show_label(show.into());
+            tray.set_update_label(update.into());
             tray.set_quit_label(quit.into());
         }
     });
@@ -123,8 +128,9 @@ pub fn refresh(ui: &App, state: &Shared) {
             tray.set_mark(icon.image());
             tray.set_tip(tip.into());
             let hidden = HIDDEN.with(|cell| cell.get());
-            let (show, quit) = tray_menu(hidden, japanese);
+            let (show, update, quit) = tray_menu(hidden, japanese);
             tray.set_show_label(show.into());
+            tray.set_update_label(update.into());
             tray.set_quit_label(quit.into());
             tray.set_shown(ui.get_show_tray());
         }

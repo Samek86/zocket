@@ -7325,6 +7325,7 @@ export component App inherits Window {
 export component ZocketTray inherits SystemTrayIcon {
     in property <bool> shown: true;
     in property <string> show-label: "Show";
+    in property <string> update-label: "アップデートを確認";
     in property <string> quit-label: "Quit";
     in property <image> mark;
     in property <string> tip: "zocket";
@@ -7333,13 +7334,17 @@ export component ZocketTray inherits SystemTrayIcon {
     tooltip: tip;
     title: "zocket";
     callback show-window();
+    callback check-updates();
     callback quit();
     clicked => { root.show-window(); }
-    // `tray.js` `createContextMenuTemplate`: Show or Hide, then Quit. No separator.
     Menu {
         MenuItem {
             title: root.show-label;
             activated => { root.show-window(); }
+        }
+        MenuItem {
+            title: root.update-label;
+            activated => { root.check-updates(); }
         }
         MenuItem {
             title: root.quit-label;

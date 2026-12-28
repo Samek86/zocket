@@ -363,9 +363,9 @@ pub fn apply_marked_unread(room: &mut Room, message_ts: &Value) {
     }
 }
 
-/// Electron 2.17.11 `src/scripts/tray.js` menu: Show or Hide, then Quit.
+/// Tray menu: Show or Hide, check for updates, then Quit.
 /// `hidden` is `!isMainWindowVisible`.
-pub fn tray_menu(hidden: bool, japanese: bool) -> (&'static str, &'static str) {
+pub fn tray_menu(hidden: bool, japanese: bool) -> (&'static str, &'static str, &'static str) {
     let show = if hidden {
         if japanese {
             "表示"
@@ -377,8 +377,13 @@ pub fn tray_menu(hidden: bool, japanese: bool) -> (&'static str, &'static str) {
     } else {
         "Hide"
     };
+    let update = if japanese {
+        "アップデートを確認"
+    } else {
+        "Check for Updates"
+    };
     let quit = if japanese { "終了" } else { "Quit" };
-    (show, quit)
+    (show, update, quit)
 }
 
 /// What the window-close path does in `mainWindow.js` once the tray exists.
@@ -793,10 +798,10 @@ mod tests {
             ),
             "zocket: no unread message"
         );
-        assert_eq!(tray_menu(true, false), ("Show", "Quit"));
-        assert_eq!(tray_menu(false, false), ("Hide", "Quit"));
-        assert_eq!(tray_menu(true, true), ("表示", "終了"));
-        assert_eq!(tray_menu(false, true), ("隠す", "終了"));
+        assert_eq!(tray_menu(true, false), ("Show", "Check for Updates", "Quit"));
+        assert_eq!(tray_menu(false, false), ("Hide", "Check for Updates", "Quit"));
+        assert_eq!(tray_menu(true, true), ("表示", "アップデートを確認", "終了"));
+        assert_eq!(tray_menu(false, true), ("隠す", "アップデートを確認", "終了"));
         assert_eq!(close_action(true, "linux"), CloseAction::Hide);
         assert_eq!(close_action(false, "linux"), CloseAction::Quit);
         assert_eq!(close_action(false, "windows"), CloseAction::Minimize);

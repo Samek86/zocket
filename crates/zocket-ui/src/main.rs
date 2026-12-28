@@ -5587,6 +5587,59 @@ fn check_for_updates(ui: &App, state: &Shared) {
     );
 }
 
+/// Tray-menu manual check: ignores the skipped version too, shows the
+/// window, and always reports the result.
+pub fn check_updates_from_tray() {
+    let context = CONTEXT.with(|context| {
+        context
+            .borrow()
+            .as_ref()
+            .map(|(weak, state)| (weak.clone(), state.clone()))
+    });
+    let Some((weak, state)) = context else {
+        return;
+    };
+    let Some(ui) = weak.upgrade() else {
+        return;
+    };
+    present::show_main_window(&ui);
+    notice(&ui, "アップデートを確認しています…");
+    let _ = state;
+    background(
+        move || update::check_detailed(""),
+        |ui, state, found| match found {
+            Ok(Some(info)) => prompt_update(ui, state, info),
+            Ok(None) => show_modal(
+                ui,
+                state,
+                "announcement",
+                "アップデート",
+                &format!(
+                    "最新バージョンです（{}）。",
+                    update::display_version()
+                ),
+                "OK",
+                "",
+                false,
+                false,
+                "",
+            ),
+            Err(err) => show_modal(
+                ui,
+                state,
+                "announcement",
+                "アップデート",
+                &format!("アップデートを確認できませんでした: {err}"),
+                "OK",
+                "",
+                false,
+                false,
+                "",
+            ),
+        },
+    );
+}
+
 /// Check on every startup (About checkbox gates it; a skipped version
 /// stays skipped until a newer one appears).
 fn maybe_check_updates(ui: &App, state: &Shared) {

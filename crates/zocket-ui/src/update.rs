@@ -275,9 +275,16 @@ pub fn pick(releases: &Value, current: Rank, skip: &str) -> Option<UpdateInfo> {
 }
 
 pub fn check(skip: &str) -> Option<UpdateInfo> {
-    let bytes = fetch_bytes(RELEASES_API, API_CAP, 30).ok()?;
-    let releases: Value = serde_json::from_slice(&bytes).ok()?;
-    pick(&releases, current_rank(), skip)
+    check_detailed(skip).ok().flatten()
+}
+
+/// Like [`check`], but a manual check can tell "up to date" apart from
+/// "the check itself failed".
+pub fn check_detailed(skip: &str) -> Result<Option<UpdateInfo>, String> {
+    let bytes = fetch_bytes(RELEASES_API, API_CAP, 30)?;
+    let releases: Value =
+        serde_json::from_slice(&bytes).map_err(|err| format!("update list: {err}"))?;
+    Ok(pick(&releases, current_rank(), skip))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
