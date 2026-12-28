@@ -247,7 +247,7 @@ component PrefLine inherits Rectangle {
                 color: Theme.dark-medium;
                 edited => { root.changed(root.data.key, self.text); }
                 key-pressed(event) => {
-                    if self.preedit-text == "" && (event.text == Key.Return || event.text == "\r") {
+                    if self.preedit-text == "" && (event.text == Key.Return || event.text == "\u{d}") {
                         let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
                         self.text = edited.text;
                         self.set-selection-offsets(edited.caret, edited.caret);

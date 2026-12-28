@@ -16,7 +16,7 @@ export struct NewlineEdit {
     caret: int,
 }
 
-// Windows delivers Return as "\r", which Slint's TextInput insertion
+// Windows delivers Return as "\u{d}", which Slint's TextInput insertion
 // ignores as a control character, so multiline fields splice the newline
 // through Rust instead of relying on the default key handling.
 export global TextEdit {
@@ -302,10 +302,10 @@ export component RcInput inherits Rectangle {
                 } else {
                     reject
                 }
-            } else if root.submit-on-enter && (event.text == "\n" || event.text == "\r") {
+            } else if root.submit-on-enter && (event.text == "\n" || event.text == "\u{d}") {
                 root.submitted(self.text);
                 accept
-            } else if root.area && !root.read-only && (event.text == Key.Return || event.text == "\r") {
+            } else if root.area && !root.read-only && (event.text == Key.Return || event.text == "\u{d}") {
                 let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
                 self.text = edited.text;
                 self.set-selection-offsets(edited.caret, edited.caret);

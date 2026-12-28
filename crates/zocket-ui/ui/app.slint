@@ -3514,6 +3514,8 @@ component PresencePopup inherits FocusScope {
 // mention completion, attachments) + datetime column, list below.
 component SchedulePage inherits Rectangle {
     in property <[ScheduleRow]> rows;
+    in property <int> unsent: 0;
+    in property <int> sent-count: 0;
     in property <string> room-label;
     in-out property <string> text;
     in-out property <string> when;
@@ -3570,7 +3572,7 @@ component SchedulePage inherits Rectangle {
                 Rectangle {
                     x: parent.width - 34px; y: 8px; width: max(20px, count-label.preferred-width + 10px); height: 20px;
                     border-radius: 10px; background: Theme.primary;
-                    count-label := Text { width: 100%; height: 100%; text: root.rows.length; font-size: 12px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                    count-label := Text { width: 100%; height: 100%; text: root.unsent; font-size: 12px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 list-touch := TouchArea { mouse-cursor: pointer; clicked => { root.list-open = true; } }
             }
@@ -3734,6 +3736,13 @@ component SchedulePage inherits Rectangle {
             drop-shadow-blur: 36px; drop-shadow-color: #00000033;
             TouchArea { }
             Text { x: 20px; y: 16px; text: "予約一覧"; font-size: 18px; font-weight: 700; color: Theme.text; }
+            if root.sent-count > 0: Rectangle {
+                x: parent.width - 232px; y: 12px; width: 168px; height: 36px;
+                border-width: 1px; border-color: #d6dae0; border-radius: 6px;
+                background: clear-touch.has-hover ? #fff5f5 : #ffffff;
+                Text { width: 100%; height: 100%; text: "送信済みをクリア"; font-size: 13px; font-weight: 700; color: #e01e2b; horizontal-alignment: center; vertical-alignment: center; }
+                clear-touch := TouchArea { mouse-cursor: pointer; clicked => { root.act("clear-sent", ""); } }
+            }
             TouchArea {
                 x: parent.width - 52px; y: 12px; width: 36px; height: 36px; mouse-cursor: pointer;
                 clicked => { root.list-open = false; }
@@ -4433,6 +4442,8 @@ export component App inherits Window {
 
     in-out property <bool> modal-open;
     in property <int> schedule-missed: 0;
+    in property <int> schedule-unsent: 0;
+    in property <int> schedule-sent-count: 0;
     in property <[ScheduleRow]> schedule-rows;
     in-out property <bool> schedule-list-open: false;
     in property <string> schedule-room-label;
@@ -6502,7 +6513,7 @@ export component App inherits Window {
                         property <int> seen-gen: root.catchup-reply-focus-gen;
                         changed seen-gen => { self.focus(); }
                         key-pressed(event) => {
-                            if (event.text == Key.Return || event.text == "\r") && self.preedit-text == "" {
+                            if (event.text == Key.Return || event.text == "\u{d}") && self.preedit-text == "" {
                                 if event.modifiers.shift {
                                     let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
                                     self.text = edited.text;
@@ -6739,6 +6750,8 @@ export component App inherits Window {
         width: parent.width - Theme.sidebar-width;
         height: parent.height;
         rows: root.schedule-rows;
+        unsent: root.schedule-unsent;
+        sent-count: root.schedule-sent-count;
         list-open <=> root.schedule-list-open;
         room-label: root.schedule-room-label;
         text <=> root.schedule-text;

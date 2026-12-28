@@ -129,6 +129,26 @@ pub fn missed_count(entries: &[Entry]) -> i32 {
     entries.iter().filter(|entry| entry.status == "missed").count() as i32
 }
 
+/// Unsent entries shown on the scheduled-list button: pending + missed.
+/// Sent (and failed) entries do not count.
+pub fn unsent_count(entries: &[Entry]) -> i32 {
+    entries
+        .iter()
+        .filter(|entry| entry.status == "pending" || entry.status == "missed")
+        .count() as i32
+}
+
+pub fn sent_count(entries: &[Entry]) -> i32 {
+    entries.iter().filter(|entry| entry.status == "sent").count() as i32
+}
+
+/// Drop every sent entry; returns how many were removed.
+pub fn clear_sent(entries: &mut Vec<Entry>) -> usize {
+    let before = entries.len();
+    entries.retain(|entry| entry.status != "sent");
+    before - entries.len()
+}
+
 /// `YYYY-MM-DD HH:MM` local time to unix seconds.
 pub fn parse_local(text: &str) -> Option<i64> {
     use chrono::TimeZone;
@@ -214,8 +234,8 @@ pub fn status_label(status: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        calendar, format_local, mark_missed, missed_count, parse, parse_local, parts,
-        shift_month, with_date, with_time, Entry,
+        calendar, clear_sent, format_local, mark_missed, missed_count, parse, parse_local,
+        parts, sent_count, shift_month, unsent_count, with_date, with_time, Entry,
     };
 
     #[test]
@@ -287,5 +307,31 @@ mod tests {
             r#"[{"id":"2","roomId":"r","roomLabel":"g","text":"hi","due":100,"status":"pending"}]"#,
         );
         assert!(old[0].files.is_empty());
+    }
+
+    #[test]
+    fn unsent_count_and_clear_sent() {
+        let mk = |id: &str, status: &str| Entry {
+            id: id.into(),
+            room_id: "r".into(),
+            room_label: "#general".into(),
+            text: "hi".into(),
+            due: 100,
+            status: status.into(),
+            files: Vec::new(),
+        };
+        let mut entries = vec![
+            mk("1", "pending"),
+            mk("2", "missed"),
+            mk("3", "sent"),
+            mk("4", "sent"),
+            mk("5", "failed"),
+        ];
+        assert_eq!(unsent_count(&entries), 2);
+        assert_eq!(sent_count(&entries), 2);
+        assert_eq!(clear_sent(&mut entries), 2);
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|entry| entry.status != "sent"));
+        assert_eq!(unsent_count(&entries), 2);
     }
 }

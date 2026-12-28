@@ -3538,6 +3538,16 @@ fn wire(ui: &App, state: &Shared) {
             }
             return;
         }
+        if kind == "schedule-clear-sent" {
+            if ok {
+                let mut st = state.borrow_mut();
+                schedule::clear_sent(&mut st.scheduled);
+                schedule::save(&st.scheduled);
+                drop(st);
+                paint_schedule(&ui, state);
+            }
+            return;
+        }
         if kind == "admin-delete" {
             if ok {
                 run_admin_delete(&ui, state, &id);
@@ -8524,6 +8534,8 @@ fn card_snippet(text: &str, max_chars: usize) -> String {
 fn paint_schedule(ui: &App, state: &Shared) {
     let st = state.borrow();
     ui.set_schedule_missed(schedule::missed_count(&st.scheduled));
+    ui.set_schedule_unsent(schedule::unsent_count(&st.scheduled));
+    ui.set_schedule_sent_count(schedule::sent_count(&st.scheduled));
     let rows: Vec<ScheduleRow> = st
         .scheduled
         .iter()
@@ -9119,6 +9131,23 @@ fn schedule_act(ui: &App, state: &Shared, act: &str, id: &str) {
             }
         }
         "send-now" => send_scheduled(ui, state, id),
+        "clear-sent" => {
+            let sent = schedule::sent_count(&state.borrow().scheduled);
+            if sent > 0 {
+                show_modal(
+                    ui,
+                    state,
+                    "schedule-clear-sent",
+                    "送信済みをクリア",
+                    &format!("送信済みの予約 {sent} 件を一覧から削除します。よろしいですか？"),
+                    "クリア",
+                    "キャンセル",
+                    true,
+                    false,
+                    "",
+                );
+            }
+        }
         _ => {}
     }
 }
