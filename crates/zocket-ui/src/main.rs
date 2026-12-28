@@ -9952,6 +9952,7 @@ fn catchup_act(ui: &App, state: &Shared, act: &str, id: &str) {
                 format!("{} ・ {} へ返信", item.author, item.room_label).into(),
             );
             ui.set_catchup_reply_text("".into());
+            ui.set_catchup_reply_field_h(20.0);
             ui.set_catchup_reply_open(true);
             ui.set_catchup_reply_focus_gen(ui.get_catchup_reply_focus_gen().wrapping_add(1));
         }

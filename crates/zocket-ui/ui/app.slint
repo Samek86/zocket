@@ -4556,6 +4556,9 @@ export component App inherits Window {
     in-out property <string> catchup-reply-text;
     in property <string> catchup-reply-label;
     in-out property <int> catchup-reply-focus-gen: 0;
+    // Measured preferred height of the reply field, reported by the field
+    // itself so the panel and list can size around it (auto-grow).
+    in-out property <length> catchup-reply-field-h: 20px;
     // Presence status schedule popup.
     in-out property <bool> presence-open: false;
     in property <string> presence-now: "online";
@@ -6539,7 +6542,8 @@ export component App inherits Window {
                 font-size: 15px; color: Theme.gray; horizontal-alignment: center;
             }
             catchup-list := Flickable {
-                x: 28px; y: 122px; width: parent.width - 56px; height: parent.height - 122px - 44px;
+                x: 28px; y: 122px; width: parent.width - 56px;
+                height: parent.height - 122px - 44px - (root.catchup-reply-open ? clamp(root.catchup-reply-field-h + 16px, 36px, 136px) + 60px : 0px);
                 content-height: catchup-rows-layout.preferred-height;
                 catchup-rows-layout := VerticalLayout {
                     spacing: 12px;
@@ -6567,9 +6571,9 @@ export component App inherits Window {
                             Text { width: 100%; text: row.text; font-size: 14px; color: Theme.text; wrap: word-wrap; overflow: elide; }
                         }
                         HorizontalLayout {
-                            x: 74px; y: 88px; spacing: 10px;
+                            x: 74px; y: 86px; spacing: 8px;
                             for act in [{id: "reply", label: "返信する"}, {id: "read-next", label: "既読にして次へ"}, {id: "snooze", label: "あとで"}, {id: "open", label: "部屋を開く"}]: Rectangle {
-                                width: act-label.preferred-width + 28px; height: 28px; border-radius: 6px;
+                                width: act-label.preferred-width + 28px; height: 32px; border-radius: 6px;
                                 border-width: 1px; border-color: act.id == "reply" ? Theme.primary : #e1e5e8;
                                 background: act.id == "reply" ? Theme.primary : #ffffff;
                                 act-label := Text { width: 100%; height: 100%; text: act.label; font-size: 13px; font-weight: act.id == "reply" ? 700 : 400; color: act.id == "reply" ? #ffffff : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
@@ -6585,62 +6589,105 @@ export component App inherits Window {
                 font-size: 12px; color: #9ea2a8;
             }
             if root.catchup-reply-open: Rectangle {
-                x: 28px; y: parent.height - 132px; width: parent.width - 56px; height: 92px;
+                // Auto-grow like the main composer: one 20px line is a 36px
+                // box, growing up to six lines (136px), then the field
+                // scrolls inside with a visible scrollbar thumb. Buttons
+                // are 32px, the same height as the card/header buttons,
+                // bottom-aligned with the input box.
+                property <length> input-h: clamp(root.catchup-reply-field-h + 16px, 36px, 136px);
+                x: 28px; width: parent.width - 56px; height: input-h + 48px;
+                y: parent.height - 40px - self.height;
                 border-radius: 10px; border-width: 2px; border-color: Theme.primary;
                 background: #eef5ff;
-                Text { x: 16px; y: 10px; text: root.catchup-reply-label; font-size: 12px; font-weight: 700; color: Theme.primary; }
+                Text { x: 16px; y: 12px; height: 16px; text: root.catchup-reply-label; font-size: 12px; font-weight: 700; color: Theme.primary; vertical-alignment: center; }
                 Rectangle {
-                    x: 16px; y: 34px; width: parent.width - 196px; height: 44px;
+                    x: 16px; y: 36px; width: parent.width - 188px; height: parent.input-h;
                     border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
-                    reply-field := TextInput {
-                        x: 12px; width: parent.width - 24px; height: 100%;
-                        text <=> root.catchup-reply-text;
-                        font-size: 14px; color: Theme.text; single-line: false; wrap: word-wrap; vertical-alignment: center;
-                        init => { self.focus(); }
-                        changed has-focus => { InputFocus.field(self.has-focus); }
-                        changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
-                        property <int> seen-gen: root.catchup-reply-focus-gen;
-                        changed seen-gen => { self.focus(); }
-                        key-pressed(event) => {
-                            if (event.text == Key.Return || event.text == "\u{d}") && self.preedit-text == "" {
-                                if event.modifiers.shift {
-                                    let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    clip: true;
+                    reply-view := Flickable {
+                        x: 12px; y: 8px; width: parent.width - 36px; height: parent.height - 16px;
+                        viewport-width: self.width;
+                        viewport-height: max(self.height, reply-field.preferred-height);
+                        interactive: false;
+                        reply-field := TextInput {
+                            x: 0; width: parent.width;
+                            height: max(reply-view.height, self.preferred-height);
+                            text <=> root.catchup-reply-text;
+                            font-size: 14px; color: Theme.text; single-line: false; wrap: word-wrap;
+                            init => { self.focus(); root.catchup-reply-field-h = self.preferred-height; }
+                            changed preferred-height => { root.catchup-reply-field-h = self.preferred-height; }
+                            changed has-focus => { InputFocus.field(self.has-focus); }
+                            changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
+                            property <int> seen-gen: root.catchup-reply-focus-gen;
+                            changed seen-gen => { self.focus(); }
+                            cursor-position-changed(pos) => {
+                                // Keep the caret line inside the viewport.
+                                reply-view.viewport-y = clamp(reply-view.height - pos.y - 20px, reply-view.height - reply-view.viewport-height, 0px);
+                            }
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == "\u{d}") && self.preedit-text == "" {
+                                    if event.modifiers.shift {
+                                        let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                                        self.text = edited.text;
+                                        self.set-selection-offsets(edited.caret, edited.caret);
+                                    } else {
+                                        root.catchup-act("reply-send", "");
+                                    }
+                                    return accept;
+                                }
+                                if event.text == Key.Tab && !event.modifiers.shift && self.preedit-text == "" {
+                                    let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
                                     self.text = edited.text;
                                     self.set-selection-offsets(edited.caret, edited.caret);
-                                } else {
-                                    root.catchup-act("reply-send", "");
+                                    return accept;
                                 }
-                                return accept;
+                                if event.text == Key.Escape {
+                                    root.catchup-act("reply-cancel", "");
+                                    return accept;
+                                }
+                                reject
                             }
-                            if event.text == Key.Tab && !event.modifiers.shift && self.preedit-text == "" {
-                                let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
-                                self.text = edited.text;
-                                self.set-selection-offsets(edited.caret, edited.caret);
-                                return accept;
-                            }
-                            if event.text == Key.Escape {
-                                root.catchup-act("reply-cancel", "");
-                                return accept;
-                            }
-                            reject
                         }
                     }
                     if root.catchup-reply-text == "": Text {
-                        x: 12px; height: 100%; text: "返信を入力（Enterで送信、Shift+Enterで改行）";
+                        x: 12px; y: 8px; height: 20px; text: "返信を入力（Enterで送信、Shift+Enterで改行）";
                         font-size: 13px; color: Theme.gray-medium; vertical-alignment: center;
+                    }
+                    // Scrollbar: only when the text outgrows the capped box.
+                    if reply-view.viewport-height > reply-view.height: Rectangle {
+                        x: parent.width - 10px; y: 4px; width: 4px; height: parent.height - 8px;
+                        border-radius: 2px; background: #e1e5e8;
+                        Rectangle {
+                            width: 100%; border-radius: 2px; background: #b9c2cc;
+                            height: max(24px, parent.height * reply-view.height / reply-view.viewport-height);
+                            y: (parent.height - self.height) * (-reply-view.viewport-y) / max(1px, reply-view.viewport-height - reply-view.height);
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            scroll-event(event) => {
+                                reply-view.viewport-y = clamp(reply-view.viewport-y + event.delta-y, reply-view.height - reply-view.viewport-height, 0px);
+                                return accept;
+                            }
+                            moved => {
+                                if self.pressed {
+                                    reply-view.viewport-y = clamp(-(self.mouse-y / parent.height) * (reply-view.viewport-height - reply-view.height), reply-view.height - reply-view.viewport-height, 0px);
+                                }
+                            }
+                        }
                     }
                 }
                 Rectangle {
-                    x: parent.width - 164px; y: 34px; width: 72px; height: 44px;
-                    border-width: 1px; border-color: #d6dae0; border-radius: 6px; background: #ffffff;
+                    x: parent.width - 164px; y: parent.height - 44px; width: 72px; height: 32px;
+                    border-width: 1px; border-color: #d6dae0; border-radius: 6px;
+                    background: cancel-area.has-hover ? Theme.gray-lightest : #ffffff;
                     Text { width: 100%; height: 100%; text: "取消"; font-size: 13px; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.catchup-act("reply-cancel", ""); } }
+                    cancel-area := TouchArea { mouse-cursor: pointer; clicked => { root.catchup-act("reply-cancel", ""); } }
                 }
                 Rectangle {
-                    x: parent.width - 84px; y: 34px; width: 68px; height: 44px;
-                    border-radius: 6px; background: Theme.primary;
-                    Text { width: 100%; height: 100%; text: "送信"; font-size: 14px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { mouse-cursor: pointer; clicked => { root.catchup-act("reply-send", ""); } }
+                    x: parent.width - 84px; y: parent.height - 44px; width: 68px; height: 32px;
+                    border-radius: 6px; background: send-area.has-hover ? Theme.primary-light : Theme.primary;
+                    Text { width: 100%; height: 100%; text: "送信"; font-size: 13px; font-weight: 700; color: #ffffff; horizontal-alignment: center; vertical-alignment: center; }
+                    send-area := TouchArea { mouse-cursor: pointer; clicked => { root.catchup-act("reply-send", ""); } }
                 }
             }
         }
