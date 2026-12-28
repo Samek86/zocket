@@ -367,7 +367,8 @@ fn place_native(window: &NotifyWindow, x: f32, y: f32, w: f32, h: f32) {
         use std::ffi::c_void;
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+            GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+            HWND_TOPMOST,
             SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         };
         let scale = window.window().scale_factor().max(0.1);
@@ -376,6 +377,17 @@ fn place_native(window: &NotifyWindow, x: f32, y: f32, w: f32, h: f32) {
             if let RawWindowHandle::Win32(win32) = raw.as_raw() {
                 unsafe {
                     let hwnd = HWND(win32.hwnd.get() as *mut c_void);
+                    // Skip when already placed: repositioning every
+                    // 100ms tick eats button clicks.
+                    let mut rect = windows::Win32::Foundation::RECT::default();
+                    if GetWindowRect(hwnd, &mut rect).is_ok()
+                        && rect.left == (x * scale) as i32
+                        && rect.top == (y * scale) as i32
+                        && rect.right - rect.left == (w * scale) as i32
+                        && rect.bottom - rect.top == (h * scale) as i32
+                    {
+                        return;
+                    }
                     let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                     SetWindowLongPtrW(
                         hwnd,
