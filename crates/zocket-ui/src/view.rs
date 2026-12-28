@@ -7912,6 +7912,11 @@ pub fn fetch_avatars(state: &Shared) {
                 keys.insert(avatar::room_key(&hit.name));
             }
         }
+        for item in &st.catchup_items {
+            if !item.username.is_empty() {
+                keys.insert(item.username.clone());
+            }
+        }
         for row in &st.popup.rows {
             if row.kind == crate::popup::PopupKind::People
                 && !row.system
@@ -7965,6 +7970,7 @@ pub fn fetch_avatars(state: &Shared) {
             }
             sidebar(ui, state);
             messages(ui, state);
+            crate::paint_catchup(ui, state);
             crate::popup::paint(ui, state);
             me(ui, state);
             header(ui, state);

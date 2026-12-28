@@ -9569,6 +9569,7 @@ fn open_catchup(ui: &App, state: &Shared) {
     }
     ui.set_screen("catchup".into());
     paint_catchup(ui, state);
+    view::fetch_avatars(state);
     ui.set_catchup_focus_gen(ui.get_catchup_focus_gen().wrapping_add(1));
     catchup_fetch_batch(ui, state);
 }
@@ -9674,9 +9675,11 @@ fn catchup_batch_done(
         catchup::sort_items(&mut st.catchup_items);
     }
     paint_catchup(ui, state);
+    view::fetch_avatars(state);
     if state.borrow().catchup_queue.is_empty() {
         state.borrow_mut().catchup_loading = false;
         paint_catchup(ui, state);
+    view::fetch_avatars(state);
         if let Some(text) = catchup::failure_notice(state.borrow().catchup_failed) {
             notice(ui, text);
         }
@@ -9706,6 +9709,10 @@ fn paint_catchup(ui: &App, state: &Shared) {
         .map(|(index, item)| CatchupRow {
             key: item.key.clone().into(),
             author: item.author.clone().into(),
+            avatar: avatar::data(
+                &item.username,
+                st.avatars.get(&item.username).and_then(|i| i.as_ref()),
+            ),
             room: item.room_label.clone().into(),
             tag: item.tag.clone().into(),
             category: item.category.clone().into(),
