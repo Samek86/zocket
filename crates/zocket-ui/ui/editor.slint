@@ -263,6 +263,8 @@ export component ImageEditorWindow inherits Window {
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> has-selection: false;
+    in property <bool> step-selected: false;
+    in property <int> step-number: 1;
     in property <float> sel-x;
     in property <float> sel-y;
     in property <float> sel-w;
@@ -964,9 +966,24 @@ export component ImageEditorWindow inherits Window {
                     alignment: center;
                     Text { text: "Drag around the area to keep bright"; font-size: 12px; color: #9696a0; }
                 }
-                if root.tool == "step": VerticalLayout {
-                    alignment: center;
-                    Text { text: "Click to place the next number"; font-size: 12px; color: #9696a0; }
+                if root.tool == "step" || root.step-selected: HorizontalLayout {
+                    spacing: 2px;
+                    VerticalLayout { alignment: center; Divider { } }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "番号"; font-size: 12px; color: #9696a0; }
+                    }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "−"; tip: "番号を減らす"; tip-above: true; picked => { root.act("step-dec"); } } }
+                    VerticalLayout {
+                        alignment: center;
+                        Text {
+                            width: 28px;
+                            text: root.step-number;
+                            font-size: 14px; font-weight: 700; color: #fafafa;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    VerticalLayout { alignment: center; IconBtn { glyph: "+"; tip: "番号を増やす"; tip-above: true; picked => { root.act("step-inc"); } } }
                 }
                 if root.has-selection && root.tool != "crop" && root.tool != "picker": HorizontalLayout {
                     spacing: 2px;

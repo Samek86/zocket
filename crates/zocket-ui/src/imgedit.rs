@@ -275,6 +275,8 @@ pub struct Editor {
     pub gradient_stop: usize,
     pub picked_hex: String,
     pub status: String,
+    /// Explicit next step number set with the tray +/- controls.
+    step_next: Option<u32>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     drag: Option<Drag>,
@@ -361,6 +363,7 @@ impl Editor {
             gradient_stop: 0,
             picked_hex: "#ff3b30".into(),
             status: String::new(),
+            step_next: None,
             undo: Vec::new(),
             redo: Vec::new(),
             drag: None,
@@ -539,6 +542,9 @@ impl Editor {
     }
 
     fn next_step_number(&self) -> u32 {
+        if let Some(next) = self.step_next {
+            return next.max(1);
+        }
         self.objects
             .iter()
             .filter(|obj| obj.kind == Kind::Step)
@@ -642,6 +648,7 @@ impl Editor {
                 obj.x = x;
                 obj.y = y;
                 obj.number = self.next_step_number();
+                self.step_next = None;
                 self.objects.push(obj);
                 self.selected = Some(self.objects.len() - 1);
             }
@@ -1052,6 +1059,20 @@ impl Editor {
                 if let Some(index) = self.selected.take() {
                     self.push_undo();
                     self.objects.remove(index);
+                }
+            }
+            "step-inc" | "step-dec" => {
+                let delta: i64 = if action == "step-inc" { 1 } else { -1 };
+                let selected_step = self
+                    .selected
+                    .filter(|&index| self.objects[index].kind == Kind::Step);
+                if let Some(index) = selected_step {
+                    self.push_undo();
+                    let number = self.objects[index].number as i64 + delta;
+                    self.objects[index].number = number.max(1) as u32;
+                } else {
+                    let next = self.next_step_number() as i64 + delta;
+                    self.step_next = Some(next.max(1) as u32);
                 }
             }
             "duplicate" => {
@@ -1675,6 +1696,15 @@ fn paint(window: &ImageEditorWindow) {
         window.set_can_undo(editor.can_undo());
         window.set_can_redo(editor.can_redo());
         window.set_has_selection(editor.selected.is_some());
+        let selected_step = editor
+            .selected
+            .filter(|&index| editor.objects[index].kind == Kind::Step);
+        window.set_step_selected(selected_step.is_some());
+        window.set_step_number(
+            selected_step
+                .map(|index| editor.objects[index].number)
+                .unwrap_or_else(|| editor.next_step_number()) as i32,
+        );
         let (sx, sy, sw, sh) = editor.selection_output().unwrap_or((0.0, 0.0, 0.0, 0.0));
         window.set_sel_x(sx);
         window.set_sel_y(sy);
