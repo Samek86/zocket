@@ -21687,6 +21687,8 @@ mod screens {
                 ui.set_schedule_list_open(true);
             }
             "attachments" => attachments::open(ui, state),
+            "catchup" => open_catchup(ui, state),
+            "reminders" => open_reminders(ui, state),
             "schedule-hour1" => {
                 open_schedule(ui, state);
                 ui.invoke_schedule_step("hour1".into(), 1);
