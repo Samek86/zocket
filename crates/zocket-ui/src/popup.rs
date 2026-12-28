@@ -781,7 +781,14 @@ pub fn on_key_schedule(
         // Windows delivers Return as "\r", which Slint's own TextInput
         // insertion ignores as a control character, so the field splices
         // the newline itself on code 3 (same as the room composer).
-        return if key == "\n" || key == "\r" { 3 } else { 0 };
+        // Tab inserts a tab character (code 4); with the popup open it
+        // still accepts the completion below. Shift+Tab never reaches
+        // here: the field lets it move focus normally.
+        return match key {
+            "\n" | "\r" => 3,
+            KEY_TAB => 4,
+            _ => 0,
+        };
     }
     match key {
         KEY_UP => {

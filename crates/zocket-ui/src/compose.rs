@@ -182,12 +182,23 @@ pub fn insert_at_caret(text: &str, cursor: i32, chunk: &str) -> (String, i32) {
 /// ignores, so multiline fields splice through here. The caller must not
 /// use this while an IME preedit is open.
 pub fn insert_newline(text: &str, anchor: i32, cursor: i32) -> (String, i32) {
+    insert_char(text, anchor, cursor, '\n')
+}
+
+/// Insert a tab character, replacing the selection. Slint's TextInput
+/// treats Tab as focus navigation, so multiline fields splice it here;
+/// Shift+Tab keeps the normal focus move and never reaches this.
+pub fn insert_tab(text: &str, anchor: i32, cursor: i32) -> (String, i32) {
+    insert_char(text, anchor, cursor, '\t')
+}
+
+fn insert_char(text: &str, anchor: i32, cursor: i32, ch: char) -> (String, i32) {
     let a = clamp_boundary(text, anchor);
     let b = clamp_boundary(text, cursor);
     let (start, end) = if a <= b { (a, b) } else { (b, a) };
     let mut out = String::with_capacity(text.len() + 1);
     out.push_str(&text[..start]);
-    out.push('\n');
+    out.push(ch);
     out.push_str(&text[end..]);
     let caret = i32::try_from(start + 1).unwrap_or(i32::MAX);
     (out, caret)

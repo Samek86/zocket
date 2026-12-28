@@ -3669,9 +3669,19 @@ component SchedulePage inherits Rectangle {
                         if self.preedit-text != "" {
                             return reject;
                         }
+                        if event.text == Key.Tab && event.modifiers.shift {
+                            return reject;
+                        }
                         let action = root.text-key(event.text, false);
                         if action == 3 {
                             let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                            self.text = edited.text;
+                            self.set-selection-offsets(edited.caret, edited.caret);
+                            root.text-edited(self.text, edited.caret, false);
+                            return accept;
+                        }
+                        if action == 4 {
+                            let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
                             self.text = edited.text;
                             self.set-selection-offsets(edited.caret, edited.caret);
                             root.text-edited(self.text, edited.caret, false);
@@ -6555,6 +6565,12 @@ export component App inherits Window {
                                 } else {
                                     root.catchup-act("reply-send", "");
                                 }
+                                return accept;
+                            }
+                            if event.text == Key.Tab && !event.modifiers.shift && self.preedit-text == "" {
+                                let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                                self.text = edited.text;
+                                self.set-selection-offsets(edited.caret, edited.caret);
                                 return accept;
                             }
                             if event.text == Key.Escape {

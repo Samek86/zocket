@@ -247,7 +247,13 @@ component PrefLine inherits Rectangle {
                 color: Theme.dark-medium;
                 edited => { root.changed(root.data.key, self.text); }
                 key-pressed(event) => {
-                    if self.preedit-text == "" && (event.text == Key.Return || event.text == "\u{d}") {
+                    if self.preedit-text == "" && event.text == Key.Tab && !event.modifiers.shift {
+                        let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                        self.text = edited.text;
+                        self.set-selection-offsets(edited.caret, edited.caret);
+                        root.changed(root.data.key, self.text);
+                        accept
+                    } else if self.preedit-text == "" && (event.text == Key.Return || event.text == "\u{d}") {
                         let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
                         self.text = edited.text;
                         self.set-selection-offsets(edited.caret, edited.caret);

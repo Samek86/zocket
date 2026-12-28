@@ -1119,6 +1119,13 @@ component TrackedInput inherits Rectangle {
         }
         key-pressed(event) => {
             if self.preedit-text == "" && root.area && !root.read-only
+                && event.text == Key.Tab && !event.modifiers.shift {
+                let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                self.text = edited.text;
+                self.set-selection-offsets(edited.caret, edited.caret);
+                root.edited(self.text);
+                accept
+            } else if self.preedit-text == "" && root.area && !root.read-only
                 && (event.text == Key.Return || event.text == "\u{d}") {
                 let edited = TextEdit.insert-newline(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
                 self.text = edited.text;

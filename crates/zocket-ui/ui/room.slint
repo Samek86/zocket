@@ -5,7 +5,7 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Icon, Avatar, AvatarData, InputFocus } from "widgets.slint";
+import { Icon, Avatar, AvatarData, InputFocus, TextEdit } from "widgets.slint";
 import "../fonts/fontello.ttf";
 
 // Result of inserting into the composer at the caret. `caret` is a UTF-8 byte offset.
@@ -3041,6 +3041,17 @@ export component Composer inherits Rectangle {
                     }
                     if action == 1 {
                         root.submit(self.text);
+                        return accept;
+                    }
+                    // Tab inserts a tab character instead of moving focus
+                    // (which selected all text). The completion popup
+                    // already claimed Tab above via action 2; Shift+Tab
+                    // keeps the normal focus move.
+                    if event.text == Key.Tab && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                        let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                        self.text = edited.text;
+                        self.set-selection-offsets(edited.caret, edited.caret);
+                        root.composer-edited(self.text, edited.caret, false);
                         return accept;
                     }
                     reject

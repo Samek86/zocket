@@ -1051,11 +1051,15 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
     let mut lines: Vec<Vec<Span>> = Vec::new();
     let mut line: Vec<Span> = Vec::new();
     let mut used = 0.0;
+    // The first line of a chunk follows an explicit newline (or starts the
+    // message): its leading spaces are the author's indent and stay. Only
+    // soft-wrapped continuation lines drop leading whitespace.
+    let mut first_line = true;
     let mut atoms: std::collections::VecDeque<Span> = atoms.into();
     while let Some(mut atom) = atoms.pop_front() {
         let mut size = measure(&atom);
         if line.is_empty() {
-            if atom.kind == Kind::Text && !atom.code_block {
+            if !first_line && atom.kind == Kind::Text && !atom.code_block {
                 let trimmed = atom.text.trim_start().to_string();
                 if trimmed.len() != atom.text.len() {
                     atom = with_text(&atom, trimmed);
@@ -1069,6 +1073,7 @@ fn wrap_chunk(spans: &[Span], width: f32) -> Vec<Line> {
         if used > 0.0 && used + size > width {
             lines.push(std::mem::take(&mut line));
             used = 0.0;
+            first_line = false;
             if atom.kind == Kind::Text && !atom.code_block {
                 let trimmed = atom.text.trim_start().to_string();
                 if trimmed.len() != atom.text.len() {
@@ -1294,8 +1299,9 @@ fn edges(span: &Span) -> (String, f32, f32) {
         return (span.text.clone(), 0.0, 0.0);
     }
     let chars: Vec<char> = span.text.chars().collect();
-    let lead = chars.iter().take_while(|ch| **ch == ' ').count();
-    let mut trail = chars.iter().rev().take_while(|ch| **ch == ' ').count();
+    let blank = |ch: &char| matches!(ch, ' ' | '\u{3000}' | '\t');
+    let lead = chars.iter().take_while(|ch| blank(ch)).count();
+    let mut trail = chars.iter().rev().take_while(|ch| blank(ch)).count();
     if lead + trail >= chars.len() {
         trail = 0;
     }
@@ -1356,6 +1362,16 @@ fn measure(span: &Span) -> f32 {
 }
 
 fn text_width(text: &str, bold: bool, italic: bool, code: bool) -> f32 {
+    if text.contains('\t') {
+        // A tab indents by four spaces wherever it lands; shaped advances
+        // for the control character itself are zero or undefined.
+        let tab = face_width("    ", bold, italic, code);
+        return text
+            .split('\t')
+            .map(|part| text_width(part, bold, italic, code))
+            .sum::<f32>()
+            + tab * text.matches('\t').count() as f32;
+    }
     if code && text.chars().any(is_wide) {
         // Consolas has no fullwidth glyphs. The panel still draws those
         // from a CJK face at one em (14px); a mono fallback is not 14.
@@ -1958,6 +1974,27 @@ mod tests {
         assert!(!code[2].code_first && code[2].code_last);
         // Indentation is reserved as indent width, not trimmed away.
         assert!(code[1].pieces[0].indent > 0.0);
+    }
+
+    #[test]
+    fn leading_spaces_fullwidth_and_tab_indent_each_line() {
+        let lines = layout(
+            "hello\n  hello\n\u{3000}hello\n\thello",
+            &mentions(&[], false),
+            800.0,
+        )
+        .unwrap();
+        assert_eq!(lines.len(), 4);
+        let indents: Vec<f32> = lines.iter().map(|line| line.pieces[0].indent).collect();
+        assert_eq!(indents[0], 0.0);
+        assert!(indents[1] > 5.0, "{indents:?}");
+        // One full-width space is one em at this size.
+        assert!((indents[2] - 14.0).abs() < 0.6, "{indents:?}");
+        // A tab is four spaces, wider than two.
+        assert!(indents[3] > indents[1] * 1.5, "{indents:?}");
+        // The spaces stay in the copied text.
+        assert!(lines[1].pieces[0].copy.starts_with("  "));
+        assert!(lines[3].pieces[0].copy.starts_with('\t'));
     }
 
     #[test]

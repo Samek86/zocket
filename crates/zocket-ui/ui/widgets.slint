@@ -21,6 +21,7 @@ export struct NewlineEdit {
 // through Rust instead of relying on the default key handling.
 export global TextEdit {
     callback insert-newline(string, int, int) -> NewlineEdit;
+    callback insert-tab(string, int, int) -> NewlineEdit;
 }
 
 // How many plain text fields are focused, and whether the composer is.
@@ -302,6 +303,12 @@ export component RcInput inherits Rectangle {
                 } else {
                     reject
                 }
+            } else if root.area && !root.read-only && event.text == Key.Tab && !event.modifiers.shift && !event.modifiers.control {
+                let edited = TextEdit.insert-tab(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                self.text = edited.text;
+                self.set-selection-offsets(edited.caret, edited.caret);
+                root.edited(self.text);
+                accept
             } else if root.submit-on-enter && (event.text == "\n" || event.text == "\u{d}") {
                 root.submitted(self.text);
                 accept
