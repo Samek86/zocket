@@ -5459,28 +5459,38 @@ export component App inherits Window {
             property <length> colw: min(720px, max(260px, self.width - 48px));
             property <length> cx: (self.width - self.colw) * 0.5;
             property <bool> narrow: self.colw < 560px;
+            Flickable {
+                width: parent.width; height: parent.height;
+                viewport-width: self.width;
+                viewport-height: parent.narrow ? 1134px : 734px;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.viewport-height;
+                    property <length> colw: min(720px, max(260px, self.width - 48px));
+                    property <length> cx: (self.width - self.colw) * 0.5;
+                    property <bool> narrow: self.colw < 560px;
             Image {
-                x: parent.cx + (parent.colw - 96px) * 0.5;
-                y: 48px;
-                width: 96px;
-                height: 96px;
+                x: parent.cx + (parent.colw - 72px) * 0.5;
+                y: 24px;
+                width: 72px;
+                height: 72px;
                 source: root.shell-logo;
                 image-fit: contain;
                 image-rendering: smooth;
             }
             Text {
-                x: parent.cx; y: 156px; width: parent.colw;
+                x: parent.cx; y: 104px; width: parent.colw;
                 text: "Zocket.Chat";
                 font-size: 34px; font-weight: 700;
                 color: Theme.text; horizontal-alignment: center;
             }
             Text {
-                x: parent.cx; y: 202px; width: parent.colw;
+                x: parent.cx; y: 148px; width: parent.colw;
                 text: "Rust で作り直した、軽くて速い Rocket.Chat クライアント";
                 font-size: 15px; color: #6b7280; horizontal-alignment: center; wrap: word-wrap;
             }
             Rectangle {
-                x: parent.cx; y: 244px; width: parent.colw; height: 118px;
+                x: parent.cx; y: 180px; width: parent.colw; height: 118px;
                 background: #f3f6fb; border-radius: 12px;
                 Text {
                     x: 24px; y: 16px;
@@ -5491,38 +5501,39 @@ export component App inherits Window {
                 Rectangle { x: 120px; y: 44px; width: max(40px, parent.width - 204px); height: 14px; background: #c9ced6; border-radius: 7px; }
                 Text { x: parent.width - 76px; y: 43px; width: 64px; text: "約 580 MB"; font-size: 12px; color: #6b7280; horizontal-alignment: right; }
                 Text { x: 24px; y: 72px; width: 92px; text: "Zocket.Chat"; font-size: 12px; font-weight: 700; color: #1d74f5; overflow: elide; }
-                Rectangle { x: 120px; y: 72px; width: max(10px, (parent.width - 204px) * 68 / 580); height: 14px; background: #1d74f5; border-radius: 7px; }
-                Text { x: parent.width - 76px; y: 71px; width: 64px; text: "約 68 MB"; font-size: 12px; font-weight: 700; color: #1d74f5; horizontal-alignment: right; }
+                Rectangle { x: 120px; y: 72px; width: max(10px, (parent.width - 204px) * 100 / 580); height: 14px; background: #1d74f5; border-radius: 7px; }
+                Text { x: parent.width - 76px; y: 71px; width: 64px; text: "約 100 MB"; font-size: 12px; font-weight: 700; color: #1d74f5; horizontal-alignment: right; }
                 Text {
                     x: 24px; y: 94px; width: parent.width - 48px;
-                    text: "Electron を使わず Rust ネイティブ実装。メモリは約 1/8 です。";
+                    text: "Electron を使わず Rust ネイティブ実装。メモリは約 1/6 です。";
                     font-size: 12px; color: #6b7280; wrap: word-wrap; overflow: elide;
                 }
             }
             for card[i] in [
-                { t: "全チャット横断検索", d: "Zocket.Chat 独自機能。すべてのチャットを対象に一括検索できます" },
-                { t: "ファイルサーバーパスのリンク化（準備中）", d: "Zocket.Chat 独自機能。メッセージ中のパスを青いリンクで表示し、クリックでフォルダーを開きます" },
+                { t: "キャッチアップ", d: "メンション・DM・未読・思い出しを優先順にまとめて処理できます" },
+                { t: "思い出し", d: "メッセージを後で思い出すよう、時間を指定して通知します" },
+                { t: "アナウンス 📢", d: "📢 を付けたメッセージを部屋の上部に固定表示します" },
+                { t: "予約送信", d: "日時を指定してメッセージやファイルを自動送信します" },
+                { t: "添付一覧", d: "全チャットの添付ファイルを種類・部屋で絞って探せます" },
+                { t: "外部API / MCP", d: "他のAIやツールから未読取得・送信・検索ができます" },
+                { t: "独自通知", d: "右下に開く・返信・後で・既読ボタン付きで通知します" },
+                { t: "画像編集", d: "貼り付けた画像に矢印・文字・モザイクなどを入れて送れます" },
+                { t: "全チャット横断検索", d: "すべてのチャットを対象に一括検索できます" },
+                { t: "ファイルサーバーパスのリンク化", d: "メッセージ中のパスを青いリンクで表示し、クリックで開きます" },
             ]: Rectangle {
                 x: parent.cx + (parent.narrow ? 0px : mod(i, 2) * (parent.colw * 0.5 + 6px));
-                y: 378px + (parent.narrow ? i * 92px : floor(i * 0.5) * 92px);
+                y: 310px + (parent.narrow ? i * 80px : floor(i * 0.5) * 80px);
                 width: parent.narrow ? parent.colw : parent.colw * 0.5 - 6px;
-                height: 80px;
+                height: 72px;
                 background: #ffffff;
                 border-width: 1px; border-color: #e2e6ec; border-radius: 12px;
-                Text { x: 18px; y: 14px; text: card.t; font-size: 15px; font-weight: 700; color: Theme.text; }
+                Text { x: 16px; y: 12px; width: parent.width - 32px; overflow: elide; text: card.t; font-size: 15px; font-weight: 700; color: Theme.text; }
                 Text {
-                    x: 18px; y: 40px; width: parent.width - 36px;
+                    x: 16px; y: 36px; width: parent.width - 32px;
                     text: card.d; font-size: 12px; color: #6b7280; wrap: word-wrap;
                 }
             }
-            StyledText {
-                x: parent.cx;
-                y: parent.narrow ? 574px : 482px;
-                width: parent.colw;
-                text: root.home-body;
-                default-color: #9aa1ab;
-                default-font-size: 12px;
-                link-color: Theme.link;
+                }
             }
         }
 
