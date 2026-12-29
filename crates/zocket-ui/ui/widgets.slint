@@ -270,9 +270,7 @@ export component RcInput inherits Rectangle {
     property <int> seen-focus-gen: root.focus-gen;
     changed seen-focus-gen => {
         if root.autofocus {
-            field.clear-focus();
             field.focus();
-            field.select-all();
             focus-timer.running = true;
         }
     }
@@ -283,10 +281,8 @@ export component RcInput inherits Rectangle {
         running: false;
         triggered => {
             self.running = false;
-            if root.autofocus {
-                field.clear-focus();
+            if root.autofocus && !field.has-focus {
                 field.focus();
-                field.select-all();
             }
         }
     }
@@ -386,9 +382,9 @@ export component RcInput inherits Rectangle {
         overflow: elide;
     }
     public function focus-field() {
-        field.clear-focus();
-        field.focus();
-        field.select-all();
+        if !field.has-focus {
+            field.focus();
+        }
     }
 }
 

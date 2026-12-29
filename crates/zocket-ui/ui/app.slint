@@ -3654,7 +3654,7 @@ component SchedulePage inherits Rectangle {
                 recipient-timer := Timer {
                     interval: 150ms;
                     running: false;
-                    triggered => { self.running = false; recipient.focus(); recipient.select-all(); }
+                    triggered => { self.running = false; if !recipient.has-focus { recipient.focus(); } }
                 }
             }
             Text { x: 0px; y: 158px; text: "選択中: " + root.room-label; font-size: 13px; font-weight: 700; color: Theme.primary; }

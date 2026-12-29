@@ -7747,10 +7747,6 @@ fn search_typing(
     composing: bool,
 ) -> bool {
     use slint::winit_030::winit::keyboard::{Key, NamedKey};
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("C:\\WORK\\z024-focus.log") {
-        use std::io::Write;
-        let _ = writeln!(f, "entry key={:?} ctrl={ctrl} meta={meta} alt={alt} composing={composing} modal={} focus={:?} flex={} until={:?}", event.logical_key, ui.get_modal_open(), current_focus(ui), state.borrow().flex, state.borrow().search_focus_until.map(|u| u.saturating_duration_since(std::time::Instant::now())));
-    }
     if ctrl || meta || alt || composing || ui.get_modal_open() {
         return false;
     }
@@ -7790,10 +7786,6 @@ fn search_typing(
         }
         st.flex_query.clone()
     };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("C:\\WORK\\z024-focus.log") {
-        use std::io::Write;
-        let _ = writeln!(f, "search_typing text={text:?} query={query:?}");
-    }
     ui.set_flex_query(query.into());
     ui.set_flex_search_focus_gen(ui.get_flex_search_focus_gen() + 1);
     if state.borrow().search_global_mode {
