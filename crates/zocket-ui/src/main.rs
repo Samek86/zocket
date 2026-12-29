@@ -220,6 +220,9 @@ pub struct State {
     /// the delayed re-apply sees a changed `search_scroll_y` and the
     /// restore is lost.
     pub search_restore_until: Option<std::time::Instant>,
+    /// Typing right after the search panel opens belongs to the search
+    /// field even if focus has not landed there yet.
+    pub search_focus_until: Option<std::time::Instant>,
     pub saved_global_search: Option<SavedGlobalSearch>,
     pub search_older_pending: bool,
     pub search_scanned: usize,
@@ -917,6 +920,7 @@ impl State {
             search_restore_gen: 0,
             search_restore_token: 0,
             search_restore_until: None,
+            search_focus_until: None,
             saved_global_search: None,
             search_older_pending: false,
             search_scanned: 0,
@@ -1271,6 +1275,7 @@ impl State {
         self.search_scroll_y = 0.0;
         self.search_restore_token = self.search_restore_token.wrapping_add(1);
         self.search_restore_until = None;
+        self.search_focus_until = None;
         self.saved_global_search = None;
         if let Some(cancel) = self.search_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
@@ -2275,6 +2280,9 @@ fn install_window_keys(ui: &App, state: &Shared) {
                             }
                             shortcut::AppShortcut::Pass => {}
                         }
+                    }
+                    if search_typing(&ui, &shared, event, ctrl, meta, alt, composing) {
+                        return EventResult::PreventDefault;
                     }
                     if let Some(action) = composer_focus_action(&ui, event) {
                         match action {
@@ -7724,6 +7732,72 @@ fn restore_composer_draft(ui: &App, state: &Shared) {
     ui.invoke_load_composer_draft(draft.into(), caret);
 }
 
+
+/// Plain typing in the first moments after the search panel opens goes
+/// to the search field, even if Slint focus has not landed there (the
+/// opening click can hand focus back to the composer). Once the field
+/// itself is focused, keys take the normal path.
+fn search_typing(
+    ui: &App,
+    state: &Shared,
+    event: &slint::winit_030::winit::event::KeyEvent,
+    ctrl: bool,
+    meta: bool,
+    alt: bool,
+    composing: bool,
+) -> bool {
+    use slint::winit_030::winit::keyboard::{Key, NamedKey};
+    if ctrl || meta || alt || composing || ui.get_modal_open() {
+        return false;
+    }
+    if matches!(current_focus(ui), paste::FocusOwner::Field) {
+        return false;
+    }
+    let text = match &event.logical_key {
+        Key::Character(text) if !text.chars().any(char::is_control) => text.clone(),
+        Key::Named(NamedKey::Backspace) => String::new(),
+        _ => return false,
+    };
+    let backspace = matches!(event.logical_key, Key::Named(NamedKey::Backspace));
+    let query = {
+        let mut st = state.borrow_mut();
+        if st.flex != "rocket-search" {
+            return false;
+        }
+        match st.search_focus_until {
+            Some(until) if std::time::Instant::now() < until => {}
+            _ => return false,
+        }
+        if backspace {
+            st.flex_query.pop();
+        } else {
+            st.flex_query.push_str(&text);
+        }
+        if !st.search_global_mode {
+            st.search_limit = 0;
+            st.flex_messages.clear();
+            st.flex_loaded = false;
+            st.flex_has_more = false;
+            st.search_cursors.clear();
+            st.search_has_older = false;
+            st.search_scanned = 0;
+            st.search_older_pending = false;
+            st.flex_gen = st.flex_gen.wrapping_add(1);
+        }
+        st.flex_query.clone()
+    };
+    ui.set_flex_query(query.into());
+    ui.set_flex_search_focus_gen(ui.get_flex_search_focus_gen() + 1);
+    if state.borrow().search_global_mode {
+        view::flex(ui, state);
+    } else {
+        bump_search_scroll(ui, state);
+        view::flex(ui, state);
+        reload_flex(ui, state);
+    }
+    true
+}
+
 /// `main.js` keydown: focus the message box when no field is focused.
 fn composer_focus_action(
     ui: &App,
@@ -10241,7 +10315,7 @@ fn open_global_search(ui: &App, state: &Shared) {
         // scrolled callback. Guard the saved position until layout
         // settles and re-apply it then; comparing `search_scroll_y`
         // here instead would see the clamped report and stand down.
-        focus_search_soon(ui);
+        focus_search_soon(ui, state);
         let saved_y = state.borrow().search_scroll_y;
         if saved_y < 0.0 {
             let token = {
@@ -10308,14 +10382,16 @@ fn open_global_search(ui: &App, state: &Shared) {
     ui.set_flex_search_all(true);
     bump_search_scroll(ui, state);
     view::flex(ui, state);
-    focus_search_soon(ui);
+    focus_search_soon(ui, state);
 }
 
 
 /// Focus the search field shortly after the panel opens: the opening
 /// click otherwise hands focus back to the composer.
-fn focus_search_soon(ui: &App) {
-    for delay in [60u64, 300, 700] {
+fn focus_search_soon(ui: &App, state: &Shared) {
+    state.borrow_mut().search_focus_until =
+        Some(std::time::Instant::now() + std::time::Duration::from_millis(3000));
+    for delay in [60u64, 300, 700, 1500] {
         let weak = ui.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
             if let Some(ui) = weak.upgrade() {
@@ -10423,8 +10499,11 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
     }
     view::flex(ui, state);
     reload_flex(ui, state);
-    if state.borrow().flex == "rocket-search" {
-        focus_search_soon(ui);
+    if matches!(
+        state.borrow().flex.as_str(),
+        "rocket-search" | "members-list" | "uploaded-files-list"
+    ) {
+        focus_search_soon(ui, state);
     }
     if state.borrow().flex == "video" {
         meet::ask(ui, state);

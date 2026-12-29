@@ -1615,6 +1615,8 @@ export component UserInfoShot inherits Window {
 
 // membersList.html: search, the online/all select, the counter, then one row per user.
 component MembersPanel inherits Rectangle {
+    in property <int> focus-gen: 0;
+    changed focus-gen => { members-input.focus-field(); }
     in property <[MemberRow]> members;
     in property <string> counter;
     in property <string> filter-label;
@@ -1636,9 +1638,10 @@ component MembersPanel inherits Rectangle {
         HorizontalLayout {
             spacing: 10px;
             height: 40px;
-            RcInput {
+            members-input := RcInput {
                 horizontal-stretch: 1;
                 autofocus: true;
+                focus-gen: root.focus-gen;
                 text <=> root.query;
                 icon: "magnifier";
                 placeholder: T.tr("Search_by_username");
@@ -1787,6 +1790,8 @@ component MembersPanel inherits Rectangle {
 
 // uploadedFilesList.html: a labelled search, then a 50px thumb and the file name.
 component FilesPanel inherits Rectangle {
+    in property <int> focus-gen: 0;
+    changed focus-gen => { files-input.focus-field(); }
     in property <[FileRow]> files;
     in property <string> empty;
     in-out property <string> query;
@@ -1801,7 +1806,9 @@ component FilesPanel inherits Rectangle {
             font-size: 14px;
             color: Theme.dark;
         }
-        RcInput {
+        files-input := RcInput {
+            autofocus: true;
+            focus-gen: root.focus-gen;
             text <=> root.query;
             icon: "magnifier";
             placeholder: T.tr("File_name_Placeholder");
@@ -2788,6 +2795,7 @@ component AttachPanel inherits FocusScope {
     height: 100%;
     // The search field takes focus on open (autofocus + focus-gen);
     // clicking a chip/row returns focus to this scope for Space/arrows.
+    changed focus-gen => { attach-input.focus-field(); }
     // Keep the keyboard selection inside the viewport (rows are 64px).
     changed selected-index => {
         if root.selected-index >= 0 {
@@ -2817,7 +2825,7 @@ component AttachPanel inherits FocusScope {
         }
         reject
     }
-    RcInput {
+    attach-input := RcInput {
         x: 0px;
         y: 0px;
         width: 100%;
@@ -3634,14 +3642,19 @@ component SchedulePage inherits Rectangle {
             Rectangle {
                 x: 0px; y: 112px; width: root.form-w; height: 38px;
                 border-width: 1px; border-color: #d6dae0; border-radius: 4px;
-                TextInput {
+                recipient := TextInput {
                     x: 12px; width: parent.width - 24px; height: 100%;
                     text <=> root.query;
-                    init => { self.focus(); self.select-all(); }
+                    init => { self.focus(); self.select-all(); recipient-timer.running = true; }
                     font-size: 14px; color: Theme.text; single-line: true; vertical-alignment: center;
                     edited => { root.search(self.text); }
                     changed has-focus => { InputFocus.field(self.has-focus); }
                     changed preedit-text => { InputFocus.composing = self.preedit-text != ""; }
+                }
+                recipient-timer := Timer {
+                    interval: 150ms;
+                    running: false;
+                    triggered => { self.running = false; recipient.focus(); recipient.select-all(); }
                 }
             }
             Text { x: 0px; y: 158px; text: "選択中: " + root.room-label; font-size: 13px; font-weight: 700; color: Theme.primary; }
@@ -4083,6 +4096,7 @@ component FlexPanel inherits Rectangle {
                 open-link(url) => { root.open-link(url); }
             }
             if root.kind == "members": MembersPanel {
+                focus-gen: root.search-focus-gen;
                 width: 100%;
                 height: 100%;
                 members: root.members;
@@ -4108,6 +4122,7 @@ component FlexPanel inherits Rectangle {
                 act(which) => { root.conference-act(which); }
             }
             if root.kind == "files": FilesPanel {
+                focus-gen: root.search-focus-gen;
                 width: 100%;
                 height: 100%;
                 files: root.files;
