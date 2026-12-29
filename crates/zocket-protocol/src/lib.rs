@@ -313,7 +313,7 @@ pub use receipt::{
     get_read_receipts_frame, get_read_receipts_params, message_unread, parse_read_receipts,
     receipt_display_name, receipt_mark, ReadReceipt,
 };
-pub use reply::{composer_has_text, reply_message, show_broadcast_reply, ReplyDraft};
+pub use reply::{composer_has_text, reply_message, show_broadcast_reply, strip_quote_prefix, ReplyDraft};
 pub use room_edit::{
     add_users_to_room_params, can_add_users, diff_room_edit, edit_fields, initial_draft,
     method_frame, purge_notice, purge_timeout, room_facts, room_id_params,

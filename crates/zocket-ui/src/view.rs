@@ -878,6 +878,9 @@ fn laid_body(
     column: f32,
     highlights: &[String],
 ) -> (String, Option<Vec<flow::Line>>) {
+    // Quote permalink prefix is not body text; its official trailing
+    // space must not render as a leading indent before the reply.
+    let text = zocket_protocol::strip_quote_prefix(text);
     let prepared = crate::katex::prepare(text, katex_syntax(st));
     if prepared.scenes.is_empty() {
         let lines = if highlights.is_empty() {

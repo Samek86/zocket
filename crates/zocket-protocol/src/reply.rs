@@ -3,9 +3,11 @@
 //! `MessageAction` `reply-message` stores the message on the input
 //! (`data('reply')`, `mention-user` true). `quote-message` stores the same
 //! message with `mention-user` false. The permalink is not written into the
-//! field. `chatMessages.send` prepends it when the field is not blank:
-//! `[ ](<permalink>) `, then `@username ` when the room is not a direct
-//! message, the author is someone else, and this is a reply.
+//! field. Official `chatMessages.send` prepends `[ ](<permalink>) `,
+//! then `@username ` when the room is not a direct message, the author
+//! is someone else, and this is a reply. Zocket writes `[](<permalink>)`
+//! with no spaces: the official spaces rendered as a leading indent
+//! before the reply text once leading-space preservation landed.
 
 /// The message the composer is replying to or quoting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +59,7 @@ pub fn reply_message(input: &str, draft: Option<&ReplyDraft>, permalink: &str, m
     let Some(draft) = draft else {
         return input.to_string();
     };
-    let mut msg = format!("[ ]({permalink}) ");
+    let mut msg = format!("[]({permalink})");
     if draft.room_kind != "d" && draft.author != me && draft.mention {
         msg.push('@');
         msg.push_str(&draft.author);
@@ -65,6 +67,26 @@ pub fn reply_message(input: &str, draft: Option<&ReplyDraft>, permalink: &str, m
     }
     msg.push_str(input);
     msg
+}
+
+/// Display text with a leading quote permalink removed. Official
+/// clients write `[ ](<permalink>) ` (space link text + trailing
+/// space); rendering that verbatim leaves a leading indent before
+/// the reply text. Only a `?msg=` permalink prefix is stripped, and
+/// only its one trailing space, so authored indentation after it
+/// (or anywhere else) is preserved.
+pub fn strip_quote_prefix(text: &str) -> &str {
+    for open in ["[ ](", "[]("] {
+        if let Some(rest) = text.strip_prefix(open) {
+            if let Some(end) = rest.find(')') {
+                let (url, after) = rest.split_at(end);
+                if url.contains("?msg=") || url.contains("&msg=") {
+                    return after[1..].strip_prefix(' ').unwrap_or(&after[1..]);
+                }
+            }
+        }
+    }
+    text
 }
 
 #[cfg(test)]
@@ -94,7 +116,7 @@ mod tests {
         );
         assert_eq!(
             body,
-            "[ ](https://chat.example/channel/general?msg=m1) @alice thanks"
+            "[](https://chat.example/channel/general?msg=m1)@alice thanks"
         );
     }
 
@@ -104,19 +126,39 @@ mod tests {
         let quote = draft("c", "alice", false);
         assert_eq!(
             reply_message("note", Some(&quote), link, "me"),
-            "[ ](https://chat.example/channel/general?msg=m1) note"
+            "[](https://chat.example/channel/general?msg=m1)note"
         );
         let direct = draft("d", "alice", true);
         assert_eq!(
             reply_message("note", Some(&direct), link, "me"),
-            "[ ](https://chat.example/channel/general?msg=m1) note"
+            "[](https://chat.example/channel/general?msg=m1)note"
         );
         let mine = draft("p", "me", true);
         assert_eq!(
             reply_message("note", Some(&mine), link, "me"),
-            "[ ](https://chat.example/channel/general?msg=m1) note"
+            "[](https://chat.example/channel/general?msg=m1)note"
         );
         assert_eq!(reply_message("note", None, link, "me"), "note");
+    }
+
+    #[test]
+    fn sent_body_has_no_leading_space() {
+        let draft = draft("c", "alice", true);
+        let body = reply_message("thanks", Some(&draft), "https://h/channel/g?msg=m1", "me");
+        assert_eq!(body, "[](https://h/channel/g?msg=m1)@alice thanks");
+        assert_eq!(strip_quote_prefix(&body), "@alice thanks");
+        // Official format with spaces displays without the indent.
+        assert_eq!(
+            strip_quote_prefix("[ ](https://h/channel/g?msg=m1) @alice thanks"),
+            "@alice thanks"
+        );
+        // Authored indent after the prefix and plain links stay.
+        assert_eq!(
+            strip_quote_prefix("[ ](https://h/channel/g?msg=m1)  indented"),
+            " indented"
+        );
+        assert_eq!(strip_quote_prefix("[ ](https://example.com) hi"), "[ ](https://example.com) hi");
+        assert_eq!(strip_quote_prefix("  hello"), "  hello");
     }
 
     #[test]
@@ -148,7 +190,7 @@ mod tests {
                 "https://chat.example/channel/news?msg=m1",
                 "me"
             ),
-            "[ ](https://chat.example/channel/news?msg=m1) thanks"
+            "[](https://chat.example/channel/news?msg=m1)thanks"
         );
     }
 }
