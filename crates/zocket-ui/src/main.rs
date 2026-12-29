@@ -7754,7 +7754,7 @@ fn search_typing(
         return false;
     }
     let text = match &event.logical_key {
-        Key::Character(text) if !text.chars().any(char::is_control) => text.clone(),
+        Key::Character(text) if !text.chars().any(char::is_control) => text.to_string(),
         Key::Named(NamedKey::Backspace) => String::new(),
         _ => return false,
     };
