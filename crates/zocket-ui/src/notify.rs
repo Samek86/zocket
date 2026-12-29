@@ -7,10 +7,12 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use slint::ComponentHandle;
+use std::rc::Rc;
+
+use slint::{ComponentHandle, Model, VecModel};
 use zocket_protocol::Session;
 
-use crate::{avatar, model, reminders, App, NotifyCard, NotifyWindow, Shared};
+use crate::{avatar, reminders, App, NotifyCard, NotifyWindow, Shared};
 
 #[derive(Clone)]
 pub struct Notice {
@@ -41,6 +43,14 @@ thread_local! {
     static HOVER: RefCell<bool> = const { RefCell::new(false) };
     static TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
     static SHOWN_HEIGHT: RefCell<f32> = const { RefCell::new(0.0) };
+    /// Persistent card model: replacing the whole model every 100ms
+    /// tick recreated every TouchArea, so hover flickered and a click
+    /// press/release landed on different elements (buttons dead).
+    static MODEL: RefCell<Option<Rc<VecModel<NotifyCard>>>> = const { RefCell::new(None) };
+    static MODEL_IDS: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
+    /// Hover-off is debounced: moving from the card body onto a button
+    /// leaves the body TouchArea, which must not unpause/flicker.
+    static RESUME_AT: RefCell<Option<Instant>> = const { RefCell::new(None) };
 }
 
 const MAX_VISIBLE: usize = 3;
@@ -110,6 +120,9 @@ fn ensure_window(ui: &App, state: &Shared) {
     let Ok(window) = NotifyWindow::new() else {
         return;
     };
+    let model = Rc::new(VecModel::default());
+    window.set_cards(model.clone().into());
+    MODEL.with(|m| *m.borrow_mut() = Some(model));
     let weak_ui = ui.as_weak();
     let st = state.clone();
     window.on_act(move |id, action| {
@@ -119,18 +132,23 @@ fn ensure_window(ui: &App, state: &Shared) {
     });
     window.on_hover_changed(|hover| {
         HOVER.with(|h| *h.borrow_mut() = hover);
-        CARDS.with(|cards| {
+        if hover {
+            RESUME_AT.with(|r| *r.borrow_mut() = None);
             let now = Instant::now();
-            for card in cards.borrow_mut().iter_mut() {
-                if hover && card.paused_left.is_none() {
-                    card.paused_left = Some(card.deadline.saturating_duration_since(now));
-                } else if !hover {
-                    if let Some(left) = card.paused_left.take() {
-                        card.deadline = now + left;
+            CARDS.with(|cards| {
+                for card in cards.borrow_mut().iter_mut() {
+                    if card.paused_left.is_none() {
+                        card.paused_left =
+                            Some(card.deadline.saturating_duration_since(now));
                     }
                 }
-            }
-        });
+            });
+        } else {
+            // Debounce: body -> button transitions report hover-off.
+            RESUME_AT.with(|r| {
+                *r.borrow_mut() = Some(Instant::now() + Duration::from_millis(400));
+            });
+        }
     });
     let weak_ui = ui.as_weak();
     let st = state.clone();
@@ -159,6 +177,24 @@ fn ensure_timer(ui: &App, state: &Shared) {
         move || {
             let Some(ui) = weak_ui.upgrade() else { return };
             let now = Instant::now();
+            let resume = RESUME_AT.with(|r| {
+                let mut r = r.borrow_mut();
+                if r.is_some_and(|at| at <= now) && !HOVER.with(|h| *h.borrow()) {
+                    *r = None;
+                    true
+                } else {
+                    false
+                }
+            });
+            if resume {
+                CARDS.with(|cards| {
+                    for card in cards.borrow_mut().iter_mut() {
+                        if let Some(left) = card.paused_left.take() {
+                            card.deadline = now + left;
+                        }
+                    }
+                });
+            }
             let changed = CARDS.with(|cards| {
                 let mut cards = cards.borrow_mut();
                 let before = cards.len();
@@ -235,11 +271,32 @@ fn repaint(ui: &App, state: &Shared) {
     WINDOW.with(|w| {
         let slot = w.borrow();
         let Some(window) = slot.as_ref() else { return };
-        window.set_cards(model(rows));
         window.set_extra_count(extra as i32);
         // The 100ms timer repaints the progress bar; only touch the
         // native window when the stack height changes or it is hidden,
         // so we never re-activate it while the user types elsewhere.
+        // In-place model update: only rebuild rows when the visible
+        // card set changes; otherwise update progress in place so
+        // TouchAreas (hover/click state) survive the 100ms tick.
+        let ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
+        MODEL.with(|m| {
+            if let Some(model) = m.borrow().as_ref() {
+                let same = MODEL_IDS.with(|old| *old.borrow() == ids);
+                if same && model.row_count() == rows.len() {
+                    for (i, row) in rows.into_iter().enumerate() {
+                        if let Some(mut cur) = model.row_data(i) {
+                            if (cur.progress - row.progress).abs() > 0.001 {
+                                cur.progress = row.progress;
+                                model.set_row_data(i, cur);
+                            }
+                        }
+                    }
+                } else {
+                    model.set_vec(rows);
+                    MODEL_IDS.with(|old| *old.borrow_mut() = ids);
+                }
+            }
+        });
         let needs_place = SHOWN_HEIGHT.with(|h| {
             let mut h = h.borrow_mut();
             let changed = (*h - height).abs() > 0.5;
@@ -381,11 +438,15 @@ fn place_native(window: &NotifyWindow, x: f32, y: f32, w: f32, h: f32) {
                     // Skip when already placed: repositioning every
                     // 100ms tick eats button clicks.
                     let mut rect = windows::Win32::Foundation::RECT::default();
+                    // Tolerance: at fractional DPI the exact rect
+                    // rarely equals x*scale truncated, so an exact
+                    // check repositioned every 100ms tick, resetting
+                    // hover and eating clicks on the company PC.
                     if GetWindowRect(hwnd, &mut rect).is_ok()
-                        && rect.left == (x * scale) as i32
-                        && rect.top == (y * scale) as i32
-                        && rect.right - rect.left == (w * scale) as i32
-                        && rect.bottom - rect.top == (h * scale) as i32
+                        && (rect.left - (x * scale) as i32).abs() <= 2
+                        && (rect.top - (y * scale) as i32).abs() <= 2
+                        && ((rect.right - rect.left) - (w * scale) as i32).abs() <= 2
+                        && ((rect.bottom - rect.top) - (h * scale) as i32).abs() <= 2
                     {
                         return;
                     }

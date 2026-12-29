@@ -20,6 +20,7 @@ component NBtn inherits Rectangle {
     in property <bool> primary;
     in property <bool> warn;
     callback clicked();
+    callback hover-changed(bool);
     height: 32px;
     border-radius: 8px;
     border-width: (primary || warn) ? 0px : 1px;
@@ -43,6 +44,7 @@ component NBtn inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => { root.hover-changed(self.has-hover); }
     }
 }
 
@@ -167,22 +169,23 @@ export component NotifyWindow inherits Window {
                         xta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.act(card.id, "close"); }
+                            changed has-hover => { root.hover-changed(self.has-hover); }
                         }
                     }
                 }
                 if card.kind == "message": HorizontalLayout {
                     spacing: 8px;
-                    NBtn { label: "開く"; primary: true; horizontal-stretch: 1.2; clicked => { root.act(card.id, "open"); } }
-                    NBtn { label: "返信"; horizontal-stretch: 1; clicked => { root.act(card.id, "reply"); } }
-                    NBtn { label: "後で"; horizontal-stretch: 1; clicked => { root.act(card.id, "later"); } }
-                    NBtn { label: "既読"; horizontal-stretch: 0.8; clicked => { root.act(card.id, "read"); } }
+                    NBtn { label: "開く"; primary: true; horizontal-stretch: 1.2; clicked => { root.act(card.id, "open"); } hover-changed(h) => { root.hover-changed(h); } }
+                    NBtn { label: "返信"; horizontal-stretch: 1; clicked => { root.act(card.id, "reply"); } hover-changed(h) => { root.hover-changed(h); } }
+                    NBtn { label: "後で"; horizontal-stretch: 1; clicked => { root.act(card.id, "later"); } hover-changed(h) => { root.hover-changed(h); } }
+                    NBtn { label: "既読"; horizontal-stretch: 0.8; clicked => { root.act(card.id, "read"); } hover-changed(h) => { root.hover-changed(h); } }
                 }
                 if card.kind == "reminder": HorizontalLayout {
                     spacing: 8px;
-                    NBtn { label: "開く"; warn: true; horizontal-stretch: 1.2; clicked => { root.act(card.id, "open"); } }
-                    NBtn { label: "10分後"; horizontal-stretch: 1; clicked => { root.act(card.id, "snooze10"); } }
-                    NBtn { label: "1時間後"; horizontal-stretch: 1; clicked => { root.act(card.id, "snooze60"); } }
-                    NBtn { label: "完了"; horizontal-stretch: 0.8; clicked => { root.act(card.id, "done"); } }
+                    NBtn { label: "開く"; warn: true; horizontal-stretch: 1.2; clicked => { root.act(card.id, "open"); } hover-changed(h) => { root.hover-changed(h); } }
+                    NBtn { label: "10分後"; horizontal-stretch: 1; clicked => { root.act(card.id, "snooze10"); } hover-changed(h) => { root.hover-changed(h); } }
+                    NBtn { label: "1時間後"; horizontal-stretch: 1; clicked => { root.act(card.id, "snooze60"); } hover-changed(h) => { root.hover-changed(h); } }
+                    NBtn { label: "完了"; horizontal-stretch: 0.8; clicked => { root.act(card.id, "done"); } hover-changed(h) => { root.hover-changed(h); } }
                 }
             }
             // remaining-time bar
