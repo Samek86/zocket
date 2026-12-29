@@ -239,6 +239,10 @@ export component RcInput inherits Rectangle {
     in property <bool> report-backspace: false;
     // Invite addresses use a short textarea. Other fields stay one line.
     in property <bool> area: false;
+    // Focus (and select existing text) when the field is created or
+    // when Rust bumps `focus-gen` for a panel reopen.
+    in property <bool> autofocus: false;
+    in property <int> focus-gen: 0;
     in-out property <string> text;
     callback edited(string);
     callback accepted(string);
@@ -263,6 +267,13 @@ export component RcInput inherits Rectangle {
         tint: Theme.dark;
     }
     property <bool> tracked: false;
+    property <int> seen-focus-gen: root.focus-gen;
+    changed seen-focus-gen => {
+        if root.autofocus {
+            field.focus();
+            field.select-all();
+        }
+    }
     field := TextInput {
         x: root.left;
         width: parent.width - root.left - 16px;
@@ -277,6 +288,12 @@ export component RcInput inherits Rectangle {
         wrap: root.area ? word-wrap : no-wrap;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+        init => {
+            if root.autofocus {
+                self.focus();
+                self.select-all();
+            }
+        }
         changed preedit-text => {
             if self.has-focus {
                 InputFocus.composing = self.preedit-text != "";
