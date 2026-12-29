@@ -1917,7 +1917,7 @@ component SearchPanel inherits Rectangle {
     in property <int> restore-gen: 0;
     in property <length> restore-y: 0px;
     in property <int> focus-gen: 0;
-    public function focus-search() { search-input.focus-field(); }
+    changed focus-gen => { search-input.focus-field(); }
     changed restore-gen => { if root.global-mode { results.restore-scroll(root.restore-y); } }
     in-out property <string> query;
     callback query-edited(string);
@@ -3865,7 +3865,6 @@ component FlexPanel inherits Rectangle {
     in property <int> search-scroll-gen: 0;
     in property <int> search-restore-gen: 0;
     in property <int> search-focus-gen: 0;
-    public function focus-search() { search-panel.focus-search(); }
     in property <length> search-restore-y: 0px;
     in-out property <bool> search-all: false;
     in property <RoomInfoData> info;
@@ -4116,7 +4115,7 @@ component FlexPanel inherits Rectangle {
                 query <=> root.query;
                 query-edited(text) => { root.search-edited(text); }
             }
-            if root.kind == "search": search-panel := SearchPanel {
+            if root.kind == "search": SearchPanel {
                 width: 100%;
                 height: 100%;
                 messages: root.messages;
@@ -5247,9 +5246,6 @@ export component App inherits Window {
 
     public function focus-composer() {
         composer.focus-input();
-    }
-    public function focus-flex-search() {
-        flex-panel.focus-search();
     }
     public function blur-composer() {
         composer.blur-input();
