@@ -10319,7 +10319,7 @@ fn focus_search_soon(ui: &App) {
         let weak = ui.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_flex_search_focus_gen(ui.get_flex_search_focus_gen() + 1);
+                ui.invoke_focus_flex_search();
             }
         });
     }
