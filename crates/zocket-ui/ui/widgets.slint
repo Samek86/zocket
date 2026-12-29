@@ -272,6 +272,20 @@ export component RcInput inherits Rectangle {
         if root.autofocus {
             field.focus();
             field.select-all();
+            focus-timer.running = true;
+        }
+    }
+    // The click that opened the panel can hand focus back to the
+    // composer after init; take it again once that settles.
+    focus-timer := Timer {
+        interval: 80ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if root.autofocus {
+                field.focus();
+                field.select-all();
+            }
         }
     }
     field := TextInput {
@@ -292,6 +306,7 @@ export component RcInput inherits Rectangle {
             if root.autofocus {
                 self.focus();
                 self.select-all();
+                focus-timer.running = true;
             }
         }
         changed preedit-text => {
