@@ -117,6 +117,62 @@ pub struct UpdateInfo {
     pub exe_name: String,
     /// Asset size from the API, 0 when the API did not say.
     pub exe_size: u64,
+    /// Release-notes body from the API (Markdown), for the dialog's
+    /// 今回の変更 summary. Empty when the release has no notes.
+    pub notes: String,
+}
+
+/// The update dialog's notes summary: up to four bullet lines from
+/// the release-notes Markdown, markers stripped, each line capped
+/// with an ellipsis so the card never grows past the mockup. Plain
+/// paragraphs count when a release has no bullets; headings, code
+/// fences and the checksum/asset boilerplate do not.
+pub fn notes_summary(body: &str) -> Vec<String> {
+    let clean = |line: &str| {
+        line.trim()
+            .trim_start_matches(['-', '*', '+'])
+            .trim()
+            .replace("**", "")
+            .replace('`', "")
+    };
+    let mut bullets: Vec<String> = Vec::new();
+    let mut plain: Vec<String> = Vec::new();
+    let mut fenced = false;
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("sha-256") || lower.contains("sha256") || lower.contains(".exe") {
+            continue;
+        }
+        if line.starts_with(['-', '*', '+']) && line[1..].starts_with(' ') {
+            bullets.push(clean(line));
+        } else {
+            plain.push(clean(line));
+        }
+    }
+    let mut lines = if bullets.is_empty() { plain } else { bullets };
+    let truncated = lines.len() > 4;
+    lines.truncate(4);
+    for line in &mut lines {
+        if line.chars().count() > 42 {
+            *line = format!("{}…", line.chars().take(41).collect::<String>());
+        }
+    }
+    if truncated {
+        if let Some(last) = lines.last_mut() {
+            if !last.ends_with('…') {
+                last.push('…');
+            }
+        }
+    }
+    lines
 }
 
 /// The test number inside `zocket-test-43`, `test-43`, or a file name
@@ -268,6 +324,11 @@ pub fn pick(releases: &Value, current: Rank, skip: &str) -> Option<UpdateInfo> {
                 sha_url,
                 exe_name,
                 exe_size: exe.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                notes: release
+                    .get("body")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
             });
         }
     }
@@ -806,6 +867,19 @@ mod tests {
     }
 
     #[test]
+    fn notes_summary_caps_bullets_and_skips_boilerplate() {
+        let body = "## What's changed\n\n- **Search** scroll fix\n- Toolbar `emoji` fix\n- three\n- four\n- five\n\nSHA-256: abc\nAsset: Zocket.Chat.exe\n";
+        assert_eq!(
+            notes_summary(body),
+            vec!["Search scroll fix", "Toolbar emoji fix", "three", "four…"]
+        );
+        assert_eq!(notes_summary("Plain line\n\nSecond"), vec!["Plain line", "Second"]);
+        assert!(notes_summary("").is_empty());
+        let long = format!("- {}", "あ".repeat(60));
+        assert_eq!(notes_summary(&long)[0].chars().count(), 42);
+    }
+
+    #[test]
     fn downloads_must_be_a_verified_exe() {
         let info = UpdateInfo {
             tag: "v0.1.0".into(),
@@ -819,6 +893,7 @@ mod tests {
                     .into(),
             exe_name: "Zocket.Chat.exe".into(),
             exe_size: 4,
+            notes: String::new(),
         };
         let bytes = b"MZ\x90\x00";
         let good = format!("{}  Zocket.Chat.exe", sha256_hex(bytes));

@@ -163,8 +163,13 @@ export component Popover inherits Rectangle {
     callback dismissed();
     width: 100%;
     height: 100%;
+    // Dismiss on press, not click: the opening gesture's release
+    // otherwise lands on this newly-created backdrop and closes
+    // the popover in the same gesture (message menu never opened).
     TouchArea {
-        clicked => { root.dismissed(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.dismissed(); }
+        }
     }
     card := Rectangle {
         x: root.align-right ? root.anchor-x - self.width : root.anchor-x;
@@ -1100,6 +1105,213 @@ export component Modal inherits Rectangle {
                         text: root.confirm;
                         kind: root.danger ? "danger" : "primary";
                         clicked => { root.result(true); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Update-available dialog: a friendly card, not the warning Modal.
+// Metrics are the approved mockup exactly (420px card, radius 16,
+// padding 24, 56px logo, version pills, notes box, 36px buttons,
+// skip as a small grey text button below). 4px spacing ramp.
+export component UpdateDialog inherits Rectangle {
+    in property <image> logo;
+    in property <string> current-version;
+    in property <string> new-version;
+    // Bullet lines joined with "\n", already capped by Rust.
+    in property <string> notes;
+    callback update-now();
+    callback later();
+    callback skip();
+    background: #14284659;
+    // Press, not click, like the picker/popover backdrops: the
+    // opening gesture must not dismiss it again.
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.later(); }
+        }
+    }
+    card := Rectangle {
+        x: (root.width - 420px) / 2;
+        y: (root.height - self.height) / 2;
+        width: 420px;
+        height: body.preferred-height;
+        background: #ffffff;
+        border-width: 1px;
+        border-color: #d7e0ea;
+        border-radius: 16px;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #14284638;
+        TouchArea {}
+        body := VerticalLayout {
+            padding: 24px;
+            HorizontalLayout {
+                spacing: 16px;
+                Image {
+                    width: 56px;
+                    height: 56px;
+                    source: root.logo;
+                    image-fit: contain;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: "新しいバージョンがあります";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: #1c2733;
+                    }
+                    Text {
+                        text: "Zocket.Chat を最新版に更新できます";
+                        font-size: 13px;
+                        color: #5b6b7a;
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 20px;
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    width: old-pill.preferred-width + 24px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: #eef4fa;
+                    old-pill := Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.current-version;
+                        font-size: 13px;
+                        color: #5b6b7a;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: "→";
+                    font-size: 13px;
+                    color: #1c2733;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: new-pill.preferred-width + 24px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: #2f7fd0;
+                    new-pill := Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.new-version;
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if root.notes != "": Rectangle { height: 16px; }
+            if root.notes != "": Rectangle {
+                y: 0px;
+                height: notes-body.preferred-height;
+                border-width: 1px;
+                border-color: #e3ebf3;
+                border-radius: 12px;
+                background: #f6f9fc;
+                notes-body := VerticalLayout {
+                    spacing: 4px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    Text {
+                        text: "今回の変更";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: #1c2733;
+                    }
+                    Text {
+                        text: root.notes;
+                        font-size: 13px;
+                        color: #1c2733;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 20px;
+                spacing: 8px;
+                Rectangle {
+                    width: 212px;
+                    height: 36px;
+                    border-radius: 8px;
+                    background: update-touch.has-hover ? #2a72bb : #2f7fd0;
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "今すぐ更新";
+                        font-size: 13px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    update-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.update-now(); }
+                    }
+                }
+                Rectangle {
+                    width: 152px;
+                    height: 36px;
+                    border-width: 1px;
+                    border-color: #cfdae6;
+                    border-radius: 8px;
+                    background: later-touch.has-hover ? #eef4fa : #ffffff;
+                    Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "後で";
+                        font-size: 13px;
+                        color: #243447;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    later-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.later(); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 12px;
+                alignment: center;
+                Rectangle {
+                    width: skip-label.preferred-width + 16px;
+                    height: 28px;
+                    skip-label := Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "このバージョンをスキップ";
+                        font-size: 12px;
+                        color: skip-touch.has-hover ? #243447 : #8a97a5;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    if skip-touch.has-hover: Rectangle {
+                        x: 8px;
+                        y: 22px;
+                        width: parent.width - 16px;
+                        height: 1px;
+                        background: #243447;
+                    }
+                    skip-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.skip(); }
                     }
                 }
             }

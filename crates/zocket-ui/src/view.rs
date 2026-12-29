@@ -48,6 +48,8 @@ thread_local! {
     /// as the room list; flex used to re-layout every row every repaint.
     static FLEX_CACHE: RefCell<HashMap<String, (u64, Msg, Option<flow::SelectableBody>)>> =
         RefCell::new(HashMap::new());
+    /// (id, fingerprint) of the rows last applied to the flex model.
+    static FLEX_APPLIED: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
     static SETTINGS_STAMP: RefCell<String> = const { RefCell::new(String::new()) };
     /// Decoded once; `servers` repaints often.
     static RAIL_LOGO: RefCell<Option<Option<slint::Image>>> = const { RefCell::new(None) };
@@ -4559,7 +4561,7 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
     // Search draws `{{> loading}}` while `searching`, not while `hasMore`.
     let searching = id == "rocket-search" && st.flex_loading && !effective_query.trim().is_empty();
     let snippet_dots = zocket_protocol::snippet_shows_more(&id) && has_more;
-    let (mut messages, bodies) = flex_message_models(&st, ui);
+    let (mut messages, mut fingerprints, bodies) = flex_message_models(&st, ui);
     drop(st);
     // `{{#if hasMore}}` draws `.load-more` > `{{> loading}}` under the rows.
     // The snippet tab does that too, and never raises the limit.
@@ -4568,10 +4570,66 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
             id: "__flexmore".into(),
             ..Default::default()
         });
+        fingerprints.push(7);
     }
-    ui.set_flex_messages(model(messages));
+    apply_flex_rows(ui, messages, fingerprints);
     store_flex_bodies(state, bodies);
     paint_selection(ui, state);
+}
+
+/// How a repaint writes flex rows into the list model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlexApply {
+    /// Same rows (or older results appended below): write only the
+    /// changed rows in place and push the appended ones, so row
+    /// delegates and the scroll position survive the repaint.
+    InPlace,
+    /// Rows inserted/reordered/removed: replace the model wholesale
+    /// (a new search, partial results streaming in).
+    Wholesale,
+}
+
+fn flex_apply_mode(previous: &[(String, u64)], applied: &[(String, u64)], current_rows: usize) -> FlexApply {
+    let same_prefix = !previous.is_empty()
+        && previous.len() <= applied.len()
+        && previous
+            .iter()
+            .zip(applied.iter())
+            .all(|(old, new)| old.0 == new.0)
+        && current_rows == previous.len();
+    if same_prefix {
+        FlexApply::InPlace
+    } else {
+        FlexApply::Wholesale
+    }
+}
+
+/// Flex counterpart of `apply_message_rows`: replacing the whole
+/// model made the ListView remeasure variable-height rows lazily,
+/// so any repaint while scrolled into long search results (a new
+/// room message refreshing the open lists, cancel, older results
+/// appended below) jumped the scroll position.
+fn apply_flex_rows(ui: &App, out: Vec<Msg>, fingerprints: Vec<u64>) {
+    let applied: Vec<(String, u64)> = out
+        .iter()
+        .map(|row| row.id.to_string())
+        .zip(fingerprints.iter().copied())
+        .collect();
+    let previous = FLEX_APPLIED.with(|rows| rows.borrow().clone());
+    let current = ui.get_flex_messages();
+    if flex_apply_mode(&previous, &applied, current.row_count()) == FlexApply::InPlace {
+        for (index, ((_, old_fp), row)) in previous.iter().zip(out.iter()).enumerate() {
+            if *old_fp != fingerprints[index] {
+                current.set_row_data(index, row.clone());
+            }
+        }
+        for row in out.iter().skip(previous.len()) {
+            let _ = current.push_row(row.clone());
+        }
+    } else {
+        ui.set_flex_messages(model(out));
+    }
+    FLEX_APPLIED.with(|rows| *rows.borrow_mut() = applied);
 }
 
 /// The same rows the room list draws, at the flex panel's actual width:
@@ -4579,7 +4637,7 @@ pub(crate) fn paint_flex_messages(ui: &App, state: &Shared) {
 fn flex_message_models(
     st: &crate::State,
     ui: &App,
-) -> (Vec<Msg>, HashMap<String, flow::SelectableBody>) {
+) -> (Vec<Msg>, Vec<u64>, HashMap<String, flow::SelectableBody>) {
     let scale = ui_scale(ui);
     let flags = prefs::render_flags(&merged_prefs(st));
     let clock = clock_mode(flags);
@@ -4600,6 +4658,7 @@ fn flex_message_models(
     let column = (panel - padding - inset).max(80.0);
     let highlights = prefs::highlight_words(&merged_prefs(st));
     let mut out = Vec::new();
+    let mut fingerprints = Vec::new();
     let mut bodies = HashMap::new();
     let mut previous_day = String::new();
     for message in &st.flex_messages {
@@ -4650,8 +4709,15 @@ fn flex_message_models(
             shown.hash(&mut h);
             if new_day { day.hash(&mut h); }
             hash_media_refs(st, &message.raw, &mut h);
+            // Row fields not derived from `raw`: an in-place repaint
+            // skips rows whose fingerprint held, so these must move it.
+            can_delete_message(st, message).hash(&mut h);
+            chrome.translated.hash(&mut h);
+            chrome.translating.hash(&mut h);
+            otr_mark.hash(&mut h);
             h.finish()
         };
+        fingerprints.push(fingerprint);
         let cache_key = format!("{}:{}", st.flex, message.id);
         let cached = FLEX_CACHE.with(|cache| {
             cache.borrow().get(&cache_key)
@@ -4732,7 +4798,7 @@ fn flex_message_models(
         });
         out.push(row);
     }
-    (out, bodies)
+    (out, fingerprints, bodies)
 }
 
 fn remember_bodies(state: &Shared, room: bool, bodies: HashMap<String, flow::SelectableBody>) {
@@ -4864,8 +4930,45 @@ mod info_tests {
 
 #[cfg(test)]
 mod jump_tests {
-    use super::{offers_jump, pinned_label, sort_search_results, unpin_label};
+    use super::{
+        flex_apply_mode, offers_jump, pinned_label, sort_search_results, unpin_label, FlexApply,
+    };
     use serde_json::json;
+
+    #[test]
+    fn flex_repaint_keeps_rows_in_place_unless_they_move() {
+        let rows = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| (id.to_string(), 1u64))
+                .collect::<Vec<_>>()
+        };
+        // Same results repainted (refresh/cancel): in place, so the
+        // scroll position over long rows holds.
+        assert_eq!(
+            flex_apply_mode(&rows(&["a", "b"]), &rows(&["a", "b"]), 2),
+            FlexApply::InPlace
+        );
+        // Older results appended below: in place + push.
+        assert_eq!(
+            flex_apply_mode(&rows(&["a", "b"]), &rows(&["a", "b", "c"]), 2),
+            FlexApply::InPlace
+        );
+        // Partial results inserted above / a new search / first paint.
+        assert_eq!(
+            flex_apply_mode(&rows(&["b"]), &rows(&["a", "b"]), 1),
+            FlexApply::Wholesale
+        );
+        assert_eq!(
+            flex_apply_mode(&rows(&["a", "b"]), &rows(&["a"]), 2),
+            FlexApply::Wholesale
+        );
+        assert_eq!(flex_apply_mode(&[], &rows(&["a"]), 0), FlexApply::Wholesale);
+        // Model replaced behind our back: do not trust the prefix.
+        assert_eq!(
+            flex_apply_mode(&rows(&["a", "b"]), &rows(&["a", "b"]), 0),
+            FlexApply::Wholesale
+        );
+    }
 
     #[test]
     fn pinned_indicator_label_and_clear_unpin_label() {

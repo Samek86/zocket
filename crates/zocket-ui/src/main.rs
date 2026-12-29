@@ -3531,6 +3531,23 @@ fn wire(ui: &App, state: &Shared) {
             view::open_emoji(&ui, state, x, y, Some(id.to_string()));
         }
     });
+    on!(ui, state, on_update_act, |ui, state, action| {
+        ui.set_update_open(false);
+        let info = state.borrow_mut().pending_update.take();
+        let Some(info) = info else { return };
+        match action.as_str() {
+            "now" => install_update(&ui, state, info),
+            "skip" => {
+                let mut st = state.borrow_mut();
+                st.hosts.update_skip = info.tag.clone();
+                if st.persist_hosts {
+                    st.hosts.save();
+                }
+            }
+            // 後で (and backdrop): ask again on the next check.
+            _ => {}
+        }
+    });
     on!(ui, state, on_modal_result, |ui, state, ok| {
         ui.set_modal_open(false);
         let code = ui.get_modal_input().to_string();
@@ -3559,21 +3576,6 @@ fn wire(ui: &App, state: &Shared) {
                 meet::accept(&ui, state);
             } else {
                 meet::cancel(&ui, state);
-            }
-            return;
-        }
-        if kind == "update-available" {
-            let info = state.borrow_mut().pending_update.take();
-            if let Some(info) = info {
-                if ok {
-                    install_update(&ui, state, info);
-                } else {
-                    let mut st = state.borrow_mut();
-                    st.hosts.update_skip = info.tag.clone();
-                    if st.persist_hosts {
-                        st.hosts.save();
-                    }
-                }
             }
             return;
         }
@@ -4123,8 +4125,21 @@ fn wire(ui: &App, state: &Shared) {
         on_flex_message_action,
         |ui, state, kind, id, x, y| {
             if kind == "select" {
+                // Highlight only: the row background is bound to
+                // flex-search-selected-id, so repainting the whole
+                // flex model here made the ListView remeasure its
+                // variable-height rows and the scroll position jump
+                // (worst with many 50+ line results).
                 state.borrow_mut().search_selected = id.to_string();
-                view::paint_flex_messages(&ui, state);
+                ui.set_flex_search_selected_id(id.clone());
+                return;
+            }
+            if kind == "reaction" {
+                // Same as the room list's add-reaction button. This
+                // branch was missing, so the hover toolbar's emoji
+                // button in search/flex lists did nothing.
+                state.borrow_mut().target = id.to_string();
+                view::open_emoji(&ui, state, x, y, Some(id.to_string()));
                 return;
             }
             if kind == "jump" {
@@ -5692,20 +5707,22 @@ fn maybe_check_updates(ui: &App, state: &Shared) {
 }
 
 fn prompt_update(ui: &App, state: &Shared, info: update::UpdateInfo) {
-    let version = info.version.clone();
-    state.borrow_mut().pending_update = Some(info);
-    show_modal(
-        ui,
-        state,
-        "update-available",
-        "アップデート",
-        &format!("新しいバージョン {version} が利用できます。今すぐ更新しますか？\n（キャンセルするとこのバージョンはスキップされます）"),
-        "更新する",
-        "スキップ",
-        false,
-        false,
-        "",
+    // Friendly card (UpdateDialog), not the warning Modal: logo,
+    // version pills, release-notes summary, 今すぐ更新 / 後で, and
+    // skip as a small text button. 後で keeps the prompt for the
+    // next check; only スキップ records the skipped tag.
+    ui.set_update_current(format!("v{}", update::display_version()).into());
+    ui.set_update_new(format!("v{}", info.version).into());
+    ui.set_update_notes(
+        update::notes_summary(&info.notes)
+            .iter()
+            .map(|line| format!("• {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into(),
     );
+    state.borrow_mut().pending_update = Some(info);
+    ui.set_update_open(true);
 }
 
 fn install_update(ui: &App, state: &Shared, info: update::UpdateInfo) {
@@ -10472,7 +10489,10 @@ fn reload_flex(ui: &App, state: &Shared) {
                 })));
                 let gen3=gen;
                 view::PROGRESS.with(|c| *c.borrow_mut()=Some(std::sync::Arc::new(move |done,total| {
-                    post_ui(move |ui,state| { if state.borrow().flex_gen==gen3 && state.borrow().flex=="rocket-search" { state.borrow_mut().search_progress=(done,total); view::paint_flex_messages(ui,state); } });
+                    // Progress numbers only: a full flex repaint per
+                    // room chunk replaced the results model and made
+                    // the scroll position jump while searching.
+                    post_ui(move |ui,state| { if state.borrow().flex_gen==gen3 && state.borrow().flex=="rocket-search" { state.borrow_mut().search_progress=(done,total); ui.set_flex_search_progress_done(done as i32); ui.set_flex_search_progress_total(total as i32); } });
                 })));
             }
             let (flex, user, payload) = view::load_flex(
@@ -22034,6 +22054,15 @@ mod screens {
                 let height = ui.window().size().height as f32 / ui.window().scale_factor();
                 // Composer emoji icon on a 1280 window with the server strip.
                 view::open_emoji(ui, state, 385.0, height - 60.0, None);
+            }
+            "update-dialog" => {
+                ui.set_update_current("v0.1.22".into());
+                ui.set_update_new("v0.1.23".into());
+                ui.set_update_notes(
+                    "• 全体検索で長いメッセージを選んでもスクロールがずれないよう修正\n• ホバー ツールバーの高さと絵文字追加ボタンを修正"
+                        .into(),
+                );
+                ui.set_update_open(true);
             }
             "flex-room-info" => flex("channel-settings"),
             "flex-search" => {

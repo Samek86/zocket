@@ -48,8 +48,14 @@ export component EmojiPicker inherits Rectangle {
     property <length> card-w: 365px;
     property <length> card-h: root.show-add-custom ? 326px : 290px;
 
+    // Dismiss on press, not click: the click that opened the picker
+    // (toolbar pointer-down, composer clicked) otherwise delivers
+    // its release to this newly-visible backdrop and closes the
+    // picker in the same gesture, so it never appeared.
     TouchArea {
-        clicked => { root.dismissed(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down { root.dismissed(); }
+        }
     }
 
     card := Rectangle {
@@ -291,7 +297,11 @@ export component EmojiPicker inherits Rectangle {
             y: 0px;
             width: 100%;
             height: 100%;
-            clicked => { root.close-tones(); }
+            // Press, not click: same opening-gesture release as the
+            // picker backdrop above.
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down { root.close-tones(); }
+            }
         }
         tone-menu := Rectangle {
             visible: root.tones-open;

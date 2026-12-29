@@ -2200,9 +2200,12 @@ component MessageView inherits Rectangle {
         if !root.is-banner && !root.msg.system: Rectangle {
             visible: root.hovered;
             x: root.width - (root.jumpable ? 80px : 56px) - (root.jump-button ? 38px : 0px);
-            y: root.top-gap + 4px;
+            // Beside the global-search jump button (30px at top-gap+8)
+            // the toolbar takes the same height and baseline; alone in
+            // the room list it keeps the official 26px at top-gap+4.
+            y: root.top-gap + (root.jump-button ? 8px : 4px);
             width: root.jumpable ? 73px : 49px;
-            height: 26px;
+            height: root.jump-button ? 30px : 26px;
             background: #ffffff;
             border-width: 1px;
             border-color: #e4e7ea;
@@ -2221,31 +2224,31 @@ component MessageView inherits Rectangle {
                 x: 3px;
                 y: 0px;
                 width: 20px;
-                height: 26px;
+                height: root.jump-button ? 30px : 26px;
                 mouse-cursor: pointer;
                 changed has-hover => { root.toolbar-hover = self.has-hover; }
                 pointer-event(event) => { if event.kind == PointerEventKind.down { root.action("reaction", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); } }
-                Icon { y: 4px; width: 20px; height: 16px; name: "add-reaction"; tint: Theme.darkest; }
+                Icon { y: root.jump-button ? 7px : 4px; width: 20px; height: 16px; name: "add-reaction"; tint: Theme.darkest; }
             }
             if root.jumpable: TouchArea {
                 x: 27px;
                 y: 0px;
                 width: 20px;
-                height: 26px;
+                height: root.jump-button ? 30px : 26px;
                 mouse-cursor: pointer;
                 changed has-hover => { root.toolbar-hover = self.has-hover; }
                 pointer-event(event) => { if event.kind == PointerEventKind.down { root.action("jump", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); } }
-                Icon { y: 4px; width: 20px; height: 16px; name: "jump"; tint: Theme.darkest; }
+                Icon { y: root.jump-button ? 7px : 4px; width: 20px; height: 16px; name: "jump"; tint: Theme.darkest; }
             }
             TouchArea {
                 x: root.jumpable ? 51px : 27px;
                 y: 0px;
                 width: 20px;
-                height: 26px;
+                height: root.jump-button ? 30px : 26px;
                 mouse-cursor: pointer;
                 changed has-hover => { root.toolbar-hover = self.has-hover; }
                 pointer-event(event) => { if event.kind == PointerEventKind.down { root.action("menu", root.msg.id, self.absolute-position.x, self.absolute-position.y + self.height); } }
-                Icon { y: 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
+                Icon { y: root.jump-button ? 7px : 4px; width: 20px; height: 16px; name: "menu"; tint: Theme.darkest; }
             }
         }
         // Global search: a small always-visible jump button at the

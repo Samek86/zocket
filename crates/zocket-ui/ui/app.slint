@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
 import { Icon } from "icons.slint";
 import { AboutSlint } from "std-widgets.slint";
-import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, TextEdit, NewlineEdit, Modal, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow, VideoCallPanel, CallButton, CallTile } from "widgets.slint";
+import { Avatar, AvatarData, Badge, InputFocus, Popover, PopItem, RcButton, RcInput, TextEdit, NewlineEdit, Modal, UpdateDialog, UploadDialog, LocationDialog, VRecDialog, ReceiptDialog, ReceiptRow, WebdavAddDialog, WebdavPickerDialog, WebdavSaveDialog, WebdavAccountRow, WebdavFileRow, VideoCallPanel, CallButton, CallTile } from "widgets.slint";
 import { InviteForm, InvitePanel, RoomEditFields, RoomForm } from "room-edit.slint";
 import { MailForm, MailPanel, MailPick, PruneForm, PrunePanel } from "mail-prune.slint";
 import { LiveForm, LivestreamPanel, BroadcastPopout } from "livestream.slint";
@@ -4488,6 +4488,11 @@ export component App inherits Window {
     in property <bool> popover-right;
 
     in-out property <bool> modal-open;
+    in-out property <bool> update-open;
+    in property <string> update-current;
+    in property <string> update-new;
+    in property <string> update-notes;
+    callback update-act(string);
     in property <int> schedule-missed: 0;
     in property <int> schedule-unsent: 0;
     in property <int> schedule-sent-count: 0;
@@ -7114,6 +7119,18 @@ export component App inherits Window {
         input-placeholder: root.modal-placeholder == "" ? T.tr("Enter_authentication_code") : root.modal-placeholder;
         codes: root.modal-codes;
         result(ok) => { root.modal-result(ok); }
+    }
+
+    if root.update-open: UpdateDialog {
+        width: root.width;
+        height: root.height;
+        logo: root.shell-logo;
+        current-version: root.update-current;
+        new-version: root.update-new;
+        notes: root.update-notes;
+        update-now => { root.update-act("now"); }
+        later => { root.update-act("later"); }
+        skip => { root.update-act("skip"); }
     }
 
     if root.receipt-open: ReceiptDialog {
