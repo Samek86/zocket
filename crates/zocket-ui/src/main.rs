@@ -2894,7 +2894,22 @@ fn wire(ui: &App, state: &Shared) {
         paint_reminder_picker(&ui, state);
     });
     on!(ui, state, on_reminder_picker_act, |ui, state, act| {
-        if act.as_str() == "register" {
+        if let Some(preset) = act.as_str().strip_prefix("step-") {
+            let now = now_secs();
+            let next = match preset {
+                "now" => now,
+                "tomorrow9" => {
+                    let date = schedule::format_local(now + 86400);
+                    schedule::parse_local(&format!("{} 09:00", &date[..10]))
+                        .unwrap_or(now + 86400)
+                }
+                _ => now + 3600,
+            };
+            ui.set_reminder_when(schedule::format_local(next).into());
+            state.borrow_mut().reminder_cal = (0, 0);
+            paint_reminder_picker(&ui, state);
+            ui.set_reminder_scroll_gen(ui.get_reminder_scroll_gen().wrapping_add(1));
+        } else if act.as_str() == "register" {
             let due = schedule::parse_local(ui.get_reminder_when().as_str());
             match due {
                 Some(due) if due > now_secs() => {
@@ -22053,6 +22068,12 @@ mod screens {
             "attachments" => attachments::open(ui, state),
             "catchup" => open_catchup(ui, state),
             "reminders" => open_reminders(ui, state),
+            "reminder-picker" | "reminder-picker-hour1" => {
+                reminder_preset(ui, state, "custom");
+                if screen == "reminder-picker-hour1" {
+                    ui.invoke_reminder_picker_act("step-hour1".into());
+                }
+            }
             "schedule-hour1" => {
                 open_schedule(ui, state);
                 ui.invoke_schedule_step("hour1".into(), 1);
