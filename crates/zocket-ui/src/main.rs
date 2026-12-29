@@ -7786,6 +7786,10 @@ fn search_typing(
         }
         st.flex_query.clone()
     };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("C:\\WORK\\z024-focus.log") {
+        use std::io::Write;
+        let _ = writeln!(f, "search_typing text={text:?} query={query:?}");
+    }
     ui.set_flex_query(query.into());
     ui.set_flex_search_focus_gen(ui.get_flex_search_focus_gen() + 1);
     if state.borrow().search_global_mode {
