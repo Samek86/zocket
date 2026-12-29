@@ -10315,12 +10315,14 @@ fn open_global_search(ui: &App, state: &Shared) {
 /// Focus the search field shortly after the panel opens: the opening
 /// click otherwise hands focus back to the composer.
 fn focus_search_soon(ui: &App) {
-    let weak = ui.as_weak();
-    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_flex_search_focus_gen(ui.get_flex_search_focus_gen() + 1);
-        }
-    });
+    for delay in [60u64, 300, 700] {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_flex_search_focus_gen(ui.get_flex_search_focus_gen() + 1);
+            }
+        });
+    }
 }
 
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
