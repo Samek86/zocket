@@ -10241,6 +10241,7 @@ fn open_global_search(ui: &App, state: &Shared) {
         // scrolled callback. Guard the saved position until layout
         // settles and re-apply it then; comparing `search_scroll_y`
         // here instead would see the clamped report and stand down.
+        focus_search_soon(ui);
         let saved_y = state.borrow().search_scroll_y;
         if saved_y < 0.0 {
             let token = {
@@ -10307,6 +10308,19 @@ fn open_global_search(ui: &App, state: &Shared) {
     ui.set_flex_search_all(true);
     bump_search_scroll(ui, state);
     view::flex(ui, state);
+    focus_search_soon(ui);
+}
+
+
+/// Focus the search field shortly after the panel opens: the opening
+/// click otherwise hands focus back to the composer.
+fn focus_search_soon(ui: &App) {
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_flex_search_focus_gen(ui.get_flex_search_focus_gen() + 1);
+        }
+    });
 }
 
 pub fn open_flex(ui: &App, state: &Shared, id: String) {
@@ -10407,6 +10421,9 @@ pub fn open_flex(ui: &App, state: &Shared, id: String) {
     }
     view::flex(ui, state);
     reload_flex(ui, state);
+    if state.borrow().flex == "rocket-search" {
+        focus_search_soon(ui);
+    }
     if state.borrow().flex == "video" {
         meet::ask(ui, state);
     }

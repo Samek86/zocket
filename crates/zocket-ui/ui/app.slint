@@ -1916,6 +1916,7 @@ component SearchPanel inherits Rectangle {
     // Reopening global search restores the saved scroll position.
     in property <int> restore-gen: 0;
     in property <length> restore-y: 0px;
+    in property <int> focus-gen: 0;
     changed restore-gen => { if root.global-mode { results.restore-scroll(root.restore-y); } }
     in-out property <string> query;
     callback query-edited(string);
@@ -1961,6 +1962,7 @@ component SearchPanel inherits Rectangle {
             RcInput {
                 horizontal-stretch: 1;
                 autofocus: true;
+                focus-gen: root.focus-gen;
                 text <=> root.query;
                 icon: "magnifier";
                 placeholder: T.tr("Search_Messages");
@@ -3861,6 +3863,7 @@ component FlexPanel inherits Rectangle {
     in property <string> search-selected-id;
     in property <int> search-scroll-gen: 0;
     in property <int> search-restore-gen: 0;
+    in property <int> search-focus-gen: 0;
     in property <length> search-restore-y: 0px;
     in-out property <bool> search-all: false;
     in property <RoomInfoData> info;
@@ -4150,6 +4153,7 @@ component FlexPanel inherits Rectangle {
                 selected-id: root.search-selected-id;
                 scroll-gen: root.search-scroll-gen;
                 restore-gen: root.search-restore-gen;
+                focus-gen: root.search-focus-gen;
                 restore-y: root.search-restore-y;
                 search-older() => { root.search-older(); }
                 global-toggled(on) => { root.global-toggled(on); }
@@ -4431,6 +4435,7 @@ export component App inherits Window {
     in property <string> flex-search-selected-id;
     in property <int> flex-search-scroll-gen: 0;
     in property <int> flex-search-restore-gen: 0;
+    in-out property <int> flex-search-focus-gen: 0;
     in property <length> flex-search-restore-y: 0px;
     in-out property <bool> flex-search-all: false;
     in property <RoomInfoData> flex-info;
@@ -5906,6 +5911,7 @@ export component App inherits Window {
             search-selected-id: root.flex-search-selected-id;
             search-scroll-gen: root.flex-search-scroll-gen;
             search-restore-gen: root.flex-search-restore-gen;
+            search-focus-gen: root.flex-search-focus-gen;
             search-restore-y: root.flex-search-restore-y;
             search-all <=> root.flex-search-all;
             info: root.flex-info;
