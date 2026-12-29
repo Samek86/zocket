@@ -66,7 +66,7 @@ export component NotifyWindow inherits Window {
         spacing: 12px;
         alignment: end;
         for card in cards: Rectangle {
-            height: card.kind == "reminder" ? 156px : 152px;
+            height: card.kind == "reminder" ? 172px : 152px;
             border-radius: 12px;
             // Reminder accent: amber rounded layer behind, white card
             // offset 4px right on top, both radius 12 so the visible
@@ -187,9 +187,8 @@ export component NotifyWindow inherits Window {
             }
             // remaining-time bar
             Rectangle {
-                visible: card.kind == "message";
                 x: 16px;
-                y: 132px;
+                y: card.kind == "reminder" ? 152px : 132px;
                 width: parent.width - 32px;
                 height: 4px;
                 border-radius: 2px;
