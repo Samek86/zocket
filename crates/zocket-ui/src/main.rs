@@ -22043,10 +22043,23 @@ mod screens {
         }
         if let Some(page) = screen.strip_prefix("admin-") {
             open_admin(ui, state);
-            match page {
-                "users" => admin_go(ui, state, "page".into(), "users".into()),
-                "rooms" => admin_go(ui, state, "page".into(), "rooms".into()),
-                _ => {}
+            // Any admin page id (`admin-info`, `admin-permissions`, …),
+            // a settings group (`admin-group-General`), or a flex panel
+            // opened from its list page (`admin-flex-user`, handled in
+            // `follow_up` once the list has loaded).
+            if let Some(group) = page.strip_prefix("group-") {
+                admin_go(ui, state, "group".into(), group.to_string());
+            } else if let Some(panel) = page.strip_prefix("flex-") {
+                let list = match panel {
+                    "user" => "users",
+                    "room" => "rooms",
+                    "emoji" => "emoji",
+                    "sound" => "sounds",
+                    _ => "info",
+                };
+                admin_go(ui, state, "page".into(), list.into());
+            } else if page != "info" {
+                admin_go(ui, state, "page".into(), page.to_string());
             }
         }
         if screen == "home" {
@@ -22215,7 +22228,36 @@ mod screens {
                 return;
             }
             "create-channel" => open_create(ui, state),
-            _ => {}
+            _ => {
+                // `admin-flex-user` etc.: open the first list row's panel.
+                if let Some(panel) = screen.strip_prefix("admin-flex-") {
+                    let first = |rows: &[Value]| {
+                        rows.first()
+                            .and_then(|row| row.get("_id"))
+                            .and_then(|id| id.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    let st = state.borrow();
+                    let id = match panel {
+                        "user" => first(&st.admin.users),
+                        "room" => first(&st.admin.rooms),
+                        "emoji" => first(&st.admin.emojis),
+                        "sound" => first(&st.admin.sounds),
+                        _ => String::new(),
+                    };
+                    drop(st);
+                    if !id.is_empty() {
+                        match panel {
+                            "user" => open_admin_user(ui, state, id),
+                            "room" => open_admin_room(ui, state, id),
+                            "emoji" => open_admin_emoji(ui, state, id),
+                            "sound" => open_admin_sound(ui, state, id),
+                            _ => {}
+                        }
+                    }
+                }
+            }
         }
         ui.invoke_scroll_to_end();
     }
