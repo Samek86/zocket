@@ -390,7 +390,7 @@ component KeyValue inherits Rectangle {
     in property <string> label;
     in property <string> value;
     height: max(36px, value-text.preferred-height + 14px);
-    property <length> label-w: min(240px, parent.width * 0.4);
+    property <length> label-w: min(240px, root.width * 0.4);
     Text {
         x: 0px;
         y: 0px;
