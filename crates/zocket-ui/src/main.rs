@@ -1651,9 +1651,10 @@ fn main() -> Result<(), slint::PlatformError> {
     // inside the lookup, so a panic only logs and returns a safe string.
     ui.global::<T>().on_lookup(|key, lang| {
         let caught = catch_unwind(AssertUnwindSafe(|| -> slint::SharedString {
-            i18n::shell(&lang, &key)
-                .unwrap_or_else(|| i18n::t(&lang, &key))
-                .into()
+            i18n::plain(
+                &i18n::shell(&lang, &key).unwrap_or_else(|| i18n::t(&lang, &key)),
+            )
+            .into()
         }));
         match caught {
             Ok(text) => text,
@@ -1668,7 +1669,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.global::<T>().on_fill(|lang, key, name, value| {
         let caught = catch_unwind(AssertUnwindSafe(|| -> slint::SharedString {
-            i18n::tf(&lang, &key, &[(&name, &value)]).into()
+            i18n::plain(&i18n::tf(&lang, &key, &[(&name, &value)])).into()
         }));
         match caught {
             Ok(text) => text,

@@ -121,16 +121,15 @@ pub fn login_language_label(suggested: Option<&str>) -> String {
 }
 
 /// `TAPi18n.__(key)`: the language value, then English, then the key itself.
-/// Catalog values are Blaze HTML; native labels never render markup, so
-/// tags are stripped here once instead of at every call site.
+/// Catalog values are Blaze HTML. Callers that render markup (`<em>` in
+/// system-message templates becomes bold) keep it; native labels strip
+/// tags through [`plain`] (the Slint `T` lookup does).
 pub fn t(lang: &str, key: &str) -> String {
-    plain(
-        table(lang)
-            .get(key)
-            .or_else(|| table("en").get(key))
-            .map(String::as_str)
-            .unwrap_or(key),
-    )
+    table(lang)
+        .get(key)
+        .or_else(|| table("en").get(key))
+        .cloned()
+        .unwrap_or_else(|| key.to_string())
 }
 
 /// `TAPi18n.__(key, { var: value })` with `__var__` placeholders, or `%s` in order.
@@ -579,10 +578,15 @@ pub fn plain(text: &str) -> String {
             {
                 // Line/paragraph breaks become a space so words do not fuse.
                 let tag = after[..close].trim_start_matches('/');
-                if tag.starts_with("br") || tag == "p" {
+                rest = &after[close + 1..];
+                if (tag.starts_with("br") || tag == "p")
+                    && !out.is_empty()
+                    && !out.ends_with(char::is_whitespace)
+                    && !rest.is_empty()
+                    && !rest.starts_with(char::is_whitespace)
+                {
                     out.push(' ');
                 }
-                rest = &after[close + 1..];
             }
             _ => {
                 out.push('<');
