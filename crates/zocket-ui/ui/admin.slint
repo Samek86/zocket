@@ -1930,6 +1930,9 @@ export component AdminPage inherits Rectangle {
         if !root.unauthorized && root.page == "logs": Rectangle {
             horizontal-stretch: 1;
             width: root.width - 56px;
+            // The page column packs from the top, so stretch alone
+            // leaves the pane at its (empty) preferred height.
+            height: max(200px, root.height - 140px);
             vertical-stretch: 1;
             background: #1d2126;
             Flickable {
