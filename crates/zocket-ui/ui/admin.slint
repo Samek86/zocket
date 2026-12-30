@@ -316,6 +316,7 @@ export component AdminNav inherits Rectangle {
             vertical-stretch: 1;
             content-height: group-list.preferred-height;
             group-list := VerticalLayout {
+                x: 0px;
                 width: parent.width;
                 alignment: start;
                 for item in root.groups: NavRow {
@@ -335,7 +336,7 @@ component Check inherits Rectangle {
     height: 28px;
     row := HorizontalLayout {
         spacing: 8px;
-        alignment: center;
+        alignment: start;
         Rectangle {
             width: 16px;
             height: 16px;
@@ -371,7 +372,9 @@ component SectionHead inherits Rectangle {
     in property <string> text;
     height: 40px;
     Text {
+        x: 0px;
         y: 12px;
+        width: 100%;
         height: 24px;
         text: root.text;
         font-size: 16px;
@@ -385,8 +388,11 @@ component KeyValue inherits Rectangle {
     in property <string> label;
     in property <string> value;
     height: max(36px, value-text.preferred-height + 14px);
+    property <length> label-w: min(240px, parent.width * 0.4);
     Text {
-        width: 240px;
+        x: 0px;
+        y: 0px;
+        width: root.label-w;
         height: 100%;
         text: root.label;
         font-size: 13px;
@@ -395,8 +401,10 @@ component KeyValue inherits Rectangle {
         wrap: word-wrap;
     }
     value-text := Text {
-        x: 248px;
-        width: parent.width - 248px;
+        x: root.label-w + 8px;
+        y: 0px;
+        width: parent.width - root.label-w - 8px;
+        height: 100%;
         text: root.value;
         font-size: 14px;
         color: Theme.darkest;
@@ -404,6 +412,7 @@ component KeyValue inherits Rectangle {
         wrap: word-wrap;
     }
     Rectangle {
+        x: 0px;
         y: parent.height - 1px;
         height: 1px;
         width: 100%;
@@ -421,7 +430,7 @@ component UserRow inherits Rectangle {
         padding-left: 4px;
         padding-right: 8px;
         spacing: 10px;
-        alignment: center;
+        alignment: stretch;
         Rectangle {
             width: 28px;
             height: 28px;
@@ -499,7 +508,7 @@ component RoomRow inherits Rectangle {
         padding-left: 4px;
         padding-right: 8px;
         spacing: 12px;
-        alignment: center;
+        alignment: stretch;
         Text {
             horizontal-stretch: 3;
             text: root.data.name;
@@ -554,7 +563,7 @@ component EmojiRow inherits Rectangle {
         padding-left: 4px;
         padding-right: 8px;
         spacing: 10px;
-        alignment: center;
+        alignment: stretch;
         Rectangle {
             width: 28px;
             height: 28px;
@@ -605,8 +614,9 @@ component SoundRow inherits Rectangle {
         padding-left: 4px;
         padding-right: 8px;
         spacing: 8px;
-        alignment: center;
+        alignment: stretch;
         Text {
+            horizontal-stretch: 1;
             text: root.data.name;
             font-size: 14px;
             font-weight: 600;
@@ -630,7 +640,6 @@ component SoundRow inherits Rectangle {
                 clicked => { root.play(root.data.id); }
             }
         }
-        Rectangle { horizontal-stretch: 1; }
     }
 }
 
@@ -641,7 +650,7 @@ component ColumnHead inherits Rectangle {
         padding-left: root.page == "users" ? 42px : 4px;
         padding-right: 8px;
         spacing: root.page == "rooms" ? 12px : 10px;
-        alignment: center;
+        alignment: stretch;
         if root.page == "emoji": Rectangle { width: 28px; height: 1px; }
         Text {
             horizontal-stretch: root.page == "users" ? 2 : (root.page == "emoji" ? 1 : 3);
@@ -732,13 +741,15 @@ component SettingEditor inherits Rectangle {
     height: root.shown ? body.preferred-height : 0px;
     clip: true;
     body := VerticalLayout {
+        x: 0px;
+        width: 100%;
         alignment: start;
         spacing: 4px;
         if root.data.section-start && root.data.heading != "": Rectangle {
             height: 36px;
             HorizontalLayout {
                 spacing: 8px;
-                alignment: center;
+                alignment: stretch;
                 Text {
                     horizontal-stretch: 1;
                     text: root.data.heading;
@@ -762,6 +773,8 @@ component SettingEditor inherits Rectangle {
         if root.data.section == "" || root.data.section-open: Rectangle {
             background: root.draft != root.data.value || root.data.changed ? #f4f8ff : transparent;
             VerticalLayout {
+                x: 0px;
+                width: 100%;
                 padding-top: 6px;
                 padding-bottom: 6px;
                 padding-left: 4px;
@@ -777,12 +790,12 @@ component SettingEditor inherits Rectangle {
                         wrap: word-wrap;
                     }
                     VerticalLayout {
-                        width: 300px;
+                        width: min(300px, max(160px, root.width - 200px));
                         spacing: 4px;
                         alignment: start;
                         if root.data.kind == "readonly": HorizontalLayout {
                             spacing: 8px;
-                            alignment: center;
+                            alignment: start;
                             if root.data.has-swatch: Rectangle {
                                 width: 14px;
                                 height: 14px;
@@ -910,7 +923,7 @@ component SettingEditor inherits Rectangle {
                 if root.data.section-end && (root.data.section == "" || root.data.section-open): HorizontalLayout {
                     spacing: 12px;
                     height: 40px;
-                    alignment: center;
+                    alignment: stretch;
                     Text {
                         horizontal-stretch: 1;
                         text: T.tr("Reset_section_settings");
@@ -1021,7 +1034,7 @@ export component AdminPage inherits Rectangle {
         HorizontalLayout {
             height: 40px;
             spacing: 12px;
-            alignment: center;
+            alignment: stretch;
             Text {
                 horizontal-stretch: 1;
                 text: root.title;
@@ -1134,6 +1147,8 @@ export component AdminPage inherits Rectangle {
             border-color: Theme.error;
             border-radius: 2px;
             warn := VerticalLayout {
+                x: 0px;
+                width: 100%;
                 padding: 12px;
                 spacing: 6px;
                 Text {
@@ -1201,6 +1216,7 @@ export component AdminPage inherits Rectangle {
             vertical-stretch: 1;
             content-height: body.preferred-height + 12px;
             body := VerticalLayout {
+                x: 0px;
                 width: parent.width;
                 alignment: start;
                 if root.loading: Text {
@@ -1211,6 +1227,7 @@ export component AdminPage inherits Rectangle {
                     vertical-alignment: center;
                 }
                 for line in root.lines: VerticalLayout {
+                    width: 100%;
                     if line.kind == "head": SectionHead { text: line.label; }
                     if line.kind == "row": KeyValue { label: line.label; value: line.value; }
                 }
@@ -1261,6 +1278,9 @@ export component AdminPage inherits Rectangle {
                     height: max(64px, integ.preferred-height + 12px);
                     background: integ-touch.has-hover ? Theme.gray-lightest : transparent;
                     integ := VerticalLayout {
+                        x: 0px;
+                        width: 100%;
+                        height: 100%;
                         alignment: center;
                         spacing: 2px;
                         Text {
@@ -1327,6 +1347,7 @@ export component AdminPage inherits Rectangle {
             content-width: max(root.width - 56px, perm-body.preferred-width);
             content-height: perm-body.preferred-height + 8px;
             perm-body := VerticalLayout {
+                x: 0px;
                 alignment: start;
                 if root.loading: Text {
                     height: 36px;
@@ -1336,12 +1357,15 @@ export component AdminPage inherits Rectangle {
                 }
                 HorizontalLayout {
                     height: 44px;
-                    alignment: center;
+                    alignment: start;
                     Rectangle { width: 240px; }
                     for role in root.perm-roles: Rectangle {
                         width: 88px;
                         height: 44px;
                         VerticalLayout {
+                            x: 0px;
+                            width: 100%;
+                            height: 100%;
                             alignment: center;
                             Text {
                                 text: role.id;
@@ -1364,7 +1388,7 @@ export component AdminPage inherits Rectangle {
                 }
                 for perm in root.perm-rows: HorizontalLayout {
                     height: 48px;
-                    alignment: center;
+                    alignment: start;
                     VerticalLayout {
                         width: 240px;
                         alignment: center;
@@ -1399,6 +1423,7 @@ export component AdminPage inherits Rectangle {
             vertical-stretch: 1;
             content-height: role-form.preferred-height + 24px;
             role-form := VerticalLayout {
+                x: 0px;
                 width: min(640px, parent.width);
                 spacing: 8px;
                 alignment: start;
@@ -1435,7 +1460,7 @@ export component AdminPage inherits Rectangle {
                 HorizontalLayout {
                     height: 28px;
                     spacing: 8px;
-                    alignment: center;
+                    alignment: start;
                     Check {
                         text: T.tr("Users must use Two Factor Authentication");
                         checked: AdminForm.role-mfa;
@@ -1493,7 +1518,7 @@ export component AdminPage inherits Rectangle {
                         height: 36px;
                         HorizontalLayout {
                             spacing: 8px;
-                            alignment: center;
+                            alignment: stretch;
                             Text { horizontal-stretch: 2; text: user.name; font-size: 14px; overflow: elide; }
                             Text { horizontal-stretch: 2; text: user.username; font-size: 14px; overflow: elide; }
                             Text { horizontal-stretch: 3; text: user.email; font-size: 14px; color: Theme.gray; overflow: elide; }
@@ -1562,6 +1587,8 @@ export component AdminPage inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.gray-light;
                 VerticalLayout {
+                    x: 0px;
+                    width: 100%;
                     padding: 12px;
                     Text { text: T.tr("Incoming_WebHook"); font-size: 15px; color: Theme.darkest; }
                     Text { text: T.tr("Send_data_into_RocketChat_in_realtime"); font-size: 13px; color: Theme.gray; wrap: word-wrap; }
@@ -1574,6 +1601,8 @@ export component AdminPage inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.gray-light;
                 VerticalLayout {
+                    x: 0px;
+                    width: 100%;
                     padding: 12px;
                     Text { text: T.tr("Outgoing_WebHook"); font-size: 15px; color: Theme.darkest; }
                     Text { text: T.tr("Outgoing_WebHook_Description"); font-size: 13px; color: Theme.gray; wrap: word-wrap; }
@@ -1585,6 +1614,7 @@ export component AdminPage inherits Rectangle {
             vertical-stretch: 1;
             content-height: int-form.preferred-height + 24px;
             int-form := VerticalLayout {
+                x: 0px;
                 width: min(640px, parent.width);
                 spacing: 8px;
                 alignment: start;
@@ -1728,6 +1758,7 @@ export component AdminPage inherits Rectangle {
             }
             content-height: hist-col.preferred-height + 16px;
             hist-col := VerticalLayout {
+                x: 0px;
                 width: min(720px, parent.width);
                 spacing: 8px;
                 alignment: start;
@@ -1753,11 +1784,13 @@ export component AdminPage inherits Rectangle {
                     border-width: 1px;
                     border-color: Theme.gray-light;
                     hist-body := VerticalLayout {
+                        x: 0px;
+                        width: 100%;
                         padding: 10px;
                         spacing: 8px;
                         HorizontalLayout {
                             spacing: 8px;
-                            alignment: center;
+                            alignment: stretch;
                             Icon {
                                 width: 16px;
                                 height: 16px;
@@ -1842,6 +1875,7 @@ export component AdminPage inherits Rectangle {
             vertical-stretch: 1;
             content-height: mail-form.preferred-height + 24px;
             mail-form := VerticalLayout {
+                x: 0px;
                 width: min(640px, parent.width);
                 spacing: 8px;
                 alignment: start;
@@ -1876,6 +1910,8 @@ export component AdminPage inherits Rectangle {
                 height: 100%;
                 content-height: log-col.preferred-height + 16px;
                 log-col := VerticalLayout {
+                    x: 0px;
+                    width: parent.width;
                     padding: 12px;
                     alignment: start;
                     if root.loading: Text { text: T.tr("Loading..."); color: #c5cdd6; font-size: 13px; }
@@ -1889,8 +1925,12 @@ export component AdminPage inherits Rectangle {
             }
             Rectangle {
                 x: parent.width - 140px;
-                y: parent.height - 44px;
+                y: parent.height - 52px;
+                width: 128px;
+                height: 40px;
                 RcButton {
+                    width: 100%;
+                    height: 100%;
                     text: T.tr("New_logs");
                     kind: "secondary";
                     clicked => { root.refresh(); }
@@ -1901,6 +1941,7 @@ export component AdminPage inherits Rectangle {
             vertical-stretch: 1;
             content-height: oauth-form.preferred-height + 24px;
             oauth-form := VerticalLayout {
+                x: 0px;
                 width: min(640px, parent.width);
                 spacing: 8px;
                 alignment: start;
@@ -1987,6 +2028,7 @@ export component AdminPage inherits Rectangle {
             vertical-stretch: 1;
             content-height: cloud-form.preferred-height + 24px;
             cloud-form := VerticalLayout {
+                x: 0px;
                 width: min(640px, parent.width);
                 spacing: 8px;
                 alignment: start;
@@ -2101,6 +2143,7 @@ component SwitchLine inherits Rectangle {
     in-out property <bool> on;
     height: 32px;
     RcSwitch {
+        x: 0px;
         y: 6px;
         checked <=> root.on;
     }
@@ -2244,6 +2287,7 @@ export component AdminUserFlex inherits Rectangle {
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
+                x: 0px;
                 width: parent.width;
                 padding: 16px;
                 spacing: 12px;
@@ -2299,9 +2343,11 @@ export component AdminUserFlex inherits Rectangle {
                             clicked => { root.user-command(action.id); }
                         }
                         HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
                             spacing: 8px;
                             padding-left: 2px;
-                            alignment: center;
+                            alignment: start;
                             Icon {
                                 width: 18px;
                                 height: 18px;
@@ -2321,6 +2367,8 @@ export component AdminUserFlex inherits Rectangle {
                         background: #f7f8fa;
                         border-radius: 2px;
                         VerticalLayout {
+                            x: 0px;
+                            width: 100%;
                             padding: 12px;
                             spacing: 10px;
                             alignment: start;
@@ -2385,7 +2433,7 @@ export component AdminUserFlex inherits Rectangle {
                         Text { text: T.tr("Password"); font-size: 12px; color: Theme.gray; height: 16px; }
                         HorizontalLayout {
                             spacing: 8px;
-                            alignment: center;
+                            alignment: stretch;
                             RcInput {
                                 horizontal-stretch: 1;
                                 icon: "key";
@@ -2465,6 +2513,8 @@ export component AdminUserFlex inherits Rectangle {
         if root.mode == "add" || root.mode == "edit" || root.mode == "invite": Rectangle {
             height: 64px;
             HorizontalLayout {
+                width: 100%;
+                height: 100%;
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-bottom: 12px;
@@ -2535,6 +2585,7 @@ component RadioLine inherits Rectangle {
         clicked => { root.picked(); }
     }
     Rectangle {
+        x: 0px;
         y: 6px;
         width: 16px;
         height: 16px;
@@ -2647,6 +2698,7 @@ export component AdminRoomFlex inherits Rectangle {
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
+                x: 0px;
                 width: parent.width;
                 padding: 16px;
                 spacing: 10px;
@@ -2656,7 +2708,7 @@ export component AdminRoomFlex inherits Rectangle {
                     Text { text: T.tr("Name"); font-size: 12px; color: Theme.gray; height: 16px; }
                     if root.editing != "roomName": HorizontalLayout {
                         spacing: 8px;
-                        alignment: center;
+                        alignment: stretch;
                         Text {
                             horizontal-stretch: 1;
                             text: root.name-value;
@@ -2687,7 +2739,7 @@ export component AdminRoomFlex inherits Rectangle {
                     Text { text: T.tr("Topic"); font-size: 12px; color: Theme.gray; height: 16px; }
                     if root.editing != "roomTopic": HorizontalLayout {
                         spacing: 8px;
-                        alignment: center;
+                        alignment: stretch;
                         Text {
                             horizontal-stretch: 1;
                             text: root.topic-value;
@@ -2713,7 +2765,7 @@ export component AdminRoomFlex inherits Rectangle {
                     Text { text: T.tr("Type"); font-size: 12px; color: Theme.gray; height: 16px; }
                     if root.editing != "roomType": HorizontalLayout {
                         spacing: 8px;
-                        alignment: center;
+                        alignment: stretch;
                         Text {
                             horizontal-stretch: 1;
                             text: root.type-value;
@@ -2743,7 +2795,7 @@ export component AdminRoomFlex inherits Rectangle {
                     Text { text: T.tr("Room_archivation_state"); font-size: 12px; color: Theme.gray; height: 16px; }
                     if root.editing != "archivationState": HorizontalLayout {
                         spacing: 8px;
-                        alignment: center;
+                        alignment: stretch;
                         Text {
                             horizontal-stretch: 1;
                             text: root.archive-value;
@@ -2773,7 +2825,7 @@ export component AdminRoomFlex inherits Rectangle {
                     Text { text: T.tr("Read_only_channel"); font-size: 12px; color: Theme.gray; height: 16px; }
                     if root.editing != "readOnly": HorizontalLayout {
                         spacing: 8px;
-                        alignment: center;
+                        alignment: stretch;
                         Text {
                             horizontal-stretch: 1;
                             text: root.readonly-value;
@@ -2803,7 +2855,7 @@ export component AdminRoomFlex inherits Rectangle {
                     Text { text: T.tr("Default"); font-size: 12px; color: Theme.gray; height: 16px; }
                     if root.editing != "default": HorizontalLayout {
                         spacing: 8px;
-                        alignment: center;
+                        alignment: stretch;
                         Text {
                             horizontal-stretch: 1;
                             text: root.default-value;
@@ -2909,6 +2961,7 @@ export component AdminEmojiFlex inherits Rectangle {
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
+                x: 0px;
                 width: parent.width;
                 padding: 16px;
                 spacing: 12px;
@@ -3009,6 +3062,8 @@ export component AdminEmojiFlex inherits Rectangle {
         if (root.mode == "add" || root.mode == "edit") && root.allowed: Rectangle {
             height: 64px;
             HorizontalLayout {
+                width: 100%;
+                height: 100%;
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-bottom: 12px;
@@ -3096,6 +3151,7 @@ export component AdminSoundFlex inherits Rectangle {
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
+                x: 0px;
                 width: parent.width;
                 padding: 16px;
                 spacing: 12px;
@@ -3175,6 +3231,8 @@ export component AdminSoundFlex inherits Rectangle {
         if (root.mode == "add" || root.mode == "edit") && root.allowed: Rectangle {
             height: 64px;
             HorizontalLayout {
+                width: 100%;
+                height: 100%;
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-bottom: 12px;

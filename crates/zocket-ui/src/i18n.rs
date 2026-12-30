@@ -558,12 +558,31 @@ fn date_time_in<Tz: TimeZone>(lang: &str, ts: &str, tz: &Tz) -> String {
     }
 }
 
-/// Blaze strings sometimes wrap a value in `<strong>` or `<em>`.
+/// Blaze strings sometimes carry HTML (`<strong>`, `<em>`, and the ja
+/// `Showing_results` is `<p><b>__count__</b> 件の結果を表示</p>`). Strip every
+/// tag so no raw markup reaches a native label; a `<` that does not open a
+/// tag (no closing `>`, or a space right after) is kept as text.
 pub fn plain(text: &str) -> String {
-    text.replace("<strong>", "")
-        .replace("</strong>", "")
-        .replace("<em>", "")
-        .replace("</em>", "")
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after.find('>') {
+            Some(close)
+                if after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
+                    && !after[..close].contains('<') =>
+            {
+                rest = &after[close + 1..];
+            }
+            _ => {
+                out.push('<');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
 }
 
 /// Rocket.Chat.Electron 2.17.11 `src/i18n/lang/{en,ja}.i18n.json` strings for the
@@ -767,12 +786,25 @@ pub fn notice(id: &str, lang: &str) -> String {
 mod tests {
     use super::{
         attachment_time, attachment_time_in, clock_mode, date_lt_in, date_time_in,
-        filter_language, history_detail_in, login_language_label, message_time,
+        filter_language, history_detail_in, login_language_label, message_time, plain,
         message_time_in, offset_clock, receipt_stamp_in, shell, suggested_login_language, t,
         tf, time_ago, time_in, ui_language, ClockMode,
     };
     use chrono::{DateTime, Local, Utc};
     use serde_json::json;
+
+    #[test]
+    fn plain_strips_blaze_html() {
+        // ja `Showing_results` as shipped in the catalog.
+        assert_eq!(
+            plain("<p><b>15</b> 件の結果を表示</p>"),
+            "15 件の結果を表示"
+        );
+        assert_eq!(plain("Showing <strong>3</strong> results"), "Showing 3 results");
+        assert_eq!(plain("<em>note</em>"), "note");
+        assert_eq!(plain("a < b and c > d"), "a < b and c > d");
+        assert_eq!(plain("plain text"), "plain text");
+    }
 
     #[test]
     fn electron_shell_strings_match_21711() {

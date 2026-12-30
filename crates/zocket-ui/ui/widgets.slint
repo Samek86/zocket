@@ -253,6 +253,9 @@ export component RcInput inherits Rectangle {
     // field. A preedit still belongs to the IME.
     callback navigate(string) -> bool;
     height: root.area ? 88px : 40px;
+    // A layout column narrower than the field's preferred width must win;
+    // without this the admin search box overflowed the page padding.
+    min-width: 0px;
     border-width: 2px;
     border-color: field.has-focus ? Theme.primary : Theme.gray-light;
     border-radius: 2px;
