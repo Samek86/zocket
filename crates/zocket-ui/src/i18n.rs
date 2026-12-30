@@ -121,12 +121,16 @@ pub fn login_language_label(suggested: Option<&str>) -> String {
 }
 
 /// `TAPi18n.__(key)`: the language value, then English, then the key itself.
+/// Catalog values are Blaze HTML; native labels never render markup, so
+/// tags are stripped here once instead of at every call site.
 pub fn t(lang: &str, key: &str) -> String {
-    table(lang)
-        .get(key)
-        .or_else(|| table("en").get(key))
-        .cloned()
-        .unwrap_or_else(|| key.to_string())
+    plain(
+        table(lang)
+            .get(key)
+            .or_else(|| table("en").get(key))
+            .map(String::as_str)
+            .unwrap_or(key),
+    )
 }
 
 /// `TAPi18n.__(key, { var: value })` with `__var__` placeholders, or `%s` in order.
@@ -573,6 +577,11 @@ pub fn plain(text: &str) -> String {
                 if after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/')
                     && !after[..close].contains('<') =>
             {
+                // Line/paragraph breaks become a space so words do not fuse.
+                let tag = after[..close].trim_start_matches('/');
+                if tag.starts_with("br") || tag == "p" {
+                    out.push(' ');
+                }
                 rest = &after[close + 1..];
             }
             _ => {
@@ -582,7 +591,7 @@ pub fn plain(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.trim().to_string()
+    out
 }
 
 /// Rocket.Chat.Electron 2.17.11 `src/i18n/lang/{en,ja}.i18n.json` strings for the

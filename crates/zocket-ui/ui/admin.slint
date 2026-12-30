@@ -303,6 +303,7 @@ export component AdminNav inherits Rectangle {
         if root.show-settings: Rectangle {
             height: 52px;
             RcInput {
+                horizontal-stretch: 1;
                 x: 16px;
                 y: 4px;
                 width: parent.width - 32px;
@@ -313,6 +314,7 @@ export component AdminNav inherits Rectangle {
             }
         }
         if root.show-settings: Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: group-list.preferred-height;
             group-list := VerticalLayout {
@@ -781,7 +783,7 @@ component SettingEditor inherits Rectangle {
                 spacing: 4px;
                 HorizontalLayout {
                     spacing: 12px;
-                    alignment: start;
+                    alignment: stretch;
                     Text {
                         horizontal-stretch: 1;
                         text: root.data.label;
@@ -813,6 +815,7 @@ component SettingEditor inherits Rectangle {
                             }
                         }
                         if root.data.kind == "string" || root.data.kind == "password" || root.data.kind == "int" || root.data.kind == "text" || root.data.kind == "color": RcInput {
+                            horizontal-stretch: 1;
                             secret: root.data.secret;
                             area: root.data.multiline;
                             read-only: root.data.read-only;
@@ -1136,6 +1139,7 @@ export component AdminPage inherits Rectangle {
             wrap: word-wrap;
         }
         if !root.unauthorized && root.extra-page: AdminExtraBody {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             command(command) => { root.extra-command(command); }
             edited(id, value) => { root.extra-edited(id, value); }
@@ -1174,6 +1178,7 @@ export component AdminPage inherits Rectangle {
             height: 12px;
         }
         if !root.unauthorized && (root.page == "users" || root.page == "rooms" || root.page == "emoji" || root.page == "sounds"): RcInput {
+            horizontal-stretch: 1;
             icon: "magnifier";
             placeholder: T.tr("Search");
             text <=> root.query;
@@ -1213,6 +1218,7 @@ export component AdminPage inherits Rectangle {
             page: root.page;
         }
         if !root.unauthorized && root.list-page: Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: body.preferred-height + 12px;
             body := VerticalLayout {
@@ -1343,6 +1349,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "permissions": Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-width: max(root.width - 56px, perm-body.preferred-width);
             content-height: perm-body.preferred-height + 8px;
@@ -1420,6 +1427,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "role": Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: role-form.preferred-height + 24px;
             role-form := VerticalLayout {
@@ -1490,6 +1498,7 @@ export component AdminPage inherits Rectangle {
                     spacing: 4px;
                     Text { text: T.tr("Choose_a_room"); font-size: 14px; color: Theme.dark; }
                     RcInput {
+                        horizontal-stretch: 1;
                         placeholder: T.tr("Enter_a_room_name");
                         text <=> AdminForm.role-room;
                         submit-on-enter: true;
@@ -1551,7 +1560,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "integration-zapier": VerticalLayout {
-            width: parent.width;
+            horizontal-stretch: 1;
             spacing: 12px;
             alignment: start;
             Rectangle {
@@ -1574,6 +1583,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "integration-new": VerticalLayout {
+            horizontal-stretch: 1;
             spacing: 8px;
             alignment: start;
             Rectangle {
@@ -1611,6 +1621,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "integration": Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: int-form.preferred-height + 24px;
             int-form := VerticalLayout {
@@ -1651,6 +1662,7 @@ export component AdminPage inherits Rectangle {
                 RcInput { placeholder: T.tr("optional"); text <=> AdminForm.int-name; }
                 if root.int-incoming || root.int-show-channel: Text { text: root.int-incoming ? T.tr("Post_to_Channel") : T.tr("Channel"); font-size: 14px; color: Theme.dark; }
                 if root.int-incoming || root.int-show-channel: RcInput {
+                    horizontal-stretch: 1;
                     placeholder: T.tr("User_or_channel_name");
                     text <=> AdminForm.int-channel;
                 }
@@ -1658,6 +1670,7 @@ export component AdminPage inherits Rectangle {
                 if root.int-show-words: RcInput { text <=> AdminForm.int-words; }
                 if root.int-show-target: Text { text: T.tr("TargetRoom"); font-size: 14px; color: Theme.dark; }
                 if root.int-show-target: RcInput {
+                    horizontal-stretch: 1;
                     placeholder: T.tr("User_or_channel_name");
                     text <=> AdminForm.int-target;
                 }
@@ -1746,6 +1759,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "integration-history": Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             property <length> previous-y: 0px;
             property <bool> watch-scroll: false;
@@ -1872,6 +1886,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "mailer": Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: mail-form.preferred-height + 24px;
             mail-form := VerticalLayout {
@@ -1903,9 +1918,11 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "logs": Rectangle {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             background: #1d2126;
             Flickable {
+                horizontal-stretch: 1;
                 width: 100%;
                 height: 100%;
                 content-height: log-col.preferred-height + 16px;
@@ -1938,6 +1955,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.page == "oauth-app": Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: oauth-form.preferred-height + 24px;
             oauth-form := VerticalLayout {
@@ -2025,6 +2043,7 @@ export component AdminPage inherits Rectangle {
             }
         }
         if !root.unauthorized && root.cloud-page: Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: cloud-form.preferred-height + 24px;
             cloud-form := VerticalLayout {
@@ -2132,6 +2151,7 @@ component Labeled inherits VerticalLayout {
         vertical-alignment: center;
     }
     RcInput {
+        horizontal-stretch: 1;
         icon: root.icon;
         secret: root.secret;
         text <=> root.text;
@@ -2284,6 +2304,7 @@ export component AdminUserFlex inherits Rectangle {
             }
         }
         Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
@@ -2492,6 +2513,7 @@ export component AdminUserFlex inherits Rectangle {
                         wrap: word-wrap;
                     }
                     RcInput {
+                        horizontal-stretch: 1;
                         area: true;
                         text <=> root.invite;
                     }
@@ -2695,6 +2717,7 @@ export component AdminRoomFlex inherits Rectangle {
             }
         }
         Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
@@ -2958,6 +2981,7 @@ export component AdminEmojiFlex inherits Rectangle {
             }
         }
         Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
@@ -3148,6 +3172,7 @@ export component AdminSoundFlex inherits Rectangle {
             }
         }
         Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {

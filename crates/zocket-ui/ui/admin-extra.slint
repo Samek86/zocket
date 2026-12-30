@@ -107,6 +107,7 @@ component FieldEditor inherits Rectangle {
             }
         }
         if root.data.kind != "bool" && root.data.kind != "select" && root.data.kind != "language": RcInput {
+            horizontal-stretch: 1;
             secret: root.data.secret;
             area: root.data.multiline || root.data.kind == "code";
             placeholder: root.data.placeholder;
@@ -179,6 +180,7 @@ export component AdminExtraBody inherits Rectangle {
         spacing: 8px;
         alignment: start;
         if AdminExtra.show-search: RcInput {
+            horizontal-stretch: 1;
             icon: "magnifier";
             placeholder: "";
             text <=> root.search-text;
@@ -204,6 +206,7 @@ export component AdminExtraBody inherits Rectangle {
                 wrap: word-wrap;
             }
             RcInput {
+                horizontal-stretch: 1;
                 text <=> root.url-text;
                 placeholder: "https://";
             }
@@ -243,6 +246,7 @@ export component AdminExtraBody inherits Rectangle {
             }
         }
         Flickable {
+            horizontal-stretch: 1;
             vertical-stretch: 1;
             content-height: body.preferred-height + 12px;
             body := VerticalLayout {
@@ -317,6 +321,7 @@ export component AdminExtraBody inherits Rectangle {
                             height: 100%;
                             alignment: center;
                             spacing: 2px;
+                            padding-right: row.primary ? 88px : 0px;
                             Text {
                                 text: row.title;
                                 font-size: 14px;
