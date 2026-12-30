@@ -1651,9 +1651,10 @@ fn main() -> Result<(), slint::PlatformError> {
     // inside the lookup, so a panic only logs and returns a safe string.
     ui.global::<T>().on_lookup(|key, lang| {
         let caught = catch_unwind(AssertUnwindSafe(|| -> slint::SharedString {
-            i18n::shell(&lang, &key)
-                .unwrap_or_else(|| i18n::t(&lang, &key))
-                .into()
+            i18n::plain(
+                &i18n::shell(&lang, &key).unwrap_or_else(|| i18n::t(&lang, &key)),
+            )
+            .into()
         }));
         match caught {
             Ok(text) => text,
@@ -1668,7 +1669,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.global::<T>().on_fill(|lang, key, name, value| {
         let caught = catch_unwind(AssertUnwindSafe(|| -> slint::SharedString {
-            i18n::tf(&lang, &key, &[(&name, &value)]).into()
+            i18n::plain(&i18n::tf(&lang, &key, &[(&name, &value)])).into()
         }));
         match caught {
             Ok(text) => text,
@@ -22043,10 +22044,23 @@ mod screens {
         }
         if let Some(page) = screen.strip_prefix("admin-") {
             open_admin(ui, state);
-            match page {
-                "users" => admin_go(ui, state, "page".into(), "users".into()),
-                "rooms" => admin_go(ui, state, "page".into(), "rooms".into()),
-                _ => {}
+            // Any admin page id (`admin-info`, `admin-permissions`, …),
+            // a settings group (`admin-group-General`), or a flex panel
+            // opened from its list page (`admin-flex-user`, handled in
+            // `follow_up` once the list has loaded).
+            if let Some(group) = page.strip_prefix("group-") {
+                admin_go(ui, state, "group".into(), group.to_string());
+            } else if let Some(panel) = page.strip_prefix("flex-") {
+                let list = match panel {
+                    "user" => "users",
+                    "room" => "rooms",
+                    "emoji" => "emoji",
+                    "sound" => "sounds",
+                    _ => "info",
+                };
+                admin_go(ui, state, "page".into(), list.into());
+            } else if page != "info" {
+                admin_go(ui, state, "page".into(), page.to_string());
             }
         }
         if screen == "home" {
@@ -22215,7 +22229,54 @@ mod screens {
                 return;
             }
             "create-channel" => open_create(ui, state),
-            _ => {}
+            _ => {
+                // `admin-group-General` etc.: expand every settings
+                // section so captures show the editors, not just heads.
+                if screen.starts_with("admin-group-") {
+                    let sections: Vec<String> = state
+                        .borrow()
+                        .admin
+                        .settings
+                        .iter()
+                        .filter_map(|doc| {
+                            doc.get("section")
+                                .and_then(|value| value.as_str())
+                                .filter(|section| !section.is_empty())
+                                .map(str::to_string)
+                        })
+                        .collect();
+                    state.borrow_mut().admin.open_sections.extend(sections);
+                    view::admin(ui, state);
+                }
+                // `admin-flex-user` etc.: open the first list row's panel.
+                if let Some(panel) = screen.strip_prefix("admin-flex-") {
+                    let first = |rows: &[Value]| {
+                        rows.first()
+                            .and_then(|row| row.get("_id"))
+                            .and_then(|id| id.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    let st = state.borrow();
+                    let id = match panel {
+                        "user" => first(&st.admin.users),
+                        "room" => first(&st.admin.rooms),
+                        "emoji" => first(&st.admin.emojis),
+                        "sound" => first(&st.admin.sounds),
+                        _ => String::new(),
+                    };
+                    drop(st);
+                    if !id.is_empty() {
+                        match panel {
+                            "user" => open_admin_user(ui, state, id),
+                            "room" => open_admin_room(ui, state, id),
+                            "emoji" => open_admin_emoji(ui, state, id),
+                            "sound" => open_admin_sound(ui, state, id),
+                            _ => {}
+                        }
+                    }
+                }
+            }
         }
         ui.invoke_scroll_to_end();
     }
