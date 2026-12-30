@@ -22233,17 +22233,19 @@ mod screens {
                 // `admin-group-General` etc.: expand every settings
                 // section so captures show the editors, not just heads.
                 if screen.starts_with("admin-group-") {
-                    let mut st = state.borrow_mut();
-                    for doc in &st.admin.settings {
-                        if let Some(section) =
-                            doc.get("section").and_then(|value| value.as_str())
-                        {
-                            if !section.is_empty() {
-                                st.admin.open_sections.insert(section.to_string());
-                            }
-                        }
-                    }
-                    drop(st);
+                    let sections: Vec<String> = state
+                        .borrow()
+                        .admin
+                        .settings
+                        .iter()
+                        .filter_map(|doc| {
+                            doc.get("section")
+                                .and_then(|value| value.as_str())
+                                .filter(|section| !section.is_empty())
+                                .map(str::to_string)
+                        })
+                        .collect();
+                    state.borrow_mut().admin.open_sections.extend(sections);
                     view::admin(ui, state);
                 }
                 // `admin-flex-user` etc.: open the first list row's panel.
