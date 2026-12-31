@@ -22260,6 +22260,11 @@ mod screens {
                                 .map(str::to_string)
                         })
                         .collect();
+                    eprintln!(
+                        "SCREEN admin-group settings={} sections={}",
+                        state.borrow().admin.settings.len(),
+                        sections.len()
+                    );
                     state.borrow_mut().admin.open_sections.extend(sections);
                     view::admin(ui, state);
                 }
