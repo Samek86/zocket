@@ -21992,6 +21992,21 @@ mod screens {
                 if current == 21 && screen.starts_with("global-search-") {
                     global_search_phase(&ui, &state, &screen);
                 }
+                if current == 21 && screen.starts_with("admin-group-") {
+                    // Settings load async and can land after step 21;
+                    // hold here until they do, then expand every section
+                    // so captures show editors, not only section heads.
+                    if !state.borrow().admin.settings_ready {
+                        waited.set(waited.get() + 1);
+                        if waited.get() > 160 {
+                            eprintln!("SCREEN fail: settings not loaded");
+                            std::process::exit(1);
+                        }
+                        step.set(21);
+                        return;
+                    }
+                    follow_up(&ui, &state, &screen);
+                }
                 if current == 22 {
                     match ui.window().take_snapshot() {
                         Ok(buffer) => {

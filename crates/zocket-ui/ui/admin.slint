@@ -339,23 +339,31 @@ component Check inherits Rectangle {
     row := HorizontalLayout {
         spacing: 8px;
         alignment: start;
+        // The 16px box centers on the 28px row (and the label's center);
+        // a bare layout child sits at the top, 6px above the label.
         Rectangle {
             width: 16px;
-            height: 16px;
-            border-radius: 2px;
-            border-width: 1px;
-            border-color: root.checked ? Theme.primary : Theme.gray-medium;
-            background: root.checked ? Theme.primary : #ffffff;
-            if root.checked: Icon {
-                x: 2px;
-                y: 2px;
-                width: 12px;
-                height: 12px;
-                name: "check";
-                tint: #ffffff;
+            height: 28px;
+            Rectangle {
+                y: 6px;
+                width: 16px;
+                height: 16px;
+                border-radius: 2px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.primary : Theme.gray-medium;
+                background: root.checked ? Theme.primary : #ffffff;
+                if root.checked: Icon {
+                    x: 2px;
+                    y: 2px;
+                    width: 12px;
+                    height: 12px;
+                    name: "check";
+                    tint: #ffffff;
+                }
             }
         }
         Text {
+            height: 28px;
             text: root.text;
             font-size: 14px;
             color: Theme.dark;
@@ -727,7 +735,7 @@ component ColumnHead inherits Rectangle {
     }
 }
 
-component SettingEditor inherits Rectangle {
+component SettingEditor inherits VerticalLayout {
     in property <AdminSettingRow> data;
     callback edited(string, string);
     callback command(string);
@@ -735,210 +743,204 @@ component SettingEditor inherits Rectangle {
     // IME preedit in the field survives.
     in-out property <string> draft;
     property <bool> open-menu: false;
-    property <bool> shown: root.data.section == "" || root.data.section-open || root.data.section-start;
     property <string> choice-label: root.data.current;
     init => {
         root.draft = root.data.value;
     }
-    height: root.shown ? body.preferred-height : 0px;
-    clip: true;
-    body := VerticalLayout {
-        x: 0px;
-        width: 100%;
-        alignment: start;
-        spacing: 4px;
-        if root.data.section-start && root.data.heading != "": Rectangle {
-            height: 36px;
+    alignment: start;
+    spacing: 4px;
+    if root.data.section-start && root.data.heading != "": Rectangle {
+        height: 36px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: stretch;
+            Text {
+                horizontal-stretch: 1;
+                text: root.data.heading;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.dark;
+                vertical-alignment: center;
+            }
+            Icon {
+                width: 16px;
+                height: 16px;
+                name: root.data.section-open ? "sort-up" : "angle-down";
+                tint: Theme.gray;
+            }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.command("toggle\n" + root.data.section); }
+        }
+    }
+    if root.data.section == "" || root.data.section-open: Rectangle {
+        height: inner.preferred-height;
+        background: root.draft != root.data.value || root.data.changed ? #f4f8ff : transparent;
+        inner := VerticalLayout {
+            x: 0px;
+            width: 100%;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            padding-left: 4px;
+            spacing: 4px;
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 12px;
                 alignment: stretch;
                 Text {
                     horizontal-stretch: 1;
-                    text: root.data.heading;
+                    text: root.data.label;
                     font-size: 14px;
-                    font-weight: 600;
+                    color: root.data.disabled ? Theme.gray : Theme.darkest;
+                    wrap: word-wrap;
+                }
+                VerticalLayout {
+                    width: min(300px, max(160px, root.width - 200px));
+                    spacing: 4px;
+                    alignment: start;
+                    if root.data.kind == "readonly": HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if root.data.has-swatch: Rectangle {
+                            width: 14px;
+                            height: 14px;
+                            border-radius: 2px;
+                            border-width: 1px;
+                            border-color: Theme.gray-light;
+                            background: root.data.swatch;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.data.value;
+                            font-size: 14px;
+                            color: Theme.dark;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.data.kind == "string" || root.data.kind == "password" || root.data.kind == "int" || root.data.kind == "text" || root.data.kind == "color": RcInput {
+                        horizontal-stretch: 1;
+                        secret: root.data.secret;
+                        area: root.data.multiline;
+                        read-only: root.data.read-only;
+                        placeholder: root.data.placeholder;
+                        text <=> root.draft;
+                        edited(text) => { root.edited(root.data.id, text); }
+                    }
+                    if root.data.kind == "bool": HorizontalLayout {
+                        height: 28px;
+                        spacing: 16px;
+                        RcRadio {
+                            label: T.tr("True");
+                            selected: root.draft == "1";
+                            clicked => {
+                                if !root.data.read-only {
+                                    root.draft = "1";
+                                    root.edited(root.data.id, "1");
+                                }
+                            }
+                        }
+                        RcRadio {
+                            label: T.tr("False");
+                            selected: root.draft == "0";
+                            clicked => {
+                                if !root.data.read-only {
+                                    root.draft = "0";
+                                    root.edited(root.data.id, "0");
+                                }
+                            }
+                        }
+                    }
+                    if root.data.kind == "select": RcSelect {
+                        label: root.choice-label;
+                        open => { root.open-menu = !root.open-menu; }
+                    }
+                    if root.data.kind == "color" && root.data.editors.length > 0: HorizontalLayout {
+                        spacing: 12px;
+                        height: 28px;
+                        for choice in root.data.editors: RcRadio {
+                            label: choice.label;
+                            selected: root.data.editor == choice.key;
+                            clicked => { root.command("editor\n" + root.data.id + "\n" + choice.key); }
+                        }
+                    }
+                    if root.data.kind == "action" && root.data.hold: Text {
+                        height: 36px;
+                        text: T.tr("Save_to_enable_this_action");
+                        font-size: 14px;
+                        color: Theme.gray;
+                        vertical-alignment: center;
+                    }
+                    if root.data.kind == "action" && !root.data.hold: RcButton {
+                        text: root.data.action-label;
+                        clicked => { root.command("action\n" + root.data.id); }
+                    }
+                    if root.open-menu && root.data.kind == "select": VerticalLayout {
+                        for choice in root.data.choices: Rectangle {
+                            height: 32px;
+                            background: touch.has-hover ? Theme.gray-lightest : #ffffff;
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                text: choice.label;
+                                font-size: 14px;
+                                color: Theme.dark;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.draft = choice.key;
+                                    root.choice-label = choice.label;
+                                    root.open-menu = false;
+                                    root.edited(root.data.id, choice.key);
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.data.show-reset: TouchArea {
+                    width: 28px;
+                    height: 28px;
+                    mouse-cursor: pointer;
+                    clicked => { root.command("reset\n" + root.data.id); }
+                    Icon {
+                        x: 4px;
+                        y: 6px;
+                        width: 16px;
+                        height: 16px;
+                        name: "reload";
+                        tint: Theme.error;
+                    }
+                }
+            }
+            if root.data.description != "": Text {
+                text: root.data.description;
+                font-size: 12px;
+                color: Theme.gray;
+                wrap: word-wrap;
+            }
+            if root.data.alert != "": Text {
+                text: root.data.alert;
+                font-size: 12px;
+                color: Theme.error;
+                wrap: word-wrap;
+            }
+            if root.data.section-end && (root.data.section == "" || root.data.section-open): HorizontalLayout {
+                spacing: 12px;
+                height: 40px;
+                alignment: stretch;
+                Text {
+                    horizontal-stretch: 1;
+                    text: T.tr("Reset_section_settings");
+                    font-size: 14px;
                     color: Theme.dark;
                     vertical-alignment: center;
                 }
-                Icon {
-                    width: 16px;
-                    height: 16px;
-                    name: root.data.section-open ? "sort-up" : "angle-down";
-                    tint: Theme.gray;
-                }
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.command("toggle\n" + root.data.section); }
-            }
-        }
-        if root.data.section == "" || root.data.section-open: Rectangle {
-            background: root.draft != root.data.value || root.data.changed ? #f4f8ff : transparent;
-            VerticalLayout {
-                x: 0px;
-                width: 100%;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                padding-left: 4px;
-                spacing: 4px;
-                HorizontalLayout {
-                    spacing: 12px;
-                    alignment: stretch;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.data.label;
-                        font-size: 14px;
-                        color: root.data.disabled ? Theme.gray : Theme.darkest;
-                        wrap: word-wrap;
-                    }
-                    VerticalLayout {
-                        width: min(300px, max(160px, root.width - 200px));
-                        spacing: 4px;
-                        alignment: start;
-                        if root.data.kind == "readonly": HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            if root.data.has-swatch: Rectangle {
-                                width: 14px;
-                                height: 14px;
-                                border-radius: 2px;
-                                border-width: 1px;
-                                border-color: Theme.gray-light;
-                                background: root.data.swatch;
-                            }
-                            Text {
-                                horizontal-stretch: 1;
-                                text: root.data.value;
-                                font-size: 14px;
-                                color: Theme.dark;
-                                wrap: word-wrap;
-                            }
-                        }
-                        if root.data.kind == "string" || root.data.kind == "password" || root.data.kind == "int" || root.data.kind == "text" || root.data.kind == "color": RcInput {
-                            horizontal-stretch: 1;
-                            secret: root.data.secret;
-                            area: root.data.multiline;
-                            read-only: root.data.read-only;
-                            placeholder: root.data.placeholder;
-                            text <=> root.draft;
-                            edited(text) => { root.edited(root.data.id, text); }
-                        }
-                        if root.data.kind == "bool": HorizontalLayout {
-                            height: 28px;
-                            spacing: 16px;
-                            RcRadio {
-                                label: T.tr("True");
-                                selected: root.draft == "1";
-                                clicked => {
-                                    if !root.data.read-only {
-                                        root.draft = "1";
-                                        root.edited(root.data.id, "1");
-                                    }
-                                }
-                            }
-                            RcRadio {
-                                label: T.tr("False");
-                                selected: root.draft == "0";
-                                clicked => {
-                                    if !root.data.read-only {
-                                        root.draft = "0";
-                                        root.edited(root.data.id, "0");
-                                    }
-                                }
-                            }
-                        }
-                        if root.data.kind == "select": RcSelect {
-                            label: root.choice-label;
-                            open => { root.open-menu = !root.open-menu; }
-                        }
-                        if root.data.kind == "color" && root.data.editors.length > 0: HorizontalLayout {
-                            spacing: 12px;
-                            height: 28px;
-                            for choice in root.data.editors: RcRadio {
-                                label: choice.label;
-                                selected: root.data.editor == choice.key;
-                                clicked => { root.command("editor\n" + root.data.id + "\n" + choice.key); }
-                            }
-                        }
-                        if root.data.kind == "action" && root.data.hold: Text {
-                            height: 36px;
-                            text: T.tr("Save_to_enable_this_action");
-                            font-size: 14px;
-                            color: Theme.gray;
-                            vertical-alignment: center;
-                        }
-                        if root.data.kind == "action" && !root.data.hold: RcButton {
-                            text: root.data.action-label;
-                            clicked => { root.command("action\n" + root.data.id); }
-                        }
-                        if root.open-menu && root.data.kind == "select": VerticalLayout {
-                            for choice in root.data.choices: Rectangle {
-                                height: 32px;
-                                background: touch.has-hover ? Theme.gray-lightest : #ffffff;
-                                Text {
-                                    x: 8px;
-                                    width: parent.width - 16px;
-                                    text: choice.label;
-                                    font-size: 14px;
-                                    color: Theme.dark;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                                touch := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.draft = choice.key;
-                                        root.choice-label = choice.label;
-                                        root.open-menu = false;
-                                        root.edited(root.data.id, choice.key);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if root.data.show-reset: TouchArea {
-                        width: 28px;
-                        height: 28px;
-                        mouse-cursor: pointer;
-                        clicked => { root.command("reset\n" + root.data.id); }
-                        Icon {
-                            x: 4px;
-                            y: 6px;
-                            width: 16px;
-                            height: 16px;
-                            name: "reload";
-                            tint: Theme.error;
-                        }
-                    }
-                }
-                if root.data.description != "": Text {
-                    text: root.data.description;
-                    font-size: 12px;
-                    color: Theme.gray;
-                    wrap: word-wrap;
-                }
-                if root.data.alert != "": Text {
-                    text: root.data.alert;
-                    font-size: 12px;
-                    color: Theme.error;
-                    wrap: word-wrap;
-                }
-                if root.data.section-end && (root.data.section == "" || root.data.section-open): HorizontalLayout {
-                    spacing: 12px;
-                    height: 40px;
-                    alignment: stretch;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: T.tr("Reset_section_settings");
-                        font-size: 14px;
-                        color: Theme.dark;
-                        vertical-alignment: center;
-                    }
-                    RcButton {
-                        text: T.tr("Reset");
-                        kind: "danger";
-                        clicked => { root.command("section\n" + root.data.section); }
-                    }
+                RcButton {
+                    text: T.tr("Reset");
+                    kind: "danger";
+                    clicked => { root.command("section\n" + root.data.section); }
                 }
             }
         }
@@ -1421,7 +1423,7 @@ export component AdminPage inherits Rectangle {
                         height: 48px;
                         Check {
                             x: 34px;
-                            y: 14px;
+                            y: 10px;
                             text: "";
                             checked: cell.granted;
                             toggled => { root.permission-toggle(perm.id, cell.role); }
