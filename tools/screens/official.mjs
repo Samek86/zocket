@@ -7,18 +7,21 @@
 // strip from 2.17.11 plus the 1212x800 web view = 1280x800) and
 // /tmp/zocket-screens/<name>.geometry.txt with element boxes and computed styles.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
 const BASE = process.env.ZOCKET_BASE_URL || 'http://localhost:3000';
-const CHROME = process.env.CHROME || '/usr/local/bin/google-chrome';
+const CHROME = process.env.CHROME || (process.platform === 'win32'
+  ? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  : '/usr/local/bin/google-chrome');
 const STRIP = 68;
 const WIDTH = 1280;
 const HEIGHT = 800;
-const GEOMETRY = '/tmp/zocket-screens';
+const GEOMETRY = process.env.ZOCKET_GEOMETRY_DIR || path.join(os.tmpdir(), 'zocket-screens');
 
 const wait = (page, ms = 800) => page.waitForTimeout(ms);
 
@@ -171,6 +174,25 @@ export const SCREENS = {
     await page.goto(BASE + '/admin/info');
     await wait(page, 3000);
   },
+  // Admin list pages and settings groups (0.74.3 admin routes). The group
+  // screens take the settings group id: admin-group-General, etc.
+  ...Object.fromEntries([
+    ['admin-import', '/admin/import'],
+    ['admin-rooms', '/admin/rooms'],
+    ['admin-users', '/admin/users'],
+    ['admin-permissions', '/admin/permissions'],
+    ['admin-cloud', '/admin/cloud'],
+    ['admin-sounds', '/admin/custom-sounds'],
+    ['admin-emoji', '/admin/custom-emoji'],
+    ['admin-integrations', '/admin/integrations'],
+    ['admin-logs', '/admin/view-logs'],
+    ['admin-mailer', '/admin/mailer'],
+    ['admin-oauth-apps', '/admin/oauth-apps'],
+    ['admin-apps', '/admin/apps'],
+  ].map(([name, route]) => [name, async (page) => {
+    await page.goto(BASE + route);
+    await wait(page, 3000);
+  }])),
 };
 
 const LOGGED_OUT = new Set(['login', 'register', 'forgot-password']);
@@ -195,7 +217,7 @@ async function dump(page) {
 
 async function strip(browser) {
   const page = await browser.newPage({ viewport: { width: STRIP, height: HEIGHT } });
-  await page.goto(`file://${path.join(here, 'electron-strip.html')}?server=${encodeURIComponent(BASE)}`);
+  await page.goto(`${pathToFileURL(path.join(here, 'electron-strip.html'))}?server=${encodeURIComponent(BASE)}`);
   await wait(page, 800);
   const png = await page.screenshot();
   await page.close();
@@ -213,7 +235,12 @@ async function main() {
   const page = await ctx.newPage();
   let loggedIn = false;
   for (const name of names) {
-    const run = SCREENS[name];
+    const run = SCREENS[name] || (name.startsWith('admin-group-')
+      ? async (page) => {
+        await page.goto(`${BASE}/admin/settings/${name.slice('admin-group-'.length)}`);
+        await wait(page, 3000);
+      }
+      : undefined);
     if (!run) {
       console.error(`unknown screen ${name}`);
       process.exitCode = 2;
