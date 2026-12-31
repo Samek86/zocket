@@ -38,8 +38,8 @@ async function action(page, route, id) {
   if (await button.count()) {
     await button.first().click({ force: true });
   } else {
-    await page.click('.rc-room-actions .js-more', { force: true });
-    await wait(page, 500);
+    await page.evaluate(() => document.querySelector('.rc-room-actions .js-more')?.click());
+    await wait(page, 800);
     // The popover items are not Playwright-clickable (zero-height anchors);
     // dispatch the click the way the template handler receives it.
     await page.evaluate((dataId) => {
