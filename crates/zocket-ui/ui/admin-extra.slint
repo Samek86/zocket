@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { RcButton, RcInput } from "widgets.slint";
+import { Icon, RcButton, RcInput } from "widgets.slint";
 
 export struct ExtraRow {
     id: string,
@@ -83,15 +83,31 @@ component FieldEditor inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: start;
+                // Center the 18px box on the 28px row and the label; a bare
+                // layout child sits at the top, 5px above the label center.
                 Rectangle {
                     width: 18px;
-                    height: 18px;
-                    border-radius: 2px;
-                    border-width: 1px;
-                    border-color: Theme.gray;
-                    background: root.draft == "1" ? Theme.primary : #ffffff;
+                    height: 28px;
+                    Rectangle {
+                        y: 5px;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 2px;
+                        border-width: 1px;
+                        border-color: root.draft == "1" ? Theme.primary : Theme.gray;
+                        background: root.draft == "1" ? Theme.primary : #ffffff;
+                        if root.draft == "1": Icon {
+                            x: 3px;
+                            y: 3px;
+                            width: 12px;
+                            height: 12px;
+                            name: "check";
+                            tint: #ffffff;
+                        }
+                    }
                 }
                 Text {
+                    height: 28px;
                     text: root.draft == "1" ? T.tr("True") : T.tr("False");
                     font-size: 14px;
                     color: Theme.dark;
@@ -280,18 +296,72 @@ export component AdminExtraBody inherits Rectangle {
                             clicked => { root.command("row\n" + row.id); }
                         }
                     }
+                    if row.kind == "tabs": HorizontalLayout {
+                        height: 40px;
+                        spacing: 8px;
+                        alignment: start;
+                        RcButton {
+                            text: row.title;
+                            kind: row.on ? "secondary" : "primary";
+                            enabled: !AdminExtra.busy;
+                            clicked => { root.command("row\ntab-market"); }
+                        }
+                        RcButton {
+                            text: row.detail;
+                            kind: row.on ? "primary" : "secondary";
+                            enabled: !AdminExtra.busy;
+                            clicked => { root.command("row\ntab-installed"); }
+                        }
+                        RcButton {
+                            text: row.meta;
+                            kind: "secondary";
+                            enabled: !AdminExtra.busy;
+                            clicked => { root.command("row\ninstall-page"); }
+                        }
+                    }
+                    if row.kind == "sort": HorizontalLayout {
+                        height: 40px;
+                        spacing: 8px;
+                        alignment: start;
+                        RcButton {
+                            text: row.title;
+                            kind: "secondary";
+                            enabled: !AdminExtra.busy;
+                            clicked => { root.command("row\nsort-name"); }
+                        }
+                        RcButton {
+                            text: row.detail;
+                            kind: "secondary";
+                            enabled: !AdminExtra.busy;
+                            clicked => { root.command("row\nsort-category"); }
+                        }
+                    }
                     if row.kind == "check": Rectangle {
                         height: 28px;
                         HorizontalLayout {
                             spacing: 8px;
                             alignment: stretch;
+                            // Center the 16px box on the 28px row/label.
                             Rectangle {
                                 width: 16px;
-                                height: 16px;
-                                border-radius: 2px;
-                                border-width: 1px;
-                                border-color: Theme.gray;
-                                background: row.on ? Theme.primary : #ffffff;
+                                height: 28px;
+                                Rectangle {
+                                    y: 6px;
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: 2px;
+                                    border-width: 1px;
+                                    border-color: row.on ? Theme.primary : Theme.gray;
+                                    background: row.on ? Theme.primary : #ffffff;
+                                    if row.on: Icon {
+                                        x: 2px;
+                                        y: 2px;
+                                        width: 12px;
+                                        height: 12px;
+                                        name: "check";
+                                        tint: #ffffff;
+                                    }
+                                }
                             }
                             Text {
                                 horizontal-stretch: 1;

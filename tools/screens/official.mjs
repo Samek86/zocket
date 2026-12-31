@@ -40,7 +40,14 @@ async function action(page, route, id) {
   } else {
     await page.click('.rc-room-actions .js-more', { force: true });
     await wait(page, 500);
-    await page.click(`.rc-popover .js-action[data-id="${id}"], .rc-popover [data-id="${id}"]`, { force: true });
+    // The popover items are not Playwright-clickable (zero-height anchors);
+    // dispatch the click the way the template handler receives it.
+    await page.evaluate((dataId) => {
+      const el = document.querySelector(
+        `.rc-popover .js-action[data-id="${dataId}"], .rc-popover [data-id="${dataId}"]`);
+      if (!el) throw new Error(`no popover action ${dataId}`);
+      el.click();
+    }, id);
   }
   await wait(page, 1800);
   await page.mouse.move(5, 795);
@@ -133,13 +140,13 @@ export const SCREENS = {
   'message-hover': async (page) => {
     await room(page, '/channel/zocket');
     const last = page.locator('.message').last();
-    await last.hover();
+    await last.hover({ force: true });
     await wait(page, 500);
   },
   'message-menu': async (page) => {
     await room(page, '/channel/zocket');
     const last = page.locator('.message').last();
-    await last.hover();
+    await last.hover({ force: true });
     await wait(page, 300);
     await last.locator('.message-actions__menu').click({ force: true });
     await wait(page);

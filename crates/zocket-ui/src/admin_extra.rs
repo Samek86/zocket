@@ -1810,48 +1810,26 @@ fn apps_rows(st: &crate::State, lang: &str) -> Vec<ExtraRow> {
     if st.admin.apps_enabled != Some(true) {
         return Vec::new();
     }
+    // One horizontal bar each for the tabs and the sort buttons, as in the
+    // original; five stacked full rows pushed the app list down a screen.
+    // "tabs": title/detail/meta are the Marketplace/Installed/Install
+    // labels, `on` marks the Installed tab. "sort": title/detail are the
+    // Name/Category labels. The command ids are fixed in the Slint bar.
     let mut rows = vec![
         line(
-            "button",
-            "install-page",
-            &t(lang, "Install"),
-            "",
-            "",
-            false,
-            true,
-        ),
-        line(
-            "button",
-            "tab-market",
+            "tabs",
+            "apps-tabs",
             &t(lang, "Marketplace"),
-            "",
-            "",
-            st.admin.apps_tab != "installed",
-            st.admin.apps_tab != "installed",
-        ),
-        line(
-            "button",
-            "tab-installed",
             &t(lang, "Installed"),
-            "",
-            "",
+            &t(lang, "Install"),
             st.admin.apps_tab == "installed",
-            st.admin.apps_tab == "installed",
+            false,
         ),
         line(
-            "button",
-            "sort-name",
+            "sort",
+            "apps-sort",
             &t(lang, "Name"),
-            "",
-            "",
-            false,
-            false,
-        ),
-        line(
-            "button",
-            "sort-category",
             &t(lang, "Category"),
-            "",
             "",
             false,
             false,

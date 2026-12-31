@@ -5,7 +5,7 @@
 
 import { Theme } from "theme.slint";
 import { T } from "i18n.slint";
-import { Avatar, AvatarData, InputFocus, RcButton, RcInput, RcRadio, RcSwitch, TextEdit } from "widgets.slint";
+import { Avatar, AvatarData, Icon, InputFocus, RcButton, RcInput, RcRadio, RcSwitch, TextEdit } from "widgets.slint";
 import "../fonts/fontello.ttf";
 
 export struct LivechatNavItem {
@@ -2620,9 +2620,18 @@ component HookCheck inherits Rectangle {
             width: 16px;
             height: 16px;
             y: 3px;
+            border-radius: 2px;
             border-width: 1px;
-            border-color: Theme.gray;
+            border-color: root.checked ? Theme.primary : Theme.gray;
             background: root.checked ? Theme.primary : #ffffff;
+            if root.checked: Icon {
+                x: 2px;
+                y: 2px;
+                width: 12px;
+                height: 12px;
+                name: "check";
+                tint: #ffffff;
+            }
         }
         Text {
             text: root.label;

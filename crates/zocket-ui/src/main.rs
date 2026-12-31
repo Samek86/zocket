@@ -21616,12 +21616,53 @@ fn load_admin_users(state: &Shared) {
     };
     background(
         move || {
-            (
-                gen,
-                session
-                    .subscribe("fullUserData", json!([filter, limit]))
-                    .map_err(|err| err.to_string()),
-            )
+            // Not the `fullUserData` subscription the web client uses: DDP's
+            // mergebox only sends fields this connection has not already
+            // received for a user document, and the session subscriptions
+            // already delivered name/username/emails, so the admin rows came
+            // back with roles and status only and rendered blank. The REST
+            // list returns whole documents; the regex query keeps the same
+            // substring search over username, name, and email.
+            let docs = (|| -> Result<Vec<Value>, String> {
+                let mut path = format!("/api/v1/users.list?count={limit}");
+                let filter = filter.trim();
+                if !filter.is_empty() {
+                    let escaped: String = filter
+                        .chars()
+                        .flat_map(|c| {
+                            if "\\.^$|?*+()[]{}".contains(c) {
+                                vec!['\\', c]
+                            } else {
+                                vec![c]
+                            }
+                        })
+                        .collect();
+                    let query = json!({"$or": [
+                        {"username": {"$regex": escaped, "$options": "i"}},
+                        {"name": {"$regex": escaped, "$options": "i"}},
+                        {"emails.address": {"$regex": escaped, "$options": "i"}},
+                    ]})
+                    .to_string();
+                    let encoded: String = query
+                        .bytes()
+                        .flat_map(|b| {
+                            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                                vec![b as char]
+                            } else {
+                                format!("%{b:02X}").chars().collect()
+                            }
+                        })
+                        .collect();
+                    path.push_str(&format!("&query={encoded}"));
+                }
+                let body = session.get_json(&path).map_err(|err| err.to_string())?;
+                Ok(body
+                    .get("users")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default())
+            })();
+            (gen, docs)
         },
         finish_admin_users,
     );
