@@ -36,11 +36,11 @@ async function action(page, route, id) {
   await room(page, route);
   const button = page.locator(`.rc-room-actions__action[data-id="${id}"] button`);
   if (await button.count()) {
-    await button.first().click();
+    await button.first().click({ force: true });
   } else {
-    await page.click('.rc-room-actions .js-more');
+    await page.click('.rc-room-actions .js-more', { force: true });
     await wait(page, 500);
-    await page.click(`.rc-popover .js-action[data-id="${id}"], .rc-popover [data-id="${id}"]`);
+    await page.click(`.rc-popover .js-action[data-id="${id}"], .rc-popover [data-id="${id}"]`, { force: true });
   }
   await wait(page, 1800);
   await page.mouse.move(5, 795);
@@ -55,13 +55,13 @@ export const SCREENS = {
   register: async (page) => {
     await page.goto(BASE + '/home');
     await page.waitForSelector('#login-card');
-    await page.click('.register');
+    await page.click('.register', { force: true });
     await wait(page, 1200);
   },
   'forgot-password': async (page) => {
     await page.goto(BASE + '/home');
     await page.waitForSelector('#login-card');
-    await page.click('.forgot-password');
+    await page.click('.forgot-password', { force: true });
     await wait(page, 1200);
   },
   home: async (page) => {
@@ -75,47 +75,47 @@ export const SCREENS = {
   'room-archived': (page) => room(page, '/channel/archive-2025'),
   'sidebar-user-menu': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.sidebar__header .avatar');
+    await page.click('.sidebar__header .avatar', { force: true });
     await wait(page);
   },
   'sidebar-view-mode': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.sidebar__toolbar-button:nth-child(3)');
+    await page.click('.sidebar__toolbar-button:nth-child(3)', { force: true });
     await wait(page);
   },
   'sidebar-sort': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.sidebar__toolbar-button:nth-child(4)');
+    await page.click('.sidebar__toolbar-button:nth-child(4)', { force: true });
     await wait(page);
   },
   'sidebar-options': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.sidebar__toolbar-button:nth-child(6)');
+    await page.click('.sidebar__toolbar-button:nth-child(6)', { force: true });
     await wait(page);
   },
   'sidebar-search': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.sidebar__toolbar-button:nth-child(1)');
+    await page.click('.sidebar__toolbar-button:nth-child(1)', { force: true });
     await wait(page);
   },
   directory: async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.sidebar__toolbar-button:nth-child(2)');
+    await page.click('.sidebar__toolbar-button:nth-child(2)', { force: true });
     await wait(page, 2000);
   },
   'create-channel': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.sidebar__toolbar-button:nth-child(5)');
+    await page.click('.sidebar__toolbar-button:nth-child(5)', { force: true });
     await wait(page, 1500);
   },
   'header-kebab-channel': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.rc-room-actions .js-more');
+    await page.click('.rc-room-actions .js-more', { force: true });
     await wait(page);
   },
   'header-kebab-direct': async (page) => {
     await room(page, '/direct/yamada');
-    await page.click('.rc-room-actions .js-more');
+    await page.click('.rc-room-actions .js-more', { force: true });
     await wait(page);
   },
   'flex-room-info': (page) => action(page, '/channel/zocket', 'channel-settings'),
@@ -141,17 +141,17 @@ export const SCREENS = {
     const last = page.locator('.message').last();
     await last.hover();
     await wait(page, 300);
-    await last.locator('.message-actions__menu').click();
+    await last.locator('.message-actions__menu').click({ force: true });
     await wait(page);
   },
   'emoji-picker': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.rc-message-box__icon.emoji-picker-icon');
+    await page.click('.rc-message-box__icon.emoji-picker-icon', { force: true });
     await wait(page, 1200);
   },
   'composer-actions': async (page) => {
     await room(page, '/channel/zocket');
-    await page.click('.rc-message-box__action-menu');
+    await page.click('.rc-message-box__action-menu', { force: true });
     await wait(page);
   },
   'account-preferences': async (page) => {
@@ -252,7 +252,7 @@ async function main() {
       await page.waitForSelector('#login-card', { timeout: 60000 });
       await page.fill('input[name=emailOrUsername]', 'admin');
       await page.fill('input[name=pass]', 'adminadmin');
-      await page.click('button.login');
+      await page.click('button.login', { force: true });
       await page.waitForSelector('.sidebar', { timeout: 60000 });
       await wait(page, 2500);
       loggedIn = true;
