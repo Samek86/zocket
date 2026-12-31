@@ -799,6 +799,7 @@ component SettingEditor inherits VerticalLayout {
                 Text {
                     width: root.label-w;
                     text: root.data.label;
+                    horizontal-alignment: right;
                     font-size: 14px;
                     color: root.data.disabled ? Theme.gray : Theme.darkest;
                     wrap: word-wrap;
@@ -943,6 +944,7 @@ component SettingEditor inherits VerticalLayout {
                 alignment: start;
                 Text {
                     width: root.label-w;
+                    horizontal-alignment: right;
                     text: T.tr("Reset_section_settings");
                     font-size: 14px;
                     color: Theme.dark;
