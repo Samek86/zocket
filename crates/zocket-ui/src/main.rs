@@ -21992,6 +21992,11 @@ mod screens {
                 if current == 21 && screen.starts_with("global-search-") {
                     global_search_phase(&ui, &state, &screen);
                 }
+                if current == 21 && screen.starts_with("admin-group-") {
+                    // Settings load async; the step-14 expansion can run
+                    // before they land, leaving only section heads.
+                    follow_up(&ui, &state, &screen);
+                }
                 if current == 22 {
                     match ui.window().take_snapshot() {
                         Ok(buffer) => {

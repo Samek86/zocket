@@ -339,23 +339,31 @@ component Check inherits Rectangle {
     row := HorizontalLayout {
         spacing: 8px;
         alignment: start;
+        // The 16px box centers on the 28px row (and the label's center);
+        // a bare layout child sits at the top, 6px above the label.
         Rectangle {
             width: 16px;
-            height: 16px;
-            border-radius: 2px;
-            border-width: 1px;
-            border-color: root.checked ? Theme.primary : Theme.gray-medium;
-            background: root.checked ? Theme.primary : #ffffff;
-            if root.checked: Icon {
-                x: 2px;
-                y: 2px;
-                width: 12px;
-                height: 12px;
-                name: "check";
-                tint: #ffffff;
+            height: 28px;
+            Rectangle {
+                y: 6px;
+                width: 16px;
+                height: 16px;
+                border-radius: 2px;
+                border-width: 1px;
+                border-color: root.checked ? Theme.primary : Theme.gray-medium;
+                background: root.checked ? Theme.primary : #ffffff;
+                if root.checked: Icon {
+                    x: 2px;
+                    y: 2px;
+                    width: 12px;
+                    height: 12px;
+                    name: "check";
+                    tint: #ffffff;
+                }
             }
         }
         Text {
+            height: 28px;
             text: root.text;
             font-size: 14px;
             color: Theme.dark;
@@ -1421,7 +1429,7 @@ export component AdminPage inherits Rectangle {
                         height: 48px;
                         Check {
                             x: 34px;
-                            y: 14px;
+                            y: 10px;
                             text: "";
                             checked: cell.granted;
                             toggled => { root.permission-toggle(perm.id, cell.role); }
