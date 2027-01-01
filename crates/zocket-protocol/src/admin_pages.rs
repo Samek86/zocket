@@ -352,7 +352,8 @@ fn editor_kind(kind: &str) -> String {
         "code" => "text",
         "color" => "color",
         "action" => "action",
-        "asset" | "roomPick" => "readonly",
+        "asset" => "asset",
+        "roomPick" => "readonly",
         "string" | "relativeUrl" | "font" => "string",
         _ => "string",
     }

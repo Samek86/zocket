@@ -18534,6 +18534,40 @@ fn admin_setting_command(ui: &App, state: &Shared, command: String) {
         }
         return;
     }
+    if let Some(id) = command.strip_prefix("asset\n") {
+        // Original Assets rows upload through DDP setAsset(binary,
+        // contentType, asset) where asset is the id without the
+        // Assets_ prefix (verified against the 0.74.3 dev server).
+        let Some(path) = rfd::FileDialog::new().pick_file() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        use base64::Engine;
+        let content_type = match path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "svg" => "image/svg+xml",
+            "jpg" | "jpeg" => "image/jpeg",
+            "ico" => "image/x-icon",
+            _ => "image/png",
+        };
+        let asset = id.strip_prefix("Assets_").unwrap_or(id);
+        admin_method(
+            ui,
+            state,
+            "setAsset",
+            json!([{"$binary": base64::engine::general_purpose::STANDARD.encode(bytes)}, content_type, asset]),
+            "oauth",
+            id,
+        );
+        return;
+    }
     if command == "oauth-refresh" {
         admin_method(ui, state, "refreshOAuthService", json!([]), "oauth", "");
         return;

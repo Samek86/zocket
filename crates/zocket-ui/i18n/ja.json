@@ -306,6 +306,7 @@
  "File_name_Placeholder": "ファイル検索...",
  "File_not_allowed_direct_messages": "ダイレクトメッセージではファイル共有は許可されていません。",
  "File_type_is_not_accepted": "許可されていないファイルタイプです。",
+ "Select_file": "ファイルを選択",
  "File_uploaded": "ファイルがアップロードされました",
  "Files_only": "添付ファイルを削除し、メッセージはそのまま残す",
  "Flags": "国旗",
