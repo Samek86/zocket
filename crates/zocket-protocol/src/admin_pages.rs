@@ -1689,15 +1689,28 @@ mod tests {
             ZAPIER_EMBED_SCRIPT,
             "https://zapier.com/apps/embed/widget.js?services=rocketchat&html_id=zapier-goes-here"
         );
-        let path = std::path::Path::new("/tmp/zocket-zapier-embed.html");
-        assert_eq!(
-            zapier_embed_file_url(path),
-            "file:///tmp/zocket-zapier-embed.html"
-        );
-        assert_eq!(
-            zapier_embed_file_url(std::path::Path::new("/tmp/a b.html")),
-            "file:///tmp/a%20b.html"
-        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                zapier_embed_file_url(std::path::Path::new(r"C:\tmp\zocket-zapier-embed.html")),
+                "file:///C:/tmp/zocket-zapier-embed.html"
+            );
+            assert_eq!(
+                zapier_embed_file_url(std::path::Path::new(r"C:\tmp\a b.html")),
+                "file:///C:/tmp/a%20b.html"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                zapier_embed_file_url(std::path::Path::new("/tmp/zocket-zapier-embed.html")),
+                "file:///tmp/zocket-zapier-embed.html"
+            );
+            assert_eq!(
+                zapier_embed_file_url(std::path::Path::new("/tmp/a b.html")),
+                "file:///tmp/a%20b.html"
+            );
+        }
         assert!(integration_summaries(&[]).is_empty());
         let rows = integration_summaries(&[
             json!({"_id": "out", "type": "webhook-outgoing", "name": "Hook"}),
