@@ -1850,12 +1850,20 @@ fn apps_rows(st: &crate::State, lang: &str) -> Vec<ExtraRow> {
         } else {
             format!("by {}", row.author)
         };
+        let summary: String = row
+            .summary
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(160)
+            .collect();
         let detail = if author.is_empty() {
-            row.summary.clone()
-        } else if row.summary.is_empty() {
+            summary.clone()
+        } else if summary.is_empty() {
             author
         } else {
-            format!("{author} — {}", row.summary)
+            format!("{author} — {summary}")
         };
         rows.push(ExtraRow {
             id: row.id.into(),
