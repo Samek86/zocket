@@ -1403,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn permission_grid_sorts_rows_and_keeps_role_order() {
+    fn permission_grid_sorts_rows_and_orders_roles_like_the_original() {
         let (roles, rows) = permission_matrix(
             &[
                 perm("edit-message", &["admin"]),
@@ -1414,8 +1414,9 @@ mod tests {
                 role("admin", "Users", true),
             ],
         );
-        assert_eq!(roles[0].id, "owner");
-        assert!(roles[1].protected);
+        assert_eq!(roles[0].id, "admin");
+        assert!(roles[0].protected);
+        assert_eq!(roles[1].id, "owner");
         assert_eq!(rows[0].id, "access-permissions");
         assert!(rows[0].cells[0].granted);
         assert!(rows[0].cells[1].granted);
