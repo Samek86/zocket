@@ -2334,9 +2334,10 @@ export component AdminUserFlex inherits Rectangle {
             }
         }
         Flickable {
-            width: root.width;
+            width: root.width - 1px;
             horizontal-stretch: 1;
             vertical-stretch: 1;
+            content-width: root.width - 1px;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
@@ -2748,9 +2749,10 @@ export component AdminRoomFlex inherits Rectangle {
             }
         }
         Flickable {
-            width: root.width;
+            width: root.width - 1px;
             horizontal-stretch: 1;
             vertical-stretch: 1;
+            content-width: root.width - 1px;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
@@ -3013,9 +3015,10 @@ export component AdminEmojiFlex inherits Rectangle {
             }
         }
         Flickable {
-            width: root.width;
+            width: root.width - 1px;
             horizontal-stretch: 1;
             vertical-stretch: 1;
+            content-width: root.width - 1px;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
@@ -3205,9 +3208,10 @@ export component AdminSoundFlex inherits Rectangle {
             }
         }
         Flickable {
-            width: root.width;
+            width: root.width - 1px;
             horizontal-stretch: 1;
             vertical-stretch: 1;
+            content-width: root.width - 1px;
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
