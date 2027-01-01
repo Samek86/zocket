@@ -398,15 +398,16 @@ component KeyValue inherits Rectangle {
     in property <string> label;
     in property <string> value;
     height: max(36px, value-text.preferred-height + 14px);
-    property <length> label-w: min(240px, root.width * 0.4);
+    property <length> label-w: min(300px, root.width * 0.4);
     Text {
         x: 0px;
         y: 0px;
         width: root.label-w;
         height: 100%;
         text: root.label;
-        font-size: 13px;
-        color: Theme.gray;
+        font-size: 14px;
+        font-weight: 600;
+        color: Theme.darkest;
         vertical-alignment: center;
         wrap: word-wrap;
     }
@@ -2134,10 +2135,10 @@ export component AdminPage inherits Rectangle {
                     color: Theme.dark;
                     wrap: word-wrap;
                 }
-                if !root.loading && root.page == "cloud-login": RcButton {
+                if !root.loading && root.page == "cloud-login": HorizontalLayout { alignment: start; RcButton {
                     text: T.tr("Cloud_login_to_cloud");
                     clicked => { root.integration-command("cloud-login"); }
-                }
+                } }
                 if !root.loading && root.page == "cloud-connect": Text { text: "Email"; font-size: 14px; color: Theme.dark; }
                 if !root.loading && root.page == "cloud-connect": RcInput { text <=> AdminForm.cloud-email; }
                 if !root.loading && root.page == "cloud-connect": Text {
@@ -2146,10 +2147,10 @@ export component AdminPage inherits Rectangle {
                     color: Theme.gray;
                     wrap: word-wrap;
                 }
-                if !root.loading && root.page == "cloud-connect": RcButton {
+                if !root.loading && root.page == "cloud-connect": HorizontalLayout { alignment: start; RcButton {
                     text: T.tr("Cloud_update_email");
                     clicked => { root.integration-command("cloud-email"); }
-                }
+                } }
                 if !root.loading && root.page == "cloud-connect": Text { text: T.tr("Token"); font-size: 14px; color: Theme.dark; }
                 if !root.loading && root.page == "cloud-connect": RcInput { text <=> AdminForm.cloud-token; }
                 if !root.loading && root.page == "cloud-connect": Text {
@@ -2158,10 +2159,10 @@ export component AdminPage inherits Rectangle {
                     color: Theme.gray;
                     wrap: word-wrap;
                 }
-                if !root.loading && root.page == "cloud-connect": RcButton {
+                if !root.loading && root.page == "cloud-connect": HorizontalLayout { alignment: start; RcButton {
                     text: T.tr("Connect");
                     clicked => { root.integration-command("cloud-connect"); }
-                }
+                } }
             }
         }
     }
