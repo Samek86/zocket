@@ -1420,8 +1420,8 @@ mod tests {
         assert_eq!(rows[0].id, "access-permissions");
         assert!(rows[0].cells[0].granted);
         assert!(rows[0].cells[1].granted);
-        assert!(!rows[1].cells[0].granted);
-        assert!(rows[1].cells[1].granted);
+        assert!(rows[1].cells[0].granted);
+        assert!(!rows[1].cells[1].granted);
         assert_eq!(
             permission_toggle_method(true),
             "authorization:removeRoleFromPermission"
