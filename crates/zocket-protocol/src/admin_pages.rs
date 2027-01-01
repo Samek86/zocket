@@ -816,10 +816,18 @@ pub fn zapier_embed_file_url(path: &std::path::Path) -> String {
             .map(|dir| dir.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
+    // Windows paths arrive with backslashes and a drive letter; a file URL
+    // needs forward slashes and the drive behind a leading slash
+    // (file:///C:/...), or the embed page never loads.
+    let text = absolute.to_string_lossy().replace('\\', "/");
     let mut url = String::from("file://");
-    for byte in absolute.to_string_lossy().bytes() {
+    if !text.starts_with('/') {
+        url.push('/');
+    }
+    for byte in text.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~'
+            | b':' => {
                 url.push(char::from(byte));
             }
             _ => url.push_str(&format!("%{byte:02X}")),
