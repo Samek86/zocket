@@ -7,6 +7,13 @@ members = ["crates/zocket-protocol", "crates/zocket-ui"]
 # Fat LTO with one codegen unit made the UI test compile crawl, so thin it
 # is. Panic stays unwind so the UI can catch panics at the on! callbacks,
 # background completion, and the poll timer.
+[profile.dev]
+# Line numbers are enough for panics/backtraces; full debug info bloats target/.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 strip = "symbols"
