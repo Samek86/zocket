@@ -6268,6 +6268,47 @@ fn finish_login(ui: &App, state: &Shared, result: Result<Loaded, LoginMiss>) {
     ui.set_screen("main".into());
     ui.set_password_field("".into());
     remember_signed_in(state);
+    // Restore the manual presence chosen in this app. `/api/v1/me` may omit
+    // `statusDefault`; then the auto-away activity tick would call
+    // `UserPresence:online` shortly after startup and undo an invisible
+    // (offline) choice. A server-reported default wins and is remembered.
+    {
+        let (server_default, saved) = {
+            let st = state.borrow();
+            (
+                st.me.get("statusDefault").and_then(|v| v.as_str()).filter(|v| presence_sched::valid(v)).map(str::to_string),
+                st.hosts.presence(&st.server),
+            )
+        };
+        let restore = match &server_default {
+            Some(value) => Some(value.clone()),
+            None if presence_sched::valid(&saved) => Some(saved),
+            None => None,
+        };
+        if let Some(value) = restore {
+            {
+                let mut st = state.borrow_mut();
+                st.me["status"] = json!(value);
+                st.me["statusDefault"] = json!(value);
+                let name = st.my_username();
+                if !name.is_empty() {
+                    st.presence.insert(name, value.clone());
+                }
+                let server = st.server.clone();
+                st.hosts.set_presence(&server, &value);
+                if st.persist_hosts {
+                    st.hosts.save();
+                }
+            }
+            if server_default.is_none() {
+                if let Some(session) = session(state) {
+                    std::thread::spawn(move || {
+                        let _ = session.call("UserPresence:setDefaultStatus", json!([value]));
+                    });
+                }
+            }
+        }
+    }
     configure_api(state);
     // A presence plan that came due while off/logged out applies now.
     tick_presence(ui, state);
@@ -8865,6 +8906,11 @@ fn apply_status(ui: &App, state: &Shared, value: &str) {
         let name = st.my_username();
         if !name.is_empty() {
             st.presence.insert(name, value.to_string());
+        }
+        let server = st.server.clone();
+        st.hosts.set_presence(&server, value);
+        if st.persist_hosts {
+            st.hosts.save();
         }
     }
     view::me(ui, state);

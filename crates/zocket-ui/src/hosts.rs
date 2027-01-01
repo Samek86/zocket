@@ -28,6 +28,11 @@ pub struct HostRecord {
     pub notification_permission: String,
     /// Room open when the app last exited on this server. Empty means home.
     pub last_room_id: String,
+    /// Manual presence (`online`/`away`/`busy`/`offline`). The 0.74.3
+    /// `/api/v1/me` response does not reliably carry `statusDefault`, so
+    /// without this the auto-away activity tick restores online on restart
+    /// and an invisible user reappears. Empty = never chosen here.
+    pub presence: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +206,7 @@ impl Book {
                 token_blob: String::new(),
                 notification_permission: String::new(),
                 last_room_id: String::new(),
+                presence: String::new(),
             });
         }
     }
@@ -236,6 +242,7 @@ impl Book {
                 token_blob,
                 notification_permission: String::new(),
                 last_room_id: String::new(),
+                presence: String::new(),
             });
         }
     }
@@ -270,6 +277,20 @@ impl Book {
             .iter()
             .find(|host| host.url == url)
             .map(|host| host.last_room_id.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_presence(&mut self, url: &str, presence: &str) {
+        if let Some(host) = self.hosts.iter_mut().find(|host| host.url == url) {
+            host.presence = presence.to_string();
+        }
+    }
+
+    pub fn presence(&self, url: &str) -> String {
+        self.hosts
+            .iter()
+            .find(|host| host.url == url)
+            .map(|host| host.presence.clone())
             .unwrap_or_default()
     }
 
@@ -308,6 +329,9 @@ impl Book {
                 }
                 if !host.last_room_id.is_empty() {
                     entry["lastRoomId"] = json!(host.last_room_id);
+                }
+                if !host.presence.is_empty() {
+                    entry["presence"] = json!(host.presence);
                 }
                 if host.notification_permission == "granted"
                     || host.notification_permission == "denied"
@@ -430,6 +454,12 @@ pub fn try_parse(text: &str) -> Result<Book, String> {
                 last_room_id: entry
                     .get("lastRoomId")
                     .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                presence: entry
+                    .get("presence")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| ["online", "away", "busy", "offline"].contains(v))
                     .unwrap_or("")
                     .to_string(),
                 notification_permission: entry
