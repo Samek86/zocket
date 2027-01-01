@@ -1862,7 +1862,7 @@ fn apps_rows(st: &crate::State, lang: &str) -> Vec<ExtraRow> {
             kind: "app".into(),
             title: row.name.into(),
             detail: detail.into(),
-            meta: row.description.into(),
+            meta: row.description.lines().next().unwrap_or_default().chars().take(160).collect::<String>().into(),
             on: row.installed,
             primary: row.offer_install,
         });

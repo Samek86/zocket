@@ -18098,9 +18098,16 @@ fn admin_go(ui: &App, state: &Shared, kind: String, id: String) {
                 Some("apps")
             }
             "page" => {
+                let load = if id.starts_with("cloud-") {
+                    Some("cloud")
+                } else if id.starts_with("import-") || id == "app-install" {
+                    Some("import")
+                } else {
+                    None
+                };
                 st.admin.page = id;
                 st.admin.panel.clear();
-                None
+                load
             }
             _ => None,
         };
