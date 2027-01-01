@@ -36,7 +36,17 @@ pub fn permission_matrix(
     permissions: &[Value],
     roles: &[Value],
 ) -> (Vec<PermissionRole>, Vec<PermissionRow>) {
-    let roles: Vec<PermissionRole> = roles.iter().filter_map(permission_role).collect();
+    let mut roles: Vec<PermissionRole> = roles.iter().filter_map(permission_role).collect();
+    // Original column order (adminPermissions): the built-in roles first in
+    // this sequence, custom roles after, alphabetical.
+    const ORDER: [&str; 11] = [
+        "admin", "moderator", "leader", "owner", "user", "bot", "guest", "anonymous",
+        "livechat-agent", "livechat-manager", "livechat-guest",
+    ];
+    roles.sort_by(|a, b| {
+        let rank = |id: &str| ORDER.iter().position(|known| *known == id).unwrap_or(ORDER.len());
+        rank(&a.id).cmp(&rank(&b.id)).then_with(|| a.id.cmp(&b.id))
+    });
     let mut perms: Vec<&Value> = permissions.iter().collect();
     perms.sort_by_key(|doc| doc_id(doc));
     let rows = perms

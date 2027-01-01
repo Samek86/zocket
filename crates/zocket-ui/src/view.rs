@@ -6491,12 +6491,12 @@ pub fn admin(ui: &App, state: &Shared) {
     if st.can("view-user-administration") {
         pages.push(nav_page("users", "team", t(lang, "Users"), page == "users"));
     }
-    if st.can("access-permissions") {
+    if st.can("manage-integrations") || st.can("manage-own-integrations") {
         pages.push(nav_page(
-            "permissions",
-            "lock",
-            t(lang, "Permissions"),
-            page == "permissions" || page == "role",
+            "integrations",
+            "code",
+            t(lang, "Integrations"),
+            page == "integrations" || page.starts_with("integration"),
         ));
     }
     if st.can("manage-cloud") {
@@ -6523,20 +6523,12 @@ pub fn admin(ui: &App, state: &Shared) {
             page == "emoji",
         ));
     }
-    if st.can("manage-integrations") || st.can("manage-own-integrations") {
+    if st.can("manage-oauth-apps") {
         pages.push(nav_page(
-            "integrations",
-            "code",
-            t(lang, "Integrations"),
-            page == "integrations" || page.starts_with("integration"),
-        ));
-    }
-    if st.can("view-logs") {
-        pages.push(nav_page(
-            "logs",
-            "post",
-            t(lang, "View_Logs"),
-            page == "logs",
+            "oauth-apps",
+            "discover",
+            t(lang, "OAuth Apps"),
+            page == "oauth-apps" || page == "oauth-app",
         ));
     }
     if st.can("access-mailer") {
@@ -6547,12 +6539,20 @@ pub fn admin(ui: &App, state: &Shared) {
             page == "mailer",
         ));
     }
-    if st.can("manage-oauth-apps") {
+    if st.can("view-logs") {
         pages.push(nav_page(
-            "oauth-apps",
-            "discover",
-            t(lang, "OAuth Apps"),
-            page == "oauth-apps" || page == "oauth-app",
+            "logs",
+            "post",
+            t(lang, "View_Logs"),
+            page == "logs",
+        ));
+    }
+    if st.can("access-permissions") {
+        pages.push(nav_page(
+            "permissions",
+            "lock",
+            t(lang, "Permissions"),
+            page == "permissions" || page == "role",
         ));
     }
     if st.can("manage-apps") {

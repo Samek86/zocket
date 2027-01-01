@@ -433,7 +433,7 @@ component KeyValue inherits Rectangle {
 component UserRow inherits Rectangle {
     in property <AdminUserRow> data;
     callback picked(string);
-    height: 48px;
+    height: 40px;
     background: root.data.selected ? #e7f0fe : (touch.has-hover ? Theme.gray-lightest : transparent);
     property <color> ink: root.data.active ? Theme.darkest : Theme.gray;
     HorizontalLayout {
@@ -465,7 +465,6 @@ component UserRow inherits Rectangle {
             horizontal-stretch: 2;
             text: root.data.name;
             font-size: 14px;
-            font-weight: 600;
             color: root.ink;
             vertical-alignment: center;
             overflow: elide;
@@ -512,7 +511,7 @@ component UserRow inherits Rectangle {
 component RoomRow inherits Rectangle {
     in property <AdminRoomRow> data;
     callback picked(string);
-    height: 44px;
+    height: 40px;
     background: root.data.selected ? #e7f0fe : (touch.has-hover ? Theme.gray-lightest : transparent);
     HorizontalLayout {
         padding-left: 4px;
@@ -567,7 +566,7 @@ component RoomRow inherits Rectangle {
 component EmojiRow inherits Rectangle {
     in property <AdminEmojiRow> data;
     callback picked(string);
-    height: 48px;
+    height: 40px;
     background: root.data.selected ? #e7f0fe : (touch.has-hover ? Theme.gray-lightest : transparent);
     HorizontalLayout {
         padding-left: 4px;
@@ -614,7 +613,7 @@ component SoundRow inherits Rectangle {
     in property <AdminSoundRow> data;
     callback picked(string);
     callback play(string);
-    height: 48px;
+    height: 40px;
     background: root.data.selected ? #e7f0fe : (row-touch.has-hover ? Theme.gray-lightest : transparent);
     row-touch := TouchArea {
         mouse-cursor: pointer;
@@ -2341,7 +2340,7 @@ export component AdminUserFlex inherits Rectangle {
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
-                width: parent.width;
+                width: root.width - 1px;
                 padding: 16px;
                 spacing: 12px;
                 alignment: start;
@@ -2755,7 +2754,7 @@ export component AdminRoomFlex inherits Rectangle {
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
-                width: parent.width;
+                width: root.width - 1px;
                 padding: 16px;
                 spacing: 10px;
                 alignment: start;
@@ -3020,7 +3019,7 @@ export component AdminEmojiFlex inherits Rectangle {
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
-                width: parent.width;
+                width: root.width - 1px;
                 padding: 16px;
                 spacing: 12px;
                 alignment: start;
@@ -3212,7 +3211,7 @@ export component AdminSoundFlex inherits Rectangle {
             content-height: body.preferred-height + 8px;
             body := VerticalLayout {
                 x: 0px;
-                width: parent.width;
+                width: root.width - 1px;
                 padding: 16px;
                 spacing: 12px;
                 alignment: start;

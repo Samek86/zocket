@@ -21530,6 +21530,14 @@ fn finish_admin_user_detail(ui: &App, state: &Shared, loaded: (u64, Result<Vec<V
             match (st.admin.selected.as_object_mut(), doc.as_object()) {
                 (Some(current), Some(patch)) => {
                     for (key, value) in patch {
+                        // Mergebox can carry cleared/empty fields; never let
+                        // them blank the name/username/email we already have.
+                        let empty = value.is_null()
+                            || value.as_str().is_some_and(|v| v.is_empty())
+                            || value.as_array().is_some_and(|v| v.is_empty());
+                        if empty && current.get(key).is_some_and(|v| !v.is_null()) {
+                            continue;
+                        }
                         current.insert(key.clone(), value.clone());
                     }
                 }
@@ -22128,6 +22136,25 @@ mod screens {
                     _ => "info",
                 };
                 admin_go(ui, state, "page".into(), list.into());
+            } else if let Some(form) = page.strip_prefix("add-") {
+                let list = match form {
+                    "user" | "invite" => "users",
+                    "emoji" => "emoji",
+                    "sound" => "sounds",
+                    _ => "info",
+                };
+                admin_go(ui, state, "page".into(), list.into());
+            } else if page == "role" {
+                admin_go(ui, state, "page".into(), "permissions".into());
+            } else if page == "integration" || page == "oauth-app" {
+                let list = if page == "integration" {
+                    "integrations"
+                } else {
+                    "oauth-apps"
+                };
+                admin_go(ui, state, "page".into(), list.into());
+            } else if page == "app" || page == "app-logs" {
+                admin_go(ui, state, "page".into(), "apps".into());
             } else if page != "info" {
                 admin_go(ui, state, "page".into(), page.to_string());
             }
@@ -22316,6 +22343,66 @@ mod screens {
                         .collect();
                     state.borrow_mut().admin.open_sections.extend(sections);
                     view::admin(ui, state);
+                }
+                // `admin-add-user` etc.: open the add/invite form.
+                if let Some(form) = screen.strip_prefix("admin-add-") {
+                    match form {
+                        "user" => admin_user_command(ui, state, "add".into()),
+                        "invite" => admin_user_command(ui, state, "invite".into()),
+                        "emoji" => open_admin_emoji_add(ui, state),
+                        "sound" => open_admin_sound_add(ui, state),
+                        _ => {}
+                    }
+                }
+                if screen == "admin-role" {
+                    let id = state
+                        .borrow()
+                        .admin
+                        .role_docs
+                        .first()
+                        .and_then(|doc| doc.get("_id"))
+                        .and_then(|id| id.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if !id.is_empty() {
+                        open_admin_role(ui, state, id);
+                    }
+                }
+                if screen == "admin-integration" {
+                    let id = state
+                        .borrow()
+                        .admin
+                        .integrations
+                        .first()
+                        .and_then(|doc| doc.get("_id"))
+                        .and_then(|id| id.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if !id.is_empty() {
+                        open_admin_integration(ui, state, id);
+                    }
+                }
+                if screen == "admin-oauth-app" {
+                    open_new_oauth_app(ui, state);
+                }
+                if screen == "admin-app" || screen == "admin-app-logs" {
+                    let id = {
+                        let st = state.borrow();
+                        st.admin
+                            .apps_market
+                            .first()
+                            .or_else(|| st.admin.apps_installed.first())
+                            .and_then(|app| app.get("id").or_else(|| app.get("_id")))
+                            .and_then(|id| id.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    if !id.is_empty() {
+                        admin_extra::command(ui, state, format!("open\n{id}"));
+                        if screen == "admin-app-logs" {
+                            admin_extra::command(ui, state, "row\nlogs".into());
+                        }
+                    }
                 }
                 // `admin-flex-user` etc.: open the first list row's panel.
                 if let Some(panel) = screen.strip_prefix("admin-flex-") {
