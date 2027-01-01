@@ -21522,7 +21522,20 @@ fn finish_admin_user_detail(ui: &App, state: &Shared, loaded: (u64, Result<Vec<V
     if let Ok(docs) = loaded.1 {
         let id = state.borrow().admin.selected_id.clone();
         if let Some(doc) = docs.into_iter().find(|doc| json_id(doc) == id) {
-            state.borrow_mut().admin.selected = doc;
+            // Merge, never replace: DDP's mergebox sends only the fields
+            // this connection has not already received for the user, so the
+            // subscription document alone has no name/username/email and
+            // the info panel rendered "Unnamed" with a blank avatar.
+            let mut st = state.borrow_mut();
+            match (st.admin.selected.as_object_mut(), doc.as_object()) {
+                (Some(current), Some(patch)) => {
+                    for (key, value) in patch {
+                        current.insert(key.clone(), value.clone());
+                    }
+                }
+                _ => st.admin.selected = doc,
+            }
+            drop(st);
             view::admin(ui, state);
         }
     }
